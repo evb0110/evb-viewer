@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {PDFDocument, StandardFonts} from 'pdf-lib';
@@ -61,7 +62,7 @@ async function listImageDimensions(pdfPath: string) {
 
 describe('desktop PDF optimization with source-only page preflight', () => {
     beforeAll(async () => {
-        state.tempRoot = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'evb-pdf-optimize-test-'));
+        state.tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-optimize-test-'));
         process.env.EVB_PDF_IMAGE_COMBINE_ENABLE = '1';
     });
 

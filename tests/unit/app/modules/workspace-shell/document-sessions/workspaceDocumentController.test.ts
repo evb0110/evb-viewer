@@ -811,6 +811,14 @@ describe('a document assigned to a hidden tab', () => {
             releaseFailedHandoff();
             expect(cleanupFile).toHaveBeenCalledTimes(1);
             expect(cleanupFile).toHaveBeenCalledWith(djvuB);
+            cleanupFile.mockClear();
+
+            // A superseded DjVu open that settles after the tab moved on releases its source only when unheld.
+            sessions.getSession('tab-2')!.releaseUnheldDjvuSource(djvuA);
+            expect(cleanupFile).not.toHaveBeenCalled();
+            sessions.getSession('tab-2')!.releaseUnheldDjvuSource(djvuB);
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuB);
         } finally {
             if (previousWindow === undefined) {
                 Reflect.deleteProperty(globalThis, 'window');

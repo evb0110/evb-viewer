@@ -149,6 +149,8 @@ export interface IWorkspaceDocumentController {
     attachWorkspace(tabId: string, workspace: IWorkspaceExpose): void;
     detachWorkspace(tabId: string, workspace: IWorkspaceExpose): void;
     close(request: IWorkspaceDocumentCloseRequest): Promise<boolean>;
+    /** Releases a DjVu source from a superseded open once no holder remains. */
+    releaseUnheldDjvuSource(path: TDocumentRef): void;
     dispose(): void;
     createCommandTarget(tabId: string, mode?: 'current' | 'active-transaction'): TWorkspaceCommandTarget;
     validateCommandTarget(target: TWorkspaceCommandTarget):
@@ -774,6 +776,12 @@ export function createWorkspaceDocumentController(options: {
         return activeClose;
     }
 
+    function releaseUnheldDjvuSource(path: TDocumentRef) {
+        if (!collectDjvuPaths(state.value).includes(path)) {
+            options.onDjvuSourceReleased?.(path);
+        }
+    }
+
     function dispose() {
         const previous = state.value;
         supersedeActiveTransaction();
@@ -886,6 +894,7 @@ export function createWorkspaceDocumentController(options: {
         attachWorkspace,
         detachWorkspace,
         close,
+        releaseUnheldDjvuSource,
         dispose,
         createCommandTarget,
         validateCommandTarget,
