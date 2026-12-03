@@ -53,7 +53,7 @@ const [
     {buildRunnableNativeScanCleanupManifest},
     {resolveReusablePagePlan},
     {createScanCleanupRenderers},
-    {runCliNativeToolCommand, resolveCliNativeToolPath},
+    {CLI_PDFJS_RASTER_IDENTITY, resolveCliScanCleanupEngine, runCliNativeToolCommand, resolveCliNativeToolPath},
     {detectSourceDpiDetails},
     {
         createScanCleanupDetectionCacheKey,
@@ -934,10 +934,11 @@ async function runFinalConversion(args) {
 }
 
 export async function loadDetection(args, tools) {
-    const cacheKey = await createScanCleanupDetectionCacheKey(args.source, defaultOptions, {
+    const detectorPaths = tools.detectionCacheDetectorPaths ?? {
         pdftoppmBinaryPath: tools.pdftoppm,
         scanCleanupBinaryPath: tools.scanCleanup,
-    });
+    };
+    const cacheKey = await createScanCleanupDetectionCacheKey(args.source, defaultOptions, detectorPaths);
     const path = resolveScanCleanupDetectionCacheEntryPath(args.detectionCache, cacheKey);
     let resultStore = await openScanCleanupDetectionCacheStore(args.detectionCache, cacheKey);
     if (resultStore === null) {
@@ -992,10 +993,22 @@ async function main() {
         return;
     }
     await mkdir(args.out, {recursive: true});
+    const explicitPdftoppmPath = process.env.EVB_PDFTOPPM_PATH?.trim();
+    const scanCleanupEngine = resolveCliScanCleanupEngine(projectRoot, process.env.EVB_SCAN_CLEANUP_PATH);
+    const nativePageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
     const tools = {
         pdfimages: resolveExternalPdfOracle('pdfimages'),
         pdftoppm: resolveExternalPdfOracle('pdftoppm'),
+        pageOps: nativePageOpsBinary,
         scanCleanup: resolveTool('evb-scan-cleanup', 'scan-cleanup', 'EVB_SCAN_CLEANUP_PATH'),
+        detectionCacheDetectorPaths: {
+            ...(explicitPdftoppmPath
+                ? {pdftoppmBinaryPath: resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})}
+                : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
+            ...(scanCleanupEngine.engineIdentity === undefined
+                ? {scanCleanupBinaryPath: scanCleanupEngine.binaryPath}
+                : {scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity}),
+        },
     };
     const suppliedFinal = process.argv.includes('--final-pdf');
     if (!suppliedFinal) {
@@ -1047,6 +1060,7 @@ async function main() {
             args.pages,
             undefined,
             runCommand,
+            {pdfPageOpsBinary: tools.pageOps},
         );
         const finalSummary = JSON.parse(await readFile(`${args.finalPdf}.summary.json`, 'utf8'));
         const finalMappings = new Map(finalSummary.sourcePageToOutputPages.map((mapping) => [mapping.sourcePage, mapping.outputPages]));

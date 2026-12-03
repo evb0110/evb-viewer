@@ -330,107 +330,125 @@ function normalizeWords(text: string) {
         .filter(Boolean);
 }
 
-async function executeHiddenElectronOcrHarness(
-    workRootDir: string,
-    inputSpec: {
-        repoRoot: string;
-        outputDir: string;
-        tessdataPath: string;
-        cases: unknown[];
-        cancelCase?: unknown;
-    },
-): Promise<IHarnessOutput> {
+interface IPreparedOcrHarness {
+    workRoot: string;
+    outputsDir: string;
+    appPath: string;
+    command: string;
+    baseArgs: string[];
+    multilingualFixture: string;
+    geometryFixture: string;
+    annotatedFixture: string;
+    mixedOversizedFixture: string;
+}
+
+let preparedOcrHarness: IPreparedOcrHarness | null = null;
+
+async function ensureOcrHarnessPrepared(): Promise<IPreparedOcrHarness> {
+    if (preparedOcrHarness) {
+        return preparedOcrHarness;
+    }
     if (!existsSync(join(REPO_ROOT, 'dist-electron', 'pdf-raster', 'entry.js'))) {
         execFileSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build:electron'], {
             cwd: REPO_ROOT,
             stdio: 'inherit',
         });
     }
+    const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
+    await mkdir(devkitTmp, {recursive: true});
+    const workRootDir = await mkdtemp(join(devkitTmp, 'w05-ocr-cutover-'));
+    const fixturesDir = join(workRootDir, 'fixtures');
+    const outputsDir = join(workRootDir, 'outputs');
+    await Promise.all([mkdir(fixturesDir, {recursive: true}), mkdir(outputsDir, {recursive: true})]);
 
-    const appStateDir = join(workRootDir, 'app-state');
-    await mkdir(appStateDir, {recursive: true});
-
-    const inputJsonPath = join(workRootDir, 'input.json');
-    const outputJsonPath = join(workRootDir, 'output.json');
-    await writeFile(inputJsonPath, JSON.stringify(inputSpec), 'utf8');
+    const multilingualFixture = join(fixturesDir, 'ocr-multilingual-scan.pdf');
+    const geometryFixture = join(fixturesDir, 'ocr-geometry-userunit-rotate-crop.pdf');
+    const annotatedFixture = join(fixturesDir, 'ocr-annotated-scan.pdf');
+    const mixedOversizedFixture = join(fixturesDir, 'ocr-mixed-valid-oversized.pdf');
 
     const bundledHarnessPath = join(workRootDir, 'harness-main.mjs');
     const runNativeToolCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeToolCommand.ts');
     const pdfRasterHostPath = join(REPO_ROOT, 'electron', 'pdf', 'pdfRasterHost.ts');
-    await esbuild.build({
-        entryPoints: [HARNESS_ENTRY],
-        bundle: true,
-        platform: 'node',
-        format: 'esm',
-        outfile: bundledHarnessPath,
-        tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-        external: ['electron'],
-        plugins: [
-            {
-                name: 'observe-ocr-pdftoppm',
-                setup(build) {
-                    build.onResolve({filter: /runNativeToolCommand(\.ts)?$/}, (resolveArgs) => {
-                        if (resolveArgs.namespace === 'observe-pdftoppm') {
-                            return {path: runNativeToolCommandPath};
-                        }
-                        return {path: runNativeToolCommandPath, namespace: 'observe-pdftoppm'};
-                    });
-                    build.onLoad({filter: /.*/, namespace: 'observe-pdftoppm'}, () => ({
-                        contents: `
-                            import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
-                            export * from ${JSON.stringify(runNativeToolCommandPath)};
-                            export async function runNativeToolCommand(command, args, options) {
-                                globalThis.__evbOcrHarnessOnNativeToolCommand?.(command, args, options);
-                                return actual.runNativeToolCommand(command, args, options);
+    await Promise.all([
+        buildMultilingualScannedFixture(multilingualFixture),
+        buildGeometryOcrFixture(geometryFixture),
+        buildAnnotatedScanFixture(annotatedFixture),
+        buildMixedValidAndOversizedFixture(mixedOversizedFixture),
+        esbuild.build({
+            entryPoints: [HARNESS_ENTRY],
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            outfile: bundledHarnessPath,
+            tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
+            external: ['electron'],
+            plugins: [
+                {
+                    name: 'observe-ocr-pdftoppm',
+                    setup(build) {
+                        build.onResolve({filter: /runNativeToolCommand(\.ts)?$/}, (resolveArgs) => {
+                            if (resolveArgs.namespace === 'observe-pdftoppm') {
+                                return {path: runNativeToolCommandPath};
                             }
-                        `,
-                        resolveDir: REPO_ROOT,
-                        loader: 'js',
-                    }));
+                            return {path: runNativeToolCommandPath, namespace: 'observe-pdftoppm'};
+                        });
+                        build.onLoad({filter: /.*/, namespace: 'observe-pdftoppm'}, () => ({
+                            contents: `
+                                import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
+                                export * from ${JSON.stringify(runNativeToolCommandPath)};
+                                export async function runNativeToolCommand(command, args, options) {
+                                    globalThis.__evbOcrHarnessOnNativeToolCommand?.(command, args, options);
+                                    return actual.runNativeToolCommand(command, args, options);
+                                }
+                            `,
+                            resolveDir: REPO_ROOT,
+                            loader: 'js',
+                        }));
+                    },
                 },
-            },
-            {
-                name: 'observe-ocr-pdf-raster-host',
-                setup(build) {
-                    build.onResolve({filter: /pdfRasterHost(\.ts)?$/}, (resolveArgs) => {
-                        if (resolveArgs.namespace === 'observe-pdf-raster-host') {
-                            return {path: pdfRasterHostPath};
-                        }
-                        return {path: pdfRasterHostPath, namespace: 'observe-pdf-raster-host'};
-                    });
-                    build.onLoad({filter: /.*/, namespace: 'observe-pdf-raster-host'}, () => ({
-                        contents: `
-                            import * as actual from ${JSON.stringify(pdfRasterHostPath)};
-                            export * from ${JSON.stringify(pdfRasterHostPath)};
-                            export async function openPdfRasterJob(options) {
-                                const job = await actual.openPdfRasterJob(options);
-                                const originalRenderPage = job.renderPage.bind(job);
-                                return {
-                                    ...job,
-                                    renderPage: async (request) => {
-                                        const renderPromise = originalRenderPage(request);
-                                        globalThis.__evbOcrHarnessOnHostRenderPageStart?.(request);
-                                        try {
-                                            const result = await renderPromise;
-                                            globalThis.__evbOcrHarnessOnHostRenderPageComplete?.(request, result);
-                                            return result;
-                                        } finally {
-                                            globalThis.__evbOcrHarnessOnHostRenderPageEnd?.(request);
-                                        }
-                                    },
-                                };
+                {
+                    name: 'observe-ocr-pdf-raster-host',
+                    setup(build) {
+                        build.onResolve({filter: /pdfRasterHost(\.ts)?$/}, (resolveArgs) => {
+                            if (resolveArgs.namespace === 'observe-pdf-raster-host') {
+                                return {path: pdfRasterHostPath};
                             }
-                        `,
-                        resolveDir: REPO_ROOT,
-                        loader: 'js',
-                    }));
+                            return {path: pdfRasterHostPath, namespace: 'observe-pdf-raster-host'};
+                        });
+                        build.onLoad({filter: /.*/, namespace: 'observe-pdf-raster-host'}, () => ({
+                            contents: `
+                                import * as actual from ${JSON.stringify(pdfRasterHostPath)};
+                                export * from ${JSON.stringify(pdfRasterHostPath)};
+                                export async function openPdfRasterJob(options) {
+                                    const job = await actual.openPdfRasterJob(options);
+                                    const originalRenderPage = job.renderPage.bind(job);
+                                    return {
+                                        ...job,
+                                        renderPage: async (request) => {
+                                            const renderPromise = originalRenderPage(request);
+                                            globalThis.__evbOcrHarnessOnHostRenderPageStart?.(request);
+                                            try {
+                                                const result = await renderPromise;
+                                                globalThis.__evbOcrHarnessOnHostRenderPageComplete?.(request, result);
+                                                return result;
+                                            } finally {
+                                                globalThis.__evbOcrHarnessOnHostRenderPageEnd?.(request);
+                                            }
+                                        },
+                                    };
+                                }
+                            `,
+                            resolveDir: REPO_ROOT,
+                            loader: 'js',
+                        }));
+                    },
                 },
+            ],
+            banner: {
+                js: "import { createRequire as __evbCr } from 'node:module'; const require = __evbCr(import.meta.url);",
             },
-        ],
-        banner: {
-            js: "import { createRequire as __evbCr } from 'node:module'; const require = __evbCr(import.meta.url);",
-        },
-    });
+        }),
+    ]);
     const appEntry = prepareAutomationAppEntry({
         destinationRoot: workRootDir,
         mainJs: bundledHarnessPath,
@@ -439,30 +457,54 @@ async function executeHiddenElectronOcrHarness(
     if (existsSync(builtPdfTextWorker)) {
         await copyFile(builtPdfTextWorker, join(workRootDir, 'pdf-text-worker.js'));
     }
-    const userDataDir = join(workRootDir, 'electron-user-data');
 
     let command: string;
-    let args: string[];
+    let baseArgs: string[];
     if (process.platform === 'darwin') {
         const hidden = prepareSharedMacOSHiddenAppBundle({
             sourceAppPath: join(REPO_ROOT, 'node_modules', 'electron', 'dist', 'Electron.app'),
             rootDir: REPO_ROOT,
         });
         command = hidden.executablePath;
-        args = [`--user-data-dir=${userDataDir}`, appEntry.appPath];
+        baseArgs = [];
     } else {
         const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
         if (process.platform === 'linux' && !process.env.DISPLAY) {
             command = 'xvfb-run';
-            args = ['-a', electronBin, '--no-sandbox', '--disable-setuid-sandbox', `--user-data-dir=${userDataDir}`, appEntry.appPath];
+            baseArgs = ['-a', electronBin, '--no-sandbox', '--disable-setuid-sandbox'];
         } else {
             command = electronBin;
-            args = [`--user-data-dir=${userDataDir}`, appEntry.appPath];
+            baseArgs = [];
         }
     }
 
+    preparedOcrHarness = {
+        workRoot: workRootDir,
+        outputsDir,
+        appPath: appEntry.appPath,
+        command,
+        baseArgs,
+        multilingualFixture,
+        geometryFixture,
+        annotatedFixture,
+        mixedOversizedFixture,
+    };
+    return preparedOcrHarness;
+}
+
+async function runOcrHarnessSlice(sliceName: string, inputSpec: Record<string, unknown>): Promise<IHarnessOutput> {
+    const prep = await ensureOcrHarnessPrepared();
+    const sliceDir = join(prep.workRoot, `slice-${sliceName}`);
+    const appStateDir = join(sliceDir, 'app-state');
+    const userDataDir = join(sliceDir, 'electron-user-data');
+    await mkdir(appStateDir, {recursive: true});
+
+    const inputJsonPath = join(sliceDir, 'input.json');
+    const outputJsonPath = join(sliceDir, 'output.json');
+    await writeFile(inputJsonPath, JSON.stringify(inputSpec), 'utf8');
+
     const pageOpsPath = resolveNativePageOpsPath();
-    const run = spawnSync(command, args, {
+    const run = spawnSync(prep.command, [...prep.baseArgs, `--user-data-dir=${userDataDir}`, prep.appPath], {
         cwd: REPO_ROOT,
         env: {
             ...sanitizeElectronLaunchEnv(process.env),
@@ -478,56 +520,108 @@ async function executeHiddenElectronOcrHarness(
     });
     if (run.status !== 0) {
         throw new Error(
-            `Hidden Electron OCR harness failed (status=${run.status}, signal=${run.signal}):\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`,
+            `Hidden Electron OCR harness (${sliceName}) failed (status=${run.status}, signal=${run.signal}):\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`,
         );
     }
-    return JSON.parse(await readFile(outputJsonPath, 'utf8')) as IHarnessOutput;
+    const result = JSON.parse(await readFile(outputJsonPath, 'utf8')) as IHarnessOutput;
+    if (process.env.EVB_W05_OCR_DUMP_METRICS) {
+        const existing = existsSync(process.env.EVB_W05_OCR_DUMP_METRICS)
+            ? (JSON.parse(await readFile(process.env.EVB_W05_OCR_DUMP_METRICS, 'utf8')) as IHarnessOutput)
+            : null;
+        const merged = existing
+            ? {
+                  ...existing,
+                  cases: [...existing.cases, ...result.cases],
+                  ...(result.cancelResult ? {cancelResult: result.cancelResult} : {}),
+              }
+            : result;
+        await writeFile(process.env.EVB_W05_OCR_DUMP_METRICS, JSON.stringify(merged, null, 2), 'utf8');
+    }
+    return result;
 }
 
-let workRoot = '';
-let outputsDir = '';
-let harnessResult: IHarnessOutput;
+beforeAll(async () => {
+    await ensureOcrHarnessPrepared();
+});
 
-describe('W05-raster Cutover 2 (Desktop OCR) hidden-Electron verification and pdftoppm parity', () => {
+afterAll(async () => {
+    if (preparedOcrHarness?.workRoot) {
+        await rm(preparedOcrHarness.workRoot, {recursive: true, force: true}).catch(() => undefined);
+    }
+});
+
+describe('W05-raster Cutover 2 (Desktop OCR) multilingual English and Greek recognition', () => {
+    let sliceResult: IHarnessOutput;
+
     beforeAll(async () => {
-        const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
-        await mkdir(devkitTmp, {recursive: true});
-        workRoot = await mkdtemp(join(devkitTmp, 'w05-ocr-cutover-'));
-        const fixturesDir = join(workRoot, 'fixtures');
-        outputsDir = join(workRoot, 'outputs');
-        await mkdir(fixturesDir, {recursive: true});
-        await mkdir(outputsDir, {recursive: true});
-
-        const multilingualFixture = join(fixturesDir, 'ocr-multilingual-scan.pdf');
-        const geometryFixture = join(fixturesDir, 'ocr-geometry-userunit-rotate-crop.pdf');
-        const annotatedFixture = join(fixturesDir, 'ocr-annotated-scan.pdf');
-        const mixedOversizedFixture = join(fixturesDir, 'ocr-mixed-valid-oversized.pdf');
-        await Promise.all([
-            buildMultilingualScannedFixture(multilingualFixture),
-            buildGeometryOcrFixture(geometryFixture),
-            buildAnnotatedScanFixture(annotatedFixture),
-            buildMixedValidAndOversizedFixture(mixedOversizedFixture),
-        ]);
-
-        harnessResult = await executeHiddenElectronOcrHarness(workRoot, {
+        const prep = await ensureOcrHarnessPrepared();
+        sliceResult = await runOcrHarnessSlice('multilingual', {
             repoRoot: REPO_ROOT,
-            outputDir: outputsDir,
+            outputDir: prep.outputsDir,
             tessdataPath: TESSDATA_DIR,
             cases: [
                 {
                     id: 'multilingual-scan',
-                    inputPath: multilingualFixture,
-                    outputPath: join(outputsDir, 'multilingual-scan.candidate.pdf'),
+                    inputPath: prep.multilingualFixture,
+                    outputPath: join(prep.outputsDir, 'multilingual-scan.candidate.pdf'),
                     pages: [
                         {pageNumber: 1, languages: ['eng']},
                         {pageNumber: 2, languages: ['ell']},
                     ],
                     options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 },
+            ],
+        });
+    });
+
+    it('recognizes English and Greek (ell-registry) scans with selectable coordinates and zero pdftoppm invocations', async () => {
+        const multi = sliceResult.cases.find((c) => c.id === 'multilingual-scan')!;
+        expect(multi.candidate.success).toBe(true);
+        expect(multi.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(multi.candidate.pdftoppmInvocations).toBe(0);
+        expect(multi.candidate.exclusiveFromSiblingViewer).toBe(true);
+        expect(multi.candidate.allRasterRenderersExited).toBe(true);
+        expect(multi.candidate.leakedRasterHostDirs).toBe(0);
+        expect(multi.candidate.brokerNativeProcessesAfter).toBe(0);
+
+        const multiCandPdf = join(preparedOcrHarness!.outputsDir, 'multilingual-scan.candidate.pdf');
+
+        const p1CandText = extractPdftotext(multiCandPdf, 1);
+        const p1CandPdfjs = await extractPdfjsCatalogText(multiCandPdf, 1);
+        expect(p1CandText).toContain('EVB VIEWER DESKTOP OCR');
+        expect(p1CandText).toContain('PDF RASTER HOST PARITY CHECK');
+        expect(p1CandText).toContain('ALPHA BRAVO CHARLIE 2026');
+        expect(p1CandPdfjs).toContain('EVB VIEWER DESKTOP OCR');
+
+        const p1CandBoxes = extractPdftotextBboxWords(multiCandPdf, 1);
+        expect(p1CandBoxes.length).toBeGreaterThanOrEqual(8);
+        const candAlpha = p1CandBoxes.find((w) => w.text.toUpperCase() === 'ALPHA');
+        expect(candAlpha).toBeDefined();
+        expect(candAlpha!.xMin).toBeGreaterThan(10);
+        expect(candAlpha!.xMax).toBeLessThan(200);
+        expect(candAlpha!.yMin).toBeGreaterThan(80);
+        expect(candAlpha!.yMax).toBeLessThan(260);
+
+        const p2CandText = extractPdftotext(multiCandPdf, 2);
+        expect(p2CandText.trim().length).toBeGreaterThan(20);
+        expect(normalizeWords(p2CandText).length).toBeGreaterThanOrEqual(5);
+    });
+});
+
+describe('W05-raster Cutover 2 (Desktop OCR) UserUnit=2, rotated CropBox, and Real /Rotate 90.0 geometry', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOcrHarnessPrepared();
+        sliceResult = await runOcrHarnessSlice('geometry', {
+            repoRoot: REPO_ROOT,
+            outputDir: prep.outputsDir,
+            tessdataPath: TESSDATA_DIR,
+            cases: [
                 {
                     id: 'geometry-userunit-rotate-crop',
-                    inputPath: geometryFixture,
-                    outputPath: join(outputsDir, 'geometry.candidate.pdf'),
+                    inputPath: prep.geometryFixture,
+                    outputPath: join(prep.outputsDir, 'geometry.candidate.pdf'),
                     pages: [
                         {pageNumber: 1, languages: ['eng']},
                         {pageNumber: 2, languages: ['eng']},
@@ -535,19 +629,97 @@ describe('W05-raster Cutover 2 (Desktop OCR) hidden-Electron verification and pd
                     ],
                     options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 },
+            ],
+        });
+    });
+
+    it('preserves UserUnit=2, rotated negative/fractional CropBox, and Real /Rotate 90.0 with 0 pdftoppm calls', () => {
+        const geom = sliceResult.cases.find((c) => c.id === 'geometry-userunit-rotate-crop')!;
+        expect(geom.candidate.success).toBe(true);
+        expect(geom.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(geom.candidate.pdftoppmInvocations).toBe(0);
+        expect(geom.candidate.exclusiveFromSiblingViewer).toBe(true);
+        expect(geom.candidate.allRasterRenderersExited).toBe(true);
+        expect(geom.candidate.leakedRasterHostDirs).toBe(0);
+
+        const geomCandPdf = join(preparedOcrHarness!.outputsDir, 'geometry.candidate.pdf');
+
+        const g1Cand = extractPdftotext(geomCandPdf, 1);
+        expect(g1Cand).toContain('USERUNIT');
+        expect(g1Cand).toContain('PHYSICAL');
+        const g1CandBoxes = extractPdftotextBboxWords(geomCandPdf, 1);
+        const candPhysical = g1CandBoxes.find((w) => w.text.toUpperCase() === 'PHYSICAL');
+        expect(candPhysical).toBeDefined();
+        expect(candPhysical!.xMin).toBeGreaterThan(5);
+        expect(candPhysical!.xMax).toBeLessThan(350);
+
+        const g2Cand = extractPdftotext(geomCandPdf, 2);
+        expect(g2Cand).toContain('ROTATED');
+        expect(g2Cand).toContain('CROPBOX');
+
+        const g3Cand = extractPdftotext(geomCandPdf, 3);
+        expect(g3Cand).toContain('REAL');
+        expect(g3Cand).toContain('ROTATE');
+        expect(g3Cand).toContain('NINETY');
+    });
+});
+
+describe('W05-raster Cutover 2 (Desktop OCR) visible annotation appearance and v10 checkpoints', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOcrHarnessPrepared();
+        sliceResult = await runOcrHarnessSlice('annotated', {
+            repoRoot: REPO_ROOT,
+            outputDir: prep.outputsDir,
+            tessdataPath: TESSDATA_DIR,
+            cases: [
                 {
                     id: 'annotated-scan',
-                    inputPath: annotatedFixture,
-                    sharedTempDir: join(workRoot, 'shared-checkpoint-temp'),
-                    outputPath: join(outputsDir, 'annotated.candidate.pdf'),
-                    resumedOutputPath: join(outputsDir, 'annotated.resumed.pdf'),
+                    inputPath: prep.annotatedFixture,
+                    sharedTempDir: join(prep.workRoot, 'shared-checkpoint-temp'),
+                    outputPath: join(prep.outputsDir, 'annotated.candidate.pdf'),
+                    resumedOutputPath: join(prep.outputsDir, 'annotated.resumed.pdf'),
                     pages: [{pageNumber: 1, languages: ['eng']}],
                     options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 },
+            ],
+        });
+    });
+
+    it('recognizes visible annotations and resumes from v10 checkpoints without re-rendering', () => {
+        const annot = sliceResult.cases.find((c) => c.id === 'annotated-scan')!;
+        expect(annot.candidate.success).toBe(true);
+        expect(annot.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(annot.candidate.pdftoppmInvocations).toBe(0);
+        expect(annot.candidate.allRasterRenderersExited).toBe(true);
+        expect(annot.candidate.leakedRasterHostDirs).toBe(0);
+        expect(annot.resumed!.success).toBe(true);
+        expect(annot.resumed!.rasterWindowsCreated).toBe(0);
+        expect(annot.resumed!.pdftoppmInvocations).toBe(0);
+
+        const annotCandPdf = join(preparedOcrHarness!.outputsDir, 'annotated.candidate.pdf');
+        const annotCandText = extractPdftotext(annotCandPdf, 1);
+        expect(annotCandText).toContain('BASE SCANNED DOCUMENT');
+        expect(annotCandText).toContain('STAMPED ANNOTATION');
+        expect(annotCandText).not.toContain('SECRET HIDDEN');
+    });
+});
+
+describe('W05-raster Cutover 2 (Desktop OCR) D26 oversized refusal', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOcrHarnessPrepared();
+        sliceResult = await runOcrHarnessSlice('oversized', {
+            repoRoot: REPO_ROOT,
+            outputDir: prep.outputsDir,
+            tessdataPath: TESSDATA_DIR,
+            cases: [
                 {
                     id: 'mixed-valid-and-oversized',
-                    inputPath: mixedOversizedFixture,
-                    outputPath: join(outputsDir, 'mixed-valid-oversized.candidate.pdf'),
+                    inputPath: prep.mixedOversizedFixture,
+                    outputPath: join(prep.outputsDir, 'mixed-valid-oversized.candidate.pdf'),
                     pages: [
                         {pageNumber: 1, languages: ['eng']},
                         {pageNumber: 2, languages: ['eng']},
@@ -555,6 +727,33 @@ describe('W05-raster Cutover 2 (Desktop OCR) hidden-Electron verification and pd
                     options: {renderDpi: 300, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 },
             ],
+        });
+    });
+
+    it('refuses D26 oversized pages while preserving sibling pages with 0 pdftoppm calls', () => {
+        const mixed = sliceResult.cases.find((c) => c.id === 'mixed-valid-and-oversized')!;
+        expect(mixed.candidate.success).toBe(true);
+        expect(mixed.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(mixed.candidate.pdftoppmInvocations).toBe(0);
+        expect(mixed.candidate.allRasterRenderersExited).toBe(true);
+        expect(mixed.candidate.leakedRasterHostDirs).toBe(0);
+        expect(mixed.candidate.errors).toEqual([expect.stringMatching(/Page 2:.*10000x10000.*exceeds limits/u)]);
+        const mixedCandText = extractPdftotext(join(preparedOcrHarness!.outputsDir, 'mixed-valid-oversized.candidate.pdf'), 1);
+        expect(mixedCandText).toContain('SIBLING PAGE SURVIVES');
+        expect(mixedCandText).toContain('OVERSIZED REFUSAL');
+    });
+});
+
+describe('W05-raster Cutover 2 (Desktop OCR) mid-raster K1 cancellation cleanup', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOcrHarnessPrepared();
+        sliceResult = await runOcrHarnessSlice('cancel-k1', {
+            repoRoot: REPO_ROOT,
+            outputDir: prep.outputsDir,
+            tessdataPath: TESSDATA_DIR,
+            cases: [],
             cancelCase: {
                 inputPath: NOLDEKE_SCAN_PDF,
                 pages: [
@@ -566,127 +765,10 @@ describe('W05-raster Cutover 2 (Desktop OCR) hidden-Electron verification and pd
                 options: {renderDpi: 300, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
             },
         });
-        if (process.env.EVB_W05_OCR_DUMP_METRICS) {
-            await writeFile(process.env.EVB_W05_OCR_DUMP_METRICS, JSON.stringify(harnessResult, null, 2), 'utf8');
-        }
     });
 
-    afterAll(async () => {
-        if (workRoot) {
-            await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
-        }
-    });
-
-    it('recognizes English and Greek (ell-registry) scans with selectable coordinates and zero pdftoppm invocations', async () => {
-        // 1. Multilingual English + Greek scan
-        const multi = harnessResult.cases.find((c) => c.id === 'multilingual-scan')!;
-        expect(multi.candidate.success).toBe(true);
-        expect(multi.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
-        expect(multi.candidate.pdftoppmInvocations).toBe(0);
-        expect(multi.candidate.exclusiveFromSiblingViewer).toBe(true);
-        expect(multi.candidate.allRasterRenderersExited).toBe(true);
-        expect(multi.candidate.leakedRasterHostDirs).toBe(0);
-        expect(multi.candidate.brokerNativeProcessesAfter).toBe(0);
-
-        const multiCandPdf = join(outputsDir, 'multilingual-scan.candidate.pdf');
-
-        // Page 1 (English) via BOTH pdftotext and pdfjsPageText!
-        const p1CandText = extractPdftotext(multiCandPdf, 1);
-        const p1CandPdfjs = await extractPdfjsCatalogText(multiCandPdf, 1);
-        expect(p1CandText).toContain('EVB VIEWER DESKTOP OCR');
-        expect(p1CandText).toContain('PDF RASTER HOST PARITY CHECK');
-        expect(p1CandText).toContain('ALPHA BRAVO CHARLIE 2026');
-        expect(p1CandPdfjs).toContain('EVB VIEWER DESKTOP OCR');
-
-        // Verify selectable word bounding boxes lie within the 550x300 pt page bounds!
-        const p1CandBoxes = extractPdftotextBboxWords(multiCandPdf, 1);
-        expect(p1CandBoxes.length).toBeGreaterThanOrEqual(8);
-        const candAlpha = p1CandBoxes.find((w) => w.text.toUpperCase() === 'ALPHA');
-        expect(candAlpha).toBeDefined();
-        expect(candAlpha!.xMin).toBeGreaterThan(10);
-        expect(candAlpha!.xMax).toBeLessThan(200);
-        expect(candAlpha!.yMin).toBeGreaterThan(80);
-        expect(candAlpha!.yMax).toBeLessThan(260);
-
-        // Page 2 (Real Greek scan)
-        const p2CandText = extractPdftotext(multiCandPdf, 2);
-        expect(p2CandText.trim().length).toBeGreaterThan(20);
-        expect(normalizeWords(p2CandText).length).toBeGreaterThanOrEqual(5);
-    });
-
-    it('preserves UserUnit=2, rotated negative/fractional CropBox, Real /Rotate 90.0, visible annotation appearance, and D26 oversized page refusal with 0 pdftoppm calls', async () => {
-        // 1. UserUnit=2 + rotated fractional CropBox + Real /Rotate 90.0
-        const geom = harnessResult.cases.find((c) => c.id === 'geometry-userunit-rotate-crop')!;
-        expect(geom.candidate.success).toBe(true);
-        expect(geom.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
-        expect(geom.candidate.pdftoppmInvocations).toBe(0);
-        expect(geom.candidate.exclusiveFromSiblingViewer).toBe(true);
-        expect(geom.candidate.allRasterRenderersExited).toBe(true);
-        expect(geom.candidate.leakedRasterHostDirs).toBe(0);
-
-        const geomCandPdf = join(outputsDir, 'geometry.candidate.pdf');
-
-        // Page 1: UserUnit=2
-        const g1Cand = extractPdftotext(geomCandPdf, 1);
-        expect(g1Cand).toContain('USERUNIT');
-        expect(g1Cand).toContain('PHYSICAL');
-        const g1CandBoxes = extractPdftotextBboxWords(geomCandPdf, 1);
-        const candPhysical = g1CandBoxes.find((w) => w.text.toUpperCase() === 'PHYSICAL');
-        expect(candPhysical).toBeDefined();
-        expect(candPhysical!.xMin).toBeGreaterThan(5);
-        expect(candPhysical!.xMax).toBeLessThan(350);
-
-        // Page 2: Rotated 90 + negative MediaBox + inset fractional CropBox
-        const g2Cand = extractPdftotext(geomCandPdf, 2);
-        expect(g2Cand).toContain('ROTATED');
-        expect(g2Cand).toContain('CROPBOX');
-
-        // Page 3: Real /Rotate 90.0 (PDF.js honors Real /Rotate 90.0 natively!)
-        const g3Cand = extractPdftotext(geomCandPdf, 3);
-        expect(g3Cand).toContain('REAL');
-        expect(g3Cand).toContain('ROTATE');
-        expect(g3Cand).toContain('NINETY');
-
-        // 2. Visible annotation appearance stream MUST be recognized (`annotations: 'enable'`), hidden F=2 MUST NOT!
-        const annot = harnessResult.cases.find((c) => c.id === 'annotated-scan')!;
-        expect(annot.candidate.success).toBe(true);
-        expect(annot.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
-        expect(annot.candidate.pdftoppmInvocations).toBe(0);
-        expect(annot.candidate.allRasterRenderersExited).toBe(true);
-        expect(annot.candidate.leakedRasterHostDirs).toBe(0);
-
-        const annotCandPdf = join(outputsDir, 'annotated.candidate.pdf');
-        const annotCandText = extractPdftotext(annotCandPdf, 1);
-        expect(annotCandText).toContain('BASE SCANNED DOCUMENT');
-        expect(annotCandText).toContain('STAMPED ANNOTATION');
-        expect(annotCandText).not.toContain('SECRET HIDDEN');
-
-        // 3. Mixed valid + >45 MP oversized page: page 2 fails with diagnostic while page 1 finishes & merges, ZERO pdftoppm calls!
-        const mixed = harnessResult.cases.find((c) => c.id === 'mixed-valid-and-oversized')!;
-        expect(mixed.candidate.success).toBe(true);
-        expect(mixed.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
-        expect(mixed.candidate.pdftoppmInvocations).toBe(0);
-        expect(mixed.candidate.allRasterRenderersExited).toBe(true);
-        expect(mixed.candidate.leakedRasterHostDirs).toBe(0);
-        expect(mixed.candidate.errors).toEqual([expect.stringMatching(/Page 2:.*10000x10000.*exceeds limits/u)]);
-        const mixedCandText = extractPdftotext(join(outputsDir, 'mixed-valid-oversized.candidate.pdf'), 1);
-        expect(mixedCandText).toContain('SIBLING PAGE SURVIVES');
-        expect(mixedCandText).toContain('OVERSIZED REFUSAL');
-    });
-
-    it('resumes from v10 pdfRasterHost checkpoints without re-rendering and cleans up cleanly on mid-raster cancellation (K1)', () => {
-        const annot = harnessResult.cases.find((c) => c.id === 'annotated-scan')!;
-        expect(annot.candidate.success).toBe(true);
-        expect(annot.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
-        expect(annot.candidate.pdftoppmInvocations).toBe(0);
-        // Candidate resume against the SAME sharedTempDir MUST reuse candidate's own checkpoints!
-        expect(annot.resumed!.success).toBe(true);
-        expect(annot.resumed!.rasterWindowsCreated).toBe(0);
-        expect(annot.resumed!.pdftoppmInvocations).toBe(0);
-
-        // Mid-raster cancellation during observed in-flight page 2 render (after page 1 completed & staged)
-        // + K1 renderer exit + zero leaked broker leases + zero leaked scratch dirs!
-        const cancelResult = harnessResult.cancelResult!;
+    it('cleans up cleanly on mid-raster cancellation (K1)', () => {
+        const cancelResult = sliceResult.cancelResult!;
         expect(cancelResult.cancelTriggered).toBe(true);
         expect(cancelResult.completedPagesBeforeCancel).toBe(1);
         expect(cancelResult.inFlightRenderPage).toBe(2);
@@ -698,54 +780,29 @@ describe('W05-raster Cutover 2 (Desktop OCR) hidden-Electron verification and pd
         expect(cancelResult.allRasterRenderersExited).toBe(true);
         expect(cancelResult.leakedRasterHostDirs).toBe(0);
         expect(cancelResult.brokerActiveAfter).toBe(0);
-        expect(harnessResult.finalBrokerActive).toBe(0);
+        expect(sliceResult.finalBrokerActive).toBe(0);
     });
 });
 
 describe('W05-raster Cutover 2 (Desktop OCR) German early-print recognition (noldeke-1880-raw-scan.pdf)', () => {
-    let noldekeWorkRoot = '';
-    let noldekeOutputsDir = '';
     let noldekeResult: IHarnessOutput;
 
     beforeAll(async () => {
-        const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
-        await mkdir(devkitTmp, {recursive: true});
-        noldekeWorkRoot = await mkdtemp(join(devkitTmp, 'w05-ocr-noldeke-'));
-        noldekeOutputsDir = join(noldekeWorkRoot, 'outputs');
-        await mkdir(noldekeOutputsDir, {recursive: true});
-
-        noldekeResult = await executeHiddenElectronOcrHarness(noldekeWorkRoot, {
+        const prep = await ensureOcrHarnessPrepared();
+        noldekeResult = await runOcrHarnessSlice('noldeke-deu', {
             repoRoot: REPO_ROOT,
-            outputDir: noldekeOutputsDir,
+            outputDir: prep.outputsDir,
             tessdataPath: TESSDATA_DIR,
             cases: [
                 {
                     id: 'noldeke-1880-deu',
                     inputPath: NOLDEKE_SCAN_PDF,
-                    outputPath: join(noldekeOutputsDir, 'noldeke-1880.candidate.pdf'),
+                    outputPath: join(prep.outputsDir, 'noldeke-1880.candidate.pdf'),
                     pages: [{pageNumber: 1, languages: ['deu']}],
                     options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 },
             ],
         });
-        if (process.env.EVB_W05_OCR_DUMP_METRICS) {
-            const existing = existsSync(process.env.EVB_W05_OCR_DUMP_METRICS)
-                ? (JSON.parse(await readFile(process.env.EVB_W05_OCR_DUMP_METRICS, 'utf8')) as IHarnessOutput)
-                : null;
-            const merged = existing
-                ? {
-                      ...existing,
-                      cases: [...existing.cases, ...noldekeResult.cases],
-                  }
-                : noldekeResult;
-            await writeFile(process.env.EVB_W05_OCR_DUMP_METRICS, JSON.stringify(merged, null, 2), 'utf8');
-        }
-    });
-
-    afterAll(async () => {
-        if (noldekeWorkRoot) {
-            await rm(noldekeWorkRoot, {recursive: true, force: true}).catch(() => undefined);
-        }
     });
 
     it('recognizes German early-print text on noldeke-1880-raw-scan.pdf page 1 with zero pdftoppm invocations', async () => {
@@ -760,7 +817,7 @@ describe('W05-raster Cutover 2 (Desktop OCR) German early-print recognition (nol
         expect(noldeke.candidate.brokerNativeProcessesAfter).toBe(0);
         expect(noldekeResult.finalBrokerActive).toBe(0);
 
-        const noldekeCandPdf = join(noldekeOutputsDir, 'noldeke-1880.candidate.pdf');
+        const noldekeCandPdf = join(preparedOcrHarness!.outputsDir, 'noldeke-1880.candidate.pdf');
         const candText = extractPdftotext(noldekeCandPdf, 1);
         const candPdfjsText = await extractPdfjsCatalogText(noldekeCandPdf, 1);
 

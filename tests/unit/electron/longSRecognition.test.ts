@@ -787,6 +787,30 @@ describe('early-print gating in recognizeOcrPages', () => {
             expect(readModel).not.toHaveBeenCalled();
         }
     });
+
+    it('repairs arched ct ligatures misread as 6t (San6torum) and ćt (prædićta, Defunćti) in Latin early print', () => {
+        const makeLine = (wordList: readonly string[]): IHocrLine[] =>
+            readHocrLines(
+                `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 800 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 790 30; x_size 20">${wordList
+                    .map((word, wIdx) => {
+                        const left = 10 + wIdx * 100;
+                        const chars = [...word]
+                            .map(
+                                (ch, cIdx) =>
+                                    `<span class='ocrx_cinfo' title='x_bboxes ${left + cIdx * 8} 10 ${left + (cIdx + 1) * 8} 30; x_conf 90'>${ch}</span>`,
+                            )
+                            .join('');
+                        return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${left + 90} 30; x_wconf 90'>${chars}</span>`;
+                    })
+                    .join(' ')}</span></div></body></html>`,
+            );
+        const base = makeLine(['fefto', 'San6torum', 'prædićta', 'Defunćti']);
+        const longS = makeLine(['feſto', 'San6torum', 'prædićta', 'Defunćti']);
+        const ligatures = makeLine(['fefto', 'San6torum', 'prædićta', 'Defunćti']);
+        const latinDict = createEarlyPrintDictionary(['festo', 'Sanctorum', 'praedicta', 'Defuncti'], true);
+        const after = pageText(base, planEarlyPrintWordEdits({base, longS, ligatures}, latinDict, {latin: true}));
+        expect(after).toBe('feſto Sanctorum prædicta Defuncti');
+    });
 });
 
 describe('traineddata word lists', () => {

@@ -50,6 +50,7 @@ import {
 import {isScanCleanupCliFallbackSentinel} from '@evb/scan-cleanup/core/compactManifest';
 import {resolveExternalPdfOracle} from '@scripts/externalPdfOracle.mjs';
 import {
+    CLI_PDFJS_RASTER_IDENTITY,
     createCliPdfjsRenderers,
     createCliRenderers,
     buildCliRawMaskEvidenceManifest,
@@ -822,7 +823,7 @@ export async function main() {
                 : await createScanCleanupDetectionCacheKey(argumentsValue.sourcePdfPath, argumentsValue.options, {
                       ...(useExternalPdftoppmOracle
                           ? {pdftoppmBinaryPath: pdftoppmBinary}
-                          : {rasterIdentity: 'cli-pdfjs-node-v2', pdfPageOpsBinaryPath: nativePageOpsBinary}),
+                          : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
                       ...(scanCleanupEngine.engineIdentity === undefined
                           ? {scanCleanupBinaryPath: scanCleanupBinary}
                           : {scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity}),

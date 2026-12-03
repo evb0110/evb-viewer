@@ -41,7 +41,16 @@ const OCG_FIXTURE_NAMES = [
     'ocg-radio-group.pdf',
 ] as const;
 
-type THarnessMode = 'ocg-policy' | 'crop-geometry' | 'density-codecs-dialog' | 'resilience-split' | 'k1-aborts';
+type THarnessMode =
+    | 'ocg-matrix-a'
+    | 'ocg-matrix-b'
+    | 'ocg-extra-policy'
+    | 'crop-geometry-png'
+    | 'crop-geometry-formats'
+    | 'density-codecs-dialog'
+    | 'resilience-core'
+    | 'resilience-tiff-split'
+    | 'k1-aborts';
 
 interface IHarnessInput {
     mode: THarnessMode;
@@ -769,31 +778,29 @@ async function run() {
             mode,
         };
 
-        if (mode === 'ocg-policy') {
-            // 1. All 12 OCG fixtures (8 BaseState x ViewState x PrintState + 4 extra OCG fixtures)
+        if (mode === 'ocg-matrix-a' || mode === 'ocg-matrix-b' || mode === 'ocg-extra-policy') {
+            const allOcg = input.ocgFixtures as Array<{name: string; path: string}>;
+            const subset =
+                mode === 'ocg-matrix-a' ? allOcg.slice(0, 4) : mode === 'ocg-matrix-b' ? allOcg.slice(4, 8) : allOcg.slice(8);
             const ocgOutputs: Record<string, string> = {};
-            for (const fixture of input.ocgFixtures as Array<{name: string; path: string}>) {
+            for (const fixture of subset) {
                 const target = join(outDir, 'ocg', fixture.name.replace(/\\.pdf$/u, '.png'));
                 const exported = await exportPdfPagesAsImages(fixture.path, target);
                 ocgOutputs[fixture.name] = exported[0]!;
             }
-
-            // 2. Annotation policy fixture
-            const policyTarget = join(outDir, 'policy.png');
-            const policyExported = await exportPdfPagesAsImages(input.policyFixturePath, policyTarget);
-
             payload.ocgOutputs = ocgOutputs;
-            payload.policyOutput = policyExported[0]!;
-        } else if (mode === 'crop-geometry') {
+            if (mode === 'ocg-extra-policy') {
+                const policyTarget = join(outDir, 'policy.png');
+                const policyExported = await exportPdfPagesAsImages(input.policyFixturePath, policyTarget);
+                payload.policyOutput = policyExported[0]!;
+            }
+        } else if (mode === 'crop-geometry-png') {
             // 3. Fractional CropBox fixture (crop.pdf)
             const cropTarget = join(outDir, 'crop.png');
             const cropExported = await exportPdfPagesAsImages(input.cropFixturePath, cropTarget);
 
-            // 4. Synthetic geometry fixture (fractional CropBox, Real /Rotate 90.0, /UserUnit 2.5)
+            // 4a. Synthetic geometry fixture PNG (fractional CropBox, Real /Rotate 90.0, /UserUnit 2.5)
             const geomPng = await exportPdfPagesAsImages(input.geometryFixturePath, join(outDir, 'geom', 'geom.png'));
-            const geomJpeg = await exportPdfPagesAsImages(input.geometryFixturePath, join(outDir, 'geom', 'geom.jpg'));
-            const geomTiff = await exportPdfPagesAsImages(input.geometryFixturePath, join(outDir, 'geom', 'geom.tif'));
-            const geomMultiTiff = await exportPdfAsMultiPageTiff(input.geometryFixturePath, join(outDir, 'geom', 'geom-multi.tiff'));
 
             // 5. Inherited /Rotate 90 overridden by Real /Rotate 0.0
             const inheritedTarget = join(outDir, 'inherited-real-zero.png');
@@ -802,11 +809,23 @@ async function run() {
             payload.cropOutput = cropExported[0]!;
             payload.geometryOutputs = {
                 png: geomPng,
+                jpeg: [],
+                tiff: [],
+                multiTiff: [],
+            };
+            payload.inheritedRealZeroOutput = inheritedExported[0]!;
+        } else if (mode === 'crop-geometry-formats') {
+            // 4b. Synthetic geometry fixture JPEG, TIFF, and multi-page TIFF
+            const geomJpeg = await exportPdfPagesAsImages(input.geometryFixturePath, join(outDir, 'geom', 'geom.jpg'));
+            const geomTiff = await exportPdfPagesAsImages(input.geometryFixturePath, join(outDir, 'geom', 'geom.tif'));
+            const geomMultiTiff = await exportPdfAsMultiPageTiff(input.geometryFixturePath, join(outDir, 'geom', 'geom-multi.tiff'));
+
+            payload.geometryOutputs = {
+                png: [],
                 jpeg: geomJpeg,
                 tiff: geomTiff,
                 multiTiff: geomMultiTiff,
             };
-            payload.inheritedRealZeroOutput = inheritedExported[0]!;
         } else if (mode === 'density-codecs-dialog') {
             // 6. UserUnit=2 scanned PDF across PNG, JPEG, single TIFF, multi-page TIFF
             const uuPng = (await exportPdfPagesAsImages(input.userUnitScanFixturePath, join(outDir, 'uu', 'uu.png')))[0]!;
@@ -866,7 +885,7 @@ async function run() {
                 multiJpeg: multiJpegDialog,
                 multiPageTiff: multiTiffDialog,
             };
-        } else if (mode === 'resilience-split') {
+        } else if (mode === 'resilience-core') {
             // 8. Multi-window repeated/unsorted page selection normalization ([7, 1, 6, 2, 7, 5, 3, 4, 2] -> 7 unique pages across 2 PNG windows)
             const repeatedOut = await exportPdfPagesAsImages(input.splitTiffFixturePath, join(outDir, 'repeated', 'sel.png'), {
                 pageNumbers: [7, 1, 6, 2, 7, 5, 3, 4, 2],
@@ -898,27 +917,6 @@ async function run() {
             const rollbackRestored = (await readFile(rollbackTarget, 'utf8')) === 'ORIGINAL_BEFORE_ROLLBACK';
             const rollbackBrokerActive = mainJobBroker.getSnapshot().active;
 
-            // 10b. True second-window failure (26-page multi-page TIFF = 25 + 1 windows; window 2 page 26 encode fails -> window 1 rolled back, zero published files)
-            const secondWindowDir = join(outDir, 'second-window-fail');
-            await mkdir(secondWindowDir, {recursive: true});
-            let secondWindowRejected = false;
-            let convertCount = 0;
-            onNextHostConvertAfter = async () => {
-                convertCount += 1;
-                if (convertCount === 26) {
-                    throw new Error('Injected second-window TIFF encode failure');
-                }
-            };
-            try {
-                await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(secondWindowDir, 'book.tiff'));
-            } catch {
-                secondWindowRejected = true;
-            } finally {
-                onNextHostConvertAfter = null;
-            }
-            const secondWindowPublished = (await readdir(secondWindowDir)).length;
-            const secondWindowBrokerActive = mainJobBroker.getSnapshot().active;
-
             // 10c. Short write (truncated encoded JPEG output) -> rejected before publication, target absent, broker clean
             const shortWriteDir = join(outDir, 'short-write');
             await mkdir(shortWriteDir, {recursive: true});
@@ -940,9 +938,6 @@ async function run() {
             const shortWriteTargetExists = existsSync(shortWriteTarget);
             const shortWriteBrokerActive = mainJobBroker.getSnapshot().active;
 
-            // 11. Multi-window split multi-page TIFF (26 pages -> 25 + 1 => -part-001.tiff, -part-002.tiff)
-            const splitTiffOutputs = await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(outDir, 'split', 'book.tiff'));
-
             payload.repeatedSelectionOutputs = repeatedOut;
             payload.suffixCollision = {
                 existingBefore: 'PRE_EXISTING_BYTES',
@@ -954,15 +949,40 @@ async function run() {
                 originalRestored: rollbackRestored,
                 brokerActiveAfter: rollbackBrokerActive,
             };
-            payload.secondWindowFailure = {
-                rejected: secondWindowRejected,
-                publishedFilesCount: secondWindowPublished,
-                brokerActiveAfter: secondWindowBrokerActive,
-            };
             payload.shortWriteResult = {
                 rejected: shortWriteRejected,
                 targetExists: shortWriteTargetExists,
                 brokerActiveAfter: shortWriteBrokerActive,
+            };
+        } else if (mode === 'resilience-tiff-split') {
+            // 10b. True second-window failure (26-page multi-page TIFF = 25 + 1 windows; window 2 page 26 encode fails -> window 1 rolled back, zero published files)
+            const secondWindowDir = join(outDir, 'second-window-fail');
+            await mkdir(secondWindowDir, {recursive: true});
+            let secondWindowRejected = false;
+            let convertCount = 0;
+            onNextHostConvertAfter = async () => {
+                convertCount += 1;
+                if (convertCount === 26) {
+                    throw new Error('Injected second-window TIFF encode failure');
+                }
+            };
+            try {
+                await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(secondWindowDir, 'book.tiff'));
+            } catch {
+                secondWindowRejected = true;
+            } finally {
+                onNextHostConvertAfter = null;
+            }
+            const secondWindowPublished = (await readdir(secondWindowDir)).length;
+            const secondWindowBrokerActive = mainJobBroker.getSnapshot().active;
+
+            // 11. Multi-window split multi-page TIFF (26 pages -> 25 + 1 => -part-001.tiff, -part-002.tiff)
+            const splitTiffOutputs = await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(outDir, 'split', 'book.tiff'));
+
+            payload.secondWindowFailure = {
+                rejected: secondWindowRejected,
+                publishedFilesCount: secondWindowPublished,
+                brokerActiveAfter: secondWindowBrokerActive,
             };
             payload.splitTiffOutputs = splitTiffOutputs;
         } else if (mode === 'k1-aborts') {
@@ -1554,19 +1574,66 @@ function expectSliceClean(result: IHarnessOutput) {
     expect(result.allRasterRenderersExited).toBe(true);
 }
 
-describe('P2-09 hidden-Electron parity: OCG and annotation policy', () => {
+describe('P2-09 hidden-Electron parity: OCG matrix part 1', () => {
     let sliceResult: IHarnessOutput;
 
     beforeAll(async () => {
-        sliceResult = await runHarnessSlice('ocg-policy');
+        sliceResult = await runHarnessSlice('ocg-matrix-a');
     });
 
-    it('invokes pdftoppm ZERO times and leaves broker and raster renderers clean', () => {
+    it('invokes pdftoppm ZERO times and matches pdftoppm pixel-for-pixel on BaseState=ON OCG fixtures', async () => {
         expectSliceClean(sliceResult);
+        for (const name of OCG_FIXTURE_NAMES.slice(0, 4)) {
+            const exportedPath = sliceResult.ocgOutputs![name]!;
+            expect(existsSync(exportedPath)).toBe(true);
+            const candidate = decodePngToRgb(new Uint8Array(await readFile(exportedPath)));
+
+            const oraclePpmPath = renderOracleWithPdftoppm(
+                join(RASTER_FIXTURES_DIR, name),
+                join(preparedHarness!.oracleDir, name.replace(/\.pdf$/u, '')),
+            );
+            const oracle = parseNetpbmRgb(new Uint8Array(await readFile(oraclePpmPath)));
+
+            assertRgbParityAgainstPoppler(name, candidate, oracle);
+        }
+    });
+});
+
+describe('P2-09 hidden-Electron parity: OCG matrix part 2', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        sliceResult = await runHarnessSlice('ocg-matrix-b');
     });
 
-    it('matches pdftoppm pixel-for-pixel on all 8 OCG BaseState x ViewState x PrintState fixtures plus 4 extra OCG fixtures', async () => {
-        for (const name of OCG_FIXTURE_NAMES) {
+    it('matches pdftoppm pixel-for-pixel on BaseState=OFF OCG fixtures', async () => {
+        expectSliceClean(sliceResult);
+        for (const name of OCG_FIXTURE_NAMES.slice(4, 8)) {
+            const exportedPath = sliceResult.ocgOutputs![name]!;
+            expect(existsSync(exportedPath)).toBe(true);
+            const candidate = decodePngToRgb(new Uint8Array(await readFile(exportedPath)));
+
+            const oraclePpmPath = renderOracleWithPdftoppm(
+                join(RASTER_FIXTURES_DIR, name),
+                join(preparedHarness!.oracleDir, name.replace(/\.pdf$/u, '')),
+            );
+            const oracle = parseNetpbmRgb(new Uint8Array(await readFile(oraclePpmPath)));
+
+            assertRgbParityAgainstPoppler(name, candidate, oracle);
+        }
+    });
+});
+
+describe('P2-09 hidden-Electron parity: extra OCG and annotation policy', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        sliceResult = await runHarnessSlice('ocg-extra-policy');
+    });
+
+    it('matches pdftoppm pixel-for-pixel on the 4 extra OCG fixtures', async () => {
+        expectSliceClean(sliceResult);
+        for (const name of OCG_FIXTURE_NAMES.slice(8)) {
             const exportedPath = sliceResult.ocgOutputs![name]!;
             expect(existsSync(exportedPath)).toBe(true);
             const candidate = decodePngToRgb(new Uint8Array(await readFile(exportedPath)));
@@ -1599,11 +1666,11 @@ describe('P2-09 hidden-Electron parity: OCG and annotation policy', () => {
     });
 });
 
-describe('P2-09 hidden-Electron parity: CropBox, Real /Rotate, inherited rotation, and /UserUnit geometry', () => {
+describe('P2-09 hidden-Electron parity: CropBox, Real /Rotate, inherited rotation, and /UserUnit PNG geometry', () => {
     let sliceResult: IHarnessOutput;
 
     beforeAll(async () => {
-        sliceResult = await runHarnessSlice('crop-geometry');
+        sliceResult = await runHarnessSlice('crop-geometry-png');
     });
 
     it('preserves fractional CropBox edges (crop.pdf), Real /Rotate, inherited /Rotate override, and /UserUnit geometry', async () => {
@@ -1617,9 +1684,6 @@ describe('P2-09 hidden-Electron parity: CropBox, Real /Rotate, inherited rotatio
         // 2. Synthetic geometry fixture (3 pages @ 300 DPI)
         const geom = sliceResult.geometryOutputs!;
         expect(geom.png).toHaveLength(3);
-        expect(geom.jpeg).toHaveLength(3);
-        expect(geom.tiff).toHaveLength(3);
-        expect(geom.multiTiff).toHaveLength(1);
 
         // Page 1: fractional CropBox 120x140 pts @ 300 DPI => 500x584 px, red at first pixel column, blue at last pixel column, no black bleed!
         const p1 = decodePngToRgb(new Uint8Array(await readFile(geom.png[0]!)));
@@ -1644,6 +1708,22 @@ describe('P2-09 hidden-Electron parity: CropBox, Real /Rotate, inherited rotatio
         expect([inh.width, inh.height]).toEqual([834, 417]);
         expectDominantColor(sampleRgb(inh.rgb, inh.width, inh.height, 40, 40), 'red');
         expectDominantColor(sampleRgb(inh.rgb, inh.width, inh.height, inh.width - 40, inh.height - 40), 'blue');
+    });
+});
+
+describe('P2-09 hidden-Electron parity: geometry JPEG, TIFF, and multi-page TIFF outputs', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        sliceResult = await runHarnessSlice('crop-geometry-formats');
+    });
+
+    it('exports geometry fixture across JPEG, single-page TIFF, and multi-page TIFF cleanly', () => {
+        expectSliceClean(sliceResult);
+        const geom = sliceResult.geometryOutputs!;
+        expect(geom.jpeg).toHaveLength(3);
+        expect(geom.tiff).toHaveLength(3);
+        expect(geom.multiTiff).toHaveLength(1);
     });
 });
 
@@ -1776,14 +1856,14 @@ describe('P2-09 hidden-Electron density, D19 JPEG/TIFF codecs, and IPC export di
     });
 });
 
-describe('P2-09 hidden-Electron multi-window selections, collisions, rollback, short write, and classic-TIFF split', () => {
+describe('P2-09 hidden-Electron multi-window selections, collisions, rollback, and short write', () => {
     let sliceResult: IHarnessOutput;
 
     beforeAll(async () => {
-        sliceResult = await runHarnessSlice('resilience-split');
+        sliceResult = await runHarnessSlice('resilience-core');
     });
 
-    it('handles multi-window repeated selections, suffix collisions, rollback, second-window failure, short write, and 26-page TIFF split cleanly', async () => {
+    it('handles multi-window repeated selections, suffix collisions, rollback, and short write cleanly', () => {
         expectSliceClean(sliceResult);
         // Multi-window repeated/unsorted selection [7, 1, 6, 2, 7, 5, 3, 4, 2] -> 7 normalized pages across 2 PNG windows
         expect(sliceResult.repeatedSelectionOutputs!).toHaveLength(7);
@@ -1803,17 +1883,28 @@ describe('P2-09 hidden-Electron multi-window selections, collisions, rollback, s
             brokerActiveAfter: 0,
         });
 
-        // Second-window failure rolls back window 1 and leaves zero published files, broker at 0
-        expect(sliceResult.secondWindowFailure).toEqual({
-            rejected: true,
-            publishedFilesCount: 0,
-            brokerActiveAfter: 0,
-        });
-
         // Short write (truncated encoded output) rejects before publication and returns broker to 0
         expect(sliceResult.shortWriteResult).toEqual({
             rejected: true,
             targetExists: false,
+            brokerActiveAfter: 0,
+        });
+    });
+});
+
+describe('P2-09 hidden-Electron second-window failure rollback and classic-TIFF split', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        sliceResult = await runHarnessSlice('resilience-tiff-split');
+    });
+
+    it('handles second-window failure rollback and 26-page TIFF split cleanly', async () => {
+        expectSliceClean(sliceResult);
+        // Second-window failure rolls back window 1 and leaves zero published files, broker at 0
+        expect(sliceResult.secondWindowFailure).toEqual({
+            rejected: true,
+            publishedFilesCount: 0,
             brokerActiveAfter: 0,
         });
 

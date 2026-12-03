@@ -658,6 +658,8 @@ export function isCliScanCleanupWasmPath(binaryPath: string) {
     return binaryPath.toLowerCase().endsWith('.wasm');
 }
 
+export const CLI_PDFJS_RASTER_IDENTITY = 'cli-pdfjs-node-v2' as const;
+
 export interface ICliScanCleanupEngineResolution {
     mode: 'wasm' | 'native';
     binaryPath: string;

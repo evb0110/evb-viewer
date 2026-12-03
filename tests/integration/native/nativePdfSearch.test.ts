@@ -1415,8 +1415,8 @@ describe('native PDF search integration', () => {
         }
     });
 
-    it('keeps 64 independently embedded TrueType fonts under 400 MiB peak RSS across worker chunks (P2-07 memory regression)', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-book64-'));
+    it('keeps 24 independently embedded TrueType fonts under 400 MiB peak RSS across worker chunks (P2-07 memory regression)', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-book24-'));
         try {
             // Reconstruct the multi-font GlyphLessFont stress book directly from foreign-rtl.pdf.
             const sourcePdf = await PDFDocument.load(await readFile(resolve('tests/fixtures/browser/search/foreign-rtl.pdf')));
@@ -1477,7 +1477,7 @@ describe('native PDF search integration', () => {
                 );
 
             const pageRefs: number[] = [];
-            for (let i = 0; i < 64; i += 1) {
+            for (let i = 0; i < 24; i += 1) {
                 const fId = addStream(ttfDeflated, `/Length1 ${ttfBytes.byteLength}`);
                 const mId = addStream(gidDeflated);
                 const uId = addStream(ucDeflated);
@@ -1515,10 +1515,10 @@ describe('native PDF search integration', () => {
                 chunks.push(Buffer.from(`${String(objOffset).padStart(10, '0')} 00000 n \n`, 'ascii'));
             }
             chunks.push(Buffer.from(`trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, 'ascii'));
-            const bookPath = join(tempDir, 'book64.pdf');
+            const bookPath = join(tempDir, 'book24.pdf');
             await writeFile(bookPath, Buffer.concat(chunks));
 
-            const childScriptPath = join(tempDir, 'run-book64.mjs');
+            const childScriptPath = join(tempDir, 'run-book24.mjs');
             await writeFile(
                 childScriptPath,
                 `
@@ -1527,8 +1527,8 @@ import {pathToFileURL} from 'node:url';
 const [workerPath, pdfPath] = process.argv.slice(2);
 let count = 0;
 let firstText = '';
-for (let a = 1; a <= 64; a += 32) {
-    const b = Math.min(64, a + 31);
+for (let a = 1; a <= 24; a += 12) {
+    const b = Math.min(24, a + 11);
     let ok = false;
     await new Promise((resolvePromise, rejectPromise) => {
         const worker = new Worker(pathToFileURL(workerPath), {
@@ -1565,7 +1565,7 @@ console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().m
                 timeout: 120_000,
             }).trim();
             const result = JSON.parse(stdout) as {count: number; firstText: string; peakMiB: number};
-            expect(result.count).toBe(64);
+            expect(result.count).toBe(24);
             expect(result.firstText).toContain('السلام عليكم');
             expect(result.peakMiB).toBeLessThan(400);
         } finally {

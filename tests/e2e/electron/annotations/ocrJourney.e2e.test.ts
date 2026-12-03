@@ -554,77 +554,121 @@ function countWord(text: string, word: string) {
     return text.toLocaleLowerCase().split(word).length - 1;
 }
 
-async function delayOcrToolCompletion(scratch: string, toolName: string, requiredArgs: string[], releasePath?: string) {
-    const hookPath = join(scratch, 'tool-delay.cjs');
-    const commandPath = join(scratch, 'real-command.cjs');
+async function delayOcrDpiProbe(scratch: string, delayMs = 1000) {
+    const hookPath = join(scratch, 'dpi-probe-delay.cjs');
     const receiptPath = join(scratch, 'real-command-completed.txt');
-    // Let the real command produce its output before holding the forwarding process open.
-    await writeFile(
-        commandPath,
-        `
-const {spawn} = require('node:child_process');
-const {existsSync, watch, writeFileSync} = require('node:fs');
-const [command, ...args] = process.argv.slice(2);
-const child = spawn(command, args, {stdio: 'inherit', windowsHide: true});
-child.once('error', () => process.exit(1));
-child.once('close', async code => {
-    writeFileSync(${JSON.stringify(receiptPath)}, String(code));
-    ${
-        releasePath === undefined
-            ? `
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
-    `
-            : `
-    const releasePath = ${JSON.stringify(releasePath)};
-    await new Promise(resolve => {
-        const checkRelease = () => {
-            if (existsSync(releasePath)) {
-                watcher.close();
-                resolve();
-            }
-        };
-        const watcher = watch(${JSON.stringify(scratch)}, checkRelease);
-        checkRelease();
-    });
-    `
-    }
-    process.exit(code ?? 1);
-});
-`,
-    );
     await writeFile(
         hookPath,
         `
 if (process.versions.electron && process.type === 'browser') {
-    const cp = require('node:child_process');
-    const {basename} = require('node:path');
-    const originalSpawn = cp.spawn;
-    const requiredArgs = ${JSON.stringify(requiredArgs)};
-    cp.spawn = function(command, args, options) {
-        const isSupervisor = basename(String(command)).replace(/\\.exe$/i, '') === 'evb-windows-job-launcher';
-        const sepIndex = isSupervisor && Array.isArray(args) ? args.indexOf('--') : -1;
-        const tool = sepIndex >= 0 ? args[sepIndex + 1] : command;
-        const toolArgs = sepIndex >= 0 ? args.slice(sepIndex + 2) : args;
-        if (basename(String(tool ?? '')).replace(/\\.exe$/i, '') !== ${JSON.stringify(toolName)}
-            || !toolArgs?.some((_, index) => requiredArgs.every((arg, offset) => toolArgs[index + offset] === arg))) {
-            return originalSpawn.call(this, command, args, options);
+    const flag = '--require=' + ${JSON.stringify(hookPath)};
+    const quotedFlag = '--require=' + JSON.stringify(${JSON.stringify(hookPath)});
+    if (typeof process.env.NODE_OPTIONS === 'string') {
+        process.env.NODE_OPTIONS = process.env.NODE_OPTIONS.replace(quotedFlag, '').replace(flag, '').trim();
+    }
+    const {writeFileSync} = require('node:fs');
+    const wt = require('node:worker_threads');
+    const originalPostMessage = wt.Worker.prototype.postMessage;
+    wt.Worker.prototype.postMessage = function(value, transferList) {
+        const isDpiProbe =
+            value &&
+            typeof value === 'object' &&
+            Array.isArray(value.args) &&
+            value.args[0] === 'inspect-scan-cleanup-pdf' &&
+            !value.args.includes('--close-session');
+        if (!isDpiProbe) {
+            return originalPostMessage.call(this, value, transferList);
         }
-        if (sepIndex >= 0) {
-            return originalSpawn.call(this, command, [
-                ...args.slice(0, sepIndex + 1),
-                process.execPath,
-                ${JSON.stringify(commandPath)},
-                tool,
-                ...toolArgs,
-            ], {
-                ...options,
-                env: {...options?.env, ELECTRON_RUN_AS_NODE: '1'},
-            });
+        const worker = this;
+        const reqId = value.id;
+        const onMessage = (reply) => {
+            if (reply && typeof reply === 'object' && reply.id === reqId) {
+                worker.off('message', onMessage);
+                writeFileSync(${JSON.stringify(receiptPath)}, reply.ok ? '0' : '1');
+            }
+        };
+        worker.on('message', onMessage);
+        const dispatchDelayed = () => {
+            try {
+                originalPostMessage.call(worker, value, transferList);
+            } catch {
+                // Worker may have been terminated on cancellation.
+            }
+        };
+        const timer = setTimeout(dispatchDelayed, ${String(delayMs)});
+        if (typeof timer.unref === 'function') {
+            timer.unref();
         }
-        return originalSpawn.call(this, process.execPath, [${JSON.stringify(commandPath)}, command, ...args], {
-            ...options,
-            env: {...options?.env, ELECTRON_RUN_AS_NODE: '1'},
-        });
+        return undefined;
+    };
+    require('node:module').syncBuiltinESMExports();
+}
+`,
+    );
+    return {
+        extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hookPath)}`},
+        receiptPath,
+    };
+}
+
+async function holdOcrPreprocessPage(scratch: string, targetDpi: number, releasePath: string) {
+    const hookPath = join(scratch, 'ocr-page-hold.cjs');
+    const receiptPath = join(scratch, 'real-command-completed.txt');
+    await writeFile(
+        hookPath,
+        `
+if (process.versions.electron && process.type === 'browser') {
+    const flag = '--require=' + ${JSON.stringify(hookPath)};
+    const quotedFlag = '--require=' + JSON.stringify(${JSON.stringify(hookPath)});
+    if (typeof process.env.NODE_OPTIONS === 'string') {
+        process.env.NODE_OPTIONS = process.env.NODE_OPTIONS.replace(quotedFlag, '').replace(flag, '').trim();
+    }
+    const {existsSync, watch, writeFileSync} = require('node:fs');
+    const wt = require('node:worker_threads');
+    const originalPostMessage = wt.Worker.prototype.postMessage;
+    const originalTerminate = wt.Worker.prototype.terminate;
+    const heldByWorker = new Map();
+    const releaseWorker = (worker, deliver) => {
+        const current = heldByWorker.get(worker);
+        if (!current) {
+            return;
+        }
+        heldByWorker.delete(worker);
+        try {
+            current.watcher.close();
+        } catch {}
+        if (deliver) {
+            try {
+                originalPostMessage.call(worker, current.value, current.transferList);
+            } catch {}
+        }
+    };
+    wt.Worker.prototype.postMessage = function(value, transferList) {
+        const requestJson = value && typeof value === 'object' && value.type === 'call' ? value.request?.requestJson : null;
+        if (
+            typeof requestJson === 'string' &&
+            requestJson.includes('"ocrPolarityOnly":true') &&
+            requestJson.includes('"dpi":${String(targetDpi)}') &&
+            !existsSync(${JSON.stringify(releasePath)})
+        ) {
+            const worker = this;
+            writeFileSync(${JSON.stringify(receiptPath)}, '0');
+            const checkRelease = () => {
+                if (existsSync(${JSON.stringify(releasePath)})) {
+                    releaseWorker(worker, true);
+                }
+            };
+            const watcher = watch(${JSON.stringify(scratch)}, checkRelease);
+            heldByWorker.set(worker, {value, transferList, watcher});
+            worker.once('exit', () => releaseWorker(worker, false));
+            checkRelease();
+            return undefined;
+        }
+        return originalPostMessage.call(this, value, transferList);
+    };
+    wt.Worker.prototype.terminate = function() {
+        releaseWorker(this, false);
+        return originalTerminate.call(this);
     };
     require('node:module').syncBuiltinESMExports();
 }
@@ -1108,7 +1152,7 @@ if (process.versions.electron && process.type === 'browser') {
         async ({delayProbe}) => {
             const scratch = await mkdtemp(join(tmpdir(), 'ocr-dpi-probe-'));
             // Hold the real query past the app's optional-probe deadline.
-            const delayedProbe = delayProbe ? await delayOcrToolCompletion(scratch, 'pdfimages', ['-list']) : undefined;
+            const delayedProbe = delayProbe ? await delayOcrDpiProbe(scratch) : undefined;
             const session = delayedProbe
                 ? await sessionFixture.restart({
                       sessionName: () => `e2e-ocr-dpi-timeout-${Date.now()}`,
@@ -1984,7 +2028,7 @@ if (process.versions.electron && process.type === 'browser') {
             const scratch = await mkdtemp(join(tmpdir(), 'ocr-closed-view-'));
             onTestFinished(() => rm(scratch, {recursive: true, force: true}));
             const releasePath = join(scratch, 'release');
-            const heldPage = await delayOcrToolCompletion(scratch, 'pdftoppm', ['-f', String(pageCount)], releasePath);
+            const heldPage = await holdOcrPreprocessPage(scratch, 216, releasePath);
             const session = await sessionFixture.restart({
                 clean: true,
                 hard: true,
@@ -2120,6 +2164,7 @@ if (process.versions.electron && process.type === 'browser') {
                 await writeFile(releasePath, 'release');
                 await callWorkspaceCommand(page, 'runAgentAction', ['ocr.cancel', {}]).catch(() => undefined);
                 await agentRunSettled;
+                await sessionFixture.restart({extraEnv: {NODE_OPTIONS: process.env.NODE_OPTIONS ?? ''}});
             }
         },
         300_000,
