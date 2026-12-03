@@ -170,19 +170,33 @@ afterAll(async () => {
 // stubbed: this regression protects host selection, not viewer functionality.
 it('keeps browser entry links on the matching primary or Vercel host', async () => {
     const context = await browser.newContext();
+    const page = await context.newPage();
+    let closing = false;
     try {
         for (const hostname of ['evb-viewer.vercel.app', 'evb-viewer.com']) {
-            await context.route(`https://${hostname}/**`, async (route) => {
+            await page.route(`https://${hostname}/**`, async (route) => {
                 const url = new URL(route.request().url());
-                const response = await route.fetch({
-                    url: `${origin}${url.pathname}${url.search}`,
-                    headers: {
-                        ...route.request().headers(),
-                        host: hostname,
-                    },
-                    maxRedirects: 0,
-                });
-                await route.fulfill({response});
+                try {
+                    const response = await route.fetch({
+                        url: `${origin}${url.pathname}${url.search}`,
+                        headers: {
+                            ...route.request().headers(),
+                            host: hostname,
+                        },
+                        maxRedirects: 0,
+                    });
+                    await route.fulfill({response});
+                } catch (error) {
+                    if (
+                        !(closing || page.isClosed()) ||
+                        !(
+                            error instanceof Error &&
+                            /ECONNRESET|ERR_ABORTED|Target page, context or browser has been closed/u.test(error.message)
+                        )
+                    ) {
+                        throw error;
+                    }
+                }
             });
         }
         for (const hostname of ['web.evb-viewer.com', 'evb-viewer-web.vercel.app']) {
@@ -193,14 +207,13 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
                 }),
             );
         }
-        await context.route('**/api/releases/latest', (route) =>
+        await page.route('**/api/releases/latest', (route) =>
             route.fulfill({
                 status: 503,
                 contentType: 'application/json',
                 body: '{"statusMessage":"Release lookup is outside this navigation test"}',
             }),
         );
-        const page = await context.newPage();
         for (const hostname of ['evb-viewer.vercel.app', 'evb-viewer.com']) {
             const expectedHost = hostname.endsWith('.vercel.app') ? 'evb-viewer-web.vercel.app' : 'web.evb-viewer.com';
             for (const locale of ['', '/ru']) {
@@ -226,8 +239,13 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
             }
         }
     } finally {
-        await context.unrouteAll({behavior: 'wait'});
-        await context.close();
+        closing = true;
+        try {
+            await page.unrouteAll({behavior: 'wait'});
+            await context.unrouteAll({behavior: 'wait'});
+        } finally {
+            await context.close();
+        }
     }
 }, 120_000);
 
