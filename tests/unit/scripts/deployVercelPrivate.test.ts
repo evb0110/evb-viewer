@@ -122,7 +122,8 @@ function inHome<T>(home: string, run: () => T): T {
     }
 }
 
-let projectFixtureTemplate: string | undefined;
+let projectFixtureTemplate = '';
+let wasmFixtureRoot = '';
 let savedHome: string | undefined;
 let savedUserProfile: string | undefined;
 let savedCargoHome: string | undefined;
@@ -257,11 +258,11 @@ function createVercelAlias(initial: IProductionRecord) {
 
 function createProjectFixture() {
     const projectRoot = mkdtempSync(path.join(tmpdir(), 'evb-private-deploy-fixture-'));
-    if (projectFixtureTemplate) {
-        cpSync(projectFixtureTemplate, projectRoot, {recursive: true});
-        return projectRoot;
-    }
+    cpSync(projectFixtureTemplate, projectRoot, {recursive: true});
+    return projectRoot;
+}
 
+function writeProjectFixture(projectRoot: string) {
     mkdirSync(path.join(projectRoot, '.vercel'), {recursive: true});
     mkdirSync(path.join(projectRoot, 'app'), {recursive: true});
     mkdirSync(path.join(projectRoot, 'landing', '.vercel'), {recursive: true});
@@ -270,7 +271,10 @@ function createProjectFixture() {
     mkdirSync(path.join(projectRoot, 'packages', 'contracts'), {recursive: true});
     mkdirSync(path.join(projectRoot, 'scripts', 'lib'), {recursive: true});
     mkdirSync(path.join(projectRoot, 'scripts', 'release'), {recursive: true});
-    writeFileSync(path.join(projectRoot, '.gitignore'), '.vercel/\n.tmp/\n.env.local\n.devkit/\nMEMORIES.md\n');
+    writeFileSync(
+        path.join(projectRoot, '.gitignore'),
+        '.vercel/\n.tmp/\n.env.local\n.devkit/\nMEMORIES.md\n/public/wasm/\n/resources/wasm/\n',
+    );
     writeFileSync(path.join(projectRoot, '.env.local'), 'SECRET=value\n');
     writeFileSync(path.join(projectRoot, '.env.example'), 'SAFE=value\n');
     writeFileSync(path.join(projectRoot, '.vercel', 'project.json'), '{"projectId":"project","projectName":"fixture-project"}\n');
@@ -326,13 +330,10 @@ function createProjectFixture() {
     execFileSync('git', ['tag', 'v1.2.3'], {cwd: projectRoot});
     // The version resolver reads release tags from origin; the fixture is its own.
     execFileSync('git', ['remote', 'add', 'origin', '.'], {cwd: projectRoot});
-
-    return projectRoot;
 }
 
-// Minimal native sources for the browser WASM crates, with the build identities
-// a local `ensure-wasm-artifacts.mjs` run would record for them.
-function writeNativeWasmFixture(projectRoot: string) {
+// Minimal native sources for the browser WASM crates.
+function writeNativeSources(projectRoot: string) {
     const nativeRoot = path.join(projectRoot, 'native');
     const crateNames = [...new Set(WASM_ARTIFACTS.map((artifact) => artifact.crateName))];
     writeFileSync(path.join(nativeRoot, 'Cargo.toml'), `[workspace]\nmembers = ${JSON.stringify(crateNames)}\n`);
@@ -347,6 +348,9 @@ function writeNativeWasmFixture(projectRoot: string) {
         mkdirSync(path.dirname(path.join(projectRoot, input)), {recursive: true});
         writeFileSync(path.join(projectRoot, input), 'font\n');
     }
+}
+
+function stampWasmFixture(projectRoot: string) {
     mkdirSync(path.join(projectRoot, '.tmp'), {recursive: true});
     writeFileSync(
         path.join(projectRoot, '.tmp', 'wasm-build-ids.json'),
@@ -358,6 +362,8 @@ function writeNativeWasmFixture(projectRoot: string) {
     );
 }
 
+const wasmFixture = (name: 'current' | 'changed-source' | 'changed-toolchain') => path.join(wasmFixtureRoot, name);
+
 function commitFixtureChanges(projectRoot: string) {
     execFileSync('git', ['add', '--all'], {cwd: projectRoot});
     execFileSync('git', ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'fixture update'], {cwd: projectRoot});
@@ -366,38 +372,49 @@ function commitFixtureChanges(projectRoot: string) {
 // The deploy lock helper runs python3 with fcntl, which Windows lacks; deploys run from macOS and Linux.
 describe.skipIf(process.platform === 'win32')('private Vercel deployment source', () => {
     beforeAll(() => {
-        // Build one clean, tagged repository; each test gets a separate copy.
-        projectFixtureTemplate = createProjectFixture();
-        // The production deploy lock lives under the home directory: keep it out of the real one.
+        savedHome = process.env.HOME;
+        savedUserProfile = process.env.USERPROFILE;
+        savedCargoHome = process.env.CARGO_HOME;
+        savedRustupHome = process.env.RUSTUP_HOME;
+        // Build one clean, tagged repository to copy in tests that edit it.
+        projectFixtureTemplate = mkdtempSync(path.join(tmpdir(), 'evb-private-deploy-template-'));
+        writeProjectFixture(projectFixtureTemplate);
         lockHome = mkdtempSync(path.join(tmpdir(), 'evb-deploy-lock-home-'));
         // The WASM build identity asks rustc for its sysroot: keep the installed
         // toolchain visible, or rustup downloads one into the moved home.
-        savedCargoHome = process.env.CARGO_HOME;
-        savedRustupHome = process.env.RUSTUP_HOME;
         process.env.CARGO_HOME ??= path.join(homedir(), '.cargo');
         process.env.RUSTUP_HOME ??= path.join(homedir(), '.rustup');
-        savedHome = process.env.HOME;
-        savedUserProfile = process.env.USERPROFILE;
         process.env.HOME = lockHome;
         process.env.USERPROFILE = lockHome;
+
+        wasmFixtureRoot = mkdtempSync(path.join(tmpdir(), 'evb-deploy-wasm-fixtures-'));
+        const current = wasmFixture('current');
+        cpSync(projectFixtureTemplate, current, {recursive: true});
+        writeNativeSources(current);
+        commitFixtureChanges(current);
+        stampWasmFixture(current);
+        for (const [name, file, contents] of [
+            ['changed-source', path.join('pdf-page-ops', 'src', 'lib.rs'), 'pub fn version() -> u32 { 2 }\n'],
+            ['changed-toolchain', 'rust-toolchain.toml', '[toolchain]\nchannel = "1.90.0"\n'],
+        ] as const) {
+            const variant = wasmFixture(name);
+            cpSync(current, variant, {recursive: true});
+            // The stamp includes the checkout's path. Record it before changing the tracked input.
+            stampWasmFixture(variant);
+            writeFileSync(path.join(variant, 'native', file), contents);
+            commitFixtureChanges(variant);
+        }
     });
 
     afterAll(() => {
-        if (projectFixtureTemplate) {
-            rmSync(projectFixtureTemplate, {
-                recursive: true,
-                force: true,
-            });
-        }
         restoreEnv('HOME', savedHome);
         restoreEnv('USERPROFILE', savedUserProfile);
         restoreEnv('CARGO_HOME', savedCargoHome);
         restoreEnv('RUSTUP_HOME', savedRustupHome);
-        if (lockHome) {
-            rmSync(lockHome, {
-                recursive: true,
-                force: true,
-            });
+        for (const directory of [projectFixtureTemplate, wasmFixtureRoot, lockHome]) {
+            if (directory) {
+                rmSync(directory, {recursive: true, force: true});
+            }
         }
     });
 
@@ -543,55 +560,27 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
         }
     });
 
-    it('refuses to upload browser WASM built from older native sources', () => {
-        const projectRoot = createProjectFixture();
-        let prepared: IPreparedPrivateDeploySource | undefined;
-        try {
-            writeNativeWasmFixture(projectRoot);
-            commitFixtureChanges(projectRoot);
-            prepared = preparePrivateDeploySource({projectRoot});
-            prepared.cleanup();
-            prepared = undefined;
+    it('accepts browser WASM built with the current native sources, toolchain and Rust flags', () => {
+        preparePrivateDeploySource({projectRoot: wasmFixture('current')}).cleanup();
+    });
 
-            writeFileSync(path.join(projectRoot, 'native', 'pdf-page-ops', 'src', 'lib.rs'), 'pub fn version() -> u32 { 2 }\n');
-            commitFixtureChanges(projectRoot);
-            expect(() => preparePrivateDeploySource({projectRoot})).toThrow(/evb-pdf-page-ops\.wasm.*ensure-wasm-artifacts\.mjs/su);
+    it('refuses to upload browser WASM built from older native sources', () => {
+        expect(() => preparePrivateDeploySource({projectRoot: wasmFixture('changed-source')})).toThrow(
+            /evb-pdf-page-ops\.wasm.*ensure-wasm-artifacts\.mjs/su,
+        );
+    });
+
+    it('refuses browser WASM built with other Rust flags', () => {
+        try {
+            vi.stubEnv('RUSTFLAGS', '-C opt-level=1');
+            expect(() => preparePrivateDeploySource({projectRoot: wasmFixture('current')})).toThrow(/ensure-wasm-artifacts\.mjs/u);
         } finally {
-            prepared?.cleanup();
-            rmSync(projectRoot, {
-                force: true,
-                maxRetries: 5,
-                recursive: true,
-                retryDelay: 20,
-            });
+            vi.unstubAllEnvs();
         }
     });
 
-    it('refuses browser WASM built with another toolchain pin or other Rust flags', () => {
-        const projectRoot = createProjectFixture();
-        try {
-            writeNativeWasmFixture(projectRoot);
-            commitFixtureChanges(projectRoot);
-            preparePrivateDeploySource({projectRoot}).cleanup();
-
-            // The sources are unchanged; only what compiles them differs.
-            vi.stubEnv('RUSTFLAGS', '-C opt-level=1');
-            expect(() => preparePrivateDeploySource({projectRoot}), 'other effective flags').toThrow(/ensure-wasm-artifacts\.mjs/u);
-            vi.unstubAllEnvs();
-            preparePrivateDeploySource({projectRoot}).cleanup();
-
-            writeFileSync(path.join(projectRoot, 'native', 'rust-toolchain.toml'), '[toolchain]\nchannel = "1.90.0"\n');
-            commitFixtureChanges(projectRoot);
-            expect(() => preparePrivateDeploySource({projectRoot}), 'another toolchain pin').toThrow(/ensure-wasm-artifacts\.mjs/u);
-        } finally {
-            vi.unstubAllEnvs();
-            rmSync(projectRoot, {
-                force: true,
-                maxRetries: 5,
-                recursive: true,
-                retryDelay: 20,
-            });
-        }
+    it('refuses browser WASM built with another toolchain pin', () => {
+        expect(() => preparePrivateDeploySource({projectRoot: wasmFixture('changed-toolchain')})).toThrow(/ensure-wasm-artifacts\.mjs/u);
     });
 
     it.skipIf(process.platform === 'win32')('lets a deploy proceed after the process holding the production lock was killed', async () => {
