@@ -92,12 +92,17 @@ function createPngBytes(width: number, height: number, fillByte: number) {
 }
 
 function createBmpHeaderBytes(width: number, height: number) {
-    const bytes = new Uint8Array(26);
+    const bytes = new Uint8Array(54);
     bytes[0] = 0x42;
     bytes[1] = 0x4d;
     const view = new DataView(bytes.buffer);
+    view.setUint32(2, bytes.byteLength, true);
+    view.setUint32(10, 54, true);
+    view.setUint32(14, 40, true);
     view.setUint32(18, width, true);
     view.setInt32(22, height, true);
+    view.setUint16(26, 1, true);
+    view.setUint16(28, 24, true);
     return bytes;
 }
 

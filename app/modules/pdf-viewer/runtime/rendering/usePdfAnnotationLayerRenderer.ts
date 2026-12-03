@@ -192,7 +192,6 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
         return;
     }
     boundNativeLinkAnchors.add(anchor);
-    anchor.draggable = false;
 
     let pointerDownPos: {
         x: number;
@@ -209,11 +208,16 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
         selectionAnchor = null;
     };
 
+    const handleWindowDragStart = (event: DragEvent) => {
+        event.preventDefault();
+    };
+
     const removeWindowPointerListeners = () => {
         if (typeof window !== 'undefined') {
             window.removeEventListener('pointermove', handleWindowPointerMove, true);
             window.removeEventListener('pointerup', handleWindowPointerUp, true);
             window.removeEventListener('pointercancel', clearPointerDown, true);
+            window.removeEventListener('dragstart', handleWindowDragStart, true);
         }
     };
 
@@ -302,6 +306,10 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
                 once: true,
                 capture: true,
             });
+            // Linux Chromium can emit dragstart on the newly selected text node
+            // after step 1 of a link drag, which dispatches pointercancel on the
+            // anchor and aborts selection unless prevented in capture phase.
+            window.addEventListener('dragstart', handleWindowDragStart, true);
         }
     });
     anchor.addEventListener('pointercancel', clearPointerDown);
