@@ -5,7 +5,7 @@ import {decode as decodePng, encode as encodePng} from 'fast-png';
 import {tmpdir} from 'os';
 import {join, sep} from 'path';
 import {BroadcastChannel, Worker} from 'node:worker_threads';
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
+import {afterEach, beforeAll, describe, expect, it, onTestFinished, vi} from 'vitest';
 import type {WebContents} from 'electron';
 import type {
     IScanCleanupOptions,
@@ -8538,45 +8538,51 @@ import(workerData.hostUrl).then((host) => {
                     });
 
                     const runNativeBatch = async (documentInkPrior?: TNativeScanCleanupDocumentInkPriorV3) => {
-                        const dir = await createParityDir();
-                        const thickRawPath = join(dir, 'thick.ppm');
-                        const thickMaskPath = join(dir, 'thick-mask.png');
-                        const thinRawPath = join(dir, 'thin.ppm');
-                        const thinMaskPath = join(dir, 'thin-mask.png');
-                        const bgPath = join(dir, 'bg.ppm');
-                        await Promise.all([
-                            writeFile(thickRawPath, thickPage.rawPpm),
-                            writeFile(thickMaskPath, thickPage.maskPng),
-                            writeFile(thinRawPath, thinOutlierPage.rawPpm),
-                            writeFile(thinMaskPath, thinOutlierPage.maskPng),
-                            writeFile(bgPath, bgPpm),
-                        ]);
-                        await runCliManifest(dir, {
-                            version: 3,
-                            operation: 'render',
-                            renderMode: 'final',
-                            canvasScope: 'document',
-                            ...(documentInkPrior === undefined ? {} : {documentInkPrior}),
-                            pages: Array.from({length: pageCount}, (_, index) => {
-                                const thin = thinOutlierIndices.has(index);
-                                return {
-                                    inputPath: thin ? thinRawPath : thickRawPath,
-                                    trustedForegroundMaskPath: thin ? thinMaskPath : thickMaskPath,
-                                    trustedMrcBackgroundPath: bgPath,
-                                    sourcePageIndex: index,
-                                    pageMetadataPath: join(dir, `p${String(index)}.json`),
-                                    options: pageOptions,
-                                    outputs: [
-                                        {
-                                            outputPath: join(dir, `o${String(index)}.png`),
-                                            metadataPath: join(dir, `o${String(index)}.json`),
-                                            bilevelOutputPath: join(dir, `o${String(index)}.pbm`),
-                                        },
-                                    ],
-                                };
-                            }),
-                        });
-                        return Promise.all(Array.from({length: pageCount}, (_, index) => readFile(join(dir, `o${String(index)}.pbm`))));
+                        const dir = await mkdtemp(join(tmpdir(), 'evb-scan-cleanup-wasm-parity-'));
+                        try {
+                            const thickRawPath = join(dir, 'thick.ppm');
+                            const thickMaskPath = join(dir, 'thick-mask.png');
+                            const thinRawPath = join(dir, 'thin.ppm');
+                            const thinMaskPath = join(dir, 'thin-mask.png');
+                            const bgPath = join(dir, 'bg.ppm');
+                            await Promise.all([
+                                writeFile(thickRawPath, thickPage.rawPpm),
+                                writeFile(thickMaskPath, thickPage.maskPng),
+                                writeFile(thinRawPath, thinOutlierPage.rawPpm),
+                                writeFile(thinMaskPath, thinOutlierPage.maskPng),
+                                writeFile(bgPath, bgPpm),
+                            ]);
+                            await runCliManifest(dir, {
+                                version: 3,
+                                operation: 'render',
+                                renderMode: 'final',
+                                canvasScope: 'document',
+                                ...(documentInkPrior === undefined ? {} : {documentInkPrior}),
+                                pages: Array.from({length: pageCount}, (_, index) => {
+                                    const thin = thinOutlierIndices.has(index);
+                                    return {
+                                        inputPath: thin ? thinRawPath : thickRawPath,
+                                        trustedForegroundMaskPath: thin ? thinMaskPath : thickMaskPath,
+                                        trustedMrcBackgroundPath: bgPath,
+                                        sourcePageIndex: index,
+                                        pageMetadataPath: join(dir, `p${String(index)}.json`),
+                                        options: pageOptions,
+                                        outputs: [
+                                            {
+                                                outputPath: join(dir, `o${String(index)}.png`),
+                                                metadataPath: join(dir, `o${String(index)}.json`),
+                                                bilevelOutputPath: join(dir, `o${String(index)}.pbm`),
+                                            },
+                                        ],
+                                    };
+                                }),
+                            });
+                            return await Promise.all(
+                                Array.from({length: pageCount}, (_, index) => readFile(join(dir, `o${String(index)}.pbm`))),
+                            );
+                        } finally {
+                            await rm(dir, {force: true, recursive: true});
+                        }
                     };
 
                     const [nativeCalibratedPbms, nativeNonePbms] = await Promise.all([runNativeBatch(), runNativeBatch({status: 'none'})]);
@@ -8598,143 +8604,155 @@ import(workerData.hostUrl).then((host) => {
             };
         })();
 
-        for (const variant of ['single', 'threads'] as const) {
-            it(`matches native 16-page streaming and checkpoint fixture on ${variant} WASM for computed, restored, and none priors`, async () => {
-                const {
-                    pageCount,
-                    thinOutlierIndices,
-                    pageOptions,
-                    thickPage,
-                    thinOutlierPage,
-                    bgPpm,
-                    nativeCalibratedPbms,
-                    nativeNonePbms,
-                } = await loadStreaming16Fixture();
+        describe('16-page streaming and checkpoint parity', () => {
+            beforeAll(async () => {
+                await loadStreaming16Fixture();
+            });
 
-                const makeCalibrationTargets = (): IScanCleanupInkCalibrationTarget[] =>
-                    Array.from({length: pageCount}, (_, index) => {
-                        const thin = thinOutlierIndices.has(index);
-                        return {
-                            sourcePageIndex: index,
-                            selectionKey: thin ? `thin-mask-${String(index)}` : `thick-mask-${String(index)}`,
-                            backgroundKey: 'bg',
-                            maxPixels: pageOptions.maxPixels,
-                            maxDimensionPx: pageOptions.maxDimensionPx,
-                            loadTrustedMrc: () => ({
-                                selection: thin ? thinOutlierPage.maskPng : thickPage.maskPng,
-                                selectionEncoding: 'raster',
-                                background: bgPpm,
-                            }),
-                        };
-                    });
+            for (const variant of ['single', 'threads'] as const) {
+                const createFixtureHelpers = async () => {
+                    const fixture = await loadStreaming16Fixture();
+                    const {pageCount, thinOutlierIndices, pageOptions, thickPage, thinOutlierPage, bgPpm} = fixture;
 
-                const makePlanningPages = (indices: number[], onLoad?: (index: number) => void): IScanCleanupInkPlanningPage[] =>
-                    indices.map((index) => {
-                        const thin = thinOutlierIndices.has(index);
-                        return {
-                            sourcePageIndex: index,
-                            outputMode: 'bw',
-                            sourceHasBilevelLayer: true,
-                            thickness: 0,
-                            maxPixels: pageOptions.maxPixels,
-                            maxDimensionPx: pageOptions.maxDimensionPx,
-                            trustedMrc: {
+                    const makeCalibrationTargets = (): IScanCleanupInkCalibrationTarget[] =>
+                        Array.from({length: pageCount}, (_, index) => {
+                            const thin = thinOutlierIndices.has(index);
+                            return {
+                                sourcePageIndex: index,
                                 selectionKey: thin ? `thin-mask-${String(index)}` : `thick-mask-${String(index)}`,
                                 backgroundKey: 'bg',
-                                loadTrustedMrc: () => {
-                                    onLoad?.(index);
-                                    return {
-                                        selection: thin ? thinOutlierPage.maskPng : thickPage.maskPng,
-                                        selectionEncoding: 'raster',
-                                        background: bgPpm,
-                                    };
-                                },
-                            },
-                        };
-                    });
+                                maxPixels: pageOptions.maxPixels,
+                                maxDimensionPx: pageOptions.maxDimensionPx,
+                                loadTrustedMrc: () => ({
+                                    selection: thin ? thinOutlierPage.maskPng : thickPage.maskPng,
+                                    selectionEncoding: 'raster',
+                                    background: bgPpm,
+                                }),
+                            };
+                        });
 
-                const renderWasmPagePbm = async (
-                    runEngine: (frame: Uint8Array<ArrayBuffer>) => Promise<Uint8Array>,
-                    index: number,
-                    inkConsistency: TScanCleanupWasmRenderInkConsistency | undefined,
-                ) => {
-                    const pair = thinOutlierIndices.has(index) ? thinOutlierPage : thickPage;
-                    const frame = encodeScanCleanupWasmRenderPageRequest({
-                        input: pair.rawPpm,
-                        page: {
-                            options: pageOptions,
-                            sourcePageIndex: index,
-                            canvasScope: 'document',
-                            renderMode: 'final',
-                            outputs: [{bilevel: true}],
-                            ...(inkConsistency === undefined ? {} : {inkConsistency}),
-                        },
-                        trustedMrc: {
-                            selection: pair.maskPng,
-                            selectionEncoding: 'raster',
-                            background: bgPpm,
-                        },
-                        planes: 'encoded',
-                    });
-                    const rendered = decodeScanCleanupWasmRenderPageResult(await runEngine(frame));
-                    return Buffer.from(rendered.outputs[0]!.planes.find((plane) => plane.role === 'bilevel')!.data);
+                    const makePlanningPages = (indices: number[], onLoad?: (index: number) => void): IScanCleanupInkPlanningPage[] =>
+                        indices.map((index) => {
+                            const thin = thinOutlierIndices.has(index);
+                            return {
+                                sourcePageIndex: index,
+                                outputMode: 'bw',
+                                sourceHasBilevelLayer: true,
+                                thickness: 0,
+                                maxPixels: pageOptions.maxPixels,
+                                maxDimensionPx: pageOptions.maxDimensionPx,
+                                trustedMrc: {
+                                    selectionKey: thin ? `thin-mask-${String(index)}` : `thick-mask-${String(index)}`,
+                                    backgroundKey: 'bg',
+                                    loadTrustedMrc: () => {
+                                        onLoad?.(index);
+                                        return {
+                                            selection: thin ? thinOutlierPage.maskPng : thickPage.maskPng,
+                                            selectionEncoding: 'raster',
+                                            background: bgPpm,
+                                        };
+                                    },
+                                },
+                            };
+                        });
+
+                    const renderWasmPagePbm = async (
+                        runEngine: (frame: Uint8Array<ArrayBuffer>) => Promise<Uint8Array>,
+                        index: number,
+                        inkConsistency: TScanCleanupWasmRenderInkConsistency | undefined,
+                    ) => {
+                        const pair = thinOutlierIndices.has(index) ? thinOutlierPage : thickPage;
+                        const frame = encodeScanCleanupWasmRenderPageRequest({
+                            input: pair.rawPpm,
+                            page: {
+                                options: pageOptions,
+                                sourcePageIndex: index,
+                                canvasScope: 'document',
+                                renderMode: 'final',
+                                outputs: [{bilevel: true}],
+                                ...(inkConsistency === undefined ? {} : {inkConsistency}),
+                            },
+                            trustedMrc: {
+                                selection: pair.maskPng,
+                                selectionEncoding: 'raster',
+                                background: bgPpm,
+                            },
+                            planes: 'encoded',
+                        });
+                        const rendered = decodeScanCleanupWasmRenderPageResult(await runEngine(frame));
+                        return Buffer.from(rendered.outputs[0]!.planes.find((plane) => plane.role === 'bilevel')!.data);
+                    };
+
+                    return {fixture, makeCalibrationTargets, makePlanningPages, renderWasmPagePbm};
                 };
 
-                const runEngine = await createWasmEngineRunner(variant);
+                it(`matches native 16-page streaming and checkpoint fixture on ${variant} WASM for computed and restored priors`, async () => {
+                    const {fixture, makeCalibrationTargets, makePlanningPages, renderWasmPagePbm} = await createFixtureHelpers();
+                    const {nativeCalibratedPbms} = fixture;
+                    const runEngine = await createWasmEngineRunner(variant);
 
-                // 1. Computed prior via calibration list (chunk 0: pages 0..7) -> reuses cached calibration samples.
-                const chunk0PlanningLoads: number[] = [];
-                const chunk0Indices = [0, 1, 2, 3, 4, 5, 6, 7];
-                const chunk0Calibration = await resolveScanCleanupInkCalibration({
-                    pages: makePlanningPages(chunk0Indices, (index) => chunk0PlanningLoads.push(index)),
-                    inkCalibrationPages: makeCalibrationTargets(),
-                    runEngine,
-                });
-                expect(chunk0PlanningLoads).toEqual([]);
-                expect(chunk0Calibration.resolvedDocumentInkPrior).toMatchObject({
-                    status: 'calibrated',
-                    sampleCount: 16,
-                });
-                for (let offset = 0; offset < chunk0Indices.length; offset += 1) {
-                    const pageIndex = chunk0Indices[offset]!;
-                    const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, chunk0Calibration.pageInkConsistencies[offset]);
-                    expect(wasmPbm.equals(nativeCalibratedPbms[pageIndex]!), `${variant} computed chunk0 page ${String(pageIndex)}`).toBe(
-                        true,
-                    );
-                }
+                    // 1. Computed prior via calibration list (chunk 0: pages 0..7) -> reuses cached calibration samples.
+                    const chunk0PlanningLoads: number[] = [];
+                    const chunk0Indices = [0, 1, 2, 3, 4, 5, 6, 7];
+                    const chunk0Calibration = await resolveScanCleanupInkCalibration({
+                        pages: makePlanningPages(chunk0Indices, (index) => chunk0PlanningLoads.push(index)),
+                        inkCalibrationPages: makeCalibrationTargets(),
+                        runEngine,
+                    });
+                    expect(chunk0PlanningLoads).toEqual([]);
+                    expect(chunk0Calibration.resolvedDocumentInkPrior).toMatchObject({
+                        status: 'calibrated',
+                        sampleCount: 16,
+                    });
+                    for (let offset = 0; offset < chunk0Indices.length; offset += 1) {
+                        const pageIndex = chunk0Indices[offset]!;
+                        const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, chunk0Calibration.pageInkConsistencies[offset]);
+                        expect(
+                            wasmPbm.equals(nativeCalibratedPbms[pageIndex]!),
+                            `${variant} computed chunk0 page ${String(pageIndex)}`,
+                        ).toBe(true);
+                    }
 
-                // 2. Restored checkpoint prior (chunk 1: pages 8..15).
-                const chunk1Indices = [8, 9, 10, 11, 12, 13, 14, 15];
-                const chunk1Calibration = await resolveScanCleanupInkCalibration({
-                    pages: makePlanningPages(chunk1Indices),
-                    documentInkPrior: chunk0Calibration.resolvedDocumentInkPrior,
-                    runEngine,
+                    // 2. Restored checkpoint prior (chunk 1: pages 8..15).
+                    const chunk1Indices = [8, 9, 10, 11, 12, 13, 14, 15];
+                    const chunk1Calibration = await resolveScanCleanupInkCalibration({
+                        pages: makePlanningPages(chunk1Indices),
+                        documentInkPrior: chunk0Calibration.resolvedDocumentInkPrior,
+                        runEngine,
+                    });
+                    expect(chunk1Calibration.resolvedDocumentInkPrior).toEqual(chunk0Calibration.resolvedDocumentInkPrior);
+                    for (let offset = 0; offset < chunk1Indices.length; offset += 1) {
+                        const pageIndex = chunk1Indices[offset]!;
+                        const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, chunk1Calibration.pageInkConsistencies[offset]);
+                        expect(
+                            wasmPbm.equals(nativeCalibratedPbms[pageIndex]!),
+                            `${variant} restored chunk1 page ${String(pageIndex)}`,
+                        ).toBe(true);
+                    }
                 });
-                expect(chunk1Calibration.resolvedDocumentInkPrior).toEqual(chunk0Calibration.resolvedDocumentInkPrior);
-                for (let offset = 0; offset < chunk1Indices.length; offset += 1) {
-                    const pageIndex = chunk1Indices[offset]!;
-                    const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, chunk1Calibration.pageInkConsistencies[offset]);
-                    expect(wasmPbm.equals(nativeCalibratedPbms[pageIndex]!), `${variant} restored chunk1 page ${String(pageIndex)}`).toBe(
-                        true,
-                    );
-                }
 
-                // 3. Explicit unavailable prior ({status: 'none'}) on all 16 pages -> zero loads, matches native none.
-                const noneLoads: number[] = [];
-                const allIndices = Array.from({length: pageCount}, (_, index) => index);
-                const noneCalibration = await resolveScanCleanupInkCalibration({
-                    pages: makePlanningPages(allIndices, (index) => noneLoads.push(index)),
-                    documentInkPrior: {status: 'none'},
-                    runEngine,
+                it(`matches native 16-page streaming and checkpoint fixture on ${variant} WASM for none prior`, async () => {
+                    const {fixture, makePlanningPages, renderWasmPagePbm} = await createFixtureHelpers();
+                    const {pageCount, nativeNonePbms} = fixture;
+                    const runEngine = await createWasmEngineRunner(variant);
+
+                    // 3. Explicit unavailable prior ({status: 'none'}) on all 16 pages -> zero loads, matches native none.
+                    const noneLoads: number[] = [];
+                    const allIndices = Array.from({length: pageCount}, (_, index) => index);
+                    const noneCalibration = await resolveScanCleanupInkCalibration({
+                        pages: makePlanningPages(allIndices, (index) => noneLoads.push(index)),
+                        documentInkPrior: {status: 'none'},
+                        runEngine,
+                    });
+                    expect(noneLoads).toEqual([]);
+                    expect(noneCalibration.resolvedDocumentInkPrior).toEqual({status: 'none'});
+                    for (const pageIndex of allIndices) {
+                        const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, noneCalibration.pageInkConsistencies[pageIndex]);
+                        expect(wasmPbm.equals(nativeNonePbms[pageIndex]!), `${variant} none prior page ${String(pageIndex)}`).toBe(true);
+                    }
                 });
-                expect(noneLoads).toEqual([]);
-                expect(noneCalibration.resolvedDocumentInkPrior).toEqual({status: 'none'});
-                for (const pageIndex of allIndices) {
-                    const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, noneCalibration.pageInkConsistencies[pageIndex]);
-                    expect(wasmPbm.equals(nativeNonePbms[pageIndex]!), `${variant} none prior page ${String(pageIndex)}`).toBe(true);
-                }
-            });
-        }
+            }
+        });
     },
 );
 
