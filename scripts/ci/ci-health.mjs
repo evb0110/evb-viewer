@@ -20,22 +20,27 @@
 //
 //        node scripts/ci/ci-health.mjs --verdict-times [--days 7] [--json]
 //
-// It prints the required verdict's per-job result for that commit
+// Landing telemetry covers both events and each workflow attempt:
+//
+//        node scripts/ci/ci-health.mjs --landing [--days 7] [--json]
+//            [--sync-issue [--dry-run]]
+//
+// The SHA mode prints the required verdict's per-job result for that commit
 // and marks every failure NEW or INHERITED, with the first bad SHA per failing
 // job. Run it before diagnosing a red main: an INHERITED failure belongs to
 // another commit and re-diagnosing it costs a turn for nothing.
 //
-// Needs an authenticated `gh`. It only reads the Actions API; it is not a
-// CI job and produces no verdict.
+// Needs an authenticated `gh`. Issue synchronization requires --sync-issue.
 
-import {execFileSync} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {parseArgs} from 'node:util';
+import {parseArgs, promisify} from 'node:util';
 
 /** @typedef {{id: number, run_number: number, run_attempt?: number, head_sha: string, status: string, conclusion: string | null, created_at: string, updated_at?: string, html_url?: string}} IRun */
 /** @typedef {{finishedMs: number, minutes: number, red: boolean, sha: string, startedMs: number}} IVerdict */
 /** @typedef {{candidates: number, from: string, hoursWithoutGreenShare: number | null, longestRedStreak: number, medianMinutes: number | null, p90Minutes: number | null, redShare: number | null, to: string, withoutVerdict: number}} IVerdictWindow */
-/** @typedef {{id: number, name: string, conclusion: string | null, started_at?: string | null, completed_at?: string | null, steps?: {name: string, conclusion: string | null}[]}} IJob */
+/** @typedef {{id: number, name: string, conclusion: string | null, created_at?: string | null, started_at?: string | null, completed_at?: string | null, steps?: {name: string, conclusion: string | null}[]}} IJob */
 /** @typedef {{run: IRun, job: IJob, verdict: 'red' | 'green'}} IJobVerdict */
 /** @typedef {{name: string, state: 'streak' | 'flapping', firstRed: {sha: string, subject: string, runNumber: number, date: string}, olderThanWindow: boolean, redRuns: number, greenRuns: number, evidence: {lines: string[], more: number, unavailable: boolean}}} IAttribution */
 /** @typedef {IAttribution & {firstRedRunId: number, firstRedJobId: number}} IRawAttribution */
@@ -67,6 +72,7 @@ const {values: options} = parseArgs({
             default: '7',
             type: 'string',
         },
+        'dry-run': {type: 'boolean'},
         jobs: {
             default: '40',
             type: 'string',
@@ -75,6 +81,7 @@ const {values: options} = parseArgs({
             default: false,
             type: 'boolean',
         },
+        landing: {type: 'boolean'},
         limit: {
             default: '300',
             type: 'string',
@@ -83,6 +90,7 @@ const {values: options} = parseArgs({
             default: '',
             type: 'string',
         },
+        'sync-issue': {type: 'boolean'},
         'verdict-times': {
             default: false,
             type: 'boolean',
@@ -99,7 +107,10 @@ const {values: options} = parseArgs({
 // a check, so a bounded re-read hides no defect.
 const NETWORK_FAILURE =
     /TLS handshake timeout|connection reset|i\/o timeout|EOF|timeout awaiting|temporary failure|could not resolve host|HTTP 50[234]/iu;
+const SERVER_FAILURE = /HTTP 50[234]/u;
 const NETWORK_ATTEMPTS = 4;
+const GH_MAX_BUFFER = 256 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
 
 /** @param {unknown} error @returns {string} */
 function describeGhFailure(error) {
@@ -119,7 +130,7 @@ function gh(args, quiet = false) {
         try {
             return execFileSync('gh', args, {
                 encoding: 'utf8',
-                maxBuffer: 256 * 1024 * 1024,
+                maxBuffer: GH_MAX_BUFFER,
                 stdio: ['ignore', 'pipe', 'pipe'],
             });
         } catch (error) {
@@ -209,15 +220,20 @@ function logMessage(line) {
     return message.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*/, '').trim();
 }
 
-/** @param {string} log @returns {{lines: string[], more: number, unavailable: boolean}} */
-function extractFailureEvidence(log) {
+/** @param {string} log */
+function logMessages(log) {
     const ansiPattern = new RegExp(`${String.fromCharCode(27)}(?:[@-Z\\\\-_]|\\[[0-?]*[ -/]*[@-~])`, 'g');
-    const messages = log
+    return log
         .replace(ansiPattern, '')
         .replace(/\^\[\[[0-?]*[ -/]*[@-~]/g, '')
         .split(/\r?\n/)
         .map(logMessage)
         .filter(Boolean);
+}
+
+/** @param {string} log @returns {{lines: string[], more: number, unavailable: boolean}} */
+function extractFailureEvidence(log) {
+    const messages = logMessages(log);
     const testMatches = messages.filter(isFailureEvidence);
     const matches =
         testMatches.length > 0
@@ -228,6 +244,11 @@ function extractFailureEvidence(log) {
         more: Math.max(0, matches.length - 8),
         unavailable: false,
     };
+}
+
+/** @param {IJob} job */
+function isAggregateJob(job) {
+    return job.name === 'gates_ok' || job.name === 'draft_gates';
 }
 
 /** @param {number} runId @param {number} jobId @returns {{lines: string[], more: number, unavailable: boolean}} */
@@ -279,8 +300,7 @@ function summarizeJobs(inspected) {
     const durations = new Map();
     for (const {jobs} of inspected) {
         for (const job of jobs) {
-            // gates_ok only aggregates the other jobs; counting it hides nothing.
-            if (job.name === 'gates_ok') {
+            if (isAggregateJob(job)) {
                 continue;
             }
             if (job.conclusion === 'failure') {
@@ -342,7 +362,7 @@ function summarizeAttribution(inspected) {
     const verdictsByName = new Map();
     for (const inspectedRun of chronological) {
         for (const job of inspectedRun.jobs) {
-            if (job.name === 'gates_ok') {
+            if (isAggregateJob(job)) {
                 continue;
             }
             const verdict = job.conclusion === 'failure' ? 'red' : job.conclusion === 'success' ? 'green' : null;
@@ -359,7 +379,7 @@ function summarizeAttribution(inspected) {
         }
     }
     return current.jobs
-        .filter((job) => job.name !== 'gates_ok' && job.conclusion === 'failure')
+        .filter((job) => !isAggregateJob(job) && job.conclusion === 'failure')
         .sort((left, right) => left.name.localeCompare(right.name))
         .flatMap((job) => {
             const verdicts = verdictsByName.get(job.name) ?? [];
@@ -429,10 +449,7 @@ export function classifyShaJobs(inspected, sha) {
         found: true,
         run: target.run,
         jobs: target.jobs
-            // gates_ok only restates the other jobs; the run conclusion
-            // already carries the aggregate, and listing it would name the
-            // aggregate as a thing the commit broke.
-            .filter((job) => job.name !== 'gates_ok')
+            .filter((job) => !isAggregateJob(job))
             .sort((left, right) => left.name.localeCompare(right.name))
             .map((job) => {
                 if (job.conclusion !== 'failure') {
@@ -965,7 +982,602 @@ function reportVerdictTimes() {
     );
 }
 
+/** @typedef {IRun & {event: 'pull_request' | 'push', head_branch: string, html_url: string, repositoryId: number | null, pullNumbers: number[], run_started_at?: string}} ILandingRun */
+/** @typedef {{number: number, created_at: string, closed_at: string | null, updated_at: string, merged_at: string | null, merge_commit_sha: string | null, base: string, head: string, headBranch: string, repositoryId: number | null}} ILandingPr */
+/** @typedef {{number: number, jobs: IJob[]}} IAttempt */
+/** @typedef {{run: ILandingRun, attempts: IAttempt[]}} ILandingRunAttempts */
+/** @typedef {{runId: number, attempt: number, jobId: number, conclusion: 'failure' | 'success', url: string}} ILandingJobVerdict */
+/** @typedef {ILandingJobVerdict & {finished: number}} ITimedLandingJobVerdict */
+/** @typedef {{jobName: string, sha: string, runId: number, attempts: ILandingJobVerdict[]}} ISameShaFlip */
+/** @typedef {{from: number, to: number, branch: string, workflow: string}} ILandingScope */
+/** @typedef {(args: string[]) => string | Promise<string>} IGhRunner */
+
+const REUSE_JOBS = new Set(['Changed Area Detection', 'Publication Policy', 'Build Browser WASM', 'gates_ok']);
+const DRAFT_JOBS = new Set(['Publication Policy', 'Lint', 'Typecheck And Unit Tests', 'Build Browser WASM']);
+
+/** @param {string | null | undefined} start @param {string | null | undefined} end */
+function elapsedMinutes(start, end) {
+    const elapsed = Date.parse(end ?? '') - Date.parse(start ?? '');
+    return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed / 60_000 : null;
+}
+
+/** @param {number[]} values */
+function landingMedian(values) {
+    const sorted = [...values].sort((left, right) => left - right);
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length ? (sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2 : null;
+}
+
+/** @param {ILandingRun} run @param {IAttempt} attempt */
+function attemptStartedAt(run, attempt) {
+    if (attempt.number === 1) {
+        return run.created_at;
+    }
+    return (
+        attempt.jobs
+            .map((job) => job.created_at ?? job.started_at ?? '')
+            .filter(Boolean)
+            .sort()[0] ?? (attempt.number === run.run_attempt ? run.run_started_at : undefined)
+    );
+}
+
+/** @param {ILandingRunAttempts} inspected */
+function isReadyMatrix({attempts}) {
+    const jobs = attempts.flatMap((attempt) => attempt.jobs);
+    const gate = jobs.find(isAggregateJob);
+    if (gate) {
+        return gate.name === 'gates_ok';
+    }
+    // A ready attempt can be cancelled before its aggregate job is created.
+    return jobs.some((job) => !job.name.startsWith('Changed Area Detection') && !DRAFT_JOBS.has(job.name) && job.conclusion !== 'skipped');
+}
+
+/** @param {ILandingRunAttempts[]} inspected @param {number} to @returns {ISameShaFlip[]} */
+function findSameShaFlips(inspected, to) {
+    /** @type {Map<string, {sha: string, jobName: string, verdicts: ITimedLandingJobVerdict[]}>} */
+    const history = new Map();
+    for (const {run, attempts} of inspected) {
+        const sha = run.head_sha;
+        for (const {number, jobs} of attempts) {
+            for (const job of jobs) {
+                if (isAggregateJob(job) || (job.conclusion !== 'failure' && job.conclusion !== 'success')) {
+                    continue;
+                }
+                const finished = Date.parse(job.completed_at ?? '');
+                if (finished > to) {
+                    continue;
+                }
+                const key = JSON.stringify([sha, job.name]);
+                const group = history.get(key) ?? {sha, jobName: job.name, verdicts: []};
+                group.verdicts.push({
+                    attempt: number,
+                    conclusion: job.conclusion,
+                    finished,
+                    jobId: job.id,
+                    runId: run.id,
+                    url: `${run.html_url}/job/${job.id}`,
+                });
+                history.set(key, group);
+            }
+        }
+    }
+    /** @type {ISameShaFlip[]} */
+    const flips = [];
+    for (const {sha, jobName, verdicts} of history.values()) {
+        const green = verdicts.filter((entry) => entry.conclusion === 'success');
+        /** @type {Map<number, Map<number, ITimedLandingJobVerdict>>} */
+        const byRun = new Map();
+        for (const red of verdicts.filter((entry) => entry.conclusion === 'failure')) {
+            const pass =
+                green.find((entry) => entry.runId === red.runId && entry.attempt > red.attempt) ??
+                green.find((entry) => entry.runId !== red.runId && entry.finished > red.finished);
+            if (!pass) {
+                continue;
+            }
+            const matches = byRun.get(red.runId) ?? new Map();
+            for (const entry of [red, pass]) {
+                matches.set(entry.jobId, entry);
+            }
+            byRun.set(red.runId, matches);
+        }
+        for (const [runId, matches] of byRun) {
+            const attempts = [...matches.values()]
+                .sort((left, right) => left.finished - right.finished || left.runId - right.runId || left.attempt - right.attempt)
+                .map(({finished: _finished, ...entry}) => entry);
+            flips.push({jobName, sha, runId, attempts});
+        }
+    }
+    return flips;
+}
+
+/** @param {ILandingRunAttempts[]} inspected @param {number} to */
+function consecutiveHeadFailures(inspected, to) {
+    /** @type {Map<string, Set<string>>} */
+    const jobsByHead = new Map();
+    for (const {run, attempts} of inspected) {
+        const failed = jobsByHead.get(run.head_sha) ?? new Set();
+        for (const {jobs} of attempts) {
+            for (const job of jobs) {
+                if (!isAggregateJob(job) && job.conclusion === 'failure' && Date.parse(job.completed_at ?? '') <= to) {
+                    failed.add(job.name);
+                }
+            }
+        }
+        jobsByHead.set(run.head_sha, failed);
+    }
+    const streaks = [];
+    /** @type {Map<string, string[]>} */
+    const current = new Map();
+    for (const [sha, failed] of jobsByHead) {
+        for (const jobName of current.keys()) {
+            if (!failed.has(jobName)) {
+                current.delete(jobName);
+            }
+        }
+        for (const jobName of failed) {
+            const heads = current.get(jobName) ?? [];
+            heads.push(sha);
+            current.set(jobName, heads);
+            if (heads.length === 2) {
+                streaks.push({jobName, heads});
+            }
+        }
+    }
+    return streaks;
+}
+
+/** @param {ILandingRunAttempts[]} inspected @param {ILandingPr[]} prs @param {ILandingScope} scope */
+export function summarizeLanding(inspected, prs, {from, to, branch}) {
+    const chronological = inspected
+        .filter(({run}) => Date.parse(run.created_at) >= from && Date.parse(run.created_at) <= to)
+        .sort((left, right) => Date.parse(left.run.created_at) - Date.parse(right.run.created_at) || left.run.id - right.run.id);
+    /** @type {Map<number, ILandingRunAttempts[]>} */
+    const byPr = new Map();
+    for (const entry of chronological.filter(({run}) => run.event === 'pull_request')) {
+        const {run} = entry;
+        // Actions clears pull_requests after a PR closes. Match a missing
+        // association by head repository, branch and the PR's lifetime.
+        const matches =
+            run.pullNumbers.length > 0
+                ? run.pullNumbers
+                : prs
+                      .filter(
+                          (pr) =>
+                              run.repositoryId !== null &&
+                              pr.repositoryId === run.repositoryId &&
+                              pr.headBranch === run.head_branch &&
+                              pr.created_at <= run.created_at &&
+                              (pr.closed_at === null || run.created_at <= pr.closed_at),
+                      )
+                      .map((pr) => pr.number);
+        for (const number of matches) {
+            const entries = byPr.get(number) ?? [];
+            entries.push(entry);
+            byPr.set(number, entries);
+        }
+    }
+
+    const merged = prs.filter((pr) => {
+        const at = Date.parse(pr.merged_at ?? '');
+        return pr.base === branch && at >= from && at <= to;
+    });
+    const landingTimes = [];
+    const verdictTimes = [];
+    let readyAttempts = 0;
+    for (const pr of merged) {
+        const mergeTime = pr.merged_at ?? '';
+        const landingTime = elapsedMinutes(pr.created_at, mergeTime);
+        if (landingTime !== null) {
+            landingTimes.push(landingTime);
+        }
+        /** @type {{end: string, minutes: number} | undefined} */
+        let verdict;
+        for (const entry of byPr.get(pr.number) ?? []) {
+            if (!isReadyMatrix(entry)) {
+                continue;
+            }
+            for (const attempt of entry.attempts) {
+                const startedAt = attemptStartedAt(entry.run, attempt);
+                if (!startedAt || startedAt > mergeTime) {
+                    continue;
+                }
+                readyAttempts += 1;
+                if (entry.run.head_sha !== pr.head) {
+                    continue;
+                }
+                const gate = attempt.jobs.find((job) => job.name === 'gates_ok' && job.conclusion === 'success');
+                const end = gate?.completed_at;
+                const minutes = elapsedMinutes(startedAt, end);
+                if (end && end <= mergeTime && minutes !== null && (!verdict || end > verdict.end)) {
+                    verdict = {end, minutes};
+                }
+            }
+        }
+        if (verdict) {
+            verdictTimes.push(verdict.minutes);
+        }
+    }
+
+    const mergedShas = new Set(merged.map((pr) => pr.merge_commit_sha));
+    const mainRuns = chronological.filter(
+        ({run, attempts}) =>
+            run.event === 'push' &&
+            run.head_branch === branch &&
+            run.status === 'completed' &&
+            run.conclusion === 'success' &&
+            mergedShas.has(run.head_sha) &&
+            attempts.some(({jobs}) =>
+                jobs.some((job) => job.name === 'gates_ok' && job.conclusion === 'success' && Date.parse(job.completed_at ?? '') <= to),
+            ),
+    );
+    const reused = mainRuns.filter(({attempts}) => {
+        const ran = new Set(
+            attempts.flatMap(({jobs}) => jobs.filter((job) => job.conclusion !== 'skipped' && job.started_at).map((job) => job.name)),
+        );
+        return ran.size === REUSE_JOBS.size && [...ran].every((name) => REUSE_JOBS.has(name));
+    }).length;
+
+    let queued = 0;
+    let jobMinutes = 0;
+    for (const {attempts} of chronological) {
+        for (const {jobs} of attempts) {
+            for (const job of jobs) {
+                if (job.conclusion === 'skipped' || !(Date.parse(job.completed_at ?? '') <= to)) {
+                    continue;
+                }
+                const wait = elapsedMinutes(job.created_at, job.started_at);
+                const work = elapsedMinutes(job.started_at, job.completed_at);
+                if (wait !== null && work !== null) {
+                    queued += wait;
+                    jobMinutes += work + wait;
+                }
+            }
+        }
+    }
+
+    return {
+        matrixRunsPerPr: merged.length ? readyAttempts / merged.length : null,
+        prOpenToMergeMedianMin: landingMedian(landingTimes),
+        prOpenToMergeP90Min: nearestRank(landingTimes, 0.9),
+        readyMatrixVerdictMedianMin: landingMedian(verdictTimes),
+        readyMatrixVerdictP90Min: nearestRank(verdictTimes, 0.9),
+        sameShaFlips: findSameShaFlips(chronological, to),
+        consecutiveHeadSameJobFailures: [...byPr].flatMap(([prNumber, entries]) =>
+            consecutiveHeadFailures(entries, to).map((streak) => ({prNumber, ...streak})),
+        ),
+        queuedJobMinutesShare: jobMinutes ? queued / jobMinutes : null,
+        mainReuseShare: mainRuns.length ? reused / mainRuns.length : null,
+        samples: {
+            mergedPrs: merged.length,
+            readyAttempts,
+            readyVerdicts: verdictTimes.length,
+            queuedJobMinutes: queued,
+            totalJobMinutes: jobMinutes,
+            greenMainMergeRuns: mainRuns.length,
+            reusedMainMergeRuns: reused,
+            runs: chronological.length,
+            attempts: chronological.reduce((count, entry) => count + entry.attempts.length, 0),
+        },
+    };
+}
+
+/** @typedef {ReturnType<typeof summarizeLanding>} ILandingMetrics */
+
+/** @param {ILandingMetrics} metrics */
+export function evaluateLandingTargets(metrics) {
+    const measurements = [
+        {metric: 'matrixRunsPerPr', value: metrics.matrixRunsPerPr, limit: 1.2, operator: '≤', suffix: ''},
+        {metric: 'prOpenToMergeMedianMin', value: metrics.prOpenToMergeMedianMin, limit: 25, operator: '≤', suffix: 'm'},
+        {metric: 'prOpenToMergeP90Min', value: metrics.prOpenToMergeP90Min, limit: 35, operator: '≤', suffix: 'm'},
+        {metric: 'readyMatrixVerdictMedianMin', value: metrics.readyMatrixVerdictMedianMin, limit: 12, operator: '≤', suffix: 'm'},
+        {metric: 'readyMatrixVerdictP90Min', value: metrics.readyMatrixVerdictP90Min, limit: 16, operator: '≤', suffix: 'm'},
+        {metric: 'sameShaFlips', value: metrics.sameShaFlips.length, limit: 0, operator: '=', suffix: ''},
+        {metric: 'queuedJobMinutesShare', value: metrics.queuedJobMinutesShare, limit: 0.05, operator: '<', suffix: '%'},
+        {metric: 'mainReuseShare', value: metrics.mainReuseShare, limit: 0.75, operator: '≥', suffix: '%'},
+    ];
+    const targets = measurements.map(({metric, value, operator, limit, suffix}) => {
+        const meets =
+            value === null
+                ? null
+                : {
+                      '≤': value <= limit,
+                      '<': value < limit,
+                      '=': value === limit,
+                      '≥': value >= limit,
+                  }[operator];
+        const scale = suffix === '%' ? 100 : 1;
+        return {
+            metric,
+            value,
+            meets,
+            actual: value === null ? 'n/a' : `${Number((value * scale).toFixed(2))}${suffix}`,
+            target: `${operator} ${limit * scale}${suffix}`,
+        };
+    });
+    return {
+        targets,
+        breaches: targets.filter(({meets}) => meets === false),
+        allGreen: targets.every(({meets}) => meets === true),
+    };
+}
+
+/** @param {IGhRunner} runGh @param {string} endpoint @param {string} jq */
+async function landingApi(runGh, endpoint, jq) {
+    const output = await runGh(['api', '--paginate', '-H', 'Accept: application/vnd.github+json', endpoint, '--jq', jq]);
+    return output
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+}
+
+/** @param {IGhRunner} runGh @param {number} from @returns {Promise<ILandingPr[]>} */
+async function listLandingPrs(runGh, from) {
+    /** @type {ILandingPr[]} */
+    const prs = [];
+    for (let page = 1; ; page += 1) {
+        const batch = await runGh([
+            'api',
+            '-H',
+            'Accept: application/vnd.github+json',
+            `repos/{owner}/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100&page=${page}`,
+            '--jq',
+            'map({number, created_at, closed_at, updated_at, merged_at, merge_commit_sha, base: .base.ref, head: .head.sha, headBranch: .head.ref, repositoryId: .head.repo.id})',
+        ]);
+        const rows = /** @type {ILandingPr[]} */ (JSON.parse(batch));
+        prs.push(...rows.filter((pr) => Date.parse(pr.updated_at) >= from));
+        if (rows.length < 100 || Date.parse(rows.at(-1)?.updated_at ?? '') < from) {
+            return prs;
+        }
+    }
+}
+
+/** @template T,U @param {T[]} entries @param {(entry: T) => Promise<U>} read */
+async function readLandingBatch(entries, read) {
+    const results = [];
+    let next = 0;
+    await Promise.all(
+        Array.from({length: Math.min(entries.length, 6)}, async () => {
+            while (next < entries.length) {
+                const index = next++;
+                try {
+                    results[index] = await read(entries[index]);
+                } catch (error) {
+                    next = entries.length;
+                    throw error;
+                }
+            }
+        }),
+    );
+    return results;
+}
+
+/** @param {IGhRunner} runGh @param {number} runId @param {number} attempt @returns {Promise<IJob[]>} */
+async function listAttemptJobs(runGh, runId, attempt) {
+    const root = `repos/{owner}/{repo}/actions/runs/${runId}`;
+    const fields = '{id, name, conclusion, created_at, started_at, completed_at, steps: [.steps[] | {name, conclusion}]}';
+    try {
+        return await landingApi(runGh, `${root}/attempts/${attempt}/jobs?per_page=100`, `.jobs[] | ${fields}`);
+    } catch (error) {
+        // GitHub can return a persistent 502 on the attempt endpoint while
+        // the unfiltered job history still contains that exact attempt.
+        if (!SERVER_FAILURE.test(describeGhFailure(error))) {
+            throw error;
+        }
+        const jobs = await landingApi(
+            runGh,
+            `${root}/jobs?filter=all&per_page=100`,
+            `.jobs[] | select(.run_attempt == ${attempt}) | ${fields}`,
+        );
+        if (jobs.length === 0) {
+            throw error;
+        }
+        return jobs;
+    }
+}
+
+/** @param {IGhRunner} runGh @param {ILandingScope} scope */
+export async function collectLanding(runGh, scope) {
+    const range = `${new Date(scope.from).toISOString()}..${new Date(scope.to).toISOString()}`;
+    const [runLists, prs] = await Promise.all([
+        Promise.all(
+            ['pull_request', 'push'].map(async (event) => {
+                const runs = /** @type {ILandingRun[]} */ (
+                    await landingApi(
+                        runGh,
+                        `repos/{owner}/{repo}/actions/workflows/${encodeURIComponent(scope.workflow)}/runs?event=${event}&per_page=100&created=${range}`,
+                        '.workflow_runs[] | {id, run_number, run_attempt, run_started_at, head_sha, head_branch, event, status, conclusion, created_at, html_url, repositoryId: .head_repository.id, pullNumbers: [.pull_requests[].number]}',
+                    )
+                );
+                // Filtered workflow queries return at most 1,000 runs. Never
+                // report or synchronize an issue from a potentially truncated window.
+                if (runs.length >= 1_000) {
+                    throw new Error(`ci-health: ${event} reached the Actions API's 1,000-run limit. Reduce --days.`);
+                }
+                return runs;
+            }),
+        ),
+        listLandingPrs(runGh, scope.from),
+    ]);
+    const inspected = await readLandingBatch(runLists.flat(), async (run) => {
+        const attempts = [];
+        for (let number = 1; number <= (run.run_attempt ?? 1); number += 1) {
+            attempts.push({number, jobs: await listAttemptJobs(runGh, run.id, number)});
+        }
+        return {run, attempts};
+    });
+    const metrics = summarizeLanding(inspected, prs, scope);
+    const jobsById = new Map(inspected.flatMap(({attempts}) => attempts.flatMap(({jobs}) => jobs.map((job) => [job.id, job]))));
+    const flipFindings = await readLandingBatch(metrics.sameShaFlips, async (flip) => {
+        const evidence = [];
+        for (const entry of flip.attempts.filter(({conclusion}) => conclusion === 'failure')) {
+            const failedSteps =
+                jobsById
+                    .get(entry.jobId)
+                    ?.steps?.filter((step) => step.conclusion === 'failure')
+                    .map(({name}) => name) ?? [];
+            let log = '';
+            try {
+                log = await runGh(['api', `repos/{owner}/{repo}/actions/jobs/${entry.jobId}/logs`]);
+            } catch {
+                // A retained job verdict can outlive its logs.
+            }
+            const tests = logMessages(log).flatMap((line) => {
+                const match = /^FAIL\s+(?:\|[^|]+\|\s+|\S+\s+)?(\S+\.[cm]?[jt]sx?)\s+>\s+(.+)$/u.exec(line);
+                return match ? [{file: match[1], title: match[2]}] : [];
+            });
+            evidence.push({jobId: entry.jobId, tests, failedSteps, logAvailable: log.length > 0});
+        }
+        return {...flip, evidence};
+    });
+    return {scope, metrics, ...evaluateLandingTargets(metrics), flipFindings};
+}
+
+/** @typedef {Awaited<ReturnType<typeof collectLanding>>} ILandingReport */
+
+/** @param {string} value */
+function markdownCode(value) {
+    const delimiter = '`'.repeat(1 + Math.max(0, ...(value.match(/`+/gu) ?? []).map((ticks) => ticks.length)));
+    return `${delimiter} ${value} ${delimiter}`;
+}
+
+/** @param {ILandingReport} report */
+export function formatLandingReport({scope, metrics, targets, breaches, allGreen, flipFindings}) {
+    const {samples} = metrics;
+    return [
+        `## CI landing telemetry for ${scope.workflow}`,
+        '',
+        `${new Date(scope.from).toISOString()} to ${new Date(scope.to).toISOString()} (UTC)`,
+        '',
+        `${samples.runs} workflow runs, ${samples.attempts} attempts, ${samples.mergedPrs} PRs merged into ${scope.branch}.`,
+        `${samples.readyAttempts} ready attempts in the window, ${samples.readyVerdicts} successful final-head verdicts, ${samples.reusedMainMergeRuns}/${samples.greenMainMergeRuns} green merge runs reused PR proof.`,
+        `${samples.queuedJobMinutes.toFixed(1)} of ${samples.totalJobMinutes.toFixed(1)} measured job-minutes were queued.`,
+        '',
+        '| Metric | Observed | Target | Result |',
+        '| --- | ---: | ---: | --- |',
+        ...targets.map(
+            ({metric, actual, target, meets}) =>
+                `| ${metric} | ${actual} | ${target} | ${meets === null ? 'No sample' : meets ? 'Met' : 'Breached'} |`,
+        ),
+        '',
+        '### Actionable findings',
+        '',
+        ...(breaches.length
+            ? breaches.map(({metric, actual, target}) => `- ${metric} was ${actual} (target ${target}).`)
+            : [allGreen ? 'All standing targets met.' : 'No measured target breached. Some targets have no sample.']),
+        ...flipFindings.flatMap(({jobName, sha, attempts, evidence}) => [
+            `- ${markdownCode(jobName)} flipped on ${markdownCode(sha)}. ${attempts.map(({attempt, conclusion, url}) => `[${conclusion} on attempt ${attempt}](${url})`).join(', ')}.`,
+            ...evidence.flatMap(({tests, failedSteps, logAvailable}) =>
+                tests.length
+                    ? tests.map(({file, title}) => `  - ${markdownCode(file)} › ${markdownCode(title)}`)
+                    : [
+                          `  - ${failedSteps.length ? `Failed step: ${failedSteps.map(markdownCode).join(', ')}. ` : ''}${logAvailable ? 'No test identity in the job log.' : 'Job log unavailable.'}`,
+                      ],
+            ),
+        ]),
+        '',
+        '### Consecutive-head job failures',
+        '',
+        ...(metrics.consecutiveHeadSameJobFailures.length
+            ? metrics.consecutiveHeadSameJobFailures.map(
+                  ({prNumber, jobName, heads}) =>
+                      `- PR #${prNumber}, ${markdownCode(jobName)}, heads ${heads.map((sha) => markdownCode(sha.slice(0, 12))).join(' → ')}.`,
+              )
+            : ['None.']),
+    ].join('\n');
+}
+
+const REGRESSION_LABEL = 'ci-regression';
+const REGRESSION_TITLE = 'CI landing targets regressed';
+
+/** @param {IGhRunner} runGh @param {ILandingReport} report @param {{dryRun?: boolean}} [options] */
+export async function syncLandingIssue(runGh, report, {dryRun = false} = {}) {
+    const issues = /** @type {{number: number, title: string, body: string}[]} */ (
+        JSON.parse(await runGh(['issue', 'list', '--label', REGRESSION_LABEL, '--state', 'open', '--json', 'number,title,body']))
+    );
+    const issue = issues.sort((left, right) => left.number - right.number)[0];
+    const body = formatLandingReport(report);
+    /** @type {'create' | 'update' | 'close' | 'noop'} */
+    let action = 'noop';
+    if (report.breaches.length > 0 || report.flipFindings.length > 0) {
+        action = issue ? (issue.body === body ? 'noop' : 'update') : 'create';
+    } else if (issue && report.allGreen) {
+        action = 'close';
+    }
+    if (!dryRun) {
+        if (action === 'create') {
+            const labels = /** @type {{name: string}[]} */ (
+                JSON.parse(await runGh(['label', 'list', '--search', REGRESSION_LABEL, '--json', 'name']))
+            );
+            if (!labels.some(({name}) => name === REGRESSION_LABEL)) {
+                await runGh([
+                    'label',
+                    'create',
+                    REGRESSION_LABEL,
+                    '--color',
+                    'B60205',
+                    '--description',
+                    'CI landing telemetry regressions',
+                ]);
+            }
+            await runGh(['issue', 'create', '--title', REGRESSION_TITLE, '--label', REGRESSION_LABEL, '--body', body]);
+        } else if (action === 'update') {
+            await runGh(['issue', 'edit', String(issue.number), '--body', body]);
+        } else if (action === 'close') {
+            await runGh(['issue', 'close', String(issue.number), '--comment', body]);
+        }
+    }
+    return {action, issueNumber: issue?.number ?? null, body};
+}
+
+async function reportLanding() {
+    const days = Number(options.days);
+    const to = Date.now();
+    if (!Number.isSafeInteger(days) || days <= 0 || !Number.isFinite(new Date(to - days * 24 * HOUR_MS).getTime())) {
+        throw new Error('--days must be a positive integer within the supported date range.');
+    }
+    /** @type {IGhRunner} */
+    const runGh = async (args) => {
+        const readOnly = args[0] === 'api' || args[1] === 'list';
+        const request = args.find((arg) => arg.startsWith('repos/')) ?? args.slice(0, 2).join(' ');
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                return (await execFileAsync('gh', args, {encoding: 'utf8', maxBuffer: GH_MAX_BUFFER})).stdout;
+            } catch (error) {
+                const message = describeGhFailure(error);
+                // The attempt reader can switch to the exact-attempt fallback
+                // as soon as GitHub returns a server error.
+                const hasAttemptFallback = request.includes('/attempts/') && SERVER_FAILURE.test(message);
+                if (!readOnly || hasAttemptFallback || attempt >= NETWORK_ATTEMPTS || !NETWORK_FAILURE.test(message)) {
+                    throw new Error(`${request}: ${message}`, {cause: error});
+                }
+                await delay(1_500 * attempt);
+            }
+        }
+    };
+    const report = await collectLanding(runGh, {
+        from: to - days * 24 * HOUR_MS,
+        to,
+        branch: options.branch,
+        workflow: options.workflow,
+    });
+    const watchdog =
+        options['sync-issue'] || options['dry-run'] ? await syncLandingIssue(runGh, report, {dryRun: options['dry-run']}) : null;
+    if (options.json) {
+        process.stdout.write(`${JSON.stringify({...report, watchdog}, null, 2)}\n`);
+    } else {
+        const issue = watchdog?.issueNumber ? ` #${watchdog.issueNumber}` : '';
+        const status = watchdog ? `Watchdog${options['dry-run'] ? ' dry-run' : ''}: ${watchdog.action}${issue}\n\n` : '';
+        process.stdout.write(`${status}${watchdog?.body ?? formatLandingReport(report)}\n`);
+    }
+}
+
 function main() {
+    if (options.landing) {
+        return reportLanding();
+    }
+    if (options['sync-issue'] || options['dry-run']) {
+        throw new Error('--sync-issue and --dry-run require --landing.');
+    }
     if (options['verdict-times']) {
         reportVerdictTimes();
         return;
@@ -1018,12 +1630,12 @@ function main() {
 // importing this module must not reach the network.
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     try {
-        main();
+        await main();
     } catch (error) {
         // An agent reads this output to decide what to do next; one line it can
         // act on beats a stack trace through the API wrapper.
         process.stderr.write(
-            isNetworkFailure(error)
+            !options.landing && isNetworkFailure(error)
                 ? `ci-health: the GitHub API was unreachable after ${NETWORK_ATTEMPTS} attempts; nothing was read. Run it again.\n`
                 : `ci-health: ${describeGhFailure(error)}\n`,
         );
