@@ -1,5 +1,5 @@
 import type {IOcrDiagnostic, TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
+import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
 
@@ -9,6 +9,33 @@ export const OCR_TEXT_PROBE_UNAVAILABLE = '[text-probe-unavailable]';
 interface IOcrSelectablePage {
     pageNumber: number;
     languages: readonly string[];
+    paintedTextBoxes?: readonly TPdfOcrNormalizedBox[];
+}
+
+type THybridPaintedBoxesResolution =
+    {status: 'not-hybrid'} | {status: 'ready'; boxes: TPdfOcrNormalizedBox[]} | {status: 'unavailable'; reason: string};
+
+/**
+ * Shared fail-closed geometry rule for both desktop and browser pipelines:
+ * any selected page with visible painted text (including repeat runs over
+ * existing EVB layers, which probe an EVB-stripped PDF view) requires usable
+ * painted word boxes before OCR may write beside the preserved painted text.
+ */
+function resolveHybridPaintedTextBoxes(
+    pageVisibility: IPdfOcrPageTextVisibility | undefined,
+    extractedText: string,
+    paintedBoxes: readonly TPdfOcrNormalizedBox[] | undefined,
+): THybridPaintedBoxesResolution {
+    if (!pageVisibility?.paintedText) {
+        return {status: 'not-hybrid'};
+    }
+    if (paintedBoxes === undefined) {
+        return {status: 'unavailable', reason: 'painted-text geometry probe was unavailable'};
+    }
+    if (paintedBoxes.length === 0 && extractedText.trim().length > 0) {
+        return {status: 'unavailable', reason: 'painted-text geometry probe returned no word boxes'};
+    }
+    return {status: 'ready', boxes: [...paintedBoxes]};
 }
 
 /**
@@ -23,6 +50,7 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
     supersessionPolicy: TOcrTextSupersessionPolicy;
     visibility: ReadonlyMap<number, IPdfOcrPageTextVisibility>;
     texts: ReadonlyMap<number, string>;
+    textBoxes?: ReadonlyMap<number, readonly TPdfOcrNormalizedBox[] | undefined>;
     log?: (level: 'debug' | 'warn', message: string) => void;
 }) {
     const pages: TPage[] = [];
@@ -80,7 +108,22 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
                 skipUnsupportedPage(page.pageNumber, unsupported);
                 continue;
             }
-            pages.push(page);
+            const paintedBoxes = resolveHybridPaintedTextBoxes(pageVisibility, extractedText, input.textBoxes?.get(page.pageNumber));
+            if (paintedBoxes.status === 'unavailable') {
+                const message = `Skipped page ${page.pageNumber}: visible painted text could not be deduplicated safely (${paintedBoxes.reason})`;
+                input.log?.('warn', message);
+                warnings.push(message);
+                diagnostics.push({
+                    code: 'OCR_EXISTING_TEXT_SKIPPED',
+                    severity: 'warning',
+                    pageNumber: requirePageNumber(page.pageNumber),
+                    message,
+                });
+                continue;
+            }
+            pages.push(
+                paintedBoxes.status === 'ready' && paintedBoxes.boxes.length > 0 ? {...page, paintedTextBoxes: paintedBoxes.boxes} : page,
+            );
             continue;
         }
         // Keeping a page's own text is what the policy asked for, so it is

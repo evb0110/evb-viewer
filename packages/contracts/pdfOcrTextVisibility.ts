@@ -1,8 +1,13 @@
 import * as v from 'valibot';
 
 export const PDF_OCR_TEXT_VISIBILITY_FORMAT = 'evb-pdf-ocr-text-visibility';
-export const PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION = 3;
+export const PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION = 4;
 export const PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES = 64 * 1024 * 1024;
+
+const UNIT_COORD_SCHEMA = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1));
+
+/** Normalized displayed-page `[left, top, right, bottom]` box in `[0, 1]` (top-left origin). */
+export type TPdfOcrNormalizedBox = [number, number, number, number];
 
 /**
  * One line of an EVB OCR layer in the layer's text space, y up: its text
@@ -25,8 +30,12 @@ export type IPdfOcrLayerLine = v.InferOutput<typeof PDF_OCR_LAYER_LINE_SCHEMA>;
  * through. `hiddenText` is hidden text needing replacement, including legacy
  * EVB line-wide ActualText with unusable word geometry; `uncertain` names
  * text the inspection could not read or the writer keeps; `unsupported` names
- * why the writer refuses to replace the page. `evbOcrLines` are the EVB
- * layer's lines in recognition order, when the caller asked for them.
+ * why the writer refuses to replace the page; `imageCoverage` is the fraction
+ * of the visible page covered by qualifying drawn raster images;
+ * `bitonalImageCoverage` is the fraction covered by qualifying 1-bit monochrome
+ * (`ImageMask` or `BitsPerComponent == 1`) scan images; `rotation` is the page's
+ * clockwise display rotation (`0`, `90`, `180`, or `270`); and `evbOcrLines`
+ * are the EVB layer's lines in recognition order when requested.
  */
 const PDF_OCR_PAGE_TEXT_VISIBILITY_SCHEMA = v.strictObject({
     pageNumber: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
@@ -36,15 +45,33 @@ const PDF_OCR_PAGE_TEXT_VISIBILITY_SCHEMA = v.strictObject({
     uncertain: v.nullable(v.string()),
     unsupported: v.nullable(v.string()),
     evbOcrLines: v.nullable(v.array(PDF_OCR_LAYER_LINE_SCHEMA)),
+    imageCoverage: UNIT_COORD_SCHEMA,
+    bitonalImageCoverage: UNIT_COORD_SCHEMA,
+    rotation: v.picklist([0, 90, 180, 270]),
 });
 
 export const PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA = v.strictObject({
     format: v.literal(PDF_OCR_TEXT_VISIBILITY_FORMAT),
     schemaVersion: v.literal(PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION),
     pages: v.array(PDF_OCR_PAGE_TEXT_VISIBILITY_SCHEMA),
+    stripIncrementBase64: v.optional(v.string()),
 });
 
 export type IPdfOcrPageTextVisibility = v.InferOutput<typeof PDF_OCR_PAGE_TEXT_VISIBILITY_SCHEMA>;
+
+export const PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA = v.object({
+    source: v.instance(Blob),
+    pages: v.pipe(v.array(v.pipe(v.number(), v.safeInteger(), v.minValue(1))), v.minLength(1)),
+    withEvbOcrText: v.boolean(),
+    stripEvbOcrIncrement: v.optional(v.boolean()),
+});
+
+/** Encodes the optional wire tail for `OP_OCR_TEXT_VISIBILITY` requests. */
+export function encodeOcrTextVisibilityTail(options: object): Uint8Array | undefined {
+    const record = options as {withEvbOcrText?: boolean; stripEvbOcrIncrement?: boolean};
+    const flag = record.stripEvbOcrIncrement ? 'strip-evb-ocr-increment' : record.withEvbOcrText ? 'with-evb-ocr-text' : null;
+    return flag === null ? undefined : new TextEncoder().encode(flag);
+}
 
 export function decodePdfOcrTextVisibilityReport(value: unknown) {
     return v.parse(PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, value);

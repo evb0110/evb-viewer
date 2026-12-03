@@ -263,7 +263,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
             return result(
                 JSON.stringify({
                     format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 3,
+                    schemaVersion: 4,
                     pages: pageNumbers.map((pageNumber) => ({
                         pageNumber,
                         evbOcrLayer: true,
@@ -281,6 +281,9 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
                                 size: 10,
                             },
                         ],
+                        imageCoverage: 0,
+                        bitonalImageCoverage: 0,
+                        rotation: 0,
                     })),
                 }),
             );

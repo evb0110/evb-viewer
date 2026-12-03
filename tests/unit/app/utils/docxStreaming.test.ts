@@ -51,6 +51,9 @@ function layerPage(pageNumber: number) {
         uncertain: null,
         unsupported: null,
         evbOcrLines: engine.lines,
+        imageCoverage: 0,
+        bitonalImageCoverage: 0,
+        rotation: 0,
     };
 }
 
