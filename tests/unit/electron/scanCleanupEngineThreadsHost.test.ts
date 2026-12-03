@@ -5,7 +5,7 @@ import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {
     resolveScanCleanupEngineLayeredRenderResources,
@@ -295,12 +295,87 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         expect(broker.getSnapshot().active).toBe(0);
     });
 
-    it('produces byte-identical outputs to Host A at 1 thread and 4 threads and selects Host A vs Host B per D04', async () => {
+    it.each<{
+        name: string;
+        spread?: boolean;
+        makeRequest: (input: string, outPrefix: string) => IScanCleanupEngineRequest;
+    }>([
+        {
+            name: 'ocr-clean-pnm',
+            makeRequest: (input, prefix) => ({
+                operation: 'render-page',
+                planesMode: 'raw',
+                requestJson: JSON.stringify({
+                    options: createOcrScanCleanupOptions('clean', 300),
+                    sourcePageIndex: 0,
+                    canvasScope: 'page',
+                    renderMode: 'preview',
+                }),
+                attachments: [{role: 'input', path: input}],
+                outputs: [{outputIndex: 0, role: 'composite', path: `${prefix}.pnm`, encoding: 'pnm'}],
+            }),
+        },
+        {
+            name: 'ocr-polarity-only-pnm',
+            makeRequest: (input, prefix) => ({
+                operation: 'render-page',
+                planesMode: 'raw',
+                requestJson: JSON.stringify({
+                    options: createOcrScanCleanupOptions('polarity-only', 300),
+                    sourcePageIndex: 0,
+                    canvasScope: 'page',
+                    renderMode: 'preview',
+                }),
+                attachments: [{role: 'input', path: input}],
+                outputs: [{outputIndex: 0, role: 'composite', path: `${prefix}.pnm`, encoding: 'pnm'}],
+            }),
+        },
+        {
+            name: 'spread-encoded-png',
+            spread: true,
+            makeRequest: (input, prefix) => ({
+                operation: 'render-page',
+                planesMode: 'encoded',
+                requestJson: JSON.stringify({
+                    options: {
+                        ...createOcrScanCleanupOptions('clean', 300),
+                        ocrMode: false,
+                        matchPageSize: false,
+                        layout: 'force-two-page',
+                        outputMode: 'bw',
+                    },
+                    sourcePageIndex: 0,
+                    canvasScope: 'page',
+                    renderMode: 'preview',
+                }),
+                attachments: [{role: 'input', path: input}],
+                outputs: [
+                    {outputIndex: 0, role: 'composite', path: `${prefix}-left.png`, encoding: 'png'},
+                    {outputIndex: 1, role: 'composite', path: `${prefix}-right.png`, encoding: 'png'},
+                ],
+            }),
+        },
+        {
+            name: 'analyze-page',
+            makeRequest: (input) => ({
+                operation: 'analyze-page',
+                planesMode: 'raw',
+                requestJson: JSON.stringify({
+                    options: {
+                        ...createOcrScanCleanupOptions('clean', 300),
+                        ocrMode: false,
+                    },
+                    sourcePageIndex: 0,
+                    canvasScope: 'page',
+                    analysisPurpose: 'page-plan',
+                }),
+                attachments: [{role: 'input', path: input}],
+            }),
+        },
+    ])('produces byte-identical $name output in Host A and Host B at 1 and 4 threads', async ({spread, makeRequest}) => {
         const dir = await makeTempDir();
-        const singleInput = join(dir, 'page.ppm');
-        const spreadInput = join(dir, 'spread.ppm');
-        await writeFile(singleInput, createSyntheticTextPpm(280, 360, false));
-        await writeFile(spreadInput, createSyntheticTextPpm(520, 320, true));
+        const input = join(dir, 'page.ppm');
+        await writeFile(input, spread ? createSyntheticTextPpm(320, 208, true) : createSyntheticTextPpm(220, 286));
 
         const broker = createTestBroker();
         await broker.run(
@@ -311,145 +386,60 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 resources: {cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
-                const cases: Array<{
-                    name: string;
-                    makeRequest: (outPrefix: string) => IScanCleanupEngineRequest;
-                    outputFiles: (outPrefix: string) => string[];
-                }> = [
-                    {
-                        name: 'ocr-clean-pnm',
-                        makeRequest: (prefix) => ({
-                            operation: 'render-page',
-                            planesMode: 'raw',
-                            requestJson: JSON.stringify({
-                                options: createOcrScanCleanupOptions('clean', 300),
-                                sourcePageIndex: 0,
-                                canvasScope: 'page',
-                                renderMode: 'preview',
-                            }),
-                            attachments: [{role: 'input', path: singleInput}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: `${prefix}.pnm`, encoding: 'pnm'}],
-                        }),
-                        outputFiles: (prefix) => [`${prefix}.pnm`],
+                // Host A (exclusivePage: false with 4 tokens must still choose Host A per D04).
+                const hostARequest = makeRequest(input, join(dir, 'host-a'));
+                const hostAResult = await runScanCleanupEngineCall(hostARequest, {
+                    brokerRun,
+                    cpuTokens: 4,
+                    exclusivePage: false,
+                    signal: new AbortController().signal,
+                });
+                expect(hostAResult.variant).toBe('single');
+
+                // Host B at 1 thread (via test override) for 1-thread parity verification.
+                setScanCleanupEngineThreadsTestOptionsForTests({forceThreads: 1});
+                const hostB1Request = makeRequest(input, join(dir, 'host-b-1'));
+                const hostB1Result = await runScanCleanupEngineCall(hostB1Request, {
+                    brokerRun,
+                    cpuTokens: 4,
+                    exclusivePage: true,
+                    signal: new AbortController().signal,
+                });
+                setScanCleanupEngineThreadsTestOptionsForTests(null);
+                expect(hostB1Result.variant).toBe('threads');
+
+                // Host B at 4 threads (production D04 selection: exclusivePage=true, cpuTokens=4).
+                const stages: IScanCleanupEngineProgress['stage'][] = [];
+                const hostB4Request = makeRequest(input, join(dir, 'host-b-4'));
+                const hostB4Result = await runScanCleanupEngineCall(hostB4Request, {
+                    brokerRun,
+                    cpuTokens: 4,
+                    exclusivePage: true,
+                    signal: new AbortController().signal,
+                    onProgress: (progress) => {
+                        stages.push(progress.stage);
                     },
-                    {
-                        name: 'ocr-polarity-only-pnm',
-                        makeRequest: (prefix) => ({
-                            operation: 'render-page',
-                            planesMode: 'raw',
-                            requestJson: JSON.stringify({
-                                options: createOcrScanCleanupOptions('polarity-only', 300),
-                                sourcePageIndex: 0,
-                                canvasScope: 'page',
-                                renderMode: 'preview',
-                            }),
-                            attachments: [{role: 'input', path: singleInput}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: `${prefix}.pnm`, encoding: 'pnm'}],
-                        }),
-                        outputFiles: (prefix) => [`${prefix}.pnm`],
-                    },
-                    {
-                        name: 'spread-encoded-png',
-                        makeRequest: (prefix) => ({
-                            operation: 'render-page',
-                            planesMode: 'encoded',
-                            requestJson: JSON.stringify({
-                                options: {
-                                    ...createOcrScanCleanupOptions('clean', 300),
-                                    ocrMode: false,
-                                    matchPageSize: false,
-                                    layout: 'force-two-page',
-                                    outputMode: 'bw',
-                                },
-                                sourcePageIndex: 0,
-                                canvasScope: 'page',
-                                renderMode: 'preview',
-                            }),
-                            attachments: [{role: 'input', path: spreadInput}],
-                            outputs: [
-                                {outputIndex: 0, role: 'composite', path: `${prefix}-left.png`, encoding: 'png'},
-                                {outputIndex: 1, role: 'composite', path: `${prefix}-right.png`, encoding: 'png'},
-                            ],
-                        }),
-                        outputFiles: (prefix) => [`${prefix}-left.png`, `${prefix}-right.png`],
-                    },
-                    {
-                        name: 'analyze-page',
-                        makeRequest: () => ({
-                            operation: 'analyze-page',
-                            planesMode: 'raw',
-                            requestJson: JSON.stringify({
-                                options: {
-                                    ...createOcrScanCleanupOptions('clean', 300),
-                                    ocrMode: false,
-                                },
-                                sourcePageIndex: 0,
-                                canvasScope: 'page',
-                                analysisPurpose: 'page-plan',
-                            }),
-                            attachments: [{role: 'input', path: singleInput}],
-                        }),
-                        outputFiles: () => [],
-                    },
-                ];
+                });
+                expect(hostB4Result.variant).toBe('threads');
+                expect(stages.length).toBeGreaterThan(0);
 
-                for (const testCase of cases) {
-                    const hostAPrefix = join(dir, `${testCase.name}-host-a`);
-                    const hostB1Prefix = join(dir, `${testCase.name}-host-b-1`);
-                    const hostB4Prefix = join(dir, `${testCase.name}-host-b-4`);
+                // Byte-identical outputs and metadata JSON across Host A, Host B (1 thread), and Host B (4 threads).
+                expect(hostB1Result.pageMetadataJson).toBe(hostAResult.pageMetadataJson);
+                expect(hostB4Result.pageMetadataJson).toBe(hostAResult.pageMetadataJson);
+                expect(hostB1Result.detailsJson).toBe(hostAResult.detailsJson);
+                expect(hostB4Result.detailsJson).toBe(hostAResult.detailsJson);
+                expect(hostB1Result.outputs.map((o) => o.metadataJson)).toEqual(hostAResult.outputs.map((o) => o.metadataJson));
+                expect(hostB4Result.outputs.map((o) => o.metadataJson)).toEqual(hostAResult.outputs.map((o) => o.metadataJson));
 
-                    // Host A (exclusivePage: false with 4 tokens must still choose Host A per D04).
-                    const hostAResult = await runScanCleanupEngineCall(testCase.makeRequest(hostAPrefix), {
-                        brokerRun,
-                        cpuTokens: 4,
-                        exclusivePage: false,
-                        signal: new AbortController().signal,
-                    });
-                    expect(hostAResult.variant).toBe('single');
-
-                    // Host B at 1 thread (via test override) for 1-thread parity verification.
-                    setScanCleanupEngineThreadsTestOptionsForTests({forceThreads: 1});
-                    const hostB1Result = await runScanCleanupEngineCall(testCase.makeRequest(hostB1Prefix), {
-                        brokerRun,
-                        cpuTokens: 4,
-                        exclusivePage: true,
-                        signal: new AbortController().signal,
-                    });
-                    setScanCleanupEngineThreadsTestOptionsForTests(null);
-                    expect(hostB1Result.variant).toBe('threads');
-
-                    // Host B at 4 threads (production D04 selection: exclusivePage=true, cpuTokens=4).
-                    const stages: IScanCleanupEngineProgress['stage'][] = [];
-                    const hostB4Result = await runScanCleanupEngineCall(testCase.makeRequest(hostB4Prefix), {
-                        brokerRun,
-                        cpuTokens: 4,
-                        exclusivePage: true,
-                        signal: new AbortController().signal,
-                        onProgress: (progress) => {
-                            stages.push(progress.stage);
-                        },
-                    });
-                    expect(hostB4Result.variant).toBe('threads');
-                    expect(stages.length).toBeGreaterThan(0);
-
-                    // Byte-identical outputs and metadata JSON across Host A, Host B (1 thread), and Host B (4 threads).
-                    expect(hostB1Result.pageMetadataJson).toBe(hostAResult.pageMetadataJson);
-                    expect(hostB4Result.pageMetadataJson).toBe(hostAResult.pageMetadataJson);
-                    expect(hostB1Result.detailsJson).toBe(hostAResult.detailsJson);
-                    expect(hostB4Result.detailsJson).toBe(hostAResult.detailsJson);
-                    expect(hostB1Result.outputs.map((o) => o.metadataJson)).toEqual(hostAResult.outputs.map((o) => o.metadataJson));
-                    expect(hostB4Result.outputs.map((o) => o.metadataJson)).toEqual(hostAResult.outputs.map((o) => o.metadataJson));
-
-                    const filesA = testCase.outputFiles(hostAPrefix);
-                    const filesB1 = testCase.outputFiles(hostB1Prefix);
-                    const filesB4 = testCase.outputFiles(hostB4Prefix);
-                    for (let i = 0; i < filesA.length; i += 1) {
-                        const bytesA = await readFile(filesA[i]!);
-                        const bytesB1 = await readFile(filesB1[i]!);
-                        const bytesB4 = await readFile(filesB4[i]!);
-                        expect(bytesB1.equals(bytesA), `${testCase.name} 1-thread output ${i}`).toBe(true);
-                        expect(bytesB4.equals(bytesA), `${testCase.name} 4-thread output ${i}`).toBe(true);
-                    }
+                const filesA = hostARequest.outputs ?? [];
+                const filesB1 = hostB1Request.outputs ?? [];
+                const filesB4 = hostB4Request.outputs ?? [];
+                for (const [i, output] of filesA.entries()) {
+                    const bytesA = await readFile(output.path);
+                    const bytesB1 = await readFile(filesB1[i]!.path);
+                    const bytesB4 = await readFile(filesB4[i]!.path);
+                    expect(bytesB1.equals(bytesA), `1-thread output ${i}`).toBe(true);
+                    expect(bytesB4.equals(bytesA), `4-thread output ${i}`).toBe(true);
                 }
             },
         );
@@ -836,73 +826,71 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         expect(broker.getSnapshot().active).toBe(0);
     });
 
-    describe('D05 >256 MiB high-water recycling', () => {
-        let recycleDir = '';
-        let largeInput = '';
+    it('applies D05 >256 MiB high-water recycling to Host B shared linear memory', async () => {
+        const dir = await makeTempDir();
+        const input = join(dir, 'page.ppm');
+        await writeFile(input, createSyntheticTextPpm(320, 420));
 
-        beforeAll(async () => {
-            recycleDir = await mkdtemp(join(tmpdir(), 'evb-sc-d05-recycle-'));
-            largeInput = join(recycleDir, 'large.ppm');
-            // Polarity-only render on a large raster crosses > 256 MiB shared linear memory without heavy clean-pass morphology.
-            await writeFile(largeInput, createSyntheticTextPpm(4_600, 5_600));
+        // Reach the production high-water limit through actual shared memory growth
+        // while keeping the raster small. The real controller measures the grown memory.
+        const wasmPageBytes = 64 * 1024;
+        const highWaterPages = SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES / wasmPageBytes;
+        setScanCleanupEngineThreadsWorkerFactoriesForTests({
+            thread: (workerPath, workerData) => {
+                const pagesToGrow = highWaterPages + 1 - workerData.memory.buffer.byteLength / wasmPageBytes;
+                if (pagesToGrow > 0) {
+                    workerData.memory.grow(pagesToGrow);
+                }
+                return new Worker(workerPath, {workerData});
+            },
         });
 
-        afterAll(async () => {
-            if (recycleDir) {
-                await rm(recycleDir, {recursive: true, force: true});
-            }
-        });
-
-        it('applies D05 >256 MiB high-water recycling to Host B shared linear memory', async () => {
-            const broker = createTestBroker();
-            // Verify > 256 MiB shared linear memory recycles all 5 workers immediately inside a session.
-            resetScanCleanupEngineStatsForTests();
-            await broker.run(
-                {
-                    ownerId: 'test:d05-recycle',
-                    kind: 'ocr-preprocess',
-                    priority: 'user',
-                    resources: {cpuTokens: 4, estimatedResidentBytes: 2 * GIB, nativeProcesses: 0, ioWeight: 1},
-                },
-                async (brokerRun) => {
-                    await withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
-                        const outLarge = join(recycleDir, 'large-out.pnm');
-                        const resLarge = await runScanCleanupEngineCall(
-                            {
-                                operation: 'render-page',
-                                planesMode: 'raw',
-                                requestJson: JSON.stringify({
-                                    options: createOcrScanCleanupOptions('polarity-only', 150),
-                                    sourcePageIndex: 0,
-                                    canvasScope: 'page',
-                                    renderMode: 'preview',
-                                }),
-                                attachments: [{role: 'input', path: largeInput}],
-                                outputs: [{outputIndex: 0, role: 'composite', path: outLarge, encoding: 'pnm'}],
-                            },
-                            {
-                                brokerRun: sessionRun,
-                                cpuTokens: 4,
-                                exclusivePage: true,
-                                signal: new AbortController().signal,
-                            },
-                        );
-                        expect(resLarge.variant).toBe('threads');
-                        expect(resLarge.linearMemoryBytes).toBeGreaterThan(SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES);
-                        expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(1);
-                        expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
-                        expect(existsSync(outLarge)).toBe(true);
-                    });
-                },
-            );
-            expect(broker.getSnapshot().active).toBe(0);
-        });
+        const broker = createTestBroker();
+        await broker.run(
+            {
+                ownerId: 'test:d05-recycle',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                await withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                    const output = join(dir, 'out.pnm');
+                    const result = await runScanCleanupEngineCall(
+                        {
+                            operation: 'render-page',
+                            planesMode: 'raw',
+                            requestJson: JSON.stringify({
+                                options: createOcrScanCleanupOptions('polarity-only', 150),
+                                sourcePageIndex: 0,
+                                canvasScope: 'page',
+                                renderMode: 'preview',
+                            }),
+                            attachments: [{role: 'input', path: input}],
+                            outputs: [{outputIndex: 0, role: 'composite', path: output, encoding: 'pnm'}],
+                        },
+                        {
+                            brokerRun: sessionRun,
+                            cpuTokens: 4,
+                            exclusivePage: true,
+                            signal: new AbortController().signal,
+                        },
+                    );
+                    expect(result.variant).toBe('threads');
+                    expect(result.linearMemoryBytes).toBeGreaterThan(SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES);
+                    expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(1);
+                    expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+                    expect(existsSync(output)).toBe(true);
+                });
+            },
+        );
+        expect(broker.getSnapshot().active).toBe(0);
     });
 
     it('preserves S12 partial rollback on Host B multi-output commit failure without deleting pre-existing destinations', async () => {
         const dir = await makeTempDir();
         const spreadInput = join(dir, 'spread-s12.ppm');
-        await writeFile(spreadInput, createSyntheticTextPpm(640, 420, true));
+        await writeFile(spreadInput, createSyntheticTextPpm(320, 208, true));
 
         const newFirstOut = join(dir, 'left-new.png');
         const badSecondOut = join(dir, 'missing-subdir', 'right.png');
@@ -1015,7 +1003,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         const dir = await makeTempDir();
         const singleLaneInput = join(dir, 'ocr-single.ppm');
         const multiLaneInput = join(dir, 'ocr-multi.ppm');
-        const pageBytes = createSyntheticTextPpm(420, 560);
+        const pageBytes = createSyntheticTextPpm(280, 360);
         await writeFile(singleLaneInput, pageBytes);
         await writeFile(multiLaneInput, pageBytes);
 
