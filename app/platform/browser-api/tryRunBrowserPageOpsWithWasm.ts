@@ -46,8 +46,8 @@ import {runBrowserDecryptFileWasm} from '@app/platform/browser-api/runBrowserDec
 import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
-// Page-structure edits read and write files through the engine's host imports, not a request buffer.
-type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure'>;
+// Host-file writers read and write files through the engine's host imports, not a request buffer.
+type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure' | 'printAppearances'>;
 
 const wasmCatalogResultSchema = v.pipe(
     v.unknown(),
@@ -180,87 +180,10 @@ function evictIfAboveHighWater(tool: IPdfPageOpsWasmExports) {
     releasePdfPageOpsWasmAboveHighWater(tool);
 }
 
-function getRequestPages(request: TBrowserPageOpsWasmRequest): number[] {
-    switch (request.type) {
-        case 'printLayout':
-            return request.payload.pageNumbers;
-        case 'inspectScanCleanupPdf':
-            return request.payload.pages;
-        case 'splitPages':
-        case 'renderScanCleanupRaster':
-        case 'overlayText':
-        case 'recompressImages':
-        case 'replacePageImages':
-        case 'textBoxAppearance':
-            return [];
-    }
-}
-
-function getRequestData(request: TBrowserPageOpsWasmRequest): Uint8Array {
-    switch (request.type) {
-        case 'printLayout':
-        case 'inspectScanCleanupPdf':
-        case 'splitPages':
-        case 'overlayText':
-        case 'recompressImages':
-        case 'replacePageImages':
-            return request.payload.data;
-        case 'renderScanCleanupRaster':
-            return request.payload.data ?? new Uint8Array();
-        case 'textBoxAppearance':
-            return new Uint8Array();
-    }
-}
-
-function getInsertionData(request: TBrowserPageOpsWasmRequest): Uint8Array {
-    if (request.type === 'textBoxAppearance') {
-        return new TextEncoder().encode(JSON.stringify(request.payload));
-    }
-    if (request.type === 'printLayout') {
-        return new TextEncoder().encode(`${request.payload.viewMode} ${request.payload.orientation}`);
-    }
-    return new Uint8Array();
-}
-
 interface IInstructedWasmRequest {
     data: Uint8Array;
     instructions: unknown;
     attachments: Uint8Array[];
-}
-
-/** The writers whose desktop commands read a JSON instructions file. */
-function getInstructedRequest(request: TBrowserPageOpsWasmRequest): IInstructedWasmRequest | null {
-    switch (request.type) {
-        case 'splitPages':
-        case 'recompressImages':
-            return {
-                data: request.payload.data,
-                instructions: request.payload.instructions,
-                attachments: [],
-            };
-        case 'renderScanCleanupRaster':
-            return {
-                data: request.payload.data ?? new Uint8Array(),
-                instructions: request.payload.request,
-                attachments: [],
-            };
-        case 'overlayText':
-            return {
-                data: request.payload.data,
-                instructions: request.payload.instructions,
-                attachments: [request.payload.sourceData],
-            };
-        case 'replacePageImages':
-            return {
-                data: request.payload.data,
-                instructions: request.payload.instructions,
-                attachments: request.payload.replacementPdfs,
-            };
-        case 'textBoxAppearance':
-        case 'printLayout':
-        case 'inspectScanCleanupPdf':
-            return null;
-    }
 }
 
 /** The document, its JSON instructions, then each attached PDF with its length. */
@@ -293,17 +216,52 @@ function buildInstructedWasmRequest(operation: number, payload: IInstructedWasmR
     return output;
 }
 
-function buildWasmRequest(request: TBrowserPageOpsWasmRequest) {
-    const instructed = getInstructedRequest(request);
-    if (instructed !== null) {
-        return buildInstructedWasmRequest(OPERATION_CODES[request.type], instructed);
+function buildWasmRequest(request: TBrowserPageOpsWasmRequest): Uint8Array<ArrayBuffer> {
+    switch (request.type) {
+        case 'splitPages':
+        case 'recompressImages':
+            return buildInstructedWasmRequest(OPERATION_CODES[request.type], {
+                data: request.payload.data,
+                instructions: request.payload.instructions,
+                attachments: [],
+            });
+        case 'renderScanCleanupRaster':
+            return buildInstructedWasmRequest(OPERATION_CODES.renderScanCleanupRaster, {
+                data: request.payload.data ?? new Uint8Array(),
+                instructions: request.payload.request,
+                attachments: [],
+            });
+        case 'overlayText':
+            return buildInstructedWasmRequest(OPERATION_CODES.overlayText, {
+                data: request.payload.data,
+                instructions: request.payload.instructions,
+                attachments: [request.payload.sourceData],
+            });
+        case 'replacePageImages':
+            return buildInstructedWasmRequest(OPERATION_CODES.replacePageImages, {
+                data: request.payload.data,
+                instructions: request.payload.instructions,
+                attachments: request.payload.replacementPdfs,
+            });
+        case 'textBoxAppearance':
+            return buildStandardFrame({
+                operation: OPERATION_CODES.textBoxAppearance,
+                insertionData: new TextEncoder().encode(JSON.stringify(request.payload)),
+            });
+        case 'printLayout':
+            return buildStandardFrame({
+                operation: OPERATION_CODES.printLayout,
+                pages: request.payload.pageNumbers,
+                data: request.payload.data,
+                insertionData: new TextEncoder().encode(`${request.payload.viewMode} ${request.payload.orientation}`),
+            });
+        case 'inspectScanCleanupPdf':
+            return buildStandardFrame({
+                operation: OPERATION_CODES.inspectScanCleanupPdf,
+                pages: request.payload.pages,
+                data: request.payload.data,
+            });
     }
-    return buildStandardFrame({
-        operation: OPERATION_CODES[request.type],
-        pages: getRequestPages(request),
-        data: getRequestData(request),
-        insertionData: getInsertionData(request),
-    });
 }
 
 function readJsonResult(output: Uint8Array) {

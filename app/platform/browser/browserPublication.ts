@@ -10,8 +10,12 @@ import {getErrorMessage} from '@app/utils/error';
 
 const HANDLE_PREFIX = 'handle:';
 const DOWNLOAD_PREFIX = 'download:';
+const FILE_HANDLE_LOCK_PREFIX = 'evb-file-handle:';
 const PUBLISH_CHUNK_BYTES = 4 * 1024 * 1024;
 const PUBLISH_LOCK = 'evb-viewer:browser-publish';
+
+/** Per-source lock coordinating stored file handle publication and startup cleanup. */
+export const browserFileHandleLockName = (key: string) => `${FILE_HANDLE_LOCK_PREFIX}${key}`;
 
 /** A destination that is a file the person picked: Save writes it through its handle. */
 export const handleDestination = (key: string) => `${HANDLE_PREFIX}${key}`;
@@ -43,16 +47,18 @@ export function rememberFileHandle(key: string, handle: FileSystemFileHandle) {
 /** Keeps `handle` for `key` across reloads too, for recovery and Recent Files. */
 export async function storeFileHandle(key: string, handle: FileSystemFileHandle) {
     handles.set(key, handle);
-    await fileHandleStore.put(key, {handle, name: handle.name}).catch((error: unknown) => {
-        if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
-            return;
-        }
-        BrowserLogger.warn('browser-publication', 'Could not persist a file handle', {
-            key,
-            fileName: handle.name,
-            error: getErrorMessage(error),
-        });
-    });
+    await runBrowserLock(browserFileHandleLockName(key), () => fileHandleStore.put(key, {handle, name: handle.name})).catch(
+        (error: unknown) => {
+            if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
+                return;
+            }
+            BrowserLogger.warn('browser-publication', 'Could not persist a file handle', {
+                key,
+                fileName: handle.name,
+                error: getErrorMessage(error),
+            });
+        },
+    );
 }
 
 export async function resolveFileHandle(key: string) {

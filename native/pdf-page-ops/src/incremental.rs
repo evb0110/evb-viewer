@@ -763,14 +763,33 @@ pub(crate) fn build_incremental_revision_with_spelling<'a>(
     );
     let mut serialized = serialize_incremental_objects(incremental, &spelling)?;
     let xref_start = incremental.offset_after(serialized.bytes.len())?;
-
-    if use_xref_stream || xref_start > MAX_CLASSIC_XREF_OFFSET {
-        if !use_xref_stream && ensure_pdf_15_catalog_version(incremental)? {
-            serialized = serialize_incremental_objects(incremental, &spelling)?;
-        }
-        write_xref_stream_revision(incremental, serialized)
+    let promote = !use_xref_stream && xref_start > MAX_CLASSIC_XREF_OFFSET;
+    if promote && ensure_pdf_15_catalog_version(incremental)? {
+        serialized = serialize_incremental_objects(incremental, &spelling)?;
+    }
+    if !incremental.preserve_trailer_id {
+        let id = file_identifiers(Some(incremental.get_prev_documents()), &serialized.bytes)?;
+        incremental.new_document.trailer.set("ID", id);
+    }
+    let mut trailer = incremental.new_document.trailer.clone();
+    for key in [
+        b"Type".as_slice(),
+        b"W",
+        b"Index",
+        b"Length",
+        b"Filter",
+        b"DecodeParms",
+    ] {
+        trailer.remove(key);
+    }
+    let max_id = incremental
+        .new_document
+        .max_id
+        .max(incremental.get_prev_documents().max_id);
+    if use_xref_stream || promote {
+        write_xref_stream_revision(incremental, serialized, trailer, max_id)
     } else {
-        write_classic_xref_revision(incremental, serialized)
+        write_classic_xref_revision(incremental, serialized, trailer, max_id)
     }
 }
 
@@ -820,16 +839,11 @@ fn serialize_incremental_objects<'i, 's: 'i>(
         }
         let offset = incremental.offset_after(revision.len())?;
         entries.push((object_id, offset));
-        crate::pdf_writer::write_indirect_object_with_spelling(
-            &mut revision,
-            object_id,
-            object,
-            |path, value| {
-                incremental
-                    .real_spelling(object_id, path, value)
-                    .or_else(|| spelling(object_id, path, value))
-            },
-        )?;
+        write_indirect_object_with_spelling(&mut revision, object_id, object, |path, value| {
+            incremental
+                .real_spelling(object_id, path, value)
+                .or_else(|| spelling(object_id, path, value))
+        })?;
     }
     Ok(SerializedIncrementalObjects {
         bytes: revision,
@@ -840,6 +854,8 @@ fn serialize_incremental_objects<'i, 's: 'i>(
 fn write_classic_xref_revision(
     incremental: &IncrementalDocument,
     serialized: SerializedIncrementalObjects,
+    mut trailer: Dictionary,
+    max_id: u32,
 ) -> Result<Vec<u8>> {
     let SerializedIncrementalObjects { mut bytes, entries } = serialized;
     let xref_start = incremental.offset_after(bytes.len())?;
@@ -853,25 +869,14 @@ fn write_classic_xref_revision(
 
     bytes.extend_from_slice(b"xref\n");
     for run in consecutive_object_runs(&entries) {
-        let first_id = run.first().unwrap().0 .0;
-        writeln!(bytes, "{} {}", first_id, run.len())?;
+        writeln!(bytes, "{} {}", run[0].0 .0, run.len())?;
         for (object_id, offset) in run {
             writeln!(bytes, "{offset:010} {:05} n ", object_id.1)?;
         }
     }
-    let mut trailer = incremental.new_document.trailer.clone();
-    sanitize_incremental_trailer(&mut trailer);
-    trailer.set(
-        "Size",
-        i64::from(
-            incremental
-                .new_document
-                .max_id
-                .max(incremental.get_prev_documents().max_id),
-        ) + 1,
-    );
+    trailer.set("Size", i64::from(max_id) + 1);
     bytes.extend_from_slice(b"trailer\n");
-    crate::pdf_writer::write_direct_dictionary(&mut bytes, &trailer)?;
+    write_direct_dictionary(&mut bytes, &trailer)?;
     write!(bytes, "\nstartxref\n{xref_start}\n%%EOF")?;
     Ok(bytes)
 }
@@ -879,17 +884,14 @@ fn write_classic_xref_revision(
 fn write_xref_stream_revision(
     incremental: &IncrementalDocument,
     serialized: SerializedIncrementalObjects,
+    mut trailer: Dictionary,
+    max_id: u32,
 ) -> Result<Vec<u8>> {
     let SerializedIncrementalObjects {
         mut bytes,
         mut entries,
     } = serialized;
-    let xref_object_id = incremental
-        .new_document
-        .max_id
-        .max(incremental.get_prev_documents().max_id)
-        .checked_add(1)
-        .ok_or("PDF object number overflow")?;
+    let xref_object_id = max_id.checked_add(1).ok_or("PDF object number overflow")?;
     let xref_offset = incremental.offset_after(bytes.len())?;
     entries.push(((xref_object_id, 0), xref_offset));
     entries.sort_unstable_by_key(|(object_id, _)| *object_id);
@@ -900,8 +902,6 @@ fn write_xref_stream_revision(
         content.extend_from_slice(&offset.to_be_bytes());
         content.extend_from_slice(&object_id.1.to_be_bytes());
     }
-    let mut trailer = incremental.new_document.trailer.clone();
-    sanitize_incremental_trailer(&mut trailer);
     trailer.set("Type", Object::Name(b"XRef".to_vec()));
     trailer.set("Size", i64::from(xref_object_id) + 1);
     trailer.set(
@@ -919,7 +919,7 @@ fn write_xref_stream_revision(
                 .into_iter()
                 .flat_map(|run| {
                     [
-                        Object::Integer(i64::from(run.first().unwrap().0 .0)),
+                        Object::Integer(i64::from(run[0].0 .0)),
                         Object::Integer(i64::try_from(run.len()).unwrap()),
                     ]
                 })
@@ -927,7 +927,7 @@ fn write_xref_stream_revision(
         ),
     );
     let xref_stream = Object::Stream(Stream::new(trailer, content));
-    crate::pdf_writer::write_indirect_object(&mut bytes, (xref_object_id, 0), &xref_stream)?;
+    write_indirect_object(&mut bytes, (xref_object_id, 0), &xref_stream)?;
     write!(bytes, "startxref\n{xref_offset}\n%%EOF")?;
     Ok(bytes)
 }
@@ -947,19 +947,6 @@ pub(crate) fn consecutive_object_runs(entries: &[(ObjectId, u64)]) -> Vec<&[(Obj
         }
     }
     runs
-}
-
-fn sanitize_incremental_trailer(trailer: &mut Dictionary) {
-    for key in [
-        b"Type".as_slice(),
-        b"W",
-        b"Index",
-        b"Length",
-        b"Filter",
-        b"DecodeParms",
-    ] {
-        trailer.remove(key);
-    }
 }
 
 pub(crate) fn collect_incremental_append_object_ids(
@@ -2452,10 +2439,7 @@ mod targeted_incremental_tests {
                 targeted_effects, full_effects,
                 "{label}: annotationDeleteEffects mismatch"
             );
-            assert_eq!(
-                targeted_bytes, full_bytes,
-                "{label}: output bytes differed from full-parse baseline"
-            );
+            assert_pdf_eq(&targeted_bytes, &full_bytes);
             SourcePdf::open_strict_verify(targeted_bytes.as_slice(), targeted_bytes.len() as u64)
                 .unwrap_or_else(|err| panic!("{label}: strict verify failed: {err}"));
             assert!(
@@ -2703,10 +2687,7 @@ mod targeted_incremental_tests {
         let full_crop_rev = appended_revision_bytes(&mut full_crop_inc).unwrap();
         let mut full_cropped = base_bytes.clone();
         full_cropped.extend_from_slice(&full_crop_rev);
-        assert_eq!(
-            targeted_cropped, full_cropped,
-            "standalone crop_pages_to_source must match full-parse byte-for-byte"
-        );
+        assert_pdf_eq(&targeted_cropped, &full_cropped);
 
         crate::pdf_source::reset_source_pdf_open_count();
         let mut targeted_uncropped = targeted_cropped.clone();
@@ -3068,7 +3049,7 @@ mod targeted_incremental_tests {
         .unwrap();
         let clean_objects = crate::pdf_source::source_pdf_loaded_object_count();
         assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
-        assert_eq!(clean_out.data, full_out);
+        assert_pdf_eq(&clean_out.data, &full_out);
         assert!(
             clean_objects <= 250,
             "clean-page note save on 200-page PDF parsed {clean_objects} objects (expected <= 250 vs full {full_objects})"
@@ -3090,7 +3071,7 @@ mod targeted_incremental_tests {
         let (full_dirty_out, _, _, _) =
             full_parse_append_mutations(&pdf_bytes, &update_note_page_1, "D:20261127230000Z")
                 .unwrap();
-        assert_eq!(dirty_out.data, full_dirty_out);
+        assert_pdf_eq(&dirty_out.data, &full_dirty_out);
         assert!(
             dirty_objects <= 360,
             "dirty-page note update on 200-page PDF parsed {dirty_objects} objects (expected <= 360 vs full {full_objects})"
@@ -3336,7 +3317,7 @@ mod targeted_incremental_tests {
         )
         .unwrap();
         assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
-        assert_eq!(targeted_bytes, full_bytes);
+        assert_pdf_eq(&targeted_bytes, &full_bytes);
         let targeted_effects_json = targeted
             .annotation_delete_effects
             .as_ref()
@@ -3450,7 +3431,7 @@ mod targeted_incremental_tests {
             append_native_mutations_to_bytes(&valid_3p, &raw_ref_bookmark, "D:20261127230000Z")
                 .unwrap();
         assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
-        assert_eq!(targeted_bm.data, full_bm);
+        assert_pdf_eq(&targeted_bm.data, &full_bm);
 
         // 4. Wide flat 2,000-page tree with 200 distinct bookmark destinations
         //    must resolve linearly without quadratic /Kids cloning and match full parse.
@@ -3510,7 +3491,7 @@ mod targeted_incremental_tests {
         assert_eq!(wide_targeted.page_count, 2_000);
         let (wide_full, _, _, _) =
             full_parse_append_mutations(&wide_bytes, &wide_bookmarks, "D:20261127230000Z").unwrap();
-        assert_eq!(wide_targeted.data, wide_full);
+        assert_pdf_eq(&wide_targeted.data, &wide_full);
     }
 
     #[test]
@@ -3938,6 +3919,6 @@ mod targeted_incremental_tests {
             full_parse_append_mutations(&ap_bytes, &note_page1, "D:20261127230000Z").unwrap();
         let ap_targeted =
             append_native_mutations_to_bytes(&ap_bytes, &note_page1, "D:20261127230000Z").unwrap();
-        assert_eq!(ap_targeted.data, ap_full);
+        assert_pdf_eq(&ap_targeted.data, &ap_full);
     }
 }

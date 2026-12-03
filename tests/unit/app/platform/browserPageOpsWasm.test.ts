@@ -835,14 +835,28 @@ describe('browser page-ops WASM fast path', () => {
             };
         };
 
-        // Multi-block prefix append produces byte-identical output and exact digest.
+        // Multi-block prefix append produces byte-identical output and exact digest under fixed trailer /ID entropy.
         const rotated = makeGrowableFile(input);
         const rotationRequest = {
             mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90 as const}]},
             modifiedAt: 'D:20261201000000Z',
         };
-        const first = await engine.appendPdfMutations(rotated.file, base, rotationRequest);
-        const second = await engine.appendPdfMutationsToBytes(input, rotationRequest);
+        const randomSpy = vi
+            .spyOn(globalThis.crypto, 'getRandomValues')
+            .mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
+                if (array instanceof Uint8Array) {
+                    array.fill(0x5a);
+                }
+                return array;
+            });
+        let first;
+        let second;
+        try {
+            first = await engine.appendPdfMutations(rotated.file, base, rotationRequest);
+            second = await engine.appendPdfMutationsToBytes(input, rotationRequest);
+        } finally {
+            randomSpy.mockRestore();
+        }
         if ('status' in first || 'status' in second) {
             throw new Error('Expected multi-block rotation append to succeed');
         }
@@ -3051,6 +3065,123 @@ describe('browser page-ops WASM fast path', () => {
             status: 'failed',
             error: expect.objectContaining({code: 'no-pages'}),
         });
+    });
+
+    it('mints distinct 16-byte trailer IDs across repeated browser WASM extracts and aborts on entropy failure', async () => {
+        const readLastTrailerIds = (bytes: Uint8Array): [string, string] => {
+            const text = new TextDecoder('latin1').decode(bytes);
+            const matches = [...text.matchAll(/\/ID\s*\[\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\]/gu)];
+            const last = matches.at(-1);
+            expect(last, 'expected trailer /ID array in PDF output').toBeTruthy();
+            return [last![1]!.toLowerCase(), last![2]!.toLowerCase()];
+        };
+
+        const srcId0 = '0123456789abcdef0123456789abcdef';
+        const srcId1 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const chunks = [
+            '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n',
+            '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+            '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
+            '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>\nendobj\n',
+            '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] >>\nendobj\n',
+        ];
+        let pos = chunks[0]!.length;
+        const offsets = [0];
+        for (let i = 1; i < chunks.length; i += 1) {
+            offsets.push(pos);
+            pos += chunks[i]!.length;
+        }
+        const xrefStart = pos;
+        let xref = `xref\n0 ${chunks.length}\n0000000000 65535 f \n`;
+        for (let i = 1; i < chunks.length; i += 1) {
+            xref += `${String(offsets[i]!).padStart(10, '0')} 00000 n \n`;
+        }
+        xref += `trailer\n<< /Size ${chunks.length} /Root 1 0 R /ID [<${srcId0.toUpperCase()}><${srcId1.toUpperCase()}>] >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+        chunks.push(xref);
+        const sourceBytes = new Uint8Array(Buffer.from(chunks.join(''), 'latin1'));
+
+        // Reorder preserves ID[0] and mints a fresh non-zero 16-byte ID[1].
+        const wasm1 = await loadWasmRunner();
+        const reordered = await wasm1.structure({kind: 'reorder', pages: [2, 1]}, [sourceBytes]);
+        assertSuccessfulWasmMutation(reordered);
+        const [reordId0, reordId1] = readLastTrailerIds(reordered.data);
+        expect(reordId0).toBe(srcId0);
+        expect(reordId1).toMatch(/^[0-9a-f]{32}$/u);
+        expect(reordId1).not.toBe('0'.repeat(32));
+        expect(reordId1).not.toBe(srcId1);
+
+        // Two extracts across fresh WASM module instances produce distinct non-zero 16-byte equal pairs.
+        const ext1 = await wasm1.structure({kind: 'extract', pages: [1]}, [sourceBytes]);
+        assertSuccessfulWasmMutation(ext1);
+        const wasm2 = await loadWasmRunner();
+        const ext2 = await wasm2.structure({kind: 'extract', pages: [1]}, [sourceBytes]);
+        assertSuccessfulWasmMutation(ext2);
+        const [ext1Id0, ext1Id1] = readLastTrailerIds(ext1.data);
+        const [ext2Id0, ext2Id1] = readLastTrailerIds(ext2.data);
+        expect(ext1Id0).toBe(ext1Id1);
+        expect(ext2Id0).toBe(ext2Id1);
+        expect(ext1Id0).toMatch(/^[0-9a-f]{32}$/u);
+        expect(ext2Id0).toMatch(/^[0-9a-f]{32}$/u);
+        expect(ext1Id0).not.toBe('0'.repeat(32));
+        expect(ext2Id0).not.toBe('0'.repeat(32));
+        expect(ext1Id0).not.toBe(srcId0);
+        expect(ext2Id0).not.toBe(srcId0);
+        expect(ext1Id0).not.toBe(ext2Id0);
+
+        // Indirect /ID array and indirect first element preserve ID[0] across browser targeted rotation.
+        const indId0 = '00ff01aa';
+        const indId1 = '987654';
+        const {appendPdfMutationsToBytes} = await import('@app/platform/browser/pdfPageEngine');
+        for (const indirectElement of [false, true]) {
+            const indChunks = [
+                '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n',
+                '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+                '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+                '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>\nendobj\n',
+                indirectElement
+                    ? `4 0 obj\n<${indId0.toUpperCase()}>\nendobj\n`
+                    : `4 0 obj\n[<${indId0.toUpperCase()}> <${indId1.toUpperCase()}>]\nendobj\n`,
+            ];
+            let p = indChunks[0]!.length;
+            const offs = [0];
+            for (let i = 1; i < indChunks.length; i += 1) {
+                offs.push(p);
+                p += indChunks[i]!.length;
+            }
+            const trailerId = indirectElement ? `[4 0 R <${indId1.toUpperCase()}>]` : '4 0 R';
+            let x = `xref\n0 ${indChunks.length}\n0000000000 65535 f \n`;
+            for (let i = 1; i < indChunks.length; i += 1) {
+                x += `${String(offs[i]!).padStart(10, '0')} 00000 n \n`;
+            }
+            x += `trailer\n<< /Size ${indChunks.length} /Root 1 0 R /ID ${trailerId} >>\nstartxref\n${p}\n%%EOF\n`;
+            indChunks.push(x);
+            const indBytes = new Uint8Array(Buffer.from(indChunks.join(''), 'latin1'));
+            const rotated = await appendPdfMutationsToBytes(indBytes, {
+                mutations: normalizePdfNativeMutationSet({pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]}, 'test'),
+                modifiedAt: 'D:20261203000000Z',
+            });
+            expect(isBrowserPageOpsWasmFailure(rotated)).toBe(false);
+            if (!isBrowserPageOpsWasmFailure(rotated)) {
+                const [rId0, rId1] = readLastTrailerIds(rotated.data);
+                expect(rId0).toBe(indId0);
+                expect(rId1).toMatch(/^[0-9a-f]{32}$/u);
+                expect(rId1).not.toBe(indId1);
+            }
+        }
+
+        // Failed browser entropy fails cleanly with native-failure before publishing.
+        const randomSpy = vi.spyOn(crypto, 'getRandomValues').mockImplementation(() => {
+            throw new Error('entropy unavailable');
+        });
+        try {
+            const failed = await wasm2.structure({kind: 'extract', pages: [1]}, [sourceBytes]);
+            expect(failed).toEqual({
+                status: 'failed',
+                error: expect.objectContaining({code: 'native-failure'}),
+            });
+        } finally {
+            randomSpy.mockRestore();
+        }
     });
 
     it('classifies eligible scan pages vs ineligible born-digital pages through the WASM file route', async () => {

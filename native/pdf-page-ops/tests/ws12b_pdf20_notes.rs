@@ -175,6 +175,31 @@ fn cli_append_writes_valid_qpdf_checked_note_appearance_only_for_pdf_2_0() {
 
     let after17 = fs::read(&pdf17_path).unwrap();
     assert!(after17.starts_with(&base17));
+    let actual_revision = std::str::from_utf8(&after17[base17.len()..]).unwrap();
+    // Incremental save mints an equal 16-byte trailer /ID pair when the source omits /ID.
+    let id_start = actual_revision
+        .find("/ID[<")
+        .expect("expected minted trailer /ID in incremental PDF 1.7 append");
+    let id_end = actual_revision[id_start..]
+        .find(">]")
+        .map(|offset| id_start + offset + 2)
+        .expect("expected closing >] for trailer /ID");
+    let id_fragment = &actual_revision[id_start..id_end];
+    let hex_pair = id_fragment
+        .strip_prefix("/ID[<")
+        .and_then(|s| s.strip_suffix(">]"))
+        .expect("malformed /ID fragment");
+    let (id0, id1) = hex_pair
+        .split_once("><")
+        .expect("expected two hex strings in /ID");
+    assert_eq!(id0.len(), 32);
+    assert_eq!(id0, id1);
+    assert!(id0.bytes().all(|b| b.is_ascii_hexdigit()));
+    let normalized_revision = format!(
+        "{}{}",
+        &actual_revision[..id_start],
+        &actual_revision[id_end..]
+    );
     let expected_revision = concat!(
         "3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[5 0 R 6 0 R]>>\nendobj\n",
         "5 0 obj\n<</Type/Annot/Subtype/Text/Name/Note/F 4/Rect[23.6 125 43.6 145]/Contents<FEFF004E00650077002000500044004600200032002E00300020006E006F00740065>/T<FEFF>/M(D:20261202000000Z)/CreationDate(D:20261202000000Z)/NM<FEFF0070006400660032002D006E006F00740065>/Open false/P 3 0 R/Popup 6 0 R>>\nendobj\n",
@@ -182,8 +207,5 @@ fn cli_append_writes_valid_qpdf_checked_note_appearance_only_for_pdf_2_0() {
         "xref\n3 1\n0000000452 00000 n \n5 2\n0000000530 00000 n \n0000000828 00000 n \n",
         "trailer\n<</Root 1 0 R/Prev 289/Size 7>>\nstartxref\n1031\n%%EOF"
     );
-    assert_eq!(
-        std::str::from_utf8(&after17[base17.len()..]).unwrap(),
-        expected_revision
-    );
+    assert_eq!(normalized_revision, expected_revision);
 }

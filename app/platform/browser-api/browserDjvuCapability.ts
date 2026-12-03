@@ -16,6 +16,7 @@ import {
     getBrowserDjvuWorkerSource,
     getDjvuWorkerPageSizes,
 } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import {completeBrowserDjvuOpeningLease, failBrowserDjvuOpeningLease} from '@app/platform/browser-api/browserDjvuComponents';
 import {renderDjvuPagePreviewPng} from '@app/platform/browser-api/browserDjvuRasterizer';
 import {cancelBrowserDjvuPrint, prepareBrowserDjvuPrint} from '@app/platform/browser-api/prepareBrowserDjvuPrint';
 import {browserDjvuTextSearchCapability} from '@app/platform/browser-api/browserDjvuTextSearchCapability';
@@ -34,8 +35,10 @@ import {
 // whichever worker route it took, and keeps the diagnostic message.
 async function openBrowserDjvuForViewing(djvuPath: TDocumentRef): Promise<IDjvuOpenResult> {
     const browserRef = isBrowserDocumentRef(djvuPath);
+    let retainedWorker = false;
     try {
         const worker = browserRef ? await retainBrowserDjvuViewingWorker(djvuPath) : null;
+        retainedWorker = worker !== null;
         const pageSizes = worker
             ? await getDjvuWorkerPageSizes(worker)
             : await withBrowserDjvuWorker(djvuPath, getDjvuWorkerPageSizes, 'open');
@@ -44,6 +47,9 @@ async function openBrowserDjvuForViewing(djvuPath: TDocumentRef): Promise<IDjvuO
                 code: 'invalid-djvu',
                 message: 'DjVu document has no pages',
             });
+        }
+        if (browserRef) {
+            completeBrowserDjvuOpeningLease(djvuPath);
         }
         // Like the desktop open, the result describes the first page and the
         // file the worker opened, so the status bar can show the file size.
@@ -65,7 +71,10 @@ async function openBrowserDjvuForViewing(djvuPath: TDocumentRef): Promise<IDjvuO
         };
     } catch (error: unknown) {
         if (browserRef) {
-            releaseBrowserDjvuViewingWorker(djvuPath);
+            if (retainedWorker) {
+                releaseBrowserDjvuViewingWorker(djvuPath);
+            }
+            await failBrowserDjvuOpeningLease(djvuPath);
         }
         const errorEnvelope = findSerializableErrorEnvelope(error, DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA);
         return {
@@ -95,6 +104,7 @@ export const browserDjvuCapability = {
     },
     releaseViewingPath(djvuPath) {
         if (isBrowserDocumentRef(djvuPath)) {
+            completeBrowserDjvuOpeningLease(djvuPath);
             releaseBrowserDjvuViewingWorker(djvuPath);
         }
         return Promise.resolve();

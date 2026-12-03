@@ -210,15 +210,26 @@ mod wasm_append_admission;
 mod wasm_host_files;
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+#[link(wasm_import_module = "evb_host")]
+extern "C" {
+    fn evb_host_random_fill(pointer: *mut u8, len: usize) -> i32;
+}
+
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[no_mangle]
 unsafe extern "Rust" fn __getrandom_v03_custom(
     dest: *mut u8,
     len: usize,
 ) -> std::result::Result<(), getrandom::Error> {
-    if dest.is_null() && len > 0 {
+    if len == 0 {
+        return Ok(());
+    }
+    if dest.is_null() {
         return Err(getrandom::Error::new_custom(1));
     }
-
-    std::slice::from_raw_parts_mut(dest, len).fill(0);
-    Ok(())
+    if evb_host_random_fill(dest, len) == 0 {
+        Ok(())
+    } else {
+        Err(getrandom::Error::new_custom(2))
+    }
 }

@@ -70,8 +70,100 @@ export function layoutPdfForPrint(
     );
 }
 
+/**
+ * Runs the appearance-only print pass over `source` by range and returns either
+ * the original Blob (unchanged) or a composite `[source, suffix]` Blob without
+ * copying the full document into memory.
+ */
+export async function preparePdfPrintAppearances(
+    source: Blob,
+    options: {signal?: AbortSignal} = {},
+): Promise<{
+    blob: Blob;
+    pageCount: number;
+    report: TWriterResult<'printAppearances'>['report'];
+    changed: boolean;
+}> {
+    const result = await requireBrowserPageOpsWasmResult<TWriterResult<'printAppearances'>>('print appearances', () =>
+        runBrowserPageOpsWorkerRequest(
+            'printAppearances',
+            {source},
+            {
+                requireWorker: true,
+                ...(options.signal ? {signal: options.signal} : {}),
+            },
+        ),
+    );
+    const changed = result.data.byteLength > 0;
+    const suffixPart: BlobPart =
+        result.data.buffer instanceof ArrayBuffer ? (result.data as Uint8Array<ArrayBuffer>) : new Uint8Array(result.data);
+    return {
+        blob: changed ? new Blob([source, suffixPart], {type: 'application/pdf'}) : source,
+        pageCount: result.pageCount,
+        report: result.report,
+        changed,
+    };
+}
+
+export type TPreparedBrowserPrintPdf =
+    | {
+          kind: 'source';
+          blob: Blob;
+          pageNumbers?: number[];
+          pageCount: number;
+          report: TWriterResult<'printAppearances'>['report'];
+      }
+    | {
+          kind: 'composed';
+          data: Uint8Array;
+          pageCount: number;
+          report: TWriterResult<'printLayout'>['report'];
+      };
+
+export type TPreparePdfForBrowserPrintRequest =
+    | {
+          mode: 'original-size';
+          source: Blob;
+          pageNumbers?: number[] | undefined;
+          signal?: AbortSignal;
+      }
+    | {
+          mode: 'composed';
+          data: Uint8Array;
+          pageNumbers?: number[] | undefined;
+          viewMode: TPdfViewMode;
+          orientation: TPrintOrientation;
+          signal?: AbortSignal;
+      };
+
+export async function preparePdfForPrint(request: TPreparePdfForBrowserPrintRequest): Promise<TPreparedBrowserPrintPdf> {
+    if (request.mode === 'original-size') {
+        const prepared = await preparePdfPrintAppearances(request.source, request.signal ? {signal: request.signal} : {});
+        return {
+            kind: 'source',
+            blob: prepared.blob,
+            ...(request.pageNumbers ? {pageNumbers: request.pageNumbers} : {}),
+            pageCount: prepared.pageCount,
+            report: prepared.report,
+        };
+    }
+    const laidOut = await layoutPdfForPrint(request.data, {
+        ...(request.pageNumbers ? {pageNumbers: request.pageNumbers} : {}),
+        viewMode: request.viewMode,
+        orientation: request.orientation,
+        ...(request.signal ? {signal: request.signal} : {}),
+    });
+    return {
+        kind: 'composed',
+        data: laidOut.data,
+        pageCount: laidOut.pageCount,
+        report: laidOut.report,
+    };
+}
+
 type TWriterResult<
-    K extends 'printLayout' | 'splitPages' | 'overlayText' | 'recompressImages' | 'replacePageImages' | 'classifyPageImages',
+    K extends
+        'printLayout' | 'printAppearances' | 'splitPages' | 'overlayText' | 'recompressImages' | 'replacePageImages' | 'classifyPageImages',
 > = Exclude<IBrowserPageOpsWorkerResultMap[K], {status: 'failed'}>;
 
 /**

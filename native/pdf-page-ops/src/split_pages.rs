@@ -301,9 +301,9 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         instructions,
         "split-pages instructions",
     )?)?;
+    let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
     if len <= MAX_ENCODED_PDF_BYTES as u64 {
-        let pdf = SourcePdf::open_plaintext(source, len)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+        let pdf = SourcePdf::open_plaintext(source, len).map_err(parse_err)?;
         let (pages, accessibility_tags_removed, sink) =
             crate::split_output::write_split_pages_full(pdf, &instructions, sink)?;
         sink.flush().map_err(io_domain_error)?;
@@ -313,17 +313,13 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         ));
     }
 
-    let mut pdf = SourcePdf::open_append_base(source, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let mut incremental = pdf
-        .take_append_base()
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    let mut pdf = SourcePdf::open_append_base(source, len).map_err(parse_err)?;
+    let mut incremental = pdf.take_append_base().map_err(parse_err)?;
     split_pages_incremental(
         &mut incremental,
         Some(&pdf as StructuralSource),
         &instructions,
     )?;
-    incremental.new_document.version = incremental.get_prev_documents().version.clone();
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     validate_incremental_append_bytes(
@@ -405,7 +401,6 @@ pub(crate) fn write_split_pages_path(
         Some(&pdf as StructuralSource),
         instructions,
     )?;
-    incremental.new_document.version = incremental.get_prev_documents().version.clone();
     let revision_bytes = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     with_staged_incremental_output(input_path, output_path, |staged_output_path| {
@@ -423,6 +418,8 @@ pub(crate) fn split_pages_incremental(
     structural: Option<StructuralSource<'_>>,
     instructions: &SplitPagesFile,
 ) -> Result<()> {
+    incremental.preserve_trailer_id = matches!(instructions.catalog, SplitCatalog::Assembly);
+    incremental.new_document.version = incremental.get_prev_documents().version.clone();
     crate::split_output::build_split_output(
         &incremental.previous_document,
         Some(&incremental.base_reals),
@@ -431,8 +428,8 @@ pub(crate) fn split_pages_incremental(
         instructions,
         structural,
         Some(&incremental.unavailable_base_streams),
-    )?;
-    Ok(())
+    )
+    .map(|_| ())
 }
 
 #[derive(Clone, Copy)]

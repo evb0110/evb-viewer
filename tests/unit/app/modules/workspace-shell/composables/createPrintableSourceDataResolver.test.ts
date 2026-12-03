@@ -29,6 +29,7 @@ const DOCUMENT_REVISION = requireDocumentRevisionToken('print-document-revision'
 const mocks = vi.hoisted(() => ({
     consumeNativePdfMutationProjection: vi.fn(),
     readDocumentBytes: vi.fn(),
+    openBrowserPrintableRevision: vi.fn(),
 }));
 
 vi.mock('@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection', () => ({
@@ -36,6 +37,10 @@ vi.mock('@app/modules/workspace-shell/composables/consumeNativePdfMutationProjec
 }));
 
 vi.mock('@app/utils/documentBytes', () => ({readDocumentBytes: mocks.readDocumentBytes}));
+
+vi.mock('@app/platform/browser-api/public', () => ({
+    openBrowserPrintableRevision: mocks.openBrowserPrintableRevision,
+}));
 
 const clonedBytesByRef = new Map<TDocumentRef, Uint8Array>();
 const cloneRefsByProjection: TDocumentRef[] = [];
@@ -125,7 +130,7 @@ function createResolverHarness(
     const pdfViewerRef = shallowRef<IPrintTestViewer | null>(options.viewer ?? null);
     const getSourcePdfData = vi.fn(async () => options.sourceBytes ?? Uint8Array.of(4, 4));
     const serializePdfForSave = vi.fn(async (data: Uint8Array) => data);
-    const {getPrintableSourceData, createPrintableSourcePath} = createPrintableSourceDataResolver({
+    const {getPrintableSourceData, createPrintableSourcePath, createPrintableSourceBlob} = createPrintableSourceDataResolver({
         hasPendingUnsavedChanges,
         pdfViewerRef,
         workingCopyPath: shallowRef(WORKING_COPY_REF),
@@ -144,6 +149,7 @@ function createResolverHarness(
     return {
         getPrintableSourceData,
         createPrintableSourcePath,
+        createPrintableSourceBlob,
         hasPendingUnsavedChanges,
         pdfViewerRef,
         getSourcePdfData,
@@ -158,8 +164,24 @@ describe('createPrintableSourceDataResolver', () => {
         nextCloneIndex = 0;
         mocks.consumeNativePdfMutationProjection.mockReset();
         mocks.readDocumentBytes.mockReset();
+        mocks.openBrowserPrintableRevision.mockReset();
         mocks.consumeNativePdfMutationProjection.mockImplementation(async () => cloneRefsByProjection.shift() ?? null);
         mocks.readDocumentBytes.mockImplementation(async (ref: TDocumentRef) => clonedBytesByRef.get(ref) ?? null);
+        mocks.openBrowserPrintableRevision.mockImplementation(async (ref: TDocumentRef) => {
+            const bytes = clonedBytesByRef.get(ref);
+            if (!bytes) {
+                throw new Error(`Missing browser revision for ${ref}`);
+            }
+            const snapshot = bytes.slice();
+            return {
+                blob: new Blob([snapshot], {type: 'application/pdf'}),
+                assertCurrent: async () => {
+                    if (clonedBytesByRef.get(ref) !== bytes) {
+                        throw new Error('Stale revision');
+                    }
+                },
+            };
+        });
     });
 
     it('does not expose loaded source bytes as serialized output without a writer', async () => {
@@ -640,5 +662,77 @@ describe('createPrintableSourceDataResolver', () => {
         const printTransaction = await runTransaction.mock.results[1]?.value;
         await expect(printTransaction?.assertAnnotationSaveCurrent?.()).resolves.toBeUndefined();
         expect(controller.operationLease.isBusy.value).toBe(false);
+    });
+
+    it('keeps a dirty detached snapshot Blob alive until disposed and cleans it up on cancellation without publishing to the source', async () => {
+        const controller = createWorkspaceDocumentController({tabId: 'tab-dirty-blob'});
+        const originalBytes = Uint8Array.of(1, 2, 3);
+        const dirtyBytes = Uint8Array.of(9, 8, 7, 6);
+        clonedBytesByRef.set(WORKING_COPY_REF, originalBytes);
+        const commitAnnotationSave = vi.fn();
+        const harness = createResolverHarness({
+            dirty: true,
+            viewer: {
+                runSaveTransaction: async () => createTransactionResult(dirtyBytes, {commitAnnotationSave}),
+            },
+            runWithDocumentOperationLease: controller.operationLease.runExclusive,
+        });
+
+        const sourceBlob = await harness.createPrintableSourceBlob();
+        expect(sourceBlob).not.toBeNull();
+        expect(new Uint8Array(await sourceBlob!.blob.arrayBuffer())).toEqual(dirtyBytes);
+        expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
+        expect(clonedBytesByRef.size).toBe(2);
+        expect(commitAnnotationSave).not.toHaveBeenCalled();
+        expect(harness.hasPendingUnsavedChanges.value).toBe(true);
+        expect(controller.operationLease.isBusy.value).toBe(false);
+
+        await sourceBlob!.dispose();
+        expect(clonedBytesByRef.size).toBe(1);
+        expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
+
+        // Cancellation during dirty Blob materialization disposes the detached clone immediately.
+        const abortController = new AbortController();
+        const canceledHarness = createResolverHarness({
+            dirty: true,
+            viewer: {
+                runSaveTransaction: async () => {
+                    abortController.abort();
+                    return createTransactionResult(Uint8Array.of(5, 5));
+                },
+            },
+        });
+        await expect(canceledHarness.createPrintableSourceBlob({signal: abortController.signal})).resolves.toBeNull();
+        expect(clonedBytesByRef.size).toBe(1);
+        expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
+        expect(canceledHarness.hasPendingUnsavedChanges.value).toBe(true);
+    });
+
+    it('disposes the detached dirty snapshot Blob if opening its browser revision fails', async () => {
+        const originalBytes = Uint8Array.of(1, 2);
+        clonedBytesByRef.set(WORKING_COPY_REF, originalBytes);
+        mocks.openBrowserPrintableRevision.mockRejectedValueOnce(new Error('Revision replaced'));
+        const harness = createResolverHarness({
+            dirty: true,
+            viewer: {
+                runSaveTransaction: async () => createTransactionResult(Uint8Array.of(7, 8)),
+            },
+        });
+
+        await expect(harness.createPrintableSourceBlob()).rejects.toThrow('Revision replaced');
+        expect(clonedBytesByRef.size).toBe(1);
+        expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
+        expect(harness.hasPendingUnsavedChanges.value).toBe(true);
+    });
+
+    it('cancels a clean-source print handoff if a new unsaved annotation arrives before handoff', async () => {
+        clonedBytesByRef.set(WORKING_COPY_REF, Uint8Array.of(1, 2, 3));
+        const harness = createResolverHarness({dirty: false});
+        const sourceBlob = await harness.createPrintableSourceBlob();
+        expect(sourceBlob).not.toBeNull();
+        await expect(sourceBlob!.assertCurrent?.()).resolves.toBeUndefined();
+
+        harness.hasPendingUnsavedChanges.value = true;
+        await expect(sourceBlob!.assertCurrent?.()).rejects.toMatchObject({name: 'AbortError'});
     });
 });

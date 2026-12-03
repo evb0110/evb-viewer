@@ -27,6 +27,7 @@ import {
     selectFixtureDescribe,
 } from '@tests/e2e/electron/helpers/fixtures';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import {buildSearchMarkerDjvu, MEASURED_SEARCH_MARKER_ORIENTATIONS} from '@tests/helpers/djvuSearchFixture';
 import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import {
@@ -8141,6 +8142,90 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
                 expect(highlight.top).toBeGreaterThanOrEqual(searchEvidence.pageRect!.top);
                 expect(highlight.bottom).toBeLessThanOrEqual(searchEvidence.pageRect!.bottom);
             }
+
+            // Also verify intrinsic DjVu rotation aligns the native search highlight with the measured MARKER ink edges before and after zoom.
+            const rotatedOrientation = MEASURED_SEARCH_MARKER_ORIENTATIONS[1]!;
+            const rotatedPath = createFixturePath('djvu-rotated-search-marker.djvu');
+            onTestFinished(async () => {
+                await rm(rotatedPath, {force: true}).catch(() => undefined);
+            });
+            await writeFile(rotatedPath, buildSearchMarkerDjvu(rotatedOrientation.infoFlag));
+            await openDjvuInApp(session.page, rotatedPath, DJVU_VIEWER_SMOKE_OPEN_TIMEOUT_MS);
+            await waitForDjvuLoaded(session.page, DJVU_VIEWER_SMOKE_OPEN_TIMEOUT_MS);
+            await ensureSidebarOpen(session.page);
+            await openDocumentSidebarTab(session.page, 'Search');
+            const rotatedInputSelector = '.editor-pane.is-active [data-testid="document-sidebar"] .document-search-bar input';
+            await clickAsUser(session.page, rotatedInputSelector);
+            await session.page.evaluate((selector: string) => {
+                document.querySelector<HTMLInputElement>(selector)?.select();
+            }, rotatedInputSelector);
+            await session.page.keyboard.press('Backspace');
+            await session.page.keyboard.type('MARKER');
+            await clickAsUser(session.page, SIDEBAR_SEARCH_RUN_BUTTON);
+            await waitForFunctionInPage(
+                session.page,
+                () => {
+                    const page = document.querySelector<HTMLElement>(
+                        '.editor-pane.is-active [data-testid="document-page-source-page"][data-page-number="1"]',
+                    );
+                    const img = page?.querySelector<HTMLImageElement>('[data-testid="document-page-source-image"]');
+                    const highlights = page?.querySelectorAll<HTMLElement>('[data-testid="document-page-source-search-highlight"]');
+                    return Boolean(img?.complete && img.naturalWidth > 0 && highlights && highlights.length === 1);
+                },
+                {timeout: 30_000},
+            );
+            const readRotatedRelativeHighlight = () =>
+                session.page.evaluate(() => {
+                    const page = document.querySelector<HTMLElement>(
+                        '.editor-pane.is-active [data-testid="document-page-source-page"][data-page-number="1"]',
+                    );
+                    const imgRect = page
+                        ?.querySelector<HTMLImageElement>('[data-testid="document-page-source-image"]')
+                        ?.getBoundingClientRect();
+                    const hlRect = page
+                        ?.querySelector<HTMLElement>('[data-testid="document-page-source-search-highlight"]')
+                        ?.getBoundingClientRect();
+                    if (!imgRect || !hlRect || imgRect.width <= 0 || imgRect.height <= 0) {
+                        return null;
+                    }
+                    return {
+                        imgWidth: imgRect.width,
+                        left: (hlRect.left - imgRect.left) / imgRect.width,
+                        top: (hlRect.top - imgRect.top) / imgRect.height,
+                        right: (hlRect.right - imgRect.left) / imgRect.width,
+                        bottom: (hlRect.bottom - imgRect.top) / imgRect.height,
+                    };
+                });
+            const assertRotatedEdges = (actual: NonNullable<Awaited<ReturnType<typeof readRotatedRelativeHighlight>>>) => {
+                const {inkEdges, renderWidth, renderHeight} = rotatedOrientation;
+                expect(actual.left).toBeCloseTo(inkEdges.left / renderWidth, 1);
+                expect(actual.top).toBeCloseTo(inkEdges.top / renderHeight, 1);
+                expect(actual.right).toBeCloseTo(inkEdges.right / renderWidth, 1);
+                expect(actual.bottom).toBeCloseTo(inkEdges.bottom / renderHeight, 1);
+                expect(Math.abs(actual.left - inkEdges.left / renderWidth)).toBeLessThan(0.02);
+                expect(Math.abs(actual.top - inkEdges.top / renderHeight)).toBeLessThan(0.02);
+                expect(Math.abs(actual.right - inkEdges.right / renderWidth)).toBeLessThan(0.02);
+                expect(Math.abs(actual.bottom - inkEdges.bottom / renderHeight)).toBeLessThan(0.02);
+            };
+            const beforeZoom = await readRotatedRelativeHighlight();
+            expect(beforeZoom).not.toBeNull();
+            assertRotatedEdges(beforeZoom!);
+            await clickVisibleToolbarButton(session.page, 'Zoom Out');
+            await waitForFunctionInPage(
+                session.page,
+                (prevWidth: number) => {
+                    const img = document.querySelector<HTMLImageElement>(
+                        '.editor-pane.is-active [data-testid="document-page-source-page"][data-page-number="1"] [data-testid="document-page-source-image"]',
+                    );
+                    return Boolean(img && img.getBoundingClientRect().width < prevWidth - 2);
+                },
+                {timeout: 15_000},
+                beforeZoom!.imgWidth,
+            );
+            const afterZoom = await readRotatedRelativeHighlight();
+            expect(afterZoom).not.toBeNull();
+            assertRotatedEdges(afterZoom!);
+
             expect(searchEvidence.workspaceErrorText).toBe('');
             expect(searchEvidence.runtimeErrorText).toBe('');
             expect(rendererErrors).toEqual([]);

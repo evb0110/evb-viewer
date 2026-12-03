@@ -313,6 +313,24 @@ describe('browser worker request parsers', () => {
         ).toBeNull();
         expect(
             parseBrowserPageOpsWorkerRequest({
+                id: 203,
+                type: 'printAppearances',
+                payload: {source: blobSource},
+            }),
+        ).toEqual({
+            id: 203,
+            type: 'printAppearances',
+            payload: {source: blobSource},
+        });
+        expect(
+            parseBrowserPageOpsWorkerRequest({
+                id: 204,
+                type: 'printAppearances',
+                payload: {source: data},
+            }),
+        ).toBeNull();
+        expect(
+            parseBrowserPageOpsWorkerRequest({
                 id: 21,
                 type: 'renderScanCleanupRaster',
                 payload: {

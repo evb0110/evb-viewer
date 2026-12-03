@@ -563,7 +563,7 @@ describe('Electron E2E - large object-dense PDF opening', () => {
                 expect(existsSync(join(scratch, 'parse-annotations.arm'))).toBe(true);
                 await goToPageViaToolbar(session.page, 2);
                 await expect.poll(() => readPaintedPage(session.page, 2), {timeout: 5_000}).not.toBeNull();
-                const link = '.editor-pane.is-active .page_container[data-page="2"] .pdf-link-overlay';
+                const link = '.editor-pane.is-active .page_container[data-page="2"] .annotation-layer .linkAnnotation a';
                 await session.page.waitForSelector(link, {visible: true});
                 await clickAsUser(session.page, link);
                 await expect.poll(() => readPaintedPage(session.page, 4), {timeout: 5_000}).not.toBeNull();
@@ -639,7 +639,7 @@ describe('Electron E2E - large object-dense PDF opening', () => {
                         })),
                 );
                 expect.soft(competingSkeletons, 'a painted visible page is never covered by a loading skeleton').toEqual([]);
-                const linkSelector = '.editor-pane.is-active .page_container[data-page="2"] .pdf-link-overlay';
+                const linkSelector = '.editor-pane.is-active .page_container[data-page="2"] .annotation-layer .linkAnnotation a';
                 await session.page.waitForSelector(linkSelector, {
                     visible: true,
                     timeout: 10_000,

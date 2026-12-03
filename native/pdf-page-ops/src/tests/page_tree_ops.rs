@@ -3437,3 +3437,385 @@ fn ws09c_l69_merges_dr_renames_colliding_fonts_rewrites_da_and_sets_need_appeara
         "stored-AP-only import must not blanket-OR NeedAppearances"
     );
 }
+
+fn assert_hex_trailer_id_pair(document: &Document) -> (Vec<u8>, Vec<u8>) {
+    let items = document
+        .trailer
+        .get(b"ID")
+        .expect("output trailer must contain /ID")
+        .as_array()
+        .expect("output trailer /ID must be a direct array");
+    assert_eq!(items.len(), 2, "output trailer /ID must have two elements");
+    let first = match &items[0] {
+        Object::String(bytes, StringFormat::Hexadecimal) => bytes.clone(),
+        other => panic!("expected direct hexadecimal ID[0], got {other:?}"),
+    };
+    let second = match &items[1] {
+        Object::String(bytes, StringFormat::Hexadecimal) => bytes.clone(),
+        other => panic!("expected direct hexadecimal ID[1], got {other:?}"),
+    };
+    assert!(!first.is_empty(), "ID[0] must be non-empty");
+    assert_eq!(second.len(), 16, "minted ID[1] must be 16 bytes");
+    (first, second)
+}
+
+fn build_labeled_pages_pdf(labels: &[&str], trailer_id: Option<Object>) -> Vec<u8> {
+    let mut doc = Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let mut kids = Vec::new();
+    for label in labels {
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            format!("BT /F1 12 Tf 20 50 Td ({label}) Tj ET").into_bytes(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            "Contents" => content_id,
+        });
+        kids.push(Object::Reference(page_id));
+    }
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => labels.len() as i64,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    if let Some(id) = trailer_id {
+        doc.trailer.set("ID", id);
+    }
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+fn page_content_strings(document: &Document) -> Vec<String> {
+    document
+        .get_pages()
+        .into_values()
+        .map(|page_id| String::from_utf8_lossy(&document.get_page_content(page_id)).into_owned())
+        .collect()
+}
+
+#[test]
+fn page_structure_edits_preserve_and_mint_trailer_ids_across_operations() {
+    let primary_id0 = vec![0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, b'(', b')', b'\\', 0x42];
+    let primary_id1 = vec![0xaa; 16];
+    let secondary_id0 = vec![0x11; 16];
+    let secondary_id1 = vec![0x22; 16];
+
+    let primary_bytes = build_labeled_pages_pdf(
+        &["Primary-1", "Primary-2", "Primary-3"],
+        Some(Object::Array(vec![
+            Object::String(primary_id0.clone(), StringFormat::Literal),
+            Object::String(primary_id1.clone(), StringFormat::Hexadecimal),
+        ])),
+    );
+    let primary_snapshot = primary_bytes.clone();
+    let secondary_bytes = build_labeled_pages_pdf(
+        &["Secondary-1"],
+        Some(Object::Array(vec![
+            Object::String(secondary_id0.clone(), StringFormat::Hexadecimal),
+            Object::String(secondary_id1.clone(), StringFormat::Hexadecimal),
+        ])),
+    );
+
+    // Reorder: same document -> preserves exact nonstandard raw bytes of ID[0], mints 16-byte ID[1].
+    let reordered =
+        page_structure_bytes(PageStructureEdit::Reorder(&[3, 1, 2]), &[&primary_bytes]).unwrap();
+    let reordered_doc = Document::load_mem(&reordered.data).unwrap();
+    let (reordered_id0, reordered_id1) = assert_hex_trailer_id_pair(&reordered_doc);
+    assert_eq!(reordered_id0, primary_id0);
+    assert_ne!(reordered_id1, primary_id1);
+    assert_ne!(reordered_id1, primary_id0);
+    let contents = page_content_strings(&reordered_doc);
+    assert!(contents[0].contains("Primary-3"));
+    assert!(contents[1].contains("Primary-1"));
+    assert!(contents[2].contains("Primary-2"));
+
+    // Re-editing the reordered result keeps the original permanent ID and mints a new changing ID.
+    let re_edited =
+        page_structure_bytes(PageStructureEdit::Delete(&[2]), &[&reordered.data]).unwrap();
+    let re_edited_doc = Document::load_mem(&re_edited.data).unwrap();
+    let (re_edited_id0, re_edited_id1) = assert_hex_trailer_id_pair(&re_edited_doc);
+    assert_eq!(re_edited_id0, primary_id0);
+    assert_ne!(re_edited_id1, reordered_id1);
+
+    // Delete: same document -> preserves primary ID[0] and mints a fresh ID[1].
+    let deleted =
+        page_structure_bytes(PageStructureEdit::Delete(&[2]), &[&primary_bytes]).unwrap();
+    let deleted_doc = Document::load_mem(&deleted.data).unwrap();
+    let (deleted_id0, deleted_id1) = assert_hex_trailer_id_pair(&deleted_doc);
+    assert_eq!(deleted_id0, primary_id0);
+    assert_ne!(deleted_id1, primary_id1);
+    assert_ne!(deleted_id1, reordered_id1);
+
+    // Insert: same document -> inherits primary ID[0], never secondary's.
+    let inserted = page_structure_bytes(
+        PageStructureEdit::Insert { after_page: 1 },
+        &[&primary_bytes, &secondary_bytes],
+    )
+    .unwrap();
+    let inserted_doc = Document::load_mem(&inserted.data).unwrap();
+    let (inserted_id0, inserted_id1) = assert_hex_trailer_id_pair(&inserted_doc);
+    assert_eq!(inserted_id0, primary_id0);
+    assert_ne!(inserted_id1, primary_id1);
+    assert_ne!(inserted_id1, secondary_id0);
+    assert_ne!(inserted_id1, secondary_id1);
+    assert_eq!(inserted_doc.get_pages().len(), 4);
+
+    // Extract (subset and all-pages): derivative -> fresh equal pair; independent exports differ.
+    let extract_a =
+        page_structure_bytes(PageStructureEdit::Extract(&[1, 2]), &[&primary_bytes]).unwrap();
+    let extract_b =
+        page_structure_bytes(PageStructureEdit::Extract(&[1, 2]), &[&primary_bytes]).unwrap();
+    let extract_all =
+        page_structure_bytes(PageStructureEdit::Extract(&[1, 2, 3]), &[&primary_bytes]).unwrap();
+    let (ext_a0, ext_a1) = assert_hex_trailer_id_pair(&Document::load_mem(&extract_a.data).unwrap());
+    let (ext_b0, ext_b1) = assert_hex_trailer_id_pair(&Document::load_mem(&extract_b.data).unwrap());
+    let (ext_all0, ext_all1) =
+        assert_hex_trailer_id_pair(&Document::load_mem(&extract_all.data).unwrap());
+    assert_eq!(ext_a0, ext_a1);
+    assert_eq!(ext_a0.len(), 16);
+    assert_ne!(ext_a0, primary_id0);
+    assert_eq!(ext_b0, ext_b1);
+    assert_ne!(ext_a0, ext_b0, "independent extracts must get distinct permanent IDs");
+    assert_eq!(ext_all0, ext_all1);
+    assert_ne!(ext_all0, primary_id0);
+
+    // Merge (two-input and one-input): derivative -> fresh equal pair; independent merges differ.
+    let merge_a =
+        page_structure_bytes(PageStructureEdit::Merge, &[&primary_bytes, &secondary_bytes]).unwrap();
+    let merge_b =
+        page_structure_bytes(PageStructureEdit::Merge, &[&primary_bytes, &secondary_bytes]).unwrap();
+    let merge_single =
+        page_structure_bytes(PageStructureEdit::Merge, &[&primary_bytes]).unwrap();
+    let (m_a0, m_a1) = assert_hex_trailer_id_pair(&Document::load_mem(&merge_a.data).unwrap());
+    let (m_b0, m_b1) = assert_hex_trailer_id_pair(&Document::load_mem(&merge_b.data).unwrap());
+    let (m_s0, m_s1) = assert_hex_trailer_id_pair(&Document::load_mem(&merge_single.data).unwrap());
+    assert_eq!(m_a0, m_a1);
+    assert_eq!(m_a0.len(), 16);
+    assert_ne!(m_a0, primary_id0);
+    assert_ne!(m_a0, secondary_id0);
+    assert_eq!(m_b0, m_b1);
+    assert_ne!(m_a0, m_b0, "independent merges must get distinct permanent IDs");
+    assert_eq!(m_s0, m_s1);
+    assert_ne!(m_s0, primary_id0);
+
+    assert_eq!(primary_bytes, primary_snapshot, "source bytes stay untouched");
+}
+
+#[test]
+fn page_structure_trailer_id_edge_cases_recover_or_initialize_cleanly() {
+    // One-element array preserves its sole byte string.
+    let one_elem = build_labeled_pages_pdf(
+        &["A", "B"],
+        Some(Object::Array(vec![Object::String(
+            vec![1, 2, 3, 4, 5],
+            StringFormat::Hexadecimal,
+        )])),
+    );
+    let out = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&one_elem]).unwrap();
+    let (id0, id1) = assert_hex_trailer_id_pair(&Document::load_mem(&out.data).unwrap());
+    assert_eq!(id0, vec![1, 2, 3, 4, 5]);
+    assert_ne!(id0, id1);
+
+    // Invalid second element still preserves a valid first element.
+    let bad_mate = build_labeled_pages_pdf(
+        &["A", "B"],
+        Some(Object::Array(vec![
+            Object::String(vec![0xde, 0xad, 0xbe], StringFormat::Hexadecimal),
+            Object::Integer(99),
+        ])),
+    );
+    let out = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&bad_mate]).unwrap();
+    let (id0, _) = assert_hex_trailer_id_pair(&Document::load_mem(&out.data).unwrap());
+    assert_eq!(id0, vec![0xde, 0xad, 0xbe]);
+
+    // Bare legacy byte string recovers as ID[0].
+    let bare = build_labeled_pages_pdf(
+        &["A", "B"],
+        Some(Object::String(
+            b"\0legacy\xff".to_vec(),
+            StringFormat::Literal,
+        )),
+    );
+    let out = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&bare]).unwrap();
+    let (id0, _) = assert_hex_trailer_id_pair(&Document::load_mem(&out.data).unwrap());
+    assert_eq!(id0, b"\0legacy\xff");
+
+    // Plaintext indirect /ID array and indirect first element both dereference cleanly.
+    for indirect_element in [false, true] {
+        let mut doc = Document::load_mem(&build_labeled_pages_pdf(&["A", "B"], None)).unwrap();
+        let expected = vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0xff];
+        let id_entry = if indirect_element {
+            let elem_id = doc.add_object(Object::String(
+                expected.clone(),
+                StringFormat::Hexadecimal,
+            ));
+            Object::Array(vec![
+                Object::Reference(elem_id),
+                Object::String(vec![0xca, 0xfe], StringFormat::Hexadecimal),
+            ])
+        } else {
+            let arr_id = doc.add_object(Object::Array(vec![
+                Object::String(expected.clone(), StringFormat::Hexadecimal),
+                Object::String(vec![0xca, 0xfe], StringFormat::Hexadecimal),
+            ]));
+            Object::Reference(arr_id)
+        };
+        doc.trailer.set("ID", id_entry);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let out = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&bytes]).unwrap();
+        let (id0, id1) = assert_hex_trailer_id_pair(&Document::load_mem(&out.data).unwrap());
+        assert_eq!(id0, expected);
+        assert_ne!(id1, vec![0xca, 0xfe]);
+    }
+
+    // Missing, null, empty, non-string first element, and dangling indirect /ID initialize fresh equal pairs.
+    for malformed in [
+        None,
+        Some(Object::Null),
+        Some(Object::Array(vec![])),
+        Some(Object::Array(vec![
+            Object::String(vec![], StringFormat::Hexadecimal),
+            Object::String(vec![0xab; 16], StringFormat::Hexadecimal),
+        ])),
+        Some(Object::Array(vec![
+            Object::Integer(42),
+            Object::String(vec![0xab; 16], StringFormat::Hexadecimal),
+        ])),
+        Some(Object::Reference((999, 0))),
+    ] {
+        let pdf = build_labeled_pages_pdf(&["A", "B"], malformed);
+        let out = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&pdf]).unwrap();
+        let (id0, id1) = assert_hex_trailer_id_pair(&Document::load_mem(&out.data).unwrap());
+        assert_eq!(id0.len(), 16);
+        assert_eq!(id0, id1);
+    }
+}
+
+#[test]
+fn page_structure_edit_on_empty_password_encrypted_r3_and_r4_mints_plaintext_id() {
+    use lopdf::encryption::crypt_filters::{Aes128CryptFilter, CryptFilter};
+
+    let expected_id0: Vec<u8> = (1u8..=16).collect();
+    let original_id1: Vec<u8> = (1u8..=16).rev().collect();
+    let make_doc = || {
+        Document::load_mem(&build_labeled_pages_pdf(
+            &["EncPage-1", "EncPage-2"],
+            Some(Object::Array(vec![
+                Object::String(expected_id0.clone(), StringFormat::Literal),
+                Object::String(original_id1.clone(), StringFormat::Literal),
+            ])),
+        ))
+        .unwrap()
+    };
+
+    let encrypt_doc = |mut doc: Document, version: lopdf::EncryptionVersion| {
+        let state = lopdf::EncryptionState::try_from(version).unwrap();
+        doc.encrypt(&state).unwrap();
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+
+    let r3_source = make_doc();
+    let r3_empty = encrypt_doc(
+        r3_source.clone(),
+        lopdf::EncryptionVersion::V2 {
+            document: &r3_source,
+            owner_password: "owner-secret",
+            user_password: "",
+            key_length: 128,
+            permissions: lopdf::Permissions::all(),
+        },
+    );
+    let r3_locked = encrypt_doc(
+        r3_source.clone(),
+        lopdf::EncryptionVersion::V2 {
+            document: &r3_source,
+            owner_password: "owner-secret",
+            user_password: "user-secret",
+            key_length: 128,
+            permissions: lopdf::Permissions::all(),
+        },
+    );
+
+    let mut crypt_filters = BTreeMap::new();
+    crypt_filters.insert(
+        b"StdCF".to_vec(),
+        std::sync::Arc::new(Aes128CryptFilter) as std::sync::Arc<dyn CryptFilter>,
+    );
+    let r4_source = make_doc();
+    let r4_empty = encrypt_doc(
+        r4_source.clone(),
+        lopdf::EncryptionVersion::V4 {
+            document: &r4_source,
+            encrypt_metadata: true,
+            crypt_filters,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner-secret",
+            user_password: "",
+            permissions: lopdf::Permissions::all(),
+        },
+    );
+
+    for (label, bytes) in [("R3", r3_empty), ("R4", r4_empty)] {
+        let reordered =
+            page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&bytes]).unwrap();
+        let out = Document::load_mem(&reordered.data).unwrap();
+        assert!(!out.is_encrypted(), "{label} output must be plaintext");
+        let (id0, id1) = assert_hex_trailer_id_pair(&out);
+        assert_eq!(id0, expected_id0, "{label} must preserve ID[0]");
+        assert_ne!(id1, original_id1, "{label} must mint fresh ID[1]");
+        let contents = page_content_strings(&out);
+        assert!(contents[0].contains("EncPage-2"), "{label} page 1 content");
+        assert!(contents[1].contains("EncPage-1"), "{label} page 2 content");
+    }
+
+    // Non-empty user password refuses without publishing.
+    let err = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&r3_locked])
+        .err()
+        .expect("locked R3 must refuse without password");
+    assert_eq!(
+        err.downcast_ref::<NativeError>().map(|e| e.code),
+        Some(NativeErrorCode::NeedsPassword)
+    );
+
+    // Explicit unlock keeps the source ID pair byte-identical; subsequent edit refreshes ID[1].
+    let in_path = temp_pdf_path("id-r3-locked-in");
+    let unlocked_path = temp_pdf_path("id-r3-unlocked-out");
+    write(&in_path, &r3_locked).unwrap();
+    write_decrypted_pdf_with_password(&in_path, &unlocked_path, Some("user-secret")).unwrap();
+    let unlocked_bytes = read(&unlocked_path).unwrap();
+    let unlocked_doc = Document::load_mem(&unlocked_bytes).unwrap();
+    let unlocked_ids = unlocked_doc.trailer.get(b"ID").unwrap().as_array().unwrap();
+    assert_eq!(unlocked_ids[0].as_str().unwrap(), expected_id0.as_slice());
+    assert_eq!(unlocked_ids[1].as_str().unwrap(), original_id1.as_slice());
+    let edited =
+        page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&unlocked_bytes]).unwrap();
+    let (edited_id0, edited_id1) =
+        assert_hex_trailer_id_pair(&Document::load_mem(&edited.data).unwrap());
+    assert_eq!(edited_id0, expected_id0);
+    assert_ne!(edited_id1, original_id1);
+    let _ = remove_file(&in_path);
+    let _ = remove_file(&unlocked_path);
+    let _ = remove_file(decrypt_outcome_sidecar_path(&unlocked_path));
+}

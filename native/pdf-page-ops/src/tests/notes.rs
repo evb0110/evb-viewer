@@ -3896,7 +3896,7 @@ fn targeted_and_full_append_match_for_cross_page_and_inline_shared_popup_deletes
         },
     )
     .unwrap();
-    assert_eq!(targeted_bytes, full_bytes);
+    assert_pdf_eq(&targeted_bytes, &full_bytes);
     let targeted_effects = targeted
         .annotation_delete_effects
         .as_ref()
@@ -4193,12 +4193,16 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
         "5 0 obj\n<</Type/Annot/Subtype/Text/Name/Note/F 4/Rect[23.6 125 43.6 145]/Contents<FEFF004E00650077002000500044004600200032002E00300020006E006F00740065>/T<FEFF>/M(D:20261202000000Z)/CreationDate(D:20261202000000Z)/NM<FEFF0070006400660032002D006E006F00740065>/Open false/P 3 0 R/Popup 6 0 R>>\nendobj\n",
         "6 0 obj\n<</Type/Annot/Subtype/Popup/F 28/Parent 5 0 R/Rect[23.6 125 43.6 145]/Contents<FEFF004E00650077002000500044004600200032002E00300020006E006F00740065>/M(D:20261202000000Z)/T<FEFF>/P 3 0 R>>\nendobj\n",
         "xref\n3 1\n0000000452 00000 n \n5 2\n0000000530 00000 n \n0000000828 00000 n \n",
-        "trailer\n<</Root 1 0 R/Prev 289/Size 7>>\nstartxref\n1031\n%%EOF"
+        "trailer\n<</Root 1 0 R/Prev 289/ID[<00000000000000000000000000000000><00000000000000000000000000000000>]/Size 7>>\nstartxref\n1031\n%%EOF"
     );
+    let (id0, id1) =
+        assert_hex_trailer_id_pair(&Document::load_mem(&classic_appended.data).unwrap());
+    assert_eq!(id0, id1);
     assert_eq!(
-        std::str::from_utf8(&classic_appended.data[classic_base.len()..]).unwrap(),
+        std::str::from_utf8(&mask_trailer_ids(&classic_appended.data[classic_base.len()..]))
+            .unwrap(),
         expected_pre_l53_revision,
-        "PDF 1.7 classic-xref append must be 100% byte-identical to pre-L-53 output"
+        "PDF 1.7 classic-xref append must match pre-L-53 layout aside from minted /ID"
     );
 
     // 2. Xref-stream %PDF-1.7 and %PDF-1.4 + catalog /Version /1.7 omit /AP and
@@ -4245,7 +4249,7 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
         assert!(reloaded.get_dictionary(note_id).unwrap().get(b"AP").is_err());
 
         let second = append_native_mutations_to_bytes(&base_bytes, &mutations, modified).unwrap();
-        assert_eq!(appended.data, second.data);
+        assert_pdf_eq(&appended.data, &second.data);
     }
 
     // 3. Legacy marker conversion on PDF 1.7 must allocate no AP object.

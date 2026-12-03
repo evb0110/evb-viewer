@@ -6,7 +6,14 @@ import type {TPageSelection} from '@contracts/pageNumbers';
 import {usePdfThumbnailSelection} from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';
 
 import PdfSidebarPageNumbering from '@app/modules/pdf-viewer/components/PdfSidebarPageNumbering.vue';
-import {createEmptyPageSelection, createRangePageSelection, pageSelectionCount} from '@app/utils/pdfPageSelection';
+import {
+    createEmptyPageSelection,
+    createExplicitPageSelection,
+    createRangePageSelection,
+    invertPageSelection,
+    pageSelectionCount,
+    remapPageSelectionThroughIdentityDelta,
+} from '@pdf-core/pdfPageSelection';
 
 vi.mock('@app/composables/useTypedI18n', () => ({
     useTypedI18n: () => ({t: (key: string, params?: {range?: string; total?: number}) => `${key}${params ? JSON.stringify(params) : ''}`}),
@@ -513,5 +520,76 @@ describe('usePdfThumbnailSelection', () => {
         });
         expect(onSelectedPagesChange).not.toHaveBeenCalled();
         expect(selectedPages.value).toEqual([2, 4]);
+    });
+
+    it('starts Shift+Arrow and Shift+Click from the current remapped endpoints instead of a stale pre-remap anchor', async () => {
+        const {selection, selectedPages, selectedPageSelection, totalPages} = createSelectionHarness({
+            totalPages: 6,
+            currentPage: 1,
+            selectedPages: [],
+            pageSelection: createEmptyPageSelection(6),
+        });
+
+        selection.toggleSinglePageSelection(4);
+        await nextTick();
+        expect(selectedPages.value).toEqual([4]);
+
+        // Sibling pane deletes page 1: external remap replaces selection with row 3 on 5 pages.
+        totalPages.value = 5;
+        selectedPageSelection.value = createExplicitPageSelection(5, [3]);
+        selectedPages.value = [3];
+        await nextTick();
+
+        selection.handleContainerKeyDown(keyEvent('ArrowDown', {shiftKey: true}));
+        await nextTick();
+        expect(selectedPageSelection.value).toEqual(createRangePageSelection(5, 3, 4));
+        expect(selectedPages.value).toEqual([3, 4]);
+
+        // Another external remap moves [3, 4] -> [1, 2]; Shift+Click page 5 extends from mapped anchor 1, not stale 3.
+        selectedPageSelection.value = createExplicitPageSelection(5, [1, 2]);
+        selectedPages.value = [1, 2];
+        await nextTick();
+
+        selection.handleThumbnailClick(new MouseEvent('click', {shiftKey: true}), 5);
+        expect(selectedPageSelection.value).toEqual(createRangePageSelection(5, 1, 5));
+        expect(selectedPages.value).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it('uses actual endpoints of a large externally remapped compact model instead of the stale bounded mirror', async () => {
+        const {selection, selectedPageSelection, onPageSelectionChange} = createSelectionHarness({
+            totalPages: 200_000,
+            currentPage: 1,
+            selectedPages: [2, 4],
+            pageSelection: createRangePageSelection(200_000, 10, 150_000),
+        });
+        onPageSelectionChange.mockClear();
+
+        selection.handleContainerKeyDown(keyEvent('ArrowDown', {shiftKey: true}));
+        await nextTick();
+
+        expect(selectedPageSelection.value).toEqual(createRangePageSelection(200_000, 10, 150_001));
+    });
+
+    it('narrows Shift+ArrowUp from page 2 to page 1 after inverting 4-6 and deleting 3-6', async () => {
+        const remapped = remapPageSelectionThroughIdentityDelta(invertPageSelection(createRangePageSelection(6, 4, 6)), {
+            previousPageCount: 6,
+            nextPageCount: 2,
+            ranges: [
+                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2},
+                {kind: 'delete', fromPageNumber: 3, count: 4},
+            ],
+        })!;
+        const {selection, selectedPageSelection, selectedPages} = createSelectionHarness({
+            totalPages: 2,
+            currentPage: 2,
+            selectedPages: [1, 2],
+            pageSelection: remapped,
+        });
+
+        selection.handleContainerKeyDown(keyEvent('ArrowUp', {shiftKey: true}));
+        await nextTick();
+
+        expect(selectedPageSelection.value).toEqual(createRangePageSelection(2, 1, 1));
+        expect(selectedPages.value).toEqual([1]);
     });
 });

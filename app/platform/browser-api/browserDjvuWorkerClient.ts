@@ -27,14 +27,6 @@ export type {
 /** Reads a component the DjVuLibre worker asked for by name, as a standalone `AT&T` file. */
 export type TDjvuComponentReader = (name: string) => Promise<Uint8Array>;
 
-export interface IDjvuNormalizedTextZone {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    text: string;
-}
-
 export interface IDjvuWorker {
     readonly worker?: Worker;
     open(initBytes: ArrayBuffer, hasComponents: boolean): Promise<void>;

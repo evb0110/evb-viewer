@@ -1,4 +1,6 @@
-import type {layoutPdfForPrint} from '@app/platform/browser-api/browserPageOpsCore';
+import type {preparePdfForPrint, preparePdfPrintAppearances} from '@app/platform/browser-api/browserPageOpsCore';
+import type {createPdfjsDocumentInitFromBrowserDocument} from '@app/platform/browser-api/browserPdfjsDocumentInit';
+import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 export {isBrowserFullReadTooLargeError} from '@app/platform/browser/browserDocumentReadError';
 export {isBrowserQpdfEngineUnavailableError} from '@app/utils/browserOpenErrors';
 export {isBrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClientLifecycle';
@@ -23,8 +25,36 @@ export {
 } from '@app/platform/browser-api/browserImageResourcePolicy';
 export type {IProbedBrowserImage} from '@app/platform/browser-api/browserImageResourcePolicy';
 export {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
+export type {TPreparedBrowserPrintPdf} from '@app/platform/browser-api/browserPageOpsCore';
 
-export async function layoutPdfForBrowserPrint(...args: Parameters<typeof layoutPdfForPrint>) {
+export async function preparePdfForBrowserPrint(...args: Parameters<typeof preparePdfForPrint>) {
     const core = await import('@app/platform/browser-api/browserPageOpsCore');
-    return core.layoutPdfForPrint(...args);
+    return core.preparePdfForPrint(...args);
+}
+
+export async function prepareBrowserPdfPrintAppearances(...args: Parameters<typeof preparePdfPrintAppearances>) {
+    const core = await import('@app/platform/browser-api/browserPageOpsCore');
+    return core.preparePdfPrintAppearances(...args);
+}
+
+export async function openBrowserPrintableRevision(ref: string, expectedToken?: TDocumentRevisionToken | null) {
+    const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
+    const {blob, token, byteRevision, instance} = await browserDocumentStore.readableRevision(
+        ref,
+        expectedToken ? {token: expectedToken} : undefined,
+    );
+    return {
+        blob,
+        assertCurrent: () =>
+            browserDocumentStore.assertDocumentRevisionCurrent(ref, token, {
+                strict: true,
+                expectedInstance: instance,
+                ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+            }),
+    };
+}
+
+export async function createBrowserPdfjsDocumentInit(...args: Parameters<typeof createPdfjsDocumentInitFromBrowserDocument>) {
+    const init = await import('@app/platform/browser-api/browserPdfjsDocumentInit');
+    return init.createPdfjsDocumentInitFromBrowserDocument(...args);
 }

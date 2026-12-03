@@ -1,6 +1,7 @@
 const WASM_I32_MIN = -0x8000_0000;
 const WASM_I32_MAX = 0x7fff_ffff;
 const WASM_U32_MAX = 0xffff_ffff;
+const MAX_CRYPTO_RANDOM_CHUNK_BYTES = 65_536;
 
 export const WASM_REQUEST_ALLOCATION_ABI_VERSION = 1;
 
@@ -24,4 +25,27 @@ export function getCheckedWasmMemoryView(memory: WebAssembly.Memory, pointer: nu
     }
 
     return new Uint8Array(memory.buffer, unsignedPointer, byteLength);
+}
+
+/** Fills `[pointer, pointer + len)` in WASM linear memory using Web Crypto in bounded 64 KiB chunks; returns 0 or -1. */
+export function fillCheckedWasmCryptoRandom(memory: () => WebAssembly.Memory, pointer: number, len: number): number {
+    if (len === 0) {
+        return 0;
+    }
+    if (!Number.isInteger(len) || len < 0) {
+        return -1;
+    }
+    try {
+        const mem = memory();
+        if (!(mem instanceof WebAssembly.Memory)) {
+            return -1;
+        }
+        const target = getCheckedWasmMemoryView(mem, pointer, len, 'evb_host_random_fill');
+        for (let offset = 0; offset < target.byteLength; offset += MAX_CRYPTO_RANDOM_CHUNK_BYTES) {
+            crypto.getRandomValues(target.subarray(offset, Math.min(offset + MAX_CRYPTO_RANDOM_CHUNK_BYTES, target.byteLength)));
+        }
+        return 0;
+    } catch {
+        return -1;
+    }
 }

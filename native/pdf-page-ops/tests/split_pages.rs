@@ -3115,7 +3115,11 @@ fn split_pages_source_stamp_merges_info_while_assembly_is_stamp_only() {
             for (key, value) in original.iter() {
                 assert_eq!(info.get(key).unwrap(), value);
             }
-            assert_eq!(
+            let split_id = split.trailer.get(b"ID").unwrap().as_array().unwrap();
+            assert_eq!(split_id.len(), 2);
+            assert_eq!(split_id[0], split_id[1]);
+            assert_eq!(split_id[0].as_str().unwrap().len(), 16);
+            assert_ne!(
                 split.trailer.get(b"ID").unwrap(),
                 source.trailer.get(b"ID").unwrap()
             );

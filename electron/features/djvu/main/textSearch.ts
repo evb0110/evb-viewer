@@ -3,12 +3,13 @@ import {mkdir, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {IPdfSearchResult} from '@contracts/search';
 import type {IOcrWord} from '@contracts/shared';
-import type {IDjvuPageTextRaw} from '@djvu-core/djvuLibreTypes';
+import type {IDjvuPageTextRaw, IDjvuTextRawZone} from '@djvu-core/djvuLibreTypes';
+import {djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry} from '@djvu-core/djvuSearchGeometry';
 import {assembleSearchablePageTextItems} from '@pdf-core';
 import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
 import {streamItems, type IPageText, type ISearchIndexedDocument} from '@electron/features/search/public';
 import {mainJobBroker, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 
 const DJVU_PAGE_TEXT_TIMEOUT_MS = 30_000;
@@ -25,54 +26,32 @@ const DJVU_PAGE_TEXT_BROKER_RESOURCES = {
 interface IDjvuTextZone {
     lineId: number | null;
     text: string;
-    word?: IOcrWord | undefined;
+    rawZone?: IDjvuTextRawZone | undefined;
 }
 
-interface IDjvuWordSpan {
+interface IDjvuZoneSpan {
     startOffset: number;
     endOffset: number;
-    word: IOcrWord;
+    zone: IDjvuTextRawZone;
 }
 
 interface IDjvuParsedTextPage {
     pageNumber: number;
-    width: number;
-    height: number;
     text: string;
-    zones: IDjvuTextZone[];
-    zoneOffsets: Array<{
-        startOffset: number;
-        endOffset: number;
-    }>;
-    wordSpans: IDjvuWordSpan[];
+    zoneSpans: IDjvuZoneSpan[];
 }
 
 function buildParsedTextPage(pageNumber: number, raw: IDjvuPageTextRaw): IDjvuParsedTextPage {
-    const pageWidth = raw.pageWidth;
-    const pageHeight = raw.pageHeight;
     const zones: IDjvuTextZone[] = [];
 
     for (const zone of raw.zones) {
         if (!zone.text) {
             continue;
         }
-        const width = Math.max(0, zone.xmax - zone.xmin);
-        const height = Math.max(0, zone.ymax - zone.ymin);
-        const hasGeometry = width > 0 && height > 0 && pageHeight > 0;
         zones.push({
             lineId: zone.lineId >= 0 ? zone.lineId : null,
             text: zone.text,
-            ...(hasGeometry
-                ? {
-                      word: {
-                          text: zone.text,
-                          x: Math.max(0, zone.xmin),
-                          y: Math.max(0, pageHeight - zone.ymax),
-                          width,
-                          height,
-                      },
-                  }
-                : {}),
+            rawZone: zone,
         });
     }
 
@@ -107,31 +86,23 @@ function buildParsedTextPage(pageNumber: number, raw: IDjvuPageTextRaw): IDjvuPa
         throw new Error(`DjVu page ${pageNumber} text exceeds the supported limit`);
     }
 
-    const zoneOffsets = assembled.itemOffsets.map((offset) => ({
-        startOffset: offset.startOffset,
-        endOffset: offset.endOffset,
-    }));
-    const wordSpans: IDjvuWordSpan[] = [];
-    for (let index = 0; index < zoneOffsets.length; index += 1) {
-        const offset = zoneOffsets[index];
-        const word = zones[index]?.word;
-        if (offset && word && offset.endOffset > offset.startOffset) {
-            wordSpans.push({
+    const zoneSpans: IDjvuZoneSpan[] = [];
+    for (let index = 0; index < assembled.itemOffsets.length; index += 1) {
+        const offset = assembled.itemOffsets[index];
+        const rawZone = zones[index]?.rawZone;
+        if (offset && rawZone && offset.endOffset > offset.startOffset && hasUsableDjvuRawBox(rawZone)) {
+            zoneSpans.push({
                 startOffset: offset.startOffset,
                 endOffset: offset.endOffset,
-                word,
+                zone: rawZone,
             });
         }
     }
 
     return {
         pageNumber,
-        width: pageWidth,
-        height: pageHeight,
         text: assembled.text,
-        zones,
-        zoneOffsets,
-        wordSpans,
+        zoneSpans,
     };
 }
 
@@ -173,30 +144,32 @@ export async function readDjvuPageText(filePath: string, pageNumber: number, sig
     );
 }
 
-function wordsForPageRange(page: IDjvuParsedTextPage, startOffset: number, endOffset: number) {
-    const {wordSpans} = page;
-    if (wordSpans.length === 0) {
+function wordsForPageRange(zoneSpans: readonly IDjvuZoneSpan[], geometry: IDjvuSearchPageGeometry, startOffset: number, endOffset: number) {
+    if (zoneSpans.length === 0) {
         return [];
     }
     let low = 0;
-    let high = wordSpans.length;
+    let high = zoneSpans.length;
     while (low < high) {
         const middle = low + ((high - low) >>> 1);
-        if (wordSpans[middle]!.endOffset <= startOffset) {
+        if (zoneSpans[middle]!.endOffset <= startOffset) {
             low = middle + 1;
         } else {
             high = middle;
         }
     }
     const words: IOcrWord[] = [];
-    for (let index = low; index < wordSpans.length; index += 1) {
-        const span = wordSpans[index]!;
+    for (let index = low; index < zoneSpans.length; index += 1) {
+        const span = zoneSpans[index]!;
         if (span.startOffset >= endOffset) {
             break;
         }
-        words.push(span.word);
-        if (words.length >= DJVU_SEARCH_MAX_WORDS_PER_MATCH) {
-            break;
+        const word = djvuSearchWord(span.zone, geometry);
+        if (word) {
+            words.push(word);
+            if (words.length >= DJVU_SEARCH_MAX_WORDS_PER_MATCH) {
+                break;
+            }
         }
     }
     return words;
@@ -259,7 +232,13 @@ export async function addDjvuMatchGeometry(
     signal?: AbortSignal,
 ): Promise<IPdfSearchResult[]> {
     const pageNumbers = [...new Set(results.map((result) => result.pageNumber))];
-    const pages = new Map<number, IDjvuParsedTextPage>();
+    const pages = new Map<
+        number,
+        {
+            parsed: IDjvuParsedTextPage;
+            geometry: IDjvuSearchPageGeometry | null;
+        }
+    >();
     for (const pageNumber of pageNumbers) {
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
@@ -276,18 +255,51 @@ export async function addDjvuMatchGeometry(
                 timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
             },
         );
-        pages.set(pageNumber, buildParsedTextPage(pageNumber, raw));
+        const parsed = buildParsedTextPage(pageNumber, raw);
+        let geometry: IDjvuSearchPageGeometry | null = null;
+        if (parsed.zoneSpans.length > 0) {
+            if (signal?.aborted) {
+                throw abortErrorFromSignal(signal);
+            }
+            try {
+                const info = await runDjvuEngine(
+                    {
+                        type: 'getPageInfo',
+                        djvuPath,
+                        pageNumber,
+                    },
+                    {
+                        ...(signal ? {signal} : {}),
+                        timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
+                    },
+                );
+                geometry = djvuSearchPageGeometry(info);
+            } catch (error) {
+                if (signal?.aborted) {
+                    throw abortErrorFromSignal(signal);
+                }
+                if (isAbortError(error)) {
+                    throw error;
+                }
+                geometry = null;
+            }
+        }
+        pages.set(pageNumber, {
+            parsed,
+            geometry,
+        });
     }
     return results.map((result) => {
         const page = pages.get(result.pageNumber);
-        const words = page ? wordsForPageRange(page, result.startOffset, result.endOffset) : [];
-        return page && words.length > 0
+        const geometry = page?.geometry ?? null;
+        const words = page && geometry ? wordsForPageRange(page.parsed.zoneSpans, geometry, result.startOffset, result.endOffset) : [];
+        return geometry && words.length > 0
             ? {
                   ...result,
                   words,
-                  pageWidth: page.width,
-                  pageHeight: page.height,
-                  rotation: 0 as const,
+                  pageWidth: geometry.pageWidth,
+                  pageHeight: geometry.pageHeight,
+                  rotation: geometry.rotation,
               }
             : result;
     });

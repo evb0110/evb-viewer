@@ -126,10 +126,19 @@ class FakeWorker {
                               wasEncrypted: false,
                               revision: null,
                           }
-                        : {
-                              data: new Uint8Array([2]),
-                              pageCount: 1,
-                          },
+                        : request.type === 'printAppearances'
+                          ? {
+                                data: new Uint8Array(0),
+                                pageCount: 1,
+                                report: {
+                                    omittedAnnotationCount: 0,
+                                    warnings: [],
+                                },
+                            }
+                          : {
+                                data: new Uint8Array([2]),
+                                pageCount: 1,
+                            },
             }),
         );
     }
@@ -931,12 +940,13 @@ describe('browserPageOpsWorkerClient', () => {
         },
     );
 
-    it('removes the hidden print document when rendering a page fails before printing', async () => {
+    it('removes the hidden print document when rendering prepared content fails before printing', async () => {
         vi.useRealTimers();
         const browserWindow = new Window({settings: {disableIframePageLoading: true}});
         vi.stubGlobal('window', browserWindow);
         vi.stubGlobal('document', browserWindow.document);
-        Reflect.set(browserWindow, 'print', () => undefined);
+        const printHandoff = vi.fn();
+        Reflect.set(browserWindow, 'print', printHandoff);
         const notices: unknown[] = [];
         vi.stubGlobal('useToast', () => ({
             add: (notice: unknown) => {
@@ -950,9 +960,27 @@ describe('browserPageOpsWorkerClient', () => {
         vi.spyOn(browserWindow.document.body, 'append').mockImplementation((...nodes) => {
             append(...nodes);
             // Supply the frame-load browser event; the real DOM owns its contents.
-            queueMicrotask(() => browserWindow.document.querySelector('iframe')?.dispatchEvent(new browserWindow.Event('load')));
+            queueMicrotask(() => {
+                const frame = browserWindow.document.querySelector('iframe');
+                if (frame?.contentWindow) {
+                    Reflect.set(frame.contentWindow, 'print', printHandoff);
+                }
+                frame?.dispatchEvent(new browserWindow.Event('load'));
+            });
         });
         let rendered = false;
+        let disposed = false;
+        vi.doMock('@app/utils/pdfPrint', async (original) => ({
+            ...(await original<typeof import('@app/utils/pdfPrint')>()),
+            renderPdfPagesForBrowserPrint: async (targetDocument: Document) => {
+                rendered = true;
+                expect(browserWindow.document.querySelectorAll('iframe[aria-hidden="true"]')).toHaveLength(1);
+                const section = targetDocument.createElement('section');
+                section.append(targetDocument.createElement('img'));
+                targetDocument.querySelector('[data-browser-print-root]')?.append(section);
+                throw new Error('The PDF page could not be rendered for print');
+            },
+        }));
         const scope = effectScope();
         try {
             const print = scope.run(() =>
@@ -963,12 +991,12 @@ describe('browserPageOpsWorkerClient', () => {
                     fileName: ref('failed-print.pdf'),
                     hasPendingUnsavedChanges: ref(false),
                     getPrintableSourceData: async () => null,
-                    renderLoadedPdfPagesForBrowserPrint: async (targetDocument) => {
-                        rendered = true;
-                        expect(browserWindow.document.querySelectorAll('iframe[aria-hidden="true"]')).toHaveLength(1);
-                        targetDocument.querySelector('[data-browser-print-root]')?.append(targetDocument.createElement('section'));
-                        throw new Error('The PDF page could not be rendered for print');
-                    },
+                    createPrintableSourceBlob: async () => ({
+                        blob: new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)], {type: 'application/pdf'}),
+                        dispose: async () => {
+                            disposed = true;
+                        },
+                    }),
                 }),
             );
             if (!print) {
@@ -980,10 +1008,13 @@ describe('browserPageOpsWorkerClient', () => {
                 orientation: 'auto',
             });
             expect(rendered).toBe(true);
+            expect(disposed).toBe(true);
+            expect(printHandoff).not.toHaveBeenCalled();
             expect(print.isPreparingPrint.value).toBe(false);
             expect(notices).not.toEqual([]);
             expect(browserWindow.document.querySelectorAll('iframe')).toHaveLength(0);
         } finally {
+            vi.doUnmock('@app/utils/pdfPrint');
             scope.stop();
             await browserWindow.happyDOM.close();
             vi.restoreAllMocks();

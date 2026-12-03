@@ -1,4 +1,3 @@
-import {SerializableError} from '@contracts/serializableError';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IDjvuPagePreviewOptions} from '@contracts/electronApiDjvu';
@@ -8,12 +7,15 @@ import {
     createBrowserDjvuWorker,
     type IDjvuComponentDirectory,
     type IDjvuComponentRequest,
-    type IDjvuNormalizedTextZone,
     type IDjvuOutlineRawItem,
     type IDjvuPageSize,
     type IDjvuPageTextRaw,
     type IDjvuWorker,
 } from '@app/platform/browser-api/browserDjvuWorkerClient';
+import {isAbortError} from '@contracts/isAbortError';
+import type {IDjvuTextRawZone} from '@djvu-core/djvuLibreTypes';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
+import {djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry} from '@djvu-core/djvuSearchGeometry';
 import {
     getDjvuWorkerPageSizes,
     isIndirectDjvuHeader,
@@ -23,7 +25,11 @@ import {
     type IBrowserDjvuSourceLayout,
     type TDjvuRangeReader,
 } from '@app/platform/browser-api/browserDjvuSource';
-import {getBrowserDjvuComponentFiles} from '@app/platform/browser-api/browserDjvuComponents';
+import {
+    createBrowserDjvuComponentSession,
+    createDjvuComponentReader,
+    readValidatedDjvuComponentDirectory,
+} from '@app/platform/browser-api/browserDjvuComponents';
 import type {IPagePreviewOutlineItem} from '@app/modules/document-viewer/public';
 import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
@@ -261,17 +267,6 @@ async function readDjvuPageTable(
     return heads.map((head, pageIndex) => parseDjvuPageHead(head, pageIndex + 1));
 }
 
-async function readDjvuComponentDirectory(worker: IDjvuWorker) {
-    const directory = await worker.getComponentDirectory();
-    if (!directory) {
-        throw new SerializableError({
-            code: 'invalid-djvu',
-            message: 'The DjVu document has no component directory',
-        });
-    }
-    return directory;
-}
-
 function readCachedDjvuPageTable(versionKey: string, read: (signal?: AbortSignal) => Promise<IDjvuPageSize[]>, signal?: AbortSignal) {
     throwIfCanceled(signal);
     if (!versionKey) {
@@ -347,41 +342,19 @@ function readCachedDjvuPageTable(versionKey: string, read: (signal?: AbortSignal
     });
 }
 
-function toNormalizedZones(pageText: IDjvuPageTextRaw, fallbackHeight: number): IDjvuNormalizedTextZone[] | null {
-    if (!pageText.zones || pageText.zones.length === 0) {
-        return null;
-    }
-    const pageHeight = pageText.pageHeight > 0 ? pageText.pageHeight : fallbackHeight;
-    return pageText.zones.flatMap((zone) => {
-        const width = Math.max(0, zone.xmax - zone.xmin);
-        const height = Math.max(0, zone.ymax - zone.ymin);
-        if (!zone.text) {
-            return [];
-        }
-        return [
-            {
-                x: Math.max(0, zone.xmin),
-                y: pageHeight > 0 ? Math.max(0, pageHeight - zone.ymax) : Math.max(0, zone.ymin),
-                width,
-                height,
-                text: zone.text,
-            },
-        ];
-    });
-}
-
-function buildBrowserDjvuSearchPage(text: string, zones: IDjvuNormalizedTextZone[] | null, rawZones?: IDjvuPageTextRaw['zones']) {
-    if (text.length > DJVU_SEARCH_MAX_PAGE_TEXT_CHARS) {
+function buildBrowserDjvuSearchPage(pageText: IDjvuPageTextRaw) {
+    if (pageText.text.length > DJVU_SEARCH_MAX_PAGE_TEXT_CHARS) {
         throw new Error(`DjVu page text exceeds the ${DJVU_SEARCH_MAX_PAGE_TEXT_CHARS}-character search limit`);
     }
-    if (!zones || zones.length === 0) {
+    const zones = pageText.zones?.filter((zone) => Boolean(zone.text)) ?? [];
+    if (zones.length === 0) {
         return {
-            text,
-            offsets: [] as Array<{
+            text: pageText.text,
+            zoneSpans: [] as Array<{
                 startOffset: number;
                 endOffset: number;
+                zone: IDjvuTextRawZone;
             }>,
-            words: [] as IOcrWord[],
         };
     }
     if (zones.length > DJVU_SEARCH_MAX_PAGE_ZONES) {
@@ -396,8 +369,8 @@ function buildBrowserDjvuSearchPage(text: string, zones: IDjvuNormalizedTextZone
     }
     const assembled = assembleSearchablePageTextItems(
         zones.map((zone, index) => {
-            const currentLineId = rawZones?.[index]?.lineId ?? -1;
-            const nextLineId = rawZones?.[index + 1]?.lineId ?? -1;
+            const currentLineId = zone.lineId;
+            const nextLineId = zones[index + 1]?.lineId ?? -1;
             const separatorAfter =
                 index + 1 < zones.length
                     ? currentLineId >= 0 && nextLineId >= 0 && currentLineId !== nextLineId
@@ -407,48 +380,60 @@ function buildBrowserDjvuSearchPage(text: string, zones: IDjvuNormalizedTextZone
             return {
                 text: zone.text,
                 separatorAfter,
-                origin: zone,
+                origin: {
+                    x: zone.xmin,
+                    y: zone.ymax,
+                },
             };
         }),
     );
+    const zoneSpans: Array<{
+        startOffset: number;
+        endOffset: number;
+        zone: IDjvuTextRawZone;
+    }> = [];
+    for (let index = 0; index < assembled.itemOffsets.length; index += 1) {
+        const offset = assembled.itemOffsets[index];
+        const zone = zones[index];
+        if (offset && zone && offset.endOffset > offset.startOffset && hasUsableDjvuRawBox(zone)) {
+            zoneSpans.push({
+                startOffset: offset.startOffset,
+                endOffset: offset.endOffset,
+                zone,
+            });
+        }
+    }
     return {
         text: assembled.text,
-        offsets: assembled.itemOffsets.map((offset) => ({
-            startOffset: offset.startOffset,
-            endOffset: offset.endOffset,
-        })),
-        words: zones.map((zone) => ({
-            text: zone.text,
-            x: zone.x,
-            y: zone.y,
-            width: zone.width,
-            height: zone.height,
-        })),
+        zoneSpans,
     };
 }
 
-function getSearchMatchWords(searchable: ReturnType<typeof buildBrowserDjvuSearchPage>, startOffset: number, endOffset: number) {
+function getSearchMatchWords(
+    searchable: ReturnType<typeof buildBrowserDjvuSearchPage>,
+    geometry: IDjvuSearchPageGeometry,
+    startOffset: number,
+    endOffset: number,
+) {
+    const {zoneSpans} = searchable;
     let low = 0;
-    let high = searchable.offsets.length;
+    let high = zoneSpans.length;
     while (low < high) {
         const middle = Math.floor((low + high) / 2);
-        const offset = searchable.offsets[middle];
-        if (offset && offset.endOffset <= startOffset) {
+        const span = zoneSpans[middle];
+        if (span && span.endOffset <= startOffset) {
             low = middle + 1;
         } else {
             high = middle;
         }
     }
     const words: IOcrWord[] = [];
-    for (let index = low; index < searchable.offsets.length && words.length < 256; index += 1) {
-        const offset = searchable.offsets[index];
-        if (!offset) {
+    for (let index = low; index < zoneSpans.length && words.length < 256; index += 1) {
+        const span = zoneSpans[index];
+        if (!span || span.startOffset >= endOffset) {
             break;
         }
-        if (offset.startOffset >= endOffset) {
-            break;
-        }
-        const word = searchable.words[index];
+        const word = djvuSearchWord(span.zone, geometry);
         if (word) {
             words.push(word);
         }
@@ -468,17 +453,18 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
 
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
         options.signal.throwIfAborted();
-        const pageSize = pageSizes[pageNumber - 1];
         let pageText;
         try {
             pageText = await worker.getPageText(pageNumber, {includeZones: true});
-        } catch {
+        } catch (error) {
             options.signal.throwIfAborted();
+            if (isAbortError(error)) {
+                throw error;
+            }
             pageText = await worker.getPageText(pageNumber, {includeZones: false});
         }
         options.signal.throwIfAborted();
-        const zones = toNormalizedZones(pageText, pageSize?.height ?? 0);
-        const searchable = buildBrowserDjvuSearchPage(pageText.text, zones, pageText.zones);
+        const searchable = buildBrowserDjvuSearchPage(pageText);
         // Each page has its own regex budget, as the page-by-page scan did before
         // matching moved to the worker.
         const pageWindow = await matchBrowserSearchPageWindow(
@@ -495,6 +481,29 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
             throw error;
         });
         options.signal.throwIfAborted();
+        let pageGeometry: IDjvuSearchPageGeometry | null | undefined;
+        const getPageGeometry = async (): Promise<IDjvuSearchPageGeometry | null> => {
+            if (pageGeometry !== undefined) {
+                return pageGeometry;
+            }
+            if (searchable.zoneSpans.length === 0) {
+                pageGeometry = null;
+                return null;
+            }
+            options.signal.throwIfAborted();
+            try {
+                const info = await awaitWithAbort(worker.getPageInfo(pageNumber), options.signal);
+                options.signal.throwIfAborted();
+                pageGeometry = djvuSearchPageGeometry(info);
+            } catch (error) {
+                options.signal.throwIfAborted();
+                if (isAbortError(error)) {
+                    throw error;
+                }
+                pageGeometry = null;
+            }
+            return pageGeometry;
+        };
         const progressResults: Array<IPdfSearchResponse['results'][number]> = [];
         for (const match of pageWindow.matches) {
             const currentMatchIndex = matchIndex + match.pageMatchIndex;
@@ -502,8 +511,8 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
                 truncated = true;
                 break;
             }
-            const words = getSearchMatchWords(searchable, match.startOffset, match.endOffset);
-            const pageSize = pageSizes[pageNumber - 1];
+            const geometry = await getPageGeometry();
+            const words = geometry ? getSearchMatchWords(searchable, geometry, match.startOffset, match.endOffset) : [];
             const result: IPdfSearchResponse['results'][number] = {
                 pageNumber: pageNumber as IPdfSearchResponse['results'][number]['pageNumber'],
                 pageMatchIndex: match.pageMatchIndex,
@@ -511,12 +520,12 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
                 startOffset: match.startOffset,
                 endOffset: match.endOffset,
                 excerpt: buildPdfSearchExcerpt(searchable.text, match.startOffset, match.endOffset, SEARCH_EXCERPT_CONTEXT_CHARS),
-                ...(words.length > 0 && pageSize
+                ...(geometry && words.length > 0
                     ? {
                           words,
-                          pageWidth: pageSize.width,
-                          pageHeight: pageSize.height,
-                          rotation: 0 as const,
+                          pageWidth: geometry.pageWidth,
+                          pageHeight: geometry.pageHeight,
+                          rotation: geometry.rotation,
                       }
                     : {}),
             };
@@ -593,6 +602,7 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
     }
     throwIfCanceled(options.signal);
     let worker: IDjvuWorker | null = null;
+    const components = isBrowserRef ? createBrowserDjvuComponentSession(djvuPath) : null;
     let abortHandler: (() => void) | null = null;
 
     try {
@@ -601,21 +611,17 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         const layout = await readBrowserDjvuSourceLayout({
             fileSize: source.fileSize,
             readRange: source.readRange,
-            componentFiles: isBrowserRef ? getBrowserDjvuComponentFiles(djvuPath) : null,
+            componentFiles: components?.componentFiles ?? null,
             signal: options.signal,
         });
         throwIfCanceled(options.signal);
-        let componentIndexes: Map<string, number> | null = null;
-        const readComponent = (name: string) => {
-            const index = componentIndexes?.get(name);
-            return index === undefined
-                ? Promise.reject(new Error(`DjVu component ${name} is not in the document directory`))
-                : layout.readComponent({
-                      index,
-                      name,
-                  });
-        };
-        const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? readComponent : undefined);
+        if (components && layout.isIndirect) {
+            await components.hydrate(layout.documentBytes, options.signal);
+            throwIfCanceled(options.signal);
+        }
+        const reader = createDjvuComponentReader(layout);
+        const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined);
+        components?.attachToWorker(openedWorker);
         worker = openedWorker;
         if (options.signal) {
             abortHandler = () => {
@@ -625,11 +631,13 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         }
         await openedWorker.open(layout.documentBytes.slice().buffer, layout.hasComponents);
         throwIfCanceled(options.signal);
-        const directory = layout.hasComponents ? await readDjvuComponentDirectory(openedWorker) : null;
-        componentIndexes = directory ? new Map(directory.names.map((name, index) => [name, index] as const).toReversed()) : null;
+        const directory = layout.hasComponents
+            ? await readValidatedDjvuComponentDirectory(openedWorker, isBrowserRef && layout.isIndirect)
+            : null;
+        reader.setDirectory(directory);
         throwIfCanceled(options.signal);
         const pageTable = await readCachedDjvuPageTable(
-            source.versionKey,
+            components ? components.versionKey(source.versionKey) : source.versionKey,
             (sharedSignal) => readDjvuPageTable(layout, directory, sharedSignal),
             options.signal,
         );
@@ -644,6 +652,7 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         return openedWorker;
     } catch (error) {
         worker?.terminate();
+        components?.release();
         throw error;
     } finally {
         // The store entry stays loaded: it holds the file snapshot every later

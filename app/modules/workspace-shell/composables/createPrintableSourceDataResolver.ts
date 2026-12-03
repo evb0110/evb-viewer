@@ -3,7 +3,7 @@ import {NativePdfSaveRequiredError} from '@app/modules/pdf-viewer/public';
 import {getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
 import type {INativePdfSaveTransactionOptions} from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
 import type {IPdfViewerNativeMaterializationRequest, IPdfViewerSaveTransactionResult} from '@app/modules/pdf-viewer/public';
-import type {TDocumentRef} from '@contracts/documentRef';
+import {isBrowserLegacyDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
 import {runWithoutDocumentOperationLease} from '@app/utils/runWithoutDocumentOperationLease';
@@ -17,6 +17,18 @@ interface IPrintSaveViewer {
 export interface IPrintableSourcePath {
     path: TDocumentRef;
     dispose: () => Promise<void>;
+}
+
+export interface IPrintableSourceBlob {
+    blob: Blob;
+    assertCurrent?: () => Promise<void>;
+    dispose: () => Promise<void>;
+}
+
+function bytesToPdfBlob(bytes: Uint8Array) {
+    return new Blob([bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes)], {
+        type: 'application/pdf',
+    });
 }
 
 interface ICreatePrintableSourceDataResolverDeps {
@@ -165,8 +177,115 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
         });
     }
 
+    async function resolveCleanPrintableSourceBlob(options?: {signal?: AbortSignal}): Promise<IPrintableSourceBlob | null> {
+        if (options?.signal?.aborted) {
+            return null;
+        }
+        const assertStillClean = () => {
+            if (deps.hasPendingUnsavedChanges.value) {
+                throw new DOMException('Printable source changed before print handoff', 'AbortError');
+            }
+        };
+        const workingPath = deps.workingCopyPath.value;
+        if (workingPath && isBrowserLegacyDocumentRef(workingPath)) {
+            const {openBrowserPrintableRevision} = await import('@app/platform/browser-api/public');
+            if (options?.signal?.aborted) {
+                return null;
+            }
+            const revision = await openBrowserPrintableRevision(workingPath, deps.documentRevisionToken.value);
+            if (options?.signal?.aborted) {
+                return null;
+            }
+            assertStillClean();
+            return {
+                blob: revision.blob,
+                assertCurrent: async () => {
+                    await revision.assertCurrent();
+                    assertStillClean();
+                },
+                dispose: async () => undefined,
+            };
+        }
+        const bytes = await readPersistedPrintableBytes();
+        if (options?.signal?.aborted || !bytes) {
+            return null;
+        }
+        assertStillClean();
+        return {
+            blob: bytesToPdfBlob(bytes),
+            assertCurrent: async () => {
+                assertStillClean();
+            },
+            dispose: async () => undefined,
+        };
+    }
+
+    async function createPrintableSourceBlob(options?: {signal?: AbortSignal}): Promise<IPrintableSourceBlob | null> {
+        if (options?.signal?.aborted) {
+            return null;
+        }
+        if (!deps.hasPendingUnsavedChanges.value) {
+            return resolveCleanPrintableSourceBlob(options);
+        }
+        return runWithDocumentOperationLease('print-materialize', async () => {
+            if (options?.signal?.aborted) {
+                return null;
+            }
+            if (!deps.hasPendingUnsavedChanges.value) {
+                return resolveCleanPrintableSourceBlob(options);
+            }
+            const snapshot = await materializeDirtyPrintableSource();
+            if (!snapshot) {
+                return null;
+            }
+            if (options?.signal?.aborted) {
+                await snapshot.dispose();
+                return null;
+            }
+            if (isBrowserLegacyDocumentRef(snapshot.path)) {
+                try {
+                    const {openBrowserPrintableRevision} = await import('@app/platform/browser-api/public');
+                    const revision = await openBrowserPrintableRevision(snapshot.path);
+                    await snapshot.assertCurrent();
+                    if (options?.signal?.aborted) {
+                        await snapshot.dispose();
+                        return null;
+                    }
+                    return {
+                        blob: revision.blob,
+                        assertCurrent: async () => {
+                            await snapshot.assertCurrent();
+                            await revision.assertCurrent();
+                        },
+                        dispose: snapshot.dispose,
+                    };
+                } catch (error) {
+                    await snapshot.dispose();
+                    throw error;
+                }
+            }
+            try {
+                const bytes = await readDocumentBytes(snapshot.path, options?.signal ? {signal: options.signal} : {});
+                await snapshot.assertCurrent();
+                if (options?.signal?.aborted) {
+                    return null;
+                }
+                return {
+                    blob: bytesToPdfBlob(bytes),
+                    assertCurrent: async () => {
+                        await snapshot.assertCurrent();
+                    },
+                    dispose: async () => undefined,
+                };
+            } finally {
+                await snapshot.dispose();
+            }
+        });
+    }
+
     return {
         getPrintableSourceData,
         createPrintableSourcePath,
+        createPrintableSourceBlob,
     };
 }

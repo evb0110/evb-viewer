@@ -5,7 +5,8 @@ import type {PDFArray, PDFRef} from 'pdf-lib';
 import {createBrowserPageOpsCapability} from '@app/platform/browser-api/createBrowserPageOpsCapability';
 import {repairBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyService';
 import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {readPdfCatalog} from '@app/platform/browser-api/browserPageOpsCore';
+import {layoutPdfForPrint, readPdfCatalog} from '@app/platform/browser-api/browserPageOpsCore';
+import {prepareBrowserPdfPrintAppearances} from '@app/platform/browser-api/public';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {appendPdfMutationsToBytes} from '@app/platform/browser/pdfPageEngine';
@@ -386,6 +387,157 @@ async function runBrowserIncrementalGeometryAcceptance() {
 Reflect.set(globalThis, '__evbRunBrowserPageOpsAcceptance', runBrowserPageOpsAcceptance);
 Reflect.set(globalThis, '__evbRunBrowserIncrementalGeometryAcceptance', runBrowserIncrementalGeometryAcceptance);
 Reflect.set(globalThis, '__evbRunBrowserCatalogPartsAcceptance', runBrowserCatalogPartsAcceptance);
+
+async function runBrowserPrintAppearancesAcceptance() {
+    const document = await PDFDocument.create();
+    const page1 = document.addPage([360, 240]);
+    document.addPage([360, 240]);
+    const rcFreeText = document.context.register(
+        document.context.obj({
+            Type: 'Annot',
+            Subtype: 'FreeText',
+            F: 4,
+            Rect: [60, 90, 300, 150],
+            RC: PDFString.of('<?xml version="1.0"?><body xmlns="http://www.w3.org/1999/xhtml"><p>Review required</p></body>'),
+            DA: PDFString.of('/Helv 18 Tf 0 g'),
+        }),
+    );
+    const explicitAp = document.context.register(
+        document.context.flateStream('0 1 1 rg 0 0 40 40 re f', {
+            Type: 'XObject',
+            Subtype: 'Form',
+            BBox: [0, 0, 40, 40],
+            Resources: {},
+        }),
+    );
+    const explicitApAnnot = document.context.register(
+        document.context.obj({
+            Type: 'Annot',
+            Subtype: 'FreeText',
+            F: 4,
+            Rect: [10, 10, 50, 50],
+            Contents: PDFString.of('Explicit AP wins'),
+            DA: PDFString.of('/Helv 12 Tf 1 0 0 rg'),
+            AP: {N: explicitAp},
+        }),
+    );
+    const nonPrintingAnnot = document.context.register(
+        document.context.obj({
+            Type: 'Annot',
+            Subtype: 'FreeText',
+            F: 0,
+            Rect: [305, 185, 350, 230],
+            Contents: PDFString.of('Do not print'),
+            DA: PDFString.of('/Helv 14 Tf 1 0 0 rg'),
+        }),
+    );
+    page1.node.set(PDFName.of('Annots'), document.context.obj([rcFreeText, explicitApAnnot, nonPrintingAnnot]));
+    const sourceBytes = new Uint8Array(await document.save({useObjectStreams: false}));
+    const sourceBlob = new Blob([sourceBytes], {type: 'application/pdf'});
+
+    const firstPass = await prepareBrowserPdfPrintAppearances(sourceBlob);
+    const preparedBytes = new Uint8Array(await firstPass.blob.arrayBuffer());
+    const prefixPreserved =
+        preparedBytes.byteLength > sourceBytes.byteLength && sourceBytes.every((byte, index) => preparedBytes[index] === byte);
+
+    const secondPass = await prepareBrowserPdfPrintAppearances(firstPass.blob);
+    const secondPassBytes = new Uint8Array(await secondPass.blob.arrayBuffer());
+    const secondPassIdentical =
+        secondPass.changed === false &&
+        secondPassBytes.byteLength === preparedBytes.byteLength &&
+        preparedBytes.every((byte, index) => secondPassBytes[index] === byte);
+
+    const pdfjs = await import('pdfjs-dist');
+    pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs';
+    const loadingTask = pdfjs.getDocument({data: preparedBytes.slice()});
+    const loaded = await loadingTask.promise;
+    const boxes: Array<[number, number]> = [];
+    let page1TextInkInRect = 0;
+    let page1CyanInExplicitAp = 0;
+    let page1RedInk = 0;
+    let page2Ink = 0;
+    try {
+        for (let pageNumber = 1; pageNumber <= loaded.numPages; pageNumber += 1) {
+            const pdfPage = await loaded.getPage(pageNumber);
+            const viewport = pdfPage.getViewport({scale: 1});
+            boxes.push([Math.round(viewport.width), Math.round(viewport.height)]);
+            const canvas = window.document.createElement('canvas');
+            canvas.width = Math.ceil(viewport.width);
+            canvas.height = Math.ceil(viewport.height);
+            // Keep alpha enabled so Linux Chromium does not add RGB subpixel LCD fringes to black text.
+            const context = canvas.getContext('2d')!;
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            await pdfPage.render({
+                canvas,
+                canvasContext: context,
+                viewport,
+                intent: 'print',
+            }).promise;
+            const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+            for (let y = 0; y < canvas.height; y += 1) {
+                for (let x = 0; x < canvas.width; x += 1) {
+                    const index = (y * canvas.width + x) * 4;
+                    const r = pixels[index]!;
+                    const g = pixels[index + 1]!;
+                    const b = pixels[index + 2]!;
+                    if (pageNumber === 1) {
+                        if (r < 180 && g < 180 && b < 180 && x >= 60 && x <= 300 && y >= 90 && y <= 150) {
+                            page1TextInkInRect += 1;
+                        }
+                        if (r < 100 && g > 150 && b > 150 && x >= 10 && x <= 50 && y >= 190 && y <= 230) {
+                            page1CyanInExplicitAp += 1;
+                        }
+                        if (r > 150 && g < 100 && b < 100) {
+                            page1RedInk += 1;
+                        }
+                    } else if (Math.min(r, g, b) < 240) {
+                        page2Ink += 1;
+                    }
+                }
+            }
+            pdfPage.cleanup();
+        }
+    } finally {
+        await loadingTask.destroy();
+    }
+
+    const unsupportedDoc = await PDFDocument.create();
+    const unsupportedPage = unsupportedDoc.addPage([360, 240]);
+    unsupportedPage.node.set(
+        PDFName.of('Annots'),
+        unsupportedDoc.context.obj([
+            unsupportedDoc.context.register(
+                unsupportedDoc.context.obj({
+                    Type: 'Annot',
+                    Subtype: 'Widget',
+                    F: 4,
+                    Rect: [40, 40, 140, 80],
+                }),
+            ),
+        ]),
+    );
+    const composedReport = (
+        await layoutPdfForPrint(new Uint8Array(await unsupportedDoc.save()), {
+            viewMode: 'single',
+            orientation: 'auto',
+        })
+    ).report;
+
+    return {
+        firstPassChanged: firstPass.changed,
+        firstPassPageCount: firstPass.pageCount,
+        prefixPreserved,
+        secondPassIdentical,
+        boxes,
+        page1TextInkInRect,
+        page1CyanInExplicitAp,
+        page1RedInk,
+        page2Ink,
+        composedOmittedCount: composedReport.omittedAnnotationCount,
+    };
+}
+Reflect.set(globalThis, '__evbRunBrowserPrintAppearancesAcceptance', runBrowserPrintAppearancesAcceptance);
 
 // Read the writer's saved bytes independently, including every unchanged title.
 async function runBrowserBookmarkSaveAcceptance() {

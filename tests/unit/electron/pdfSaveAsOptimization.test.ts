@@ -2,7 +2,7 @@ import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
 
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync} from 'fs';
-import {copyFile, unlink, writeFile} from 'fs/promises';
+import {chmod, copyFile, stat, unlink, writeFile} from 'fs/promises';
 import {join} from 'path';
 import {tmpdir} from 'os';
 import type {THostResourceTier} from '@contracts/hostResourceProfile';
@@ -269,6 +269,22 @@ describe('pdfSaveAsOptimization', () => {
 
         expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
         expect(readFileSyncUtf8(tempPath)).toBe('signed-pdf');
+    });
+
+    it.runIf(process.platform !== 'win32')('clamps qpdf output mode to 0600 when optimizing from an owner-only working copy', async () => {
+        const sourcePath = join(tempRoot, 'owner-only-source.pdf');
+        const outputPath = join(tempRoot, 'optimized-target.pdf');
+        const optimizedPath = `${outputPath}.optimized`;
+        writeFileSync(sourcePath, 'original-owner-only-pdf');
+        await chmod(sourcePath, 0o600);
+        mocks.runNativeToolCommand.mockImplementation(async () => {
+            await writeFile(optimizedPath, 'small');
+            await chmod(optimizedPath, 0o644);
+        });
+        const {optimizePdfForSaveAs} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+
+        await expect(optimizePdfForSaveAs(sourcePath, {optimizeLossless: true}, {outputPath})).resolves.toMatchObject({isValid: true});
+        expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
     });
 });
 

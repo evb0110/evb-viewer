@@ -56,15 +56,24 @@ export interface IExceptionPageSelection {
     excludedPages: number[];
 }
 
+export interface IPageSelectionIdentitySegment {
+    fromPageNumber: number;
+    toPageNumber: number;
+    count: number;
+}
+
 /**
- * A page selection whose page identities were carried through a move. This
- * keeps a predicate, complement, or range lazy even after drag reorder.
+ * A page selection whose page identities were carried through structural page
+ * edits (moves, deletions, insertions, or reorders). Segments are sorted by
+ * destination (`toPageNumber`) and non-overlapping, keeping predicates,
+ * complements, and ranges lazy across arbitrary page edits.
  */
 export interface IMappedPageSelection {
     kind: 'mapped';
     pageCount: number;
     source: TPageSelection;
-    moves: TPageMoveOperation[];
+    segments: IPageSelectionIdentitySegment[];
+    selectedCount: number;
 }
 
 export type TPageSelection =

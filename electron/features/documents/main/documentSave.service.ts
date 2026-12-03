@@ -1,7 +1,7 @@
 import {resolveTypedStagedArtifact} from '@electron/features/documents/main/managedTempFileHandles';
 import {randomUUID} from 'node:crypto';
 import {rm} from 'node:fs/promises';
-import {copyNewFile} from '@document-store/nodeStorePort';
+import {copyNewWorkingFile} from '@document-store/nodeStorePort';
 import type {IDocumentMutationRevisionOptions, IPdfSaveAsOptions} from '@contracts/electronApiDocuments';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {basename, dirname, extname, join} from 'path';
@@ -34,6 +34,7 @@ import type {IDocumentsDialogContext} from '@electron/features/documents/documen
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import {SavePublicationError} from '@document-store/saveDocument';
+import {explainWriteRefusal} from '@electron/file-access/explainWriteRefusal';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 
@@ -68,19 +69,19 @@ function requireDocumentRef(value: unknown): TDocumentRef {
     return documentRef;
 }
 
-async function promptForPdfSaveAsTarget(
+async function promptSaveTarget(
     context: IDocumentsDialogContext,
-    workingPath: string,
     showSaveDialogWithExtension: TShowSaveDialogWithExtension,
+    options: Parameters<TShowSaveDialogWithExtension>[1],
 ) {
-    const originalPath = requireOpenDocument(workingPath, context.senderId).originalPath;
-    const suggestedName = originalPath ? basename(originalPath) : basename(workingPath);
-    return showSaveDialogWithExtension(context, {
-        title: te('dialogs.savePdfAs'),
-        defaultPath: suggestedName.endsWith('.pdf') ? suggestedName : `${suggestedName}.pdf`,
-        filterName: te('dialogs.pdfFiles'),
-        extension: 'pdf',
-    });
+    const targetPath = await showSaveDialogWithExtension(context, options);
+    if (!targetPath) {
+        return null;
+    }
+    if (isReservedTempPath(targetPath)) {
+        throw new Error('Invalid file path: cannot save into reserved application directory');
+    }
+    return targetPath;
 }
 
 export async function savePdfAs(
@@ -95,19 +96,20 @@ export async function savePdfAs(
         return null;
     }
 
-    const extension = extname(normalizedWorkingPath).toLowerCase();
-    if (extension !== '.pdf') {
+    if (extname(normalizedWorkingPath).toLowerCase() !== '.pdf') {
         throw new Error('Invalid file type: only PDF files are allowed');
     }
     const entry = requireOpenDocument(normalizedWorkingPath, context.senderId);
     const expectedDocumentRevisionToken = normalizeExpectedDocumentRevisionToken(revisionOptions);
-
-    const targetPath = await promptForPdfSaveAsTarget(context, normalizedWorkingPath, showSaveDialogWithExtension);
+    const suggestedName = entry.originalPath ? basename(entry.originalPath) : basename(normalizedWorkingPath);
+    const targetPath = await promptSaveTarget(context, showSaveDialogWithExtension, {
+        title: te('dialogs.savePdfAs'),
+        defaultPath: suggestedName.endsWith('.pdf') ? suggestedName : `${suggestedName}.pdf`,
+        filterName: te('dialogs.pdfFiles'),
+        extension: 'pdf',
+    });
     if (!targetPath) {
         return null;
-    }
-    if (isReservedTempPath(targetPath)) {
-        throw new Error('Invalid file path: cannot save into reserved application directory');
     }
     const forbidOverwriteOriginal = options?.forbidOverwriteOriginal === true;
     await assertSaveAsTargetAllowed(entry, targetPath, forbidOverwriteOriginal);
@@ -135,7 +137,7 @@ export async function savePdfAs(
                 }
                 stagedForCommit = true;
             } else if (stagedOutput) {
-                await copyNewFile(sourcePath, tempPath);
+                await copyNewWorkingFile(sourcePath, tempPath);
                 stagedForCommit = true;
             }
             // When neither repair nor a staged artifact produced `tempPath`, optimize directly from
@@ -151,7 +153,14 @@ export async function savePdfAs(
                     saveAs: targetPath,
                 });
             } catch (error) {
-                if (error instanceof SavePublicationError && error.externalWriteCommitted !== false) {
+                if (error instanceof SavePublicationError) {
+                    if (error.externalWriteCommitted === false) {
+                        const explained = await explainWriteRefusal(error.cause, targetPath);
+                        if (explained instanceof Error) {
+                            error.message = explained.message;
+                        }
+                        throw error;
+                    }
                     const detail =
                         error.externalWriteCommitted === true
                             ? `Saved copy "${basename(targetPath)}" was written, but document adoption failed: ${getErrorMessage(error)}`
@@ -202,23 +211,17 @@ export async function savePdfDialog(
     suggestedName: string,
     showSaveDialogWithExtension: TShowSaveDialogWithExtension,
 ) {
-    const normalizedSuggestedName =
-        typeof suggestedName === 'string' && suggestedName.trim().length > 0 ? suggestedName.trim() : 'document.pdf';
-    const targetPath = await showSaveDialogWithExtension(context, {
+    const name = typeof suggestedName === 'string' && suggestedName.trim() ? suggestedName.trim() : 'document.pdf';
+    const targetPath = await promptSaveTarget(context, showSaveDialogWithExtension, {
         title: te('dialogs.savePdf'),
-        defaultPath: normalizedSuggestedName.endsWith('.pdf') ? normalizedSuggestedName : `${normalizedSuggestedName}.pdf`,
+        defaultPath: name.endsWith('.pdf') ? name : `${name}.pdf`,
         filterName: te('dialogs.pdfFiles'),
         extension: 'pdf',
     });
     if (!targetPath) {
         return null;
     }
-    if (isReservedTempPath(targetPath)) {
-        throw new Error('Invalid file path: cannot save into reserved application directory');
-    }
-
     allowDjvuWritePath(targetPath, context.sender);
-
     return requireDocumentRef(targetPath);
 }
 
@@ -227,11 +230,9 @@ export async function saveDocxAs(
     workingPath: string,
     showSaveDialogWithExtension: TShowSaveDialogWithExtension,
 ) {
-    const normalizedWorkingPath = typeof workingPath === 'string' ? workingPath.trim() : '';
-
-    const suggestedBase = normalizedWorkingPath ? basename(normalizedWorkingPath, extname(normalizedWorkingPath)) : 'ocrText';
-
-    const targetPath = await showSaveDialogWithExtension(context, {
+    const trimmed = typeof workingPath === 'string' ? workingPath.trim() : '';
+    const suggestedBase = trimmed ? basename(trimmed, extname(trimmed)) : 'ocrText';
+    const targetPath = await promptSaveTarget(context, showSaveDialogWithExtension, {
         title: te('dialogs.saveOcrTextAs'),
         defaultPath: `${suggestedBase}.docx`,
         filterName: te('dialogs.wordDocuments'),
@@ -240,11 +241,6 @@ export async function saveDocxAs(
     if (!targetPath) {
         return null;
     }
-    if (isReservedTempPath(targetPath)) {
-        throw new Error('Invalid file path: cannot save into reserved application directory');
-    }
-
     allowDocxWritePath(targetPath, context.sender);
-
     return requireDocumentRef(targetPath);
 }

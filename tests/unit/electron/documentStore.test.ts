@@ -1,7 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {existsSync, renameSync, utimesSync, writeFileSync} from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import {chmod, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
+import {appendFile, chmod, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {requirePaneId} from '@contracts/editorPanes';
@@ -100,6 +100,8 @@ vi.mock('@electron/features/page-ops/public', async (importOriginal) => {
 });
 
 const store = await import('@electron/file-access/documentStore');
+const {SavePublicationError} = await import('@document-store/saveDocument');
+const {explainWriteRefusal} = await import('@electron/file-access/explainWriteRefusal');
 const checkpoints = await import('@electron/workspaceCheckpointStore');
 const {findKeptOriginal} = await import('@electron/file-access/keptOriginalNotices');
 const {cancelMainOperationsForOwner, registerMainOperation, runWithMainOperationCancellationSignal} =
@@ -2766,4 +2768,208 @@ describe('workspace checkpoint owner lifecycle', () => {
             expect(store.getWorkingCopyBackingEntry(`\\\\?\\${secondEntry.ref}`, 8)).toBe(secondEntry);
         }
     });
+});
+
+describe('read-only source Save As and read-only destination Save refusal (T3)', () => {
+    const canEnforceReadOnly = process.getuid?.() !== 0;
+
+    it.runIf(canEnforceReadOnly)(
+        'Save As from a 0444 source succeeds into an absent writable destination, keeps the source 0444, and adopts a writable working copy',
+        async () => {
+            const source = await writeTemp('readonly-source.pdf', ORIGINAL);
+            const destination = join(tempRoot, 'saved-copy.pdf');
+            await chmod(source, 0o444);
+            const sourceBefore = await stat(source, {bigint: true});
+            try {
+                const entry = await store.openDocumentFromFile(source, {ownerWebContentsId: 7});
+                const saved = await store.saveOpenDocument(entry, store.documentRevisionToken(entry), {saveAs: destination});
+                expect(saved).toMatchObject({status: 'saved'});
+                expect(await readFile(destination)).toEqual(Buffer.from(ORIGINAL));
+                expect(entry.originalPath).toBe(destination);
+                expect(entry.doc.state().destination).toBe(destination);
+
+                const workingPath = await store.requireDocumentFile(entry);
+                const sourceAfter = await stat(source, {bigint: true});
+                expect(await readFile(source)).toEqual(Buffer.from(ORIGINAL));
+                expect(sourceAfter.ino).toBe(sourceBefore.ino);
+                if (process.platform !== 'win32') {
+                    const workingStat = await stat(workingPath, {bigint: true});
+                    expect(Number(sourceAfter.mode & 0o777n)).toBe(0o444);
+                    expect(workingStat.ino).not.toBe(sourceBefore.ino);
+                    expect(Number(workingStat.mode & 0o600n)).toBe(0o600);
+                }
+
+                // Adopted working copy stays writable for subsequent in-place edits and ordinary Save.
+                const suffix = new TextEncoder().encode('%appended-after-save-as\n');
+                await store.appendToDocument(entry, async (_input, output) => appendFile(output, suffix), 'write');
+                const savedAgain = await store.saveOpenDocument(entry, store.documentRevisionToken(entry));
+                expect(savedAgain).toMatchObject({status: 'saved'});
+                const expectedFinal = new Uint8Array([...ORIGINAL, ...suffix]);
+                expect(await readFile(destination)).toEqual(Buffer.from(expectedFinal));
+                expect(await readFile(source)).toEqual(Buffer.from(ORIGINAL));
+                if (process.platform !== 'win32') {
+                    expect((await stat(source)).mode & 0o777).toBe(0o444);
+                }
+            } finally {
+                await chmod(source, 0o600).catch(() => undefined);
+            }
+        },
+    );
+
+    it.runIf(canEnforceReadOnly).each(['before-open', 'after-open'] as const)(
+        'refuses dirty regular Save to a 0444 original in a writable directory (%s) with externalWriteCommitted=false and lets Save As rescue edits',
+        async (whenReadOnly) => {
+            const source = await writeTemp(`readonly-${whenReadOnly}.pdf`, ORIGINAL);
+            const rescued = join(tempRoot, `rescued-${whenReadOnly}.pdf`);
+            if (whenReadOnly === 'before-open') {
+                await chmod(source, 0o444);
+            }
+            const sourceBefore = await stat(source, {bigint: true});
+            try {
+                const entry = await store.openDocumentFromFile(source, {ownerWebContentsId: 7});
+                const suffix = new TextEncoder().encode('%dirty-edit\n');
+                await store.appendToDocument(entry, async (_input, output) => appendFile(output, suffix), 'write');
+                const expectedEdited = new Uint8Array([...ORIGINAL, ...suffix]);
+                if (whenReadOnly === 'after-open') {
+                    await chmod(source, 0o444);
+                }
+
+                let caught: unknown;
+                try {
+                    await store.saveOpenDocument(entry, store.documentRevisionToken(entry));
+                } catch (error) {
+                    caught = error;
+                }
+                expect(caught).toBeInstanceOf(SavePublicationError);
+                const publicationError = caught as InstanceType<typeof SavePublicationError>;
+                expect(publicationError.externalWriteCommitted).toBe(false);
+                expect(publicationError.code).toMatch(/^(?:EACCES|EPERM)$/u);
+                const explained = await explainWriteRefusal(publicationError.cause, source);
+                expect((explained as Error).message).toMatch(/^The PDF is read-only or locked:/u);
+
+                // Original is completely untouched, no sibling temps remain, and private edits stay dirty.
+                const sourceAfter = await stat(source, {bigint: true});
+                expect(await readFile(source)).toEqual(Buffer.from(ORIGINAL));
+                expect(sourceAfter.ino).toBe(sourceBefore.ino);
+                if (process.platform !== 'win32') {
+                    expect(Number(sourceAfter.mode & 0o777n)).toBe(0o444);
+                }
+                expect((await readdir(tempRoot)).filter((name) => name.startsWith('.'))).toEqual([]);
+                expect(entry.doc.state().dirty).toBe(true);
+                expect(await readAll(entry)).toEqual(expectedEdited);
+
+                // Subsequent Save As to a writable path rescues the edits cleanly.
+                const saveAsResult = await store.saveOpenDocument(entry, store.documentRevisionToken(entry), {saveAs: rescued});
+                expect(saveAsResult).toMatchObject({status: 'saved'});
+                expect(await readFile(rescued)).toEqual(Buffer.from(expectedEdited));
+                expect(await readFile(source)).toEqual(Buffer.from(ORIGINAL));
+            } finally {
+                await chmod(source, 0o600).catch(() => undefined);
+            }
+        },
+    );
+
+    it.runIf(canEnforceReadOnly)(
+        'refuses Save As over an existing 0444 target and preserves baseline conflict precedence over read-only refusal',
+        async () => {
+            const {pdf, entry} = await openPdf();
+            const locked = await writeTemp('locked-target.pdf', SAME_SIZE_OTHER);
+            await chmod(locked, 0o444);
+            const lockedBefore = await stat(locked, {bigint: true});
+            try {
+                await store.commitDocumentMutation(
+                    entry,
+                    store.documentRevisionToken(entry),
+                    {kind: 'rewrite', source: await writeTemp('edited-for-locked.pdf', EDITED)},
+                    'write',
+                );
+
+                // Save As over an existing 0444 file is refused before staging.
+                await expect(store.saveOpenDocument(entry, store.documentRevisionToken(entry), {saveAs: locked})).rejects.toSatisfy(
+                    (error: unknown) =>
+                        error instanceof SavePublicationError &&
+                        error.externalWriteCommitted === false &&
+                        /^(?:EACCES|EPERM)$/u.test(error.code ?? ''),
+                );
+                const lockedAfter = await stat(locked, {bigint: true});
+                expect(await readFile(locked)).toEqual(Buffer.from(SAME_SIZE_OTHER));
+                expect(lockedAfter.ino).toBe(lockedBefore.ino);
+                if (process.platform !== 'win32') {
+                    expect(Number(lockedAfter.mode & 0o777n)).toBe(0o444);
+                }
+
+                // If another program replaced the original with different bytes AND made it 0444, Save reports conflict first.
+                const outside = new TextEncoder().encode('%PDF-1.7\nreplaced and locked\n%%EOF\n');
+                await writeFile(pdf, outside);
+                await chmod(pdf, 0o444);
+                expect(await store.saveOpenDocument(entry, store.documentRevisionToken(entry))).toEqual({status: 'conflict'});
+                expect(await readFile(pdf)).toEqual(Buffer.from(outside));
+            } finally {
+                await chmod(locked, 0o600).catch(() => undefined);
+                await chmod(pdf, 0o600).catch(() => undefined);
+            }
+        },
+    );
+
+    it.runIf(canEnforceReadOnly)('rewriteOpenDocument clones a 0444 unmaterialized source into a writable staged file', async () => {
+        const source = await writeTemp('readonly-rewrite.pdf', ORIGINAL);
+        await chmod(source, 0o444);
+        try {
+            const entry = await store.openDocumentFromFile(source, {ownerWebContentsId: 7});
+            await store.rewriteOpenDocument(
+                entry,
+                async (stagedPath) => {
+                    await writeFile(stagedPath, EDITED);
+                },
+                'write',
+            );
+            expect(await readAll(entry)).toEqual(EDITED);
+            expect(await readFile(source)).toEqual(Buffer.from(ORIGINAL));
+            if (process.platform !== 'win32') {
+                expect((await stat(source)).mode & 0o777).toBe(0o444);
+            }
+        } finally {
+            await chmod(source, 0o600).catch(() => undefined);
+        }
+    });
+
+    it.runIf(canEnforceReadOnly && process.platform !== 'win32')(
+        'refuses both Save and Save As when destination becomes 0444 during staging before replacement',
+        async () => {
+            const {createDesktopPublication} = await import('@electron/file-access/documentPublication');
+            const source = await writeTemp('staging-race-source.pdf', EDITED);
+            const destination = await writeTemp('staging-race-dest.pdf', ORIGINAL);
+            const pub = createDesktopPublication((p) => p);
+            const baseline = await pub.witness(destination);
+            expect(baseline).not.toBeNull();
+            const handle = await (await import('node:fs/promises')).open(source, 'r');
+            try {
+                const publishSource = {
+                    path: source,
+                    length: EDITED.length,
+                    file: {
+                        readAt: async (offset: number, length: number) => {
+                            const buf = new Uint8Array(length);
+                            const {bytesRead} = await handle.read(buf, 0, length, offset);
+                            return buf.subarray(0, bytesRead);
+                        },
+                    },
+                    witness: undefined,
+                };
+                for (const expected of [baseline, null] as const) {
+                    await chmod(destination, 0o644);
+                    await expect(
+                        pub.publish(destination, publishSource as Parameters<typeof pub.publish>[1], expected, async () => {
+                            await chmod(destination, 0o444);
+                        }),
+                    ).rejects.toMatchObject({code: expect.stringMatching(/^(?:EACCES|EPERM)$/u)});
+                    expect(await readFile(destination)).toEqual(Buffer.from(ORIGINAL));
+                    expect((await stat(destination)).mode & 0o777).toBe(0o444);
+                }
+            } finally {
+                await handle.close().catch(() => undefined);
+                await chmod(destination, 0o600).catch(() => undefined);
+            }
+        },
+    );
 });

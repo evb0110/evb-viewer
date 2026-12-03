@@ -58,6 +58,8 @@ export interface IDocumentViewPort {
         | 'setSelectedThumbnailPages'
         | 'selectedPageSelection'
         | 'setSelectedPageSelection'
+        | 'remapSelectedPages'
+        | 'resetSelectedPages'
         | 'requestThumbnailInvalidation'
         | 'closeAllDropdowns'
         | 'openDropdown'
@@ -223,7 +225,10 @@ export const createDocumentViews = (controller: IWorkspaceDocumentController) =>
             mapPageNumberThroughPageIdentityDelta(delta, requirePageNumber(page)) ?? Math.max(1, Math.min(page, nextCount ?? page));
         for (const record of controller.views.value.values()) {
             record.navigationHistory.value = remapViewNavigationHistoryState(record.navigationHistory.value, delta);
-            if (viewPorts.value.has(record.tabId)) {
+            const port = viewPorts.value.get(record.tabId);
+            if (port) {
+                port.view.remapSelectedPages?.(delta);
+                port.pageContextMenu?.closePageContextMenu?.();
                 // Its mounted viewer carries its own semantic anchor through
                 // the swap and reports the page it lands on.
                 continue;

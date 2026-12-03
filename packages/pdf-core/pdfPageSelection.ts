@@ -4,6 +4,7 @@ import type {
     IPageMoveRangeSegment,
     IPageMoveRanges,
     IMappedPageSelection,
+    IPageSelectionIdentitySegment,
     IPredicatePageSelection,
     IPageSelectionBatchOptions,
     TPageMoveOperation,
@@ -16,7 +17,14 @@ import {
     createEmptyPageSelection,
     createExceptionPageSelection,
     createExplicitPageSelection,
+    requirePageNumber,
 } from '@contracts/pageNumbers';
+import {
+    createPageIdentityDeltaPageMapper,
+    getPageIdentityDeltaNextPageCount,
+    invertPageIdentityDelta,
+    type IPageIdentityDelta,
+} from '@contracts/electronApiPageOps';
 
 function normalizeSelectionPage(page: number, pageCount: number) {
     if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) {
@@ -125,6 +133,7 @@ export type {
     IPageMoveRangeSegment,
     IPageMoveRanges,
     IMappedPageSelection,
+    IPageSelectionIdentitySegment,
     IPredicatePageSelection,
     IRangePageSelection,
     IPageSelectionBatchOptions,
@@ -202,20 +211,103 @@ function isPageSelectedWithCache(selection: TPageSelection, page: number, cache?
             }
             return isPageSelectedWithCache(selection.base, page, cache);
         case 'mapped': {
-            let sourcePage: number | null = page;
-            for (const move of selection.moves.toReversed()) {
-                if (sourcePage === null) {
-                    break;
-                }
-                sourcePage = mapPageNumberBeforePageMove(sourcePage, move);
+            const segmentIndex = findFirstMappingEndingAtOrAfter(selection.segments, page);
+            const segment = selection.segments[segmentIndex];
+            if (!segment || page < segment.toPageNumber) {
+                return false;
             }
-            return sourcePage !== null && isPageSelectedWithCache(selection.source, sourcePage, cache);
+            const sourcePage = segment.fromPageNumber + page - segment.toPageNumber;
+            return isPageSelectedWithCache(selection.source, sourcePage, cache);
         }
         case 'complement':
             if (selection.excludedPages !== undefined) {
                 return !containsPage(selection.excludedPages, page, cache);
             }
             return selection.excludedSelection === undefined ? true : !isPageSelectedWithCache(selection.excludedSelection, page, cache);
+    }
+}
+
+function countPageSelectionInRange(
+    selection: TPageSelection,
+    startPage: number,
+    endPage: number,
+    cache: TSortedPagesCache = new Map(),
+): number {
+    const start = Math.max(1, startPage);
+    const end = Math.min(selection.pageCount, endPage);
+    if (start > end) {
+        return 0;
+    }
+    switch (selection.kind) {
+        case 'none':
+            return 0;
+        case 'all':
+            return end - start + 1;
+        case 'explicit': {
+            const pages = getSortedUniquePages(selection.pages, cache);
+            return lowerBoundPage(pages, end + 1) - lowerBoundPage(pages, start);
+        }
+        case 'range': {
+            const lo = Math.max(start, selection.startPage);
+            const hi = Math.min(end, selection.endPage);
+            return lo <= hi ? hi - lo + 1 : 0;
+        }
+        case 'predicate': {
+            const first = selection.predicate === 'even' ? (start % 2 === 0 ? start : start + 1) : start % 2 !== 0 ? start : start + 1;
+            return first <= end ? Math.floor((end - first) / 2) + 1 : 0;
+        }
+        case 'complement': {
+            const total = end - start + 1;
+            if (selection.excludedPages !== undefined) {
+                const excluded = getSortedUniquePages(selection.excludedPages, cache);
+                return total - (lowerBoundPage(excluded, end + 1) - lowerBoundPage(excluded, start));
+            }
+            return selection.excludedSelection === undefined
+                ? total
+                : total - countPageSelectionInRange(selection.excludedSelection, start, end, cache);
+        }
+        case 'exceptions': {
+            const baseCount = countPageSelectionInRange(selection.base, start, end, cache);
+            const included = getSortedUniquePages(selection.includedPages, cache);
+            const excluded = getSortedUniquePages(selection.excludedPages, cache);
+            let added = 0;
+            for (let index = lowerBoundPage(included, start); index < included.length; index += 1) {
+                const page = included[index]!;
+                if (page > end) {
+                    break;
+                }
+                if (!containsPage(excluded, page, cache) && !isPageSelectedWithCache(selection.base, page, cache)) {
+                    added += 1;
+                }
+            }
+            let removed = 0;
+            for (let index = lowerBoundPage(excluded, start); index < excluded.length; index += 1) {
+                const page = excluded[index]!;
+                if (page > end) {
+                    break;
+                }
+                if (isPageSelectedWithCache(selection.base, page, cache)) {
+                    removed += 1;
+                }
+            }
+            return baseCount + added - removed;
+        }
+        case 'mapped': {
+            let total = 0;
+            const firstIndex = findFirstMappingEndingAtOrAfter(selection.segments, start);
+            for (let index = firstIndex; index < selection.segments.length; index += 1) {
+                const segment = selection.segments[index]!;
+                if (segment.toPageNumber > end) {
+                    break;
+                }
+                const overlapStart = Math.max(start, segment.toPageNumber);
+                const overlapEnd = Math.min(end, segment.toPageNumber + segment.count - 1);
+                const sourceStart = segment.fromPageNumber + overlapStart - segment.toPageNumber;
+                const sourceEnd = segment.fromPageNumber + overlapEnd - segment.toPageNumber;
+                total += countPageSelectionInRange(selection.source, sourceStart, sourceEnd, cache);
+            }
+            return total;
+        }
     }
 }
 
@@ -236,14 +328,10 @@ export function pageSelectionCount(selection: TPageSelection): number {
             }
             return Math.floor((selection.pageCount - first) / 2) + 1;
         }
-        case 'exceptions': {
-            const cache: TSortedPagesCache = new Map();
-            const included = selection.includedPages.filter((page) => !isPageSelectedWithCache(selection.base, page, cache)).length;
-            const excluded = selection.excludedPages.filter((page) => isPageSelectedWithCache(selection.base, page, cache)).length;
-            return pageSelectionCount(selection.base) + included - excluded;
-        }
+        case 'exceptions':
+            return countPageSelectionInRange(selection, 1, selection.pageCount);
         case 'mapped':
-            return pageSelectionCount(selection.source);
+            return selection.selectedCount;
         case 'complement': {
             const excludedCount =
                 selection.excludedPages !== undefined
@@ -260,11 +348,7 @@ export function isPageSelected(selection: TPageSelection, page: number): boolean
     return isPageSelectedWithCache(selection, page);
 }
 
-interface IPageMappingSegment {
-    fromPageNumber: number;
-    toPageNumber: number;
-    count: number;
-}
+type IPageMappingSegment = IPageSelectionIdentitySegment;
 
 function appendPageMapping(mappings: IPageMappingSegment[], fromPageNumber: number, toPageNumber: number, count: number) {
     if (count <= 0) {
@@ -535,35 +619,23 @@ function* iteratePageSelectionRange(
             }
             return;
         }
-        case 'mapped':
-            for (const page of iterateMappedPageSelection(selection, sortedCache)) {
-                if (page >= start && page <= end) {
-                    yield page;
+        case 'mapped': {
+            const firstIndex = findFirstMappingEndingAtOrAfter(selection.segments, start);
+            for (let index = firstIndex; index < selection.segments.length; index += 1) {
+                const segment = selection.segments[index]!;
+                if (segment.toPageNumber > end) {
+                    break;
+                }
+                const overlapStart = Math.max(start, segment.toPageNumber);
+                const overlapEnd = Math.min(end, segment.toPageNumber + segment.count - 1);
+                const sourceStart = segment.fromPageNumber + overlapStart - segment.toPageNumber;
+                const sourceEnd = segment.fromPageNumber + overlapEnd - segment.toPageNumber;
+                const offset = segment.toPageNumber - segment.fromPageNumber;
+                for (const sourcePage of iteratePageSelectionRange(selection.source, sourceStart, sourceEnd, sortedCache)) {
+                    yield sourcePage + offset;
                 }
             }
             return;
-    }
-}
-
-function* iterateMappedPageSelection(selection: IMappedPageSelection, sortedCache: TSortedPagesCache = new Map()): Generator<number> {
-    let mappings: IPageMappingSegment[] = [
-        {
-            fromPageNumber: 1,
-            toPageNumber: 1,
-            count: selection.pageCount,
-        },
-    ];
-    for (const move of selection.moves) {
-        mappings = composePageMoveMappings(mappings, createPageMoveMappings(move));
-    }
-    for (const mapping of mappings) {
-        for (const sourcePage of iteratePageSelectionRange(
-            selection.source,
-            mapping.fromPageNumber,
-            mapping.fromPageNumber + mapping.count - 1,
-            sortedCache,
-        )) {
-            yield mapping.toPageNumber + sourcePage - mapping.fromPageNumber;
         }
     }
 }
@@ -592,15 +664,10 @@ export function* iteratePageSelection(selection: TPageSelection): Generator<numb
             }
             return;
         case 'exceptions':
-            yield* iteratePageSelectionRange(selection, 1, selection.pageCount);
-            return;
         case 'mapped':
-            yield* iterateMappedPageSelection(selection);
-            return;
-        case 'complement': {
+        case 'complement':
             yield* iteratePageSelectionRange(selection, 1, selection.pageCount);
             return;
-        }
     }
 }
 
@@ -726,28 +793,45 @@ function* iterateExplicitPageSelectionRangesWithin(
     }
 }
 
-function* iterateMappedPageSelectionRanges(
+function* iterateMappedPageSelectionRangesWithin(
     selection: IMappedPageSelection,
+    start: number,
+    end: number,
     sortedCache: TSortedPagesCache = new Map(),
 ): Generator<IPageMoveRangeSegment> {
-    let mappings: IPageMappingSegment[] = [
-        {
-            fromPageNumber: 1,
-            toPageNumber: 1,
-            count: selection.pageCount,
-        },
-    ];
-    for (const move of selection.moves) {
-        mappings = composePageMoveMappings(mappings, createPageMoveMappings(move));
-    }
-    for (const mapping of mappings) {
-        const mappingEnd = mapping.fromPageNumber + mapping.count - 1;
-        for (const sourceRange of iteratePageSelectionRangesWithin(selection.source, mapping.fromPageNumber, mappingEnd, sortedCache)) {
-            yield {
-                startPage: mapping.toPageNumber + sourceRange.startPage - mapping.fromPageNumber,
-                endPage: mapping.toPageNumber + sourceRange.endPage - mapping.fromPageNumber,
-            };
+    let pending: IPageMoveRangeSegment | null = null;
+    const firstIndex = findFirstMappingEndingAtOrAfter(selection.segments, start);
+    for (let index = firstIndex; index < selection.segments.length; index += 1) {
+        const segment = selection.segments[index]!;
+        if (segment.toPageNumber > end) {
+            break;
         }
+        const overlapStart = Math.max(start, segment.toPageNumber);
+        const overlapEnd = Math.min(end, segment.toPageNumber + segment.count - 1);
+        const sourceStart = segment.fromPageNumber + overlapStart - segment.toPageNumber;
+        const sourceEnd = segment.fromPageNumber + overlapEnd - segment.toPageNumber;
+        const offset = segment.toPageNumber - segment.fromPageNumber;
+        for (const sourceRange of iteratePageSelectionRangesWithin(selection.source, sourceStart, sourceEnd, sortedCache)) {
+            const destStart = sourceRange.startPage + offset;
+            const destEnd = sourceRange.endPage + offset;
+            if (!pending) {
+                pending = {
+                    startPage: destStart,
+                    endPage: destEnd,
+                };
+            } else if (destStart <= pending.endPage + 1) {
+                pending.endPage = Math.max(pending.endPage, destEnd);
+            } else {
+                yield pending;
+                pending = {
+                    startPage: destStart,
+                    endPage: destEnd,
+                };
+            }
+        }
+    }
+    if (pending) {
+        yield pending;
     }
 }
 
@@ -847,18 +931,7 @@ function* iteratePageSelectionRangesWithin(
             return;
         }
         case 'mapped':
-            for (const mappedRange of iterateMappedPageSelectionRanges(selection, sortedCache)) {
-                if (mappedRange.endPage < start) {
-                    continue;
-                }
-                if (mappedRange.startPage > end) {
-                    break;
-                }
-                yield {
-                    startPage: Math.max(start, mappedRange.startPage),
-                    endPage: Math.min(end, mappedRange.endPage),
-                };
-            }
+            yield* iterateMappedPageSelectionRangesWithin(selection, start, end, sortedCache);
             return;
     }
 }
@@ -964,6 +1037,115 @@ function isPageMoveRanges(move: TPageMoveOperation): move is IPageMoveRanges {
     return 'ranges' in move && Array.isArray(move.ranges);
 }
 
+function isFullIdentitySegments(segments: readonly IPageSelectionIdentitySegment[], previousPageCount: number, nextPageCount: number) {
+    if (previousPageCount !== nextPageCount) {
+        return false;
+    }
+    if (nextPageCount === 0) {
+        return segments.length === 0;
+    }
+    const only = segments[0];
+    return (
+        segments.length === 1 && only !== undefined && only.fromPageNumber === 1 && only.toPageNumber === 1 && only.count === nextPageCount
+    );
+}
+
+function normalizeSurvivorSegmentsFromDelta(delta: IPageIdentityDelta, nextPageCount: number): IPageSelectionIdentitySegment[] {
+    const previousPageCount = delta.previousPageCount;
+    if (previousPageCount <= 0 || nextPageCount <= 0) {
+        return [];
+    }
+    const inverse = invertPageIdentityDelta(delta);
+    const rawSegments: IPageSelectionIdentitySegment[] = [];
+    for (const range of inverse.ranges ?? []) {
+        if (range.kind !== 'retain' && range.kind !== 'move') {
+            continue;
+        }
+        // In `invertPageIdentityDelta(delta).ranges`, `fromPageNumber` is the
+        // destination (new) page and `toPageNumber` is the source (old) page.
+        const destStart = range.fromPageNumber;
+        const sourceStart = range.toPageNumber;
+        const count = Math.min(range.count, previousPageCount - sourceStart + 1, nextPageCount - destStart + 1);
+        if (sourceStart >= 1 && destStart >= 1 && count > 0) {
+            rawSegments.push({
+                fromPageNumber: sourceStart,
+                toPageNumber: destStart,
+                count,
+            });
+        }
+    }
+    rawSegments.sort((left, right) => left.toPageNumber - right.toPageNumber);
+    const normalized: IPageSelectionIdentitySegment[] = [];
+    let lastDestEnd = 0;
+    for (const segment of rawSegments) {
+        let {fromPageNumber, toPageNumber, count} = segment;
+        if (toPageNumber <= lastDestEnd) {
+            const trim = lastDestEnd - toPageNumber + 1;
+            if (trim >= count) {
+                continue;
+            }
+            fromPageNumber += trim;
+            toPageNumber += trim;
+            count -= trim;
+        }
+        appendPageMapping(normalized, fromPageNumber, toPageNumber, count);
+        lastDestEnd = toPageNumber + count - 1;
+    }
+    return normalized;
+}
+
+function countMappedSurvivors(
+    source: TPageSelection,
+    segments: readonly IPageSelectionIdentitySegment[],
+    isFullSourceBijection = false,
+): number {
+    if (isFullSourceBijection) {
+        return pageSelectionCount(source);
+    }
+    const cache: TSortedPagesCache = new Map();
+    let total = 0;
+    for (const segment of segments) {
+        total += countPageSelectionInRange(source, segment.fromPageNumber, segment.fromPageNumber + segment.count - 1, cache);
+    }
+    return total;
+}
+
+function buildMappedPageSelection(
+    source: TPageSelection,
+    nextSegments: readonly IPageSelectionIdentitySegment[],
+    nextPageCount: number,
+    isFullSourceBijection = false,
+): TPageSelection {
+    let base = source;
+    let segments: IPageSelectionIdentitySegment[];
+    if (source.kind === 'mapped') {
+        base = source.source;
+        segments = composePageMoveMappings(source.segments, nextSegments);
+    } else {
+        segments = [...nextSegments];
+    }
+    if (nextPageCount === 0 || segments.length === 0) {
+        return createEmptyPageSelection(nextPageCount);
+    }
+    if (isFullIdentitySegments(segments, base.pageCount, nextPageCount)) {
+        return base;
+    }
+    const selectedCount = countMappedSurvivors(base, segments, isFullSourceBijection && source.kind !== 'mapped');
+    if (selectedCount === 0) {
+        return createEmptyPageSelection(nextPageCount);
+    }
+    if (base.kind === 'all' && selectedCount === nextPageCount) {
+        return createAllPageSelection(nextPageCount);
+    }
+    return {
+        kind: 'mapped',
+        pageCount: nextPageCount,
+        source: base,
+        segments,
+        selectedCount,
+    };
+}
+
 export function createMappedPageSelection(source: TPageSelection, move: TPageMoveOperation): TPageSelection {
     if (source.pageCount !== move.pageCount) {
         throw new RangeError('Mapped page selection and move must use the same page count');
@@ -971,26 +1153,256 @@ export function createMappedPageSelection(source: TPageSelection, move: TPageMov
     if (isPageMoveOperationNoOp(move) || source.kind === 'none' || source.kind === 'all') {
         return source;
     }
-    if (source.kind === 'mapped') {
-        let base = source.source;
-        const moves = [...source.moves, move];
-        while (base.kind === 'mapped') {
-            moves.unshift(...base.moves);
-            base = base.source;
-        }
-        return {
-            kind: 'mapped',
-            pageCount: source.pageCount,
-            source: base,
-            moves,
-        };
+    return buildMappedPageSelection(source, createPageMoveMappings(move), source.pageCount, true);
+}
+
+/**
+ * Carries a page selection through a structural page-identity delta, keeping
+ * only surviving original leaves. Returns `null` when the delta carries no
+ * usable next page count, or the original object on a full identity mapping.
+ */
+export function remapPageSelectionThroughIdentityDelta(
+    selection: TPageSelection,
+    delta: IPageIdentityDelta,
+    fallbackNextPageCount?: number,
+): TPageSelection | null {
+    const nextPageCount = getPageIdentityDeltaNextPageCount(delta) ?? fallbackNextPageCount;
+    if (nextPageCount === undefined || !Number.isSafeInteger(nextPageCount) || nextPageCount < 0) {
+        return null;
     }
-    return {
-        kind: 'mapped',
-        pageCount: source.pageCount,
-        source,
-        moves: [move],
-    };
+    if (selection.pageCount !== delta.previousPageCount) {
+        return createEmptyPageSelection(nextPageCount);
+    }
+    const segments = normalizeSurvivorSegmentsFromDelta(delta, nextPageCount);
+    if (isFullIdentitySegments(segments, delta.previousPageCount, nextPageCount)) {
+        return selection;
+    }
+    if (selection.kind === 'none' || nextPageCount === 0 || segments.length === 0) {
+        return createEmptyPageSelection(nextPageCount);
+    }
+    if (selection.kind === 'explicit') {
+        if (selection.pages.length === 0) {
+            return createEmptyPageSelection(nextPageCount);
+        }
+        const mapPage = createPageIdentityDeltaPageMapper(delta);
+        const mappedPages: number[] = [];
+        for (const page of selection.pages) {
+            const mapped = mapPage(requirePageNumber(page));
+            if (mapped !== null && mapped <= nextPageCount) {
+                mappedPages.push(mapped);
+            }
+        }
+        return mappedPages.length === 0 ? createEmptyPageSelection(nextPageCount) : createExplicitPageSelection(nextPageCount, mappedPages);
+    }
+    return buildMappedPageSelection(selection, segments, nextPageCount);
+}
+
+function findLastSelectedPageInRange(
+    selection: TPageSelection,
+    startPage: number,
+    endPage: number,
+    cache: TSortedPagesCache = new Map(),
+): number | null {
+    const start = Math.max(1, startPage);
+    const end = Math.min(selection.pageCount, endPage);
+    if (start > end) {
+        return null;
+    }
+    switch (selection.kind) {
+        case 'none':
+            return null;
+        case 'all':
+            return end;
+        case 'range':
+            return selection.startPage <= end && selection.endPage >= start ? Math.min(end, selection.endPage) : null;
+        case 'predicate': {
+            const candidate = selection.predicate === 'even' ? (end % 2 === 0 ? end : end - 1) : end % 2 !== 0 ? end : end - 1;
+            return candidate >= start ? candidate : null;
+        }
+        case 'explicit': {
+            const pages = getSortedUniquePages(selection.pages, cache);
+            const index = lowerBoundPage(pages, end + 1) - 1;
+            const candidate = pages[index];
+            return candidate !== undefined && candidate >= start ? candidate : null;
+        }
+        case 'complement': {
+            if (selection.excludedPages !== undefined) {
+                const excluded = getSortedUniquePages(selection.excludedPages, cache);
+                let index = lowerBoundPage(excluded, end + 1) - 1;
+                let candidate = end;
+                while (index >= 0 && excluded[index] === candidate && candidate >= start) {
+                    candidate -= 1;
+                    index -= 1;
+                }
+                return candidate >= start ? candidate : null;
+            }
+            return selection.excludedSelection === undefined
+                ? end
+                : findLastUnselectedPageInRange(selection.excludedSelection, start, end, cache);
+        }
+        case 'exceptions': {
+            const included = getSortedUniquePages(selection.includedPages, cache);
+            const excluded = getSortedUniquePages(selection.excludedPages, cache);
+            let lastIncluded: number | null = null;
+            for (let index = lowerBoundPage(included, end + 1) - 1; index >= 0; index -= 1) {
+                const page = included[index]!;
+                if (page < start) {
+                    break;
+                }
+                if (!containsPage(excluded, page, cache)) {
+                    lastIncluded = page;
+                    break;
+                }
+            }
+            const minCursor = lastIncluded !== null ? lastIncluded + 1 : start;
+            let cursor = end;
+            while (cursor >= minCursor) {
+                const baseCandidate = findLastSelectedPageInRange(selection.base, minCursor, cursor, cache);
+                if (baseCandidate === null) {
+                    break;
+                }
+                if (!containsPage(excluded, baseCandidate, cache)) {
+                    return baseCandidate;
+                }
+                cursor = baseCandidate - 1;
+            }
+            return lastIncluded;
+        }
+        case 'mapped': {
+            const startIndex = Math.min(findFirstMappingEndingAtOrAfter(selection.segments, end), selection.segments.length - 1);
+            for (let index = startIndex; index >= 0; index -= 1) {
+                const segment = selection.segments[index]!;
+                const segEnd = segment.toPageNumber + segment.count - 1;
+                if (segEnd < start) {
+                    break;
+                }
+                if (segment.toPageNumber > end) {
+                    continue;
+                }
+                const overlapStart = Math.max(start, segment.toPageNumber);
+                const overlapEnd = Math.min(end, segEnd);
+                const sourceStart = segment.fromPageNumber + overlapStart - segment.toPageNumber;
+                const sourceEnd = segment.fromPageNumber + overlapEnd - segment.toPageNumber;
+                const found = findLastSelectedPageInRange(selection.source, sourceStart, sourceEnd, cache);
+                if (found !== null) {
+                    return found + segment.toPageNumber - segment.fromPageNumber;
+                }
+            }
+            return null;
+        }
+    }
+}
+
+function findLastUnselectedPageInRange(
+    selection: TPageSelection,
+    startPage: number,
+    endPage: number,
+    cache: TSortedPagesCache = new Map(),
+): number | null {
+    const start = Math.max(1, startPage);
+    const end = Math.min(selection.pageCount, endPage);
+    if (start > end) {
+        return null;
+    }
+    switch (selection.kind) {
+        case 'none':
+            return end;
+        case 'all':
+            return null;
+        case 'range':
+            if (end > selection.endPage || end < selection.startPage) {
+                return end;
+            }
+            return selection.startPage - 1 >= start ? selection.startPage - 1 : null;
+        case 'predicate': {
+            const candidate = selection.predicate === 'even' ? (end % 2 !== 0 ? end : end - 1) : end % 2 === 0 ? end : end - 1;
+            return candidate >= start ? candidate : null;
+        }
+        case 'explicit': {
+            const pages = getSortedUniquePages(selection.pages, cache);
+            let index = lowerBoundPage(pages, end + 1) - 1;
+            let candidate = end;
+            while (index >= 0 && pages[index] === candidate && candidate >= start) {
+                candidate -= 1;
+                index -= 1;
+            }
+            return candidate >= start ? candidate : null;
+        }
+        case 'complement': {
+            if (selection.excludedPages !== undefined) {
+                const excluded = getSortedUniquePages(selection.excludedPages, cache);
+                const index = lowerBoundPage(excluded, end + 1) - 1;
+                const candidate = excluded[index];
+                return candidate !== undefined && candidate >= start ? candidate : null;
+            }
+            return selection.excludedSelection === undefined
+                ? null
+                : findLastSelectedPageInRange(selection.excludedSelection, start, end, cache);
+        }
+        case 'exceptions': {
+            const included = getSortedUniquePages(selection.includedPages, cache);
+            const excluded = getSortedUniquePages(selection.excludedPages, cache);
+            const excludedIndex = lowerBoundPage(excluded, end + 1) - 1;
+            const lastExcluded = excludedIndex >= 0 && excluded[excludedIndex]! >= start ? excluded[excludedIndex]! : null;
+            const minCursor = lastExcluded !== null ? lastExcluded + 1 : start;
+            let cursor = end;
+            while (cursor >= minCursor) {
+                const baseCandidate = findLastUnselectedPageInRange(selection.base, minCursor, cursor, cache);
+                if (baseCandidate === null) {
+                    break;
+                }
+                if (!containsPage(included, baseCandidate, cache)) {
+                    return baseCandidate;
+                }
+                cursor = baseCandidate - 1;
+            }
+            return lastExcluded;
+        }
+        case 'mapped': {
+            let cursor = end;
+            const startIndex = Math.min(findFirstMappingEndingAtOrAfter(selection.segments, end), selection.segments.length - 1);
+            for (let index = startIndex; index >= 0 && cursor >= start; index -= 1) {
+                const segment = selection.segments[index]!;
+                const segEnd = segment.toPageNumber + segment.count - 1;
+                if (segEnd < start) {
+                    break;
+                }
+                if (segment.toPageNumber > cursor) {
+                    continue;
+                }
+                if (cursor > segEnd) {
+                    return cursor;
+                }
+                const overlapStart = Math.max(start, segment.toPageNumber);
+                const overlapEnd = Math.min(cursor, segEnd);
+                const sourceStart = segment.fromPageNumber + overlapStart - segment.toPageNumber;
+                const sourceEnd = segment.fromPageNumber + overlapEnd - segment.toPageNumber;
+                const found = findLastUnselectedPageInRange(selection.source, sourceStart, sourceEnd, cache);
+                if (found !== null) {
+                    return found + segment.toPageNumber - segment.fromPageNumber;
+                }
+                cursor = segment.toPageNumber - 1;
+            }
+            return cursor >= start ? cursor : null;
+        }
+    }
+}
+
+/**
+ * Returns the first and last selected page numbers without expanding a large
+ * lazy selection into a page array.
+ */
+export function getPageSelectionEndpoints(selection: TPageSelection): {first: number; last: number} | null {
+    if (pageSelectionCount(selection) === 0 || selection.pageCount <= 0) {
+        return null;
+    }
+    const cache: TSortedPagesCache = new Map();
+    const firstRange = iteratePageSelectionRangesWithin(selection, 1, selection.pageCount, cache).next().value;
+    if (!firstRange) {
+        return null;
+    }
+    const last = findLastSelectedPageInRange(selection, firstRange.startPage, selection.pageCount, cache);
+    return last === null ? null : {first: firstRange.startPage, last};
 }
 export function pageMoveRangeLength(move: IPageMoveRange) {
     return move.endPage - move.startPage + 1;

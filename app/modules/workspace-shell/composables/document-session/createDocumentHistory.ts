@@ -47,6 +47,7 @@ type TDocumentHistoryWorkingCopyDeps = Pick<
 
 export interface IHistoryRevisionSwapOptions {
     documentAnnotations?: () => TPdfDocumentAnnotations;
+    mapPageIdentity?: (delta: IPageIdentityDelta) => void;
     prepareHistoryRevisionSwap?: (
         revision: TDocumentRevisionToken,
         delta: IPageIdentityDelta | undefined,
@@ -218,7 +219,10 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
     }
 
     /** The revision a byte mutation wrote becomes a history entry; returns the job that loads it, or null. */
-    async function reloadWorkingCopyIntoHistory(opts?: {pageIdentityDelta?: IPageIdentityDelta}) {
+    async function reloadWorkingCopyIntoHistory(opts?: {
+        pageIdentityDelta?: IPageIdentityDelta;
+        beforePageIdentityMap?: () => (() => void) | void;
+    }) {
         const path = state.workingCopyPath.value;
         if (!path) {
             return null;
@@ -231,6 +235,11 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
         if (!state.isActiveWorkingCopy(path) || !pushHistoryEntry(token, opts?.pageIdentityDelta)) {
             return null;
         }
+        const afterPageIdentityMap = opts?.beforePageIdentityMap?.();
+        if (opts?.pageIdentityDelta) {
+            deps.mapPageIdentity?.(opts.pageIdentityDelta);
+        }
+        afterPageIdentityMap?.();
         state.pdfData.value = nextState.pdfData;
         return state.publishPdfSource(nextState.pdfSrc, 'reload');
     }

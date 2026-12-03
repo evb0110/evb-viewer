@@ -1,6 +1,6 @@
 import {open, readdir, rm, stat, writeFile} from 'fs/promises';
 import {extname, join} from 'path';
-import {copyNewFile} from '@document-store/nodeStorePort';
+import {copyNewWorkingFile} from '@document-store/nodeStorePort';
 import type {IPdfOptimizeOptions, IPdfOptimizeProgress, IPdfOptimizeResult, TPdfOptimizePreset} from '@contracts/electronApiDocuments';
 import {isPdfOptimizePreset} from '@contracts/electronApiDocuments';
 import {isRecord} from '@contracts/runtimeGuards';
@@ -16,6 +16,7 @@ import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminat
 import {writePdfWithNativeImageCombineManifest} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
 import {optimizePdfForSave} from '@electron/features/documents/main/pdfSaveAsOptimization';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
+import {assertDestinationWritable} from '@electron/file-access/documentPublication';
 import {parseDocumentRef} from '@contracts/documentRef';
 import type {TRequestId} from '@contracts/shared';
 import {getAppTempDir} from '@electron/utils/appTempDir';
@@ -491,7 +492,7 @@ async function optimizeLosslessCopy(
     context: IOptimizeProgressContext,
 ): Promise<IOptimizedCandidate> {
     emitProgress(context, 'preparing', 0, 1);
-    await copyNewFile(inputPath, tempOutputPath);
+    await copyNewWorkingFile(inputPath, tempOutputPath);
     return {
         validation: await finishCandidate(tempOutputPath, context, 1),
         optimizedPages: 0,
@@ -608,7 +609,7 @@ async function optimizeRasterCopy(
             signalOptions(context),
         );
         if (imagePages.length === 0) {
-            await copyNewFile(imageSourcePath, tempOutputPath);
+            await copyNewWorkingFile(imageSourcePath, tempOutputPath);
         }
         return {
             validation: await finishCandidate(tempOutputPath, context, pageCount),
@@ -686,7 +687,9 @@ export async function optimizePdfToFile(
             };
         }
 
-        await atomicReplace(tempOutputPath, outputPath);
+        await atomicReplace(tempOutputPath, outputPath, {
+            assertDestinationCurrent: () => assertDestinationWritable(outputPath),
+        });
         emitProgress(context, 'complete', 1, 1);
         return {
             ...result,

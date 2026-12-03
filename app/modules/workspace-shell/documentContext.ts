@@ -23,14 +23,12 @@ import {useWorkspaceAnnotationSession} from '@app/modules/workspace-shell/compos
 import {prepareDocumentViewsForHistorySwap} from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
 import {usePageOpsHandlers} from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
 import {useWorkspaceSplitPayload} from '@app/modules/workspace-shell/composables/useWorkspaceSplitPayload';
-import {requirePageNumber} from '@contracts/pageNumbers';
 import {getDocumentFilesCapability, getDocumentPdfCapability} from '@app/utils/platformDocuments';
 import {useDocxExport} from '@app/composables/useDocxExport';
 import {useWorkspacePrint} from '@app/modules/workspace-shell/composables/useWorkspacePrint';
 import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {createPrintableSourceDataResolver} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
-import type {IBrowserPrintDocument} from '@app/utils/pdfPrintShared';
 import {useWorkspaceDocumentDriver, type IWorkspaceDriverPrintRequest} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
 import type {IDocumentSourceCapabilities} from '@app/modules/document-viewer/public';
 import {EMPTY_SOURCE_CAPABILITIES} from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
@@ -77,6 +75,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
     const failure = useWorkspaceFailureSurface();
     const file = useWorkspaceFileLifecycleController({
         documentAnnotations: () => pdfDocumentAnnotations,
+        mapPageIdentity: views.mapPageIdentity,
         prepareHistoryRevisionSwap: (revision, delta) => prepareDocumentViewsForHistorySwap(views, totalPages.value, revision, delta),
         createViewerLifecycleHooks: () => [createReadingViewLifecycleHooks(controller)],
         // The opens the document starts itself (a converted DjVu, a moved
@@ -552,24 +551,6 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         hasPendingPrintSerializationChanges: annotations.hasUnsavedAnnotationChanges,
         ensurePrintReady: async () => !annotations.hasOpenAnnotationNotes.value || annotations.persistAllAnnotationNotes(),
         ...printableSource,
-        // Prints the pages of the PDF.js document the document's session holds.
-        renderLoadedPdfPagesForBrowserPrint: async (
-            targetDocument: IBrowserPrintDocument,
-            pageNumbers: number[],
-            options?: {signal?: AbortSignal},
-        ) => {
-            const loadedDocument = pdfDocumentSessionSlot.session.value?.document.value;
-            if (!loadedDocument) {
-                throw new Error('Missing loaded PDF document');
-            }
-            const {renderPdfDocumentPagesForBrowserPrint} = await import('@app/utils/pdfPrint');
-            await renderPdfDocumentPagesForBrowserPrint(
-                targetDocument,
-                loadedDocument,
-                pageNumbers.map((pageNumber) => requirePageNumber(pageNumber, totalPages.value)),
-                options,
-            );
-        },
         preparePrintSource: (
             payload: IWorkspaceDriverPrintRequest,
             options?: {
@@ -627,6 +608,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
             views.forEachView((port) => {
                 port.view.pdfDocument.value = null;
                 port.view.showSidebar.value = false;
+                port.view.resetSelectedPages?.();
                 port.annotationTool.value = 'none';
             }),
         annotationComments: annotations.annotationComments,

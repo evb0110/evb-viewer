@@ -2,9 +2,7 @@
 
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {afterAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, nextTick, ref, render, shallowReactive} from 'vue';
-import type {ILinkAnnotation} from '@app/types/annotations';
-import {usePdfRenderViewModel} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
+import {computed, nextTick, ref, render} from 'vue';
 import {
     createPdfPageResources,
     isPdfPageBusy,
@@ -21,6 +19,7 @@ import {createPdfDocumentProxy} from '@tests/helpers/createPdfDocumentProxy';
 const rendererFixture = vi.hoisted(() => ({
     canReuseTextLayer: vi.fn(() => false),
     renderTextLayer: vi.fn(),
+    syncStructTreeAnnotationLinks: vi.fn(),
     wakeDeferredTextLayer: vi.fn(() => false),
     applyPageSearchHighlights: vi.fn(),
     cleanupTextLayerDom: vi.fn(),
@@ -37,16 +36,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer
 vi.mock('@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer', () => ({
     getParsedPageAnnotations: vi.fn(async () => []),
     isLinkAnnotation: (annotation: {annotationType: number}) => annotation.annotationType === 2,
-    usePdfAnnotationLayerRenderer: (options: {linkAnnotations?: Map<number, readonly ILinkAnnotation[]>}) => ({
-        cleanupEditorLayer: vi.fn(),
-        clearAllLayers: vi.fn(() => {
-            options.linkAnnotations?.clear();
-        }),
-        releasePageLinks: (pageNumber: number) => {
-            options.linkAnnotations?.delete(pageNumber);
-        },
-        hideHiddenManagedEditors: vi.fn(),
-        renderAnnotationEditorLayer: vi.fn(async () => undefined),
+    usePdfAnnotationLayerRenderer: () => ({
         renderAnnotationLayer: annotationLayerFixture.render,
     }),
 }));
@@ -120,6 +110,7 @@ function createViewportFixture(): TPdfViewportSession {
     const fixture = {
         scale: {effectiveScale: ref(1)},
         currentPage: ref(1),
+        handleLinkDestination: vi.fn(),
         singlePageScroll: {
             viewportAuthority: {
                 phase: ref('idle'),
@@ -154,13 +145,11 @@ function createHarness() {
     const pageResources = createPdfPageResources();
     const onRenderedPageStateChanged = vi.fn();
     const onPageLayersCommitted = vi.fn(() => textLayer.textContent);
-    const linkAnnotations = shallowReactive(new Map<number, readonly ILinkAnnotation[]>());
     const rendererOptions: IUsePdfPageRendererOptions = {
         container: ref(root),
         document: documentSession,
         viewport: createViewportFixture(),
         pageResources,
-        linkAnnotations,
         getCommittedRender: () => committedRender,
         onRenderedPageStateChanged,
         onPageLayersCommitted,
@@ -195,7 +184,6 @@ function createHarness() {
         canvas,
         containerRef: rendererOptions.container,
         document: documentSession,
-        linkAnnotations,
         onRenderedPageStateChanged,
         onPageLayersCommitted,
         pageContainer,
@@ -805,50 +793,33 @@ function showResourcePage(resources: ReturnType<typeof createPdfPageResources>, 
 }
 
 describe('usePdfPageRenderer page release', () => {
-    it('releases the layers of a page its view no longer has mounted', () => {
+    it('releases the native links of a page its view no longer has mounted while leaving another page intact', () => {
         const harness = createHarness();
+        const page2Container = document.createElement('div');
+        page2Container.className = 'page_container';
+        page2Container.dataset.page = '2';
+        const page2AnnotationLayer = document.createElement('div');
+        page2AnnotationLayer.className = 'annotation-layer';
+        const page2LinkSection = document.createElement('section');
+        page2LinkSection.className = 'linkAnnotation';
+        const page2Anchor = document.createElement('a');
+        page2Anchor.href = '#';
+        page2Anchor.setAttribute('aria-label', 'Keep page 2 link');
+        page2LinkSection.append(page2Anchor);
+        page2AnnotationLayer.append(page2LinkSection);
+        page2Container.append(page2AnnotationLayer);
+        harness.root.append(page2Container);
         try {
-            const pageLink: ILinkAnnotation = {
-                id: 'link-page-1',
-                pageNumber: 1,
-                rect: {left: 10, top: 20, width: 100, height: 20},
-                url: 'https://example.com',
-            };
-            harness.linkAnnotations.set(1, [pageLink]);
-            const renderViewModel = usePdfRenderViewModel({
-                src: computed(() => null),
-                isLoading: ref(false),
-                pdfDocument: harness.document.pdfDocument,
-                getPage: vi.fn(),
-                openSurface: {
-                    snapshot: ref({
-                        committedViewport: null,
-                        generation: 1,
-                        phase: 'open-committed',
-                        reason: 'open',
-                        renderOwner: 'pdf-viewer',
-                        sourceId: 'doc.pdf',
-                        visualOwner: 'pdf-viewer',
-                    }),
-                } as never,
-                isVisualReloadTransitionActive: ref(false),
-                skeletonContentInsets: ref({top: 0, right: 0, bottom: 0, left: 0}),
-                isPageBuffered: () => true,
-                isPageRenderedForClass: () => true,
-                isPageRenderFailed: () => false,
-                shouldShowSkeleton: () => false,
-                visibleRange: ref({start: 1, end: 1}),
-                zoom: computed(() => 1),
-                zoomMode: computed(() => 'custom'),
-                fitMode: computed(() => 'width'),
-                continuousScroll: computed(() => true),
-                numPages: ref(1),
-                linksByPage: harness.linkAnnotations,
-            });
-            expect(renderViewModel.visibleLinksByPage.value[1]).toEqual([pageLink]);
             showRaster(harness);
-            harness.annotationLayer.append(document.createElement('section'));
+            const page1LinkSection = document.createElement('section');
+            page1LinkSection.className = 'linkAnnotation';
+            const page1Anchor = document.createElement('a');
+            page1Anchor.href = '#';
+            page1Anchor.setAttribute('aria-label', 'Release page 1 link');
+            page1LinkSection.append(page1Anchor);
+            harness.annotationLayer.append(page1LinkSection);
             expect(harness.pageContainer.dataset.pageLayerReadiness).toBe('canvas-only');
+            expect(harness.annotationLayer.querySelector('a')?.getAttribute('aria-label')).toBe('Release page 1 link');
             // A tab that goes cold unmounts its view: the view's root ref is gone
             // before the view releases its pages.
             harness.root.remove();
@@ -857,8 +828,9 @@ describe('usePdfPageRenderer page release', () => {
             harness.renderer.releasePageLayers(page1);
 
             expect(harness.pageContainer.dataset.pageLayerReadiness).toBeUndefined();
-            expect(harness.annotationLayer.childElementCount).toBe(0);
-            expect(renderViewModel.visibleLinksByPage.value[1]).toBeUndefined();
+            expect(harness.annotationLayer.querySelectorAll('a')).toHaveLength(0);
+            expect(page2AnnotationLayer.querySelectorAll('a')).toHaveLength(1);
+            expect(page2AnnotationLayer.querySelector('a')?.getAttribute('aria-label')).toBe('Keep page 2 link');
         } finally {
             harness.root.remove();
         }

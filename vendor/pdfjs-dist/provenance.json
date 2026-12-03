@@ -71,7 +71,7 @@
   "verifier": {
     "path": "scripts/verify-pdfjs-provenance.mjs",
     "version": "1",
-    "sourceSha256": "18a52aef263c2adf60abd9dde91b015933396ae25c8f5033f0355207d54ca99d"
+    "sourceSha256": "67cd4d411574f2aa7cdfeb4027c685e8e3f629d1e5a9e59fe76562445a4c39f5"
   },
   "verification": {
     "requiredForkMarkers": 20,

@@ -501,3 +501,263 @@ fn browser_geometry_preserves_signed_bytes_across_successive_revisions() {
     assert_eq!(resolve_page_rotation(&output, page).unwrap(), 90);
     assert_eq!(signature_objects(&output), signatures);
 }
+
+#[test]
+fn incremental_rotation_refreshes_changing_id_for_classic_and_xref_stream_and_preserves_noop() {
+    let source_id0 = vec![0x00, 0x12, 0x34, 0x80, 0xff, 0x55];
+    let source_id1 = vec![0x99; 16];
+
+    let build_pdf = |xref_stream: bool, trailer_id: Option<Object>| {
+        let mut doc = Document::with_version(if xref_stream { "1.5" } else { "1.4" });
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        if let Some(id) = trailer_id {
+            doc.trailer.set("ID", id);
+        }
+        let mut bytes = Vec::new();
+        if xref_stream {
+            doc.save_with_options(
+                &mut bytes,
+                lopdf::SaveOptions::builder().use_object_streams(true).build(),
+            )
+            .unwrap();
+        } else {
+            write_document(
+                &doc,
+                |_| None::<(&&[u8], u64, u64)>,
+                |_, _, _| None,
+                &mut bytes,
+            )
+            .unwrap();
+        }
+        bytes
+    };
+
+    let rotate_90 =
+        read_native_mutations_bytes(br#"{"pageRotations":[{"pageIndex":0,"angle":90}]}"#).unwrap();
+    let noop_mutations = NativeMutationsFile::default();
+
+    for (label, xref_stream) in [("classic", false), ("xref-stream", true)] {
+        let input = build_pdf(
+            xref_stream,
+            Some(Object::Array(vec![
+                Object::String(source_id0.clone(), StringFormat::Literal),
+                Object::String(source_id1.clone(), StringFormat::Hexadecimal),
+            ])),
+        );
+        assert_eq!(
+            find_bytes(&input, b"/Type/XRef").is_some(),
+            xref_stream,
+            "{label}: fixture xref kind"
+        );
+        // No-op leaves bytes and trailer untouched.
+        let noop = append_native_mutations_to_bytes(&input, &noop_mutations, "D:20261202000000Z")
+            .unwrap();
+        assert_eq!(noop.data, input, "{label}: no-op must not append or mint ID");
+        let mut inc = SourcePdf::open_append_base(input.as_slice(), input.len() as u64)
+            .unwrap()
+            .take_append_base()
+            .unwrap();
+        let before_id = inc.new_document.trailer.get(b"ID").unwrap().clone();
+        assert!(build_incremental_revision(&mut inc).unwrap().is_empty());
+        assert_eq!(inc.new_document.trailer.get(b"ID").unwrap(), &before_id);
+
+        // First real rotation preserves earlier bytes as an exact prefix, keeps ID[0], refreshes ID[1].
+        let rev1 =
+            append_native_mutations_to_bytes(&input, &rotate_90, "D:20261202000000Z").unwrap();
+        assert!(
+            rev1.data.starts_with(&input),
+            "{label}: first rotation must preserve input prefix"
+        );
+        let doc1 = Document::load_mem(&rev1.data).unwrap();
+        let (id0_1, id1_1) = assert_hex_trailer_id_pair(&doc1);
+        assert_eq!(id0_1, source_id0, "{label}: first rotation keeps ID[0]");
+        assert_ne!(id1_1, source_id1, "{label}: first rotation refreshes ID[1]");
+
+        // Second real rotation preserves earlier bytes as an exact prefix, keeps ID[0], mints new ID[1].
+        let rev2 =
+            append_native_mutations_to_bytes(&rev1.data, &rotate_90, "D:20261202000000Z").unwrap();
+        assert!(
+            rev2.data.starts_with(&rev1.data),
+            "{label}: second rotation must preserve first revision prefix"
+        );
+        let doc2 = Document::load_mem(&rev2.data).unwrap();
+        let (id0_2, id1_2) = assert_hex_trailer_id_pair(&doc2);
+        assert_eq!(id0_2, source_id0, "{label}: second rotation keeps ID[0]");
+        assert_ne!(id1_2, id1_1, "{label}: second rotation refreshes ID[1]");
+    }
+
+    // Missing source /ID initializes an equal 16-byte pair on first edit, then keeps ID[0] on next edit.
+    let no_id_input = build_pdf(false, None);
+    let rev1 =
+        append_native_mutations_to_bytes(&no_id_input, &rotate_90, "D:20261202000000Z").unwrap();
+    assert!(rev1.data.starts_with(&no_id_input));
+    let (init0, init1) = assert_hex_trailer_id_pair(&Document::load_mem(&rev1.data).unwrap());
+    assert_eq!(init0.len(), 16);
+    assert_eq!(init0, init1);
+    let rev2 =
+        append_native_mutations_to_bytes(&rev1.data, &rotate_90, "D:20261202000000Z").unwrap();
+    assert!(rev2.data.starts_with(&rev1.data));
+    let (next0, next1) = assert_hex_trailer_id_pair(&Document::load_mem(&rev2.data).unwrap());
+    assert_eq!(next0, init0);
+    assert_ne!(next1, init1);
+}
+
+#[test]
+fn targeted_rotate_and_crop_preserve_indirect_trailer_id_and_indirect_first_element() {
+    let expected_id0 = vec![0x00, 0xff, 0x01, 0xaa];
+    let old_id1 = vec![0x98, 0x76, 0x54];
+    let rotate_90 =
+        read_native_mutations_bytes(br#"{"pageRotations":[{"pageIndex":0,"angle":90}]}"#).unwrap();
+    let margins = CropMargins {
+        top: 10.0,
+        bottom: 10.0,
+        left: 10.0,
+        right: 10.0,
+        physical: false,
+    };
+
+    for (label, indirect_element) in [("indirect-array", false), ("indirect-first-element", true)] {
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let id_entry = if indirect_element {
+            let elem_id = doc.add_object(Object::String(
+                expected_id0.clone(),
+                StringFormat::Hexadecimal,
+            ));
+            Object::Array(vec![
+                Object::Reference(elem_id),
+                Object::String(old_id1.clone(), StringFormat::Hexadecimal),
+            ])
+        } else {
+            let arr_id = doc.add_object(Object::Array(vec![
+                Object::String(expected_id0.clone(), StringFormat::Hexadecimal),
+                Object::String(old_id1.clone(), StringFormat::Hexadecimal),
+            ]));
+            Object::Reference(arr_id)
+        };
+        doc.trailer.set("ID", id_entry);
+        let mut input = Vec::new();
+        write_document(
+            &doc,
+            |_| None::<(&&[u8], u64, u64)>,
+            |_, _, _| None,
+            &mut input,
+        )
+        .unwrap();
+
+        // Targeted 90-degree rotation preserves indirect ID[0] and refreshes ID[1].
+        let rotated =
+            append_native_mutations_to_bytes(&input, &rotate_90, "D:20261203000000Z").unwrap();
+        assert!(rotated.data.starts_with(&input), "{label}: rotate prefix");
+        let rotated_doc = Document::load_mem(&rotated.data).unwrap();
+        let (rot_id0, rot_id1) = assert_hex_trailer_id_pair(&rotated_doc);
+        assert_eq!(rot_id0, expected_id0, "{label}: rotate preserves ID[0]");
+        assert_ne!(rot_id1, old_id1, "{label}: rotate refreshes ID[1]");
+        assert_ne!(rot_id1, expected_id0, "{label}: rotate ID[1] != ID[0]");
+        assert_eq!(
+            resolve_page_rotation(&rotated_doc, rotated_doc.get_pages()[&1]).unwrap(),
+            90
+        );
+
+        // Targeted crop_pages_to_source preserves indirect ID[0] and refreshes ID[1].
+        let mut cropped = input.clone();
+        crop_pages_to_source(
+            input.as_slice(),
+            input.len() as u64,
+            &[1],
+            margins,
+            |revision| {
+                cropped.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )
+        .unwrap();
+        assert!(cropped.starts_with(&input), "{label}: crop prefix");
+        let cropped_doc = Document::load_mem(&cropped).unwrap();
+        let (crop_id0, crop_id1) = assert_hex_trailer_id_pair(&cropped_doc);
+        assert_eq!(crop_id0, expected_id0, "{label}: crop preserves ID[0]");
+        assert_ne!(crop_id1, old_id1, "{label}: crop refreshes ID[1]");
+        assert_ne!(crop_id1, expected_id0, "{label}: crop ID[1] != ID[0]");
+    }
+}
+
+#[test]
+fn overlay_text_commit_preserves_permanent_id_and_refreshes_changing_id_without_rebind_append() {
+    let expected_id0 = vec![0x00, 0xff, 0x01, 0xaa];
+    let old_id1 = vec![0x98, 0x76, 0x54];
+    let target_bytes = build_labeled_pages_pdf(
+        &["ScanRaster"],
+        Some(Object::Array(vec![
+            Object::String(expected_id0.clone(), StringFormat::Hexadecimal),
+            Object::String(old_id1.clone(), StringFormat::Hexadecimal),
+        ])),
+    );
+    let source_bytes = build_labeled_pages_pdf(&["OverlayVisibleWord"], None);
+    let instructions_json = br#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#;
+
+    // 1. WASM/bytes overlay path (no navigation rebind append).
+    let wasm_out = overlay_text_bytes(&target_bytes, &source_bytes, instructions_json).unwrap();
+    let wasm_doc = Document::load_mem(&wasm_out.data).unwrap();
+    let (wasm_id0, wasm_id1) = assert_hex_trailer_id_pair(&wasm_doc);
+    assert_eq!(wasm_id0, expected_id0);
+    assert_ne!(wasm_id1, old_id1);
+    assert_ne!(wasm_id1, expected_id0);
+    assert!(page_content_strings(&wasm_doc)[0].contains("OverlayVisibleWord"));
+
+    // 2. Native path overlay commit (no navigation rebind append).
+    let target_path = temp_pdf_path("overlay-id-target");
+    let source_path = temp_pdf_path("overlay-id-source");
+    let output_path = temp_pdf_path("overlay-id-output");
+    write(&target_path, &target_bytes).unwrap();
+    write(&source_path, &source_bytes).unwrap();
+    let parsed: TextLayerFile =
+        parse_json_sidecar_bytes(instructions_json, "text-layer instructions").unwrap();
+    write_overlay_text_layers_path(&target_path, &source_path, &output_path, &parsed).unwrap();
+    let native_doc = Document::load_mem(&read(&output_path).unwrap()).unwrap();
+    let (native_id0, native_id1) = assert_hex_trailer_id_pair(&native_doc);
+    assert_eq!(native_id0, expected_id0);
+    assert_ne!(native_id1, old_id1);
+    assert_ne!(native_id1, expected_id0);
+    assert_ne!(native_id1, wasm_id1);
+    assert!(page_content_strings(&native_doc)[0].contains("OverlayVisibleWord"));
+
+    let _ = remove_file(&target_path);
+    let _ = remove_file(&source_path);
+    let _ = remove_file(&output_path);
+}

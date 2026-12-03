@@ -142,7 +142,7 @@ fn append_overlay_pages(
             ))
         })
         .collect::<Result<_>>()?;
-    let remap = crate::split_navigation::split_destination_mapper(source, &pages);
+    let remap = split_destination_mapper(source, &pages);
     let mut copied = HashMap::new();
     let mut omitted = Vec::new();
     for &(source_id, target_id, instruction, _) in pages.iter().filter(|p| !p.2.link_only) {
@@ -192,6 +192,8 @@ pub(crate) fn overlay_text_layers(
     instructions: &TextLayerFile,
 ) -> Result<Vec<usize>> {
     let omitted = append_overlay_pages(target, source, instructions, None, None)?;
+    let id = file_identifiers(Some(target), &target.max_id.to_le_bytes())?;
+    target.trailer.set("ID", id);
     target.prune_objects();
     // Compress new OCR streams without changing already-compressed images.
     target.compress();
@@ -671,9 +673,9 @@ pub(crate) fn overlay_text_bytes(
     let mut output = save_document_to_bytes(&mut target)?;
     drop(target);
     let (_, mut incremental) = incremental_from_bytes(&output)?;
-    let rebind = crate::split_navigation::rebind_retained_destinations_in(
+    let rebind = rebind_retained_destinations_in(
         &mut incremental,
-        crate::split_navigation::navigation_source(source_data, source_data.len() as u64)?,
+        navigation_source(source_data, source_data.len() as u64)?,
         &instructions,
     )?;
     if rebind.appends_revision {
@@ -686,7 +688,7 @@ pub(crate) fn overlay_text_bytes(
     Ok(ReportedBytes {
         page_count: page_count(&incremental.previous_document),
         data: output,
-        report: crate::split_pages::scan_cleanup_page_ops_report(
+        report: scan_cleanup_page_ops_report(
             rebind.accessibility_tags_removed,
             &omitted_source_pages(&instructions, &omitted),
         )?,
@@ -1129,10 +1131,7 @@ fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
     }
     let omitted_pages = omitted_source_pages(&parsed, &omitted);
     let report = if rebind.accessibility_tags_removed || !omitted_pages.is_empty() {
-        crate::split_pages::scan_cleanup_page_ops_report(
-            rebind.accessibility_tags_removed,
-            &omitted_pages,
-        )?
+        scan_cleanup_page_ops_report(rebind.accessibility_tags_removed, &omitted_pages)?
     } else {
         Vec::new()
     };
@@ -1184,7 +1183,7 @@ pub(crate) fn write_overlay_text_layers_path(
         };
         let omitted = omitted_source_pages(instructions, &omitted);
         if tags_removed || !omitted.is_empty() {
-            let report = crate::split_pages::scan_cleanup_page_ops_report(tags_removed, &omitted)?;
+            let report = scan_cleanup_page_ops_report(tags_removed, &omitted)?;
             println!("{}", String::from_utf8(report)?);
         }
         Ok(())

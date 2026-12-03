@@ -9,6 +9,12 @@ import {
     createRangePageSelection,
     type TPageMoveOperation,
 } from '@contracts/pageNumbers';
+import {
+    createMappedPageSelection,
+    createPageMoveRange,
+    createPredicatePageSelection,
+    remapPageSelectionThroughIdentityDelta,
+} from '@pdf-core/pdfPageSelection';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {toastDescriptionContaining} from '@tests/helpers/toastDescription';
 
@@ -565,5 +571,70 @@ describe('usePageDragDrop', () => {
             insertAt: 0,
         });
         expect(onReorder).not.toHaveBeenCalled();
+    });
+
+    it('drags mapped explicit and mapped range selections via compact ranges while keeping large mapped predicates single-page', async () => {
+        const {container, windowTarget} = createDragEventTarget();
+        const onReorder = vi.fn();
+        const onMove = vi.fn<(move: TPageMoveOperation) => void>();
+
+        const mappedExplicit = createMappedPageSelection(
+            createExplicitPageSelection(1_000_000, [900_000, 900_002]),
+            createPageMoveRange(1_000_000, 900_000, 900_002, 0),
+        );
+        const dragExplicit = usePageDragDrop({
+            getDocumentSource: () => null,
+            containerRef: ref(container),
+            totalPages: ref(1_000_000),
+            selectedPages: ref([]),
+            selectedPageSelection: ref(mappedExplicit),
+            resolveDropIndex: () => 10,
+            onReorder,
+            onMove,
+        });
+        dragExplicit.handleMouseDown(new MouseEvent('mousedown', {button: 0, clientX: 0, clientY: 0}), 1);
+        await nextTick();
+        windowTarget.dispatchEvent(new MouseEvent('mousemove', {buttons: 1, clientX: 20, clientY: 0}));
+        windowTarget.dispatchEvent(new MouseEvent('mouseup', {buttons: 0, clientX: 20, clientY: 0}));
+        expect(onMove).toHaveBeenLastCalledWith({
+            pageCount: 1_000_000,
+            ranges: [
+                {startPage: 1, endPage: 1},
+                {startPage: 3, endPage: 3},
+            ],
+            insertAt: 10,
+        });
+
+        // A large mapped predicate still drags only the page under the pointer.
+        const mappedOdd = remapPageSelectionThroughIdentityDelta(createPredicatePageSelection(1_000_000, 'odd'), {
+            previousPageCount: 1_000_000,
+            nextPageCount: 1_000_001,
+            ranges: [
+                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 1},
+                {kind: 'insert', toPageNumber: 2, count: 1, identitySeed: 'ins'},
+                {kind: 'retain', fromPageNumber: 2, toPageNumber: 3, count: 999_999},
+            ],
+        })!;
+        onMove.mockClear();
+        const dragOdd = usePageDragDrop({
+            getDocumentSource: () => null,
+            containerRef: ref(container),
+            totalPages: ref(1_000_001),
+            selectedPages: ref([]),
+            selectedPageSelection: ref(mappedOdd),
+            resolveDropIndex: () => 0,
+            onReorder,
+            onMove,
+        });
+        dragOdd.handleMouseDown(new MouseEvent('mousedown', {button: 0, clientX: 0, clientY: 0}), 4);
+        await nextTick();
+        windowTarget.dispatchEvent(new MouseEvent('mousemove', {buttons: 1, clientX: 20, clientY: 0}));
+        windowTarget.dispatchEvent(new MouseEvent('mouseup', {buttons: 0, clientX: 20, clientY: 0}));
+        expect(onMove).toHaveBeenCalledExactlyOnceWith({
+            pageCount: 1_000_001,
+            startPage: 4,
+            endPage: 4,
+            insertAt: 0,
+        });
     });
 });

@@ -68,7 +68,7 @@ export async function copyPdfjsAssets({root = pdfjsRoot, targetRoot = publicPdfR
     // EVB patches the readable worker bundle to keep path-backed PDFs sparse.
     // The stable root also serves packaged Node search. The renderer binds to
     // the retained snapshot below, including lazy worker and companion loads.
-    const workerSource = await readFile(join(root, 'build', 'pdf.worker.mjs'), 'utf8');
+    const workerSource = await readFile(join(root, 'legacy', 'build', 'pdf.worker.mjs'), 'utf8');
     await writeFile(join(targetRoot, 'pdf.worker.min.mjs'), await minifyPdfjsWorker(workerSource));
 
     await cp(join(root, 'LICENSE_BROTLI'), join(targetRoot, 'LICENSE_BROTLI'));

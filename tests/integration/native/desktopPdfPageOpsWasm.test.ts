@@ -1081,4 +1081,239 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         expect(corruptProfile.isEncrypted).toBe(false);
         expect(corruptProfile.pdfaLevel).toBeNull();
     }, TIMEOUT_MS);
+
+    it('preserves and mints distinct 16-byte trailer IDs across desktop WASM instances and aborts on entropy failure', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-ids-'));
+        const wasmPath = resolveNativePageOpsPath();
+        expect(wasmPath).toBeTruthy();
+
+        const readTrailerIds = async (filePath: string): Promise<[string, string]> => {
+            const raw = (await readFile(filePath)).toString('latin1');
+            const matches = [...raw.matchAll(/\/ID\s*\[\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\]/gu)];
+            const match = matches.at(-1);
+            expect(match, `expected /ID in trailer of ${filePath}`).toBeTruthy();
+            return [match![1]!.toLowerCase(), match![2]!.toLowerCase()];
+        };
+
+        const srcId0 = '00112233445566778899aabbccddeeff';
+        const srcId1 = 'fedcba9876543210fedcba9876543210';
+        const enc = (text: string) => Buffer.from(text, 'latin1');
+        const parts: Buffer[] = [];
+        const offsets = new Map<number, number>();
+        let pos = 0;
+        const push = (chunk: Buffer) => {
+            parts.push(chunk);
+            pos += chunk.byteLength;
+        };
+        push(enc('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'));
+        offsets.set(1, pos);
+        push(enc('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'));
+        offsets.set(2, pos);
+        push(enc('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n'));
+        offsets.set(3, pos);
+        push(enc('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>\nendobj\n'));
+        offsets.set(4, pos);
+        push(enc('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] >>\nendobj\n'));
+        const xrefStart = pos;
+        let xref = 'xref\n0 5\n0000000000 65535 f \n';
+        for (let i = 1; i <= 4; i += 1) {
+            xref += `${String(offsets.get(i)!).padStart(10, '0')} 00000 n \n`;
+        }
+        xref += `trailer\n<< /Size 5 /Root 1 0 R /ID [<${srcId0.toUpperCase()}><${srcId1.toUpperCase()}>] >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+        push(enc(xref));
+        const sourceBytes = Buffer.concat(parts);
+        const sourcePath = join(tempRoot, 'id-source.pdf');
+        const reversePagesPath = join(tempRoot, 'id-reverse.txt');
+        const singlePagePath = join(tempRoot, 'id-page1.txt');
+        await writeFile(sourcePath, sourceBytes);
+        await writeFile(reversePagesPath, '2\n1\n', 'utf8');
+        await writeFile(singlePagePath, '1\n', 'utf8');
+
+        // Reorder preserves source ID[0] and mints a non-zero 16-byte ID[1].
+        const reorderedPath = join(tempRoot, 'id-reordered.pdf');
+        const reorderRes = await runNativeToolCommand(wasmPath!, [
+            'reorder-pages',
+            '--input',
+            sourcePath,
+            '--pages-file',
+            reversePagesPath,
+            '--output',
+            reorderedPath,
+        ]);
+        expect(reorderRes.exitCode).toBe(0);
+        const [reordId0, reordId1] = await readTrailerIds(reorderedPath);
+        expect(reordId0).toBe(srcId0);
+        expect(reordId1).toMatch(/^[0-9a-f]{32}$/u);
+        expect(reordId1).not.toBe('0'.repeat(32));
+        expect(reordId1).not.toBe(srcId1);
+
+        // Repeated extracts across fresh worker/WASM instances yield distinct non-zero 16-byte equal pairs.
+        const extract1Path = join(tempRoot, 'id-extract-1.pdf');
+        const extract2Path = join(tempRoot, 'id-extract-2.pdf');
+        const extract1Res = await runNativeToolCommand(wasmPath!, [
+            'extract-pages',
+            '--input',
+            sourcePath,
+            '--pages-file',
+            singlePagePath,
+            '--output',
+            extract1Path,
+        ]);
+        expect(extract1Res.exitCode).toBe(0);
+        await shutdownPdfPageOpsWorkers();
+        const extract2Res = await runNativeToolCommand(wasmPath!, [
+            'extract-pages',
+            '--input',
+            sourcePath,
+            '--pages-file',
+            singlePagePath,
+            '--output',
+            extract2Path,
+        ]);
+        expect(extract2Res.exitCode).toBe(0);
+        const [ext1Id0, ext1Id1] = await readTrailerIds(extract1Path);
+        const [ext2Id0, ext2Id1] = await readTrailerIds(extract2Path);
+        expect(ext1Id0).toBe(ext1Id1);
+        expect(ext2Id0).toBe(ext2Id1);
+        expect(ext1Id0).toMatch(/^[0-9a-f]{32}$/u);
+        expect(ext2Id0).toMatch(/^[0-9a-f]{32}$/u);
+        expect(ext1Id0).not.toBe('0'.repeat(32));
+        expect(ext2Id0).not.toBe('0'.repeat(32));
+        expect(ext1Id0).not.toBe(srcId0);
+        expect(ext2Id0).not.toBe(srcId0);
+        expect(ext1Id0).not.toBe(ext2Id0);
+
+        // Indirect /ID array and indirect first element preserve ID[0] across targeted crop & rotate WASM requests.
+        const indId0 = '00ff01aa';
+        const indId1 = '987654';
+        const buildIndirectIdPdf = (indirectElement: boolean) => {
+            const p: Buffer[] = [];
+            const off = new Map<number, number>();
+            let cur = 0;
+            const add = (buf: Buffer) => {
+                p.push(buf);
+                cur += buf.byteLength;
+            };
+            add(enc('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'));
+            off.set(1, cur);
+            add(enc('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'));
+            off.set(2, cur);
+            add(enc('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n'));
+            off.set(3, cur);
+            add(enc('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>\nendobj\n'));
+            off.set(4, cur);
+            const trailerId = indirectElement
+                ? (add(enc(`4 0 obj\n<${indId0.toUpperCase()}>\nendobj\n`)), `[4 0 R <${indId1.toUpperCase()}>]`)
+                : (add(enc(`4 0 obj\n[<${indId0.toUpperCase()}> <${indId1.toUpperCase()}>]\nendobj\n`)), '4 0 R');
+            const xStart = cur;
+            let x = 'xref\n0 5\n0000000000 65535 f \n';
+            for (let i = 1; i <= 4; i += 1) {
+                x += `${String(off.get(i)!).padStart(10, '0')} 00000 n \n`;
+            }
+            x += `trailer\n<< /Size 5 /Root 1 0 R /ID ${trailerId} >>\nstartxref\n${xStart}\n%%EOF\n`;
+            add(enc(x));
+            return Buffer.concat(p);
+        };
+        const rotateMutationsPath = join(tempRoot, 'id-rotate-90.json');
+        await writeFile(rotateMutationsPath, JSON.stringify({pageRotations: [{pageIndex: 0, angle: 90}]}), 'utf8');
+        for (const [label, indirectElement] of [
+            ['indirect-array', false],
+            ['indirect-elem', true],
+        ] as const) {
+            const indPath = join(tempRoot, `id-${label}.pdf`);
+            const croppedPath = join(tempRoot, `id-${label}-crop.pdf`);
+            const rotatedPath = join(tempRoot, `id-${label}-rotate.pdf`);
+            await writeFile(indPath, buildIndirectIdPdf(indirectElement));
+            const cropRes = await runNativeToolCommand(wasmPath!, [
+                'crop',
+                '--input',
+                indPath,
+                '--output',
+                croppedPath,
+                '--pages-file',
+                singlePagePath,
+                '--top',
+                '10',
+                '--bottom',
+                '10',
+                '--left',
+                '10',
+                '--right',
+                '10',
+            ]);
+            expect(cropRes.exitCode).toBe(0);
+            const [cId0, cId1] = await readTrailerIds(croppedPath);
+            expect(cId0).toBe(indId0);
+            expect(cId1).toMatch(/^[0-9a-f]{32}$/u);
+            expect(cId1).not.toBe(indId1);
+
+            const rotRes = await runNativeToolCommand(wasmPath!, [
+                'save-mutations',
+                '--input',
+                indPath,
+                '--output',
+                rotatedPath,
+                '--mutations-file',
+                rotateMutationsPath,
+                '--modified-at',
+                'D:20261203000000Z',
+                '--append',
+            ]);
+            expect(rotRes.exitCode).toBe(0);
+            const [rId0, rId1] = await readTrailerIds(rotatedPath);
+            expect(rId0).toBe(indId0);
+            expect(rId1).toMatch(/^[0-9a-f]{32}$/u);
+            expect(rId1).not.toBe(indId1);
+        }
+
+        // Failing host entropy aborts before publishing any output bytes.
+        const wasmModule = new WebAssembly.Module(await readFile(wasmPath!));
+        let sinkWrites = 0;
+        let memory: WebAssembly.Memory | null = null;
+        const instance = new WebAssembly.Instance(wasmModule, {
+            evb_host: {
+                evb_host_source_len: (idx: number) => (idx === 0 ? sourceBytes.byteLength : -1),
+                evb_host_source_read: (_idx: number, offset: number, pointer: number, len: number) => {
+                    new Uint8Array(memory!.buffer, pointer >>> 0, len >>> 0).set(sourceBytes.subarray(offset, offset + len));
+                    return 0;
+                },
+                evb_host_source_copy: () => {
+                    sinkWrites += 1;
+                    return 0;
+                },
+                evb_host_sink_write: () => {
+                    sinkWrites += 1;
+                    return 0;
+                },
+                evb_host_sink_read: () => -1,
+                evb_host_random_fill: () => -1,
+            },
+        });
+        memory = instance.exports.memory as WebAssembly.Memory;
+        const alloc = instance.exports.evb_pdf_page_ops_alloc as (len: number) => number;
+        const free = instance.exports.evb_pdf_page_ops_free as (ptr: number, len: number) => void;
+        const run = instance.exports.evb_pdf_page_ops_run as (ptr: number, len: number) => number;
+        const errorPtr = instance.exports.evb_pdf_page_ops_error_ptr as () => number;
+        const errorLen = instance.exports.evb_pdf_page_ops_error_len as () => number;
+        const {FILE_REQUEST_HEADER, OPERATION_CODES, REQUEST_MAGIC, REQUEST_VERSION_FILES, U32_BYTES} = await import(
+            '@contracts/browserPageOpsWasm.generated'
+        );
+        const req = new Uint8Array(FILE_REQUEST_HEADER.bytes + U32_BYTES);
+        req.set(new TextEncoder().encode(REQUEST_MAGIC), FILE_REQUEST_HEADER.magic);
+        const view = new DataView(req.buffer);
+        view.setUint32(FILE_REQUEST_HEADER.version, REQUEST_VERSION_FILES, true);
+        view.setUint32(FILE_REQUEST_HEADER.operation, OPERATION_CODES.extractPages, true);
+        view.setUint32(FILE_REQUEST_HEADER.sourceCount, 1, true);
+        view.setUint32(FILE_REQUEST_HEADER.afterPage, 0, true);
+        view.setUint32(FILE_REQUEST_HEADER.pageCount, 1, true);
+        view.setUint32(FILE_REQUEST_HEADER.bytes, 1, true);
+        const ptr = alloc(req.byteLength);
+        new Uint8Array(memory.buffer, ptr >>> 0, req.byteLength).set(req);
+        const code = run(ptr, req.byteLength);
+        const errText = new TextDecoder().decode(new Uint8Array(memory.buffer, errorPtr() >>> 0, errorLen() >>> 0));
+        free(ptr, req.byteLength);
+        expect(code).not.toBe(0);
+        expect(sinkWrites).toBe(0);
+        expect(JSON.parse(errText)).toMatchObject({code: 'native-failure'});
+    }, TIMEOUT_MS);
 });

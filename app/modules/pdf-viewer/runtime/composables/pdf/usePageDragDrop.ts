@@ -10,7 +10,7 @@ import {
     createPageMoveRanges,
     isPageMoveRangesNoOp,
     isPageSelected,
-    mapPageNumberAfterPageMove,
+    iteratePageSelectionRanges,
     pageMoveRangesRestInsertIndex,
 } from '@pdf-core/pdfPageSelection';
 import {getErrorMessage} from '@contracts/getErrorMessage';
@@ -115,13 +115,9 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         if (selection.kind === 'explicit') {
             return pageNumbersToRanges(selection.pages);
         }
-        if (selection.kind === 'mapped' && selection.source.kind === 'explicit') {
-            const mappedPages = selection.source.pages
-                .map((sourcePage) =>
-                    selection.moves.reduce((currentPage, move) => mapPageNumberAfterPageMove(currentPage, move), sourcePage),
-                )
-                .sort((left, right) => left - right);
-            return pageNumbersToRanges(mappedPages);
+        if (selection.kind === 'mapped' && (selection.source.kind === 'explicit' || selection.source.kind === 'range')) {
+            const ranges = [...iteratePageSelectionRanges(selection)];
+            return ranges.length > 0 ? ranges : null;
         }
         return null;
     }

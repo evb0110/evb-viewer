@@ -256,7 +256,7 @@ async function collectVisiblePageState(session: IElectronE2ESession) {
                     canvasCount: container.querySelectorAll('.page_canvas canvas').length,
                     textSpanCount: container.querySelectorAll('.text-layer span, .textLayer span').length,
                     noteCount: container.querySelectorAll('.pdf-annotation-editor-note').length,
-                    linkOverlayCount: container.querySelectorAll('.pdf-link-overlay').length,
+                    linkOverlayCount: container.querySelectorAll('.annotation-layer .linkAnnotation a').length,
                     shapeOverlayCount: container.querySelectorAll('.pdf-shape-overlay').length,
                     visibleShapeCount: container.querySelectorAll('.pdf-shape-overlay > g:not(.is-drawing)').length,
                     annotationEditorNodeCount: container.querySelectorAll('.annotationEditorLayer *, .annotation-editor-layer *').length,

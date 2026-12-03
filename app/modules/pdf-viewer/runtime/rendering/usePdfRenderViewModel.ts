@@ -3,7 +3,6 @@ import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import type {ComputedRef, Ref, ShallowRef} from 'vue';
 import {usePdfViewerLoadingState} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
 import type {IContentInsets, TPdfSource} from '@app/types/pdfUi';
-import type {ILinkAnnotation} from '@app/types/annotations';
 import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
 
 interface IUsePdfRenderViewModelOptions {
@@ -27,10 +26,7 @@ interface IUsePdfRenderViewModelOptions {
     fitMode: ComputedRef<TFitMode>;
     continuousScroll: ComputedRef<boolean>;
     numPages: Ref<number>;
-    linksByPage: ReadonlyMap<number, readonly ILinkAnnotation[]>;
 }
-
-const emptyLinksByPage: Record<number, ILinkAnnotation[]> = {};
 
 export const usePdfRenderViewModel = (options: IUsePdfRenderViewModelOptions) => {
     const {isViewerLoadingOverlayVisible} = usePdfViewerLoadingState({
@@ -48,19 +44,6 @@ export const usePdfRenderViewModel = (options: IUsePdfRenderViewModelOptions) =>
             options.openSurface.snapshot.value.phase !== 'ready' &&
             options.skeletonContentInsets.value === null,
     );
-
-    const visibleLinksByPage = computed<Record<number, ILinkAnnotation[]>>(() => {
-        if (isViewerLoadingOverlayVisible.value) {
-            return emptyLinksByPage;
-        }
-        const visible: Record<number, ILinkAnnotation[]> = {};
-        for (const [page, links] of options.linksByPage) {
-            if (links.length > 0 && options.isPageRenderedForClass(page)) {
-                visible[page] = links as ILinkAnnotation[];
-            }
-        }
-        return visible;
-    });
 
     function shouldShowPageSkeleton(page: number) {
         if (options.isPageRenderFailed(page)) {
@@ -80,7 +63,6 @@ export const usePdfRenderViewModel = (options: IUsePdfRenderViewModelOptions) =>
 
     return {
         isViewerLoadingOverlayVisible,
-        visibleLinksByPage,
         shouldShowPageSkeleton,
         isPageRenderFailed: options.isPageRenderFailed,
     };

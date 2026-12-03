@@ -1,5 +1,5 @@
 import {execFile} from 'node:child_process';
-import {statSync, type BigIntStats} from 'node:fs';
+import {constants, statSync, type BigIntStats} from 'node:fs';
 import {open, rename, rm, truncate, type FileHandle} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {promisify} from 'node:util';
@@ -11,6 +11,7 @@ import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolve
 import {atomicReplace, fsyncParentDirectory, makeSiblingTempPath, moveFileToMissingPath} from '@electron/utils/atomicReplace';
 import {keepOriginalBeside} from '@electron/utils/boundedPathComponent';
 import {isSameFile} from '@electron/utils/fileIdentity';
+import {assertNoSymlinkPathSegments} from '@electron/file-access/assertNoSymlinkPathSegments';
 import {rememberKeptOriginal} from '@electron/file-access/keptOriginalNotices';
 import {withOriginalPathMutationLock} from '@electron/file-access/withOriginalPathMutationLock';
 import {createLogger} from '@electron/utils/createLogger';
@@ -224,6 +225,27 @@ async function exchangeIntoPlace(temp: string, destination: string) {
 
 class DestinationChanged extends Error {}
 
+/**
+ * Refuses publishing over an existing regular destination that this process cannot open for writing, without creating,
+ * truncating, chmodding or retaining a handle. Absent paths stay admissible (for Save As, or Save's baseline check).
+ */
+export async function assertDestinationWritable(destination: string) {
+    assertNoSymlinkPathSegments(destination);
+    if (!statOrNull(destination)?.isFile()) {
+        return;
+    }
+    let handle: FileHandle;
+    try {
+        handle = await open(destination, constants.O_WRONLY);
+    } catch (error) {
+        if (isMissing(error)) {
+            return;
+        }
+        throw error;
+    }
+    await handle.close();
+}
+
 async function copyRevision(source: IPublishSource, absolutePath: string, target: string) {
     await copyNewFile(absolutePath, target);
     if (statSync(target).size !== source.length) {
@@ -250,6 +272,14 @@ export function createDesktopPublication(absolute: (storePath: string) => string
         publish: (destination, source, expected, stage, reserve) =>
             withOriginalPathMutationLock(destination, async () => {
                 await settleDisplacedOriginal(destination, expected);
+                assertNoSymlinkPathSegments(destination);
+                const existing = statOrNull(destination);
+                if (expected !== null && (!existing || !sameWitness(metadataFact(existing), expected))) {
+                    return {status: 'conflict'};
+                }
+                if (existing?.isFile()) {
+                    await assertDestinationWritable(destination);
+                }
                 const temp = makeSiblingTempPath(destination);
                 // Named in the pending publish before it exists, so recovery after a crash removes it.
                 await reserve?.(temp);
@@ -269,7 +299,9 @@ export function createDesktopPublication(absolute: (storePath: string) => string
                             temp,
                             destination,
                             expected === null
-                                ? {}
+                                ? {
+                                      assertDestinationCurrent: () => assertDestinationWritable(destination),
+                                  }
                                 : {
                                       destinationBackupPath: displacedPath(destination),
                                       exchange: exchangeIntoPlace,
@@ -288,6 +320,7 @@ export function createDesktopPublication(absolute: (storePath: string) => string
                                           if (!opened || metadataFact(opened) !== fact) {
                                               await release();
                                           }
+                                          await assertDestinationWritable(destination);
                                           const accepted = held;
                                           checked = {fact, content: accepted && ((size) => handleContent(accepted, size)), release};
                                       },

@@ -398,6 +398,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'textBoxAppearance' ||
         type === 'decrypt' ||
         type === 'printLayout' ||
+        type === 'printAppearances' ||
         type === 'readPageSizes' ||
         type === 'appendAdmission' ||
         type === 'repairPageTree' ||
@@ -421,13 +422,17 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     if (type === 'textBoxAppearance') {
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
     }
-    // A page-structure edit reads its files synchronously, which only a worker can.
-    if (requireWorker || type === 'pageStructure') {
+    // Host-file writers read their files synchronously, which only a worker can.
+    if (requireWorker || type === 'pageStructure' || type === 'printAppearances') {
         throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${type} requires a worker`);
     }
     // Without a worker the engine runs on this thread as one long task, with
     // the same request ceiling as the worker.
-    const result = await tryRunBrowserPageOpsWithWasm(type as Exclude<K, 'pageStructure'>, payload as never, yieldAdmitted);
+    const result = await tryRunBrowserPageOpsWithWasm(
+        type as Exclude<K, 'pageStructure' | 'printAppearances'>,
+        payload as never,
+        yieldAdmitted,
+    );
     await yieldAdmitted();
     return result as IBrowserPageOpsWorkerResultMap[K];
 }

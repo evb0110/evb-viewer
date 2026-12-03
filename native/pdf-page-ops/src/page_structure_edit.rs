@@ -188,7 +188,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
         document_index: 0,
         page_id: *page_id,
     };
-    match edit {
+    let mut subset = match edit {
         PageStructureEdit::Delete(pages) => {
             let (raw_sources, docs, page_lists) = single("deletePages")?;
             let removed =
@@ -202,11 +202,17 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 .filter(|(index, _)| !removed.contains(&(*index as u32 + 1)))
                 .map(|(_, page_id)| primary(page_id))
                 .collect::<Vec<_>>();
-            page_subset(raw_sources, docs, page_lists, &kept, false, false)
+            page_subset(raw_sources, docs, page_lists, &kept, false, false)?
         }
-        PageStructureEdit::Extract(pages) => {
-            let (raw_sources, docs, page_lists) = single("extractPages")?;
-            validate_browser_page_numbers(pages, "extractPages", page_count, true, false)?;
+        PageStructureEdit::Extract(pages) | PageStructureEdit::Reorder(pages) => {
+            let reorder = matches!(edit, PageStructureEdit::Reorder(_));
+            let label = if reorder {
+                "reorderPages"
+            } else {
+                "extractPages"
+            };
+            let (raw_sources, docs, page_lists) = single(label)?;
+            validate_browser_page_numbers(pages, label, page_count, true, reorder)?;
             page_subset(
                 raw_sources,
                 docs,
@@ -214,19 +220,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 &selected(pages)?,
                 false,
                 false,
-            )
-        }
-        PageStructureEdit::Reorder(pages) => {
-            let (raw_sources, docs, page_lists) = single("reorderPages")?;
-            validate_browser_page_numbers(pages, "reorderPages", page_count, true, true)?;
-            page_subset(
-                raw_sources,
-                docs,
-                page_lists,
-                &selected(pages)?,
-                false,
-                false,
-            )
+            )?
         }
         PageStructureEdit::Insert { after_page } => {
             let [insertion_pages] = other_page_lists else {
@@ -235,8 +229,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
             if after_page > page_count {
                 return Err("Invalid afterPage".into());
             }
-            let split_at = after_page as usize;
-            let (before, after) = source_pages.split_at(split_at);
+            let (before, after) = source_pages.split_at(after_page as usize);
             let sequence = before
                 .iter()
                 .map(primary)
@@ -253,10 +246,17 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 &sequence,
                 true,
                 false,
-            )
+            )?
         }
-        PageStructureEdit::Merge => merge_pages(sources, &documents, &source_page_lists),
-    }
+        PageStructureEdit::Merge => merge_pages(sources, &documents, &source_page_lists)?,
+    };
+    assign_page_structure_file_id(
+        &mut subset.document,
+        edit,
+        &sources[0].document,
+        subset.page_count,
+    )?;
+    Ok(subset)
 }
 
 /// Extracts a subset of pages from a source whose page tree was already
@@ -568,10 +568,6 @@ fn page_subset<S: ByteSource>(
             let mut remap_dest = |dest: &Object| -> Result<Option<Object>> {
                 Ok(named.remap_local_subset(dest, &|id| retained.get(&id).copied(), expand_names))
             };
-            let mut staged_values: Vec<(usize, Object)> = Vec::new();
-            let _ = &mut staged_values;
-            // Clone non-GoTo / outline value objects into clone_context after collection
-            // or inline via a two-step closure below.
             collect_remapped_outline(source_doc, &outlines_obj, &mut remap_dest, &mut |val| {
                 Ok(val.clone())
             })?

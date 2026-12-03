@@ -30,7 +30,8 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 import {readDocumentBytes} from '@app/utils/documentBytes';
 import {useFailureToast, type IFailurePresentation} from '@app/composables/useFailureToast';
 import {isPathPdfSource} from '@app/modules/pdf-viewer/public';
-import type {IPrintableSourcePath} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
+import type {IPrintableSourceBlob, IPrintableSourcePath} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
+import type {TPreparedBrowserPrintPdf} from '@app/platform/browser-api/public';
 import type {
     TWorkspaceDriverCommandResult,
     IWorkspaceDriverPrintRequest,
@@ -117,12 +118,8 @@ interface IWorkspacePrintDeps {
     hasPendingPrintSerializationChanges?: Readonly<Ref<boolean>>;
     ensurePrintReady?: () => Promise<boolean>;
     createPrintableSourcePath?: (options?: {signal?: AbortSignal}) => Promise<IPrintableSourcePath | null>;
+    createPrintableSourceBlob?: (options?: {signal?: AbortSignal}) => Promise<IPrintableSourceBlob | null>;
     getPrintableSourceData: (options?: {signal?: AbortSignal}) => Promise<Uint8Array | null>;
-    renderLoadedPdfPagesForBrowserPrint?: (
-        targetDocument: IBrowserPrintDocument,
-        pageNumbers: number[],
-        options?: {signal?: AbortSignal},
-    ) => Promise<void>;
     preparePrintSource?: (
         payload: IWorkspaceDriverPrintRequest,
         options?: {
@@ -597,6 +594,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         signal?: AbortSignal,
         owner = 0,
         printRunOwner?: IPrintRunOwner,
+        assertBeforeHandoff?: () => Promise<void>,
     ) {
         const frame = createHiddenPrintFrame(owner);
         // A frame that fails before printing goes with the page images it holds.
@@ -618,11 +616,12 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 throwIfPrintAborted(signal);
             }
 
-            installAfterPrintCleanup(frameWindow, owner);
             await waitForPrintFrameReady(frameWindow, signal);
+            await assertBeforeHandoff?.();
             if (printRunOwner) {
                 assertPrintRunCurrent(printRunOwner);
             }
+            installAfterPrintCleanup(frameWindow, owner);
             closePrintDialogForSystemDialog();
             frameWindow.focus();
             throwIfPrintAborted(signal);
@@ -639,12 +638,15 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         signal?: AbortSignal,
         owner = 0,
         printRunOwner?: IPrintRunOwner,
+        pageNumbers?: number[],
+        assertBeforeHandoff?: () => Promise<void>,
     ) {
         await printRenderedContentInHiddenFrame(
             async (targetDocument, renderSignal) => {
                 const {renderPdfPagesForBrowserPrint} = await import('@app/utils/pdfPrint');
                 await renderPdfPagesForBrowserPrint(targetDocument, printablePdf, {
                     ...createPrintSignalOptions(renderSignal),
+                    ...(pageNumbers ? {pageNumbers} : {}),
                     onDpiAdjusted: (adjustment) => {
                         if (printRunOwner && !isPrintRunCurrent(printRunOwner)) {
                             return;
@@ -663,28 +665,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             signal,
             owner,
             printRunOwner,
-        );
-    }
-
-    async function printLoadedPdfPagesInHiddenFrame(
-        pageNumbers: number[],
-        printTitle: string,
-        signal?: AbortSignal,
-        owner = 0,
-        printRunOwner?: IPrintRunOwner,
-    ) {
-        const renderLoadedPdfPagesForBrowserPrint = deps.renderLoadedPdfPagesForBrowserPrint;
-        if (!renderLoadedPdfPagesForBrowserPrint) {
-            throw new Error('Loaded PDF printing is unavailable');
-        }
-
-        await printRenderedContentInHiddenFrame(
-            (targetDocument, renderSignal) =>
-                renderLoadedPdfPagesForBrowserPrint(targetDocument, pageNumbers, createPrintSignalOptions(renderSignal)),
-            printTitle,
-            signal,
-            owner,
-            printRunOwner,
+            assertBeforeHandoff,
         );
     }
 
@@ -758,19 +739,35 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         return deps.hasPendingUnsavedChanges.value || hasPendingPrintSerializationChanges();
     }
 
-    function resolveLoadedPdfSinglePagePrint(payload: IPrintDialogSubmitPayload) {
-        if (
-            !deps.renderLoadedPdfPagesForBrowserPrint ||
-            hasPendingPrintSerializationChanges() ||
-            payload.viewMode !== 'single' ||
-            payload.orientation !== 'auto' ||
-            !payload.pageNumbers?.length
-        ) {
+    function resolveOriginalSizeBrowserPrintSelection(payload: IPrintDialogSubmitPayload): {pageNumbers?: number[]} | null {
+        if (payload.viewMode !== 'single' || payload.orientation !== 'auto') {
             return null;
         }
-
+        if (!payload.pageNumbers?.length) {
+            return deps.totalPages.value > PRINT_LAYOUT_PAGE_COUNT_LIMIT ? {} : null;
+        }
+        if (hasPendingPrintSerializationChanges()) {
+            return null;
+        }
         const pageNumbers = normalizePrintPageNumbers(payload.pageNumbers, deps.totalPages.value);
-        return pageNumbers.length === 1 ? pageNumbers : null;
+        return pageNumbers.length === 1 ? {pageNumbers} : null;
+    }
+
+    async function resolvePrintableSourceBlob(signal: AbortSignal): Promise<IPrintableSourceBlob | null> {
+        if (deps.createPrintableSourceBlob) {
+            return deps.createPrintableSourceBlob({signal});
+        }
+        const sourceData = await deps.getPrintableSourceData({signal});
+        if (!sourceData) {
+            return null;
+        }
+        return {
+            blob: new Blob(
+                [sourceData.buffer instanceof ArrayBuffer ? (sourceData as Uint8Array<ArrayBuffer>) : new Uint8Array(sourceData)],
+                {type: 'application/pdf'},
+            ),
+            dispose: async () => undefined,
+        };
     }
 
     function resolveNativePathPrintPageNumbers(payload: IPrintDialogSubmitPayload) {
@@ -1019,47 +1016,73 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             }
 
             const browserPrintTitle = resolveBrowserPrintTitle(payload, printOwner.fileName);
-            const loadedPageNumbers = resolveLoadedPdfSinglePagePrint(payload);
-            if (loadedPageNumbers) {
-                assertPrintRunCurrent(printOwner);
-                await printLoadedPdfPagesInHiddenFrame(loadedPageNumbers, browserPrintTitle, signal, printRunId, printOwner);
-                return;
-            }
-
+            const originalSizeSelection = resolveOriginalSizeBrowserPrintSelection(payload);
+            const {preparePdfForBrowserPrint} = await import('@app/platform/browser-api/public');
             assertPrintRunCurrent(printOwner);
-            const sourceData = await deps.getPrintableSourceData({signal});
-            assertPrintRunCurrent(printOwner);
-            if (!sourceData) {
-                throw new Error('Missing printable PDF source data');
-            }
 
-            if (
-                deps.totalPages.value > PRINT_LAYOUT_PAGE_COUNT_LIMIT &&
-                payload.viewMode === 'single' &&
-                payload.orientation === 'auto' &&
-                (!payload.pageNumbers || payload.pageNumbers.length === 0)
-            ) {
-                await printPdfDataWithNativeHandoff(sourceData, browserPrintTitle, signal, printRunId, printOwner);
-                return;
-            }
+            let printableSourceBlob: IPrintableSourceBlob | null = null;
+            try {
+                let preparedPdf: TPreparedBrowserPrintPdf;
+                if (originalSizeSelection) {
+                    printableSourceBlob = await resolvePrintableSourceBlob(signal);
+                    assertPrintRunCurrent(printOwner);
+                    if (!printableSourceBlob) {
+                        throw new Error('Missing printable PDF source data');
+                    }
+                    preparedPdf = await preparePdfForBrowserPrint({
+                        mode: 'original-size',
+                        source: printableSourceBlob.blob,
+                        ...(originalSizeSelection.pageNumbers ? {pageNumbers: originalSizeSelection.pageNumbers} : {}),
+                        signal,
+                    });
+                    assertPrintRunCurrent(printOwner);
+                    await printableSourceBlob.assertCurrent?.();
+                    assertPrintRunCurrent(printOwner);
+                } else {
+                    const sourceData = await deps.getPrintableSourceData({signal});
+                    assertPrintRunCurrent(printOwner);
+                    if (!sourceData) {
+                        throw new Error('Missing printable PDF source data');
+                    }
+                    preparedPdf = await preparePdfForBrowserPrint({
+                        mode: 'composed',
+                        data: sourceData,
+                        ...payload,
+                        signal,
+                    });
+                    assertPrintRunCurrent(printOwner);
+                }
 
-            const {layoutPdfForBrowserPrint} = await import('@app/platform/browser-api/public');
-            const printablePdf = await layoutPdfForBrowserPrint(sourceData, {
-                ...payload,
-                signal,
-            });
-            assertPrintRunCurrent(printOwner);
-            if (printablePdf.report && printablePdf.report.omittedAnnotationCount > 0) {
-                toast.add({
-                    color: 'warning',
-                    title: t('print.omittedAnnotationsTitle'),
-                    description: t('print.omittedAnnotationsDescription', {
-                        count: printablePdf.report.omittedAnnotationCount,
-                    }),
+                if (preparedPdf.report && preparedPdf.report.omittedAnnotationCount > 0) {
+                    toast.add({
+                        color: 'warning',
+                        title: t('print.omittedAnnotationsTitle'),
+                        description: t('print.omittedAnnotationsDescription', {
+                            count: preparedPdf.report.omittedAnnotationCount,
+                        }),
+                    });
+                }
+
+                if (preparedPdf.kind === 'source') {
+                    await printPdfInHiddenFrame(
+                        preparedPdf.blob,
+                        browserPrintTitle,
+                        signal,
+                        printRunId,
+                        printOwner,
+                        preparedPdf.pageNumbers,
+                        printableSourceBlob?.assertCurrent,
+                    );
+                } else {
+                    await printPdfDataWithNativeHandoff(preparedPdf.data, browserPrintTitle, signal, printRunId, printOwner);
+                }
+            } finally {
+                await printableSourceBlob?.dispose().catch((error: unknown) => {
+                    BrowserLogger.warn('workspace-print', 'Failed to release the detached print snapshot', {
+                        error: getErrorMessage(error),
+                    });
                 });
             }
-
-            await printPdfDataWithNativeHandoff(printablePdf.data, browserPrintTitle, signal, printRunId, printOwner);
         } catch (error) {
             if (isAbortError(error)) {
                 return;
