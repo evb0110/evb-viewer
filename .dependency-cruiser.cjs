@@ -224,6 +224,39 @@ for (const entry of ['pdf', 'djvu', 'native-tools']) {
 }
 addZone('electron/native-tools', ocrNativeToolPaths);
 
+const browserCapabilities = /^app\/platform\/browser(?:-api)?\//u;
+const browserComposition = /^app\/platform\/(?:browserPlatformApi|lazyBrowserPlatformApi)\.ts$/u;
+const browserPlatform = pathsPattern([browserCapabilities, browserComposition]);
+boundaryRules.push(
+    {
+        name: 'browser-platform-no-desktop-imports',
+        severity: 'error',
+        from: {path: browserPlatform},
+        to: {
+            // App-to-electron is already covered by the global app boundary.
+            path: pathsPattern([
+                'native',
+                'packages/electron-worker-bundles',
+                'packages/node-runtime',
+                /^packages\/document-store\/nodeStorePort\.ts$/u,
+                /(?:^|\/)node_modules\/(?:electron|@evb\/electron-worker-bundles)(?:\/|$)/u,
+            ]),
+        },
+    },
+    {
+        name: 'browser-platform-no-node-builtins',
+        severity: 'error',
+        from: {path: browserPlatform},
+        to: {dependencyTypes: ['core']},
+    },
+    {
+        name: 'browser-capabilities-no-composition-root',
+        severity: 'error',
+        from: {path: browserCapabilities.source},
+        to: {path: browserComposition.source},
+    },
+);
+
 // PDF.js is a renderer dependency; portable wire contracts cannot load Node.
 boundaryRules.push(
     {

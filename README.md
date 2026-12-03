@@ -24,9 +24,9 @@ extract pages, and export the result. The document is opened by the page itself
 and never uploaded, and the page operations run the same Rust code as the
 desktop app, compiled to WebAssembly.
 
-OCR runs in the browser too, in every language the desktop app reads. The rest
-of the heavy work stays on the desktop: scan cleanup, the assistant, and jobs
-larger than a browser tab's memory need the installed app.
+Scan cleanup and OCR run in the browser too, with every OCR language the desktop
+app reads. Large browser jobs depend on the browser's memory and storage. The
+assistant and local MCP server require the desktop app.
 
 ## Install
 
@@ -71,22 +71,21 @@ book's outline from its printed table of contents, apply page labels from the
 printed page numbers, find every mention of a term across a scanned volume, or
 report where the OCR text layer is thin.
 
-The assistant is off by default. Nothing leaves your machine until you enable it
-and sign in with your own Codex or Claude account, and the app ships no API key
-and runs no service of its own. Cleanup, OCR, search, export, and annotation
-never use it, so the app is fully usable with the assistant switched off for
-good.
+The assistant is off by default. When you enable it and sign in, the assistant
+can send the document content it reads to your configured provider using your
+own account. Cleanup, OCR, search, export, and annotation run locally. The hosted
+browser build can send optional analytics and downloads OCR models on demand.
 
-Neither provider needs a desktop app. Codex needs nothing installed at all: if
-your machine has no `codex`, the app fetches a pinned release and checks it
-against a checked-in checksum. Claude runs through the Claude Code CLI, so
-install that and sign in there first. See
+EVB Viewer looks for an installed Codex executable via `CODEX_CLI_PATH`, the
+macOS Codex app, your `PATH`, or `~/.local/bin`. You can also set a binary path
+in Settings. Claude uses the installed Claude Code CLI, and you can add an
+installed Pi CLI as a provider in Settings. See
 [the assistant](docs/user/assistant.md) for the setup and what to ask it.
 
 The same capabilities are available to outside agents. With external MCP
 enabled, the running app exposes a local Model Context Protocol server with
-around 28 document tools, so Claude Code, Cursor, or any MCP client can read
-pages, search, and drive the viewer. See
+15 document tools plus resources and prompts, so Claude Code, Cursor, or any
+MCP client can read pages, search, and drive the viewer. See
 [connecting an MCP client](docs/user/mcp-clients.md).
 
 ## Why this exists
@@ -108,11 +107,11 @@ boundaries around it.
   codec and raster IO), page operations, image combination, and PDF search.
 - **PDF.js renders, Rust writes.** The renderer never produces PDF bytes; one
   writer owns serialization, incremental saves, and multi-gigabyte documents.
-- **A local MCP server** with a capability registry and two provider drivers,
-  the Codex app-server and the Claude Agent SDK, run as configurable provider
-  instances on the user's own logins and limited to EVB's tools. Every request
-  is bound to one window, tab, document, and revision, over a random port
-  behind a bearer token.
+- **A local MCP server** with a capability registry and three assistant drivers
+  for the Codex app-server, Claude Agent SDK, and Pi RPC. Configurable provider
+  instances use the user's own logins and are limited to EVB's tools. Each
+  assistant request is bound to one window, tab, document, and revision, over a
+  random port behind a bearer token.
 - **Release engineering**: signed and notarized installers, an auto-update
   canary, and build provenance.
 - **Opt-in diagnostics.** Crash reporting through `@sentry/electron` is

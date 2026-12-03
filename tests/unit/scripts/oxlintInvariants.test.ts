@@ -7,6 +7,86 @@ RuleTester.describe = describe;
 RuleTester.it = it;
 const tester = new RuleTester({cwd: process.cwd()});
 
+tester.run('no-interpolated-log-message', rules['no-interpolated-log-message']!, {
+    valid: [
+        {code: 'logger.info(`Saved revision`, {id});', filename: 'electron/fixture.ts'},
+        {code: 'BrowserLogger.warn(`section-${id}`, "Save failed", {id});', filename: 'app/fixture.vue'},
+        {code: 'logger.error("Save failed", failure, {text: JSON.stringify(data)});', filename: 'packages/fixture.ts'},
+        {code: 'logger.log(`Save ${id}`); console.warn(`Save ${id}`);', filename: 'server/fixture.ts'},
+        {code: 'logger.warn(`Save ${id}`);', filename: 'tests/fixture.ts'},
+        {code: 'logger.warn(`Save ${id}`);', filename: 'app/fixture.test.ts'},
+    ],
+    invalid: [
+        {code: 'logger.debug(`Saved ${id}`);', filename: 'electron/fixture.ts'},
+        {code: 'context.log.info("Saved " + id);', filename: 'packages/fixture.ts'},
+        {code: 'saveLogger["warn"](JSON.stringify(data));', filename: 'server/fixture.ts'},
+        {code: 'createLogger("landing").error(`Save ${id} failed`);', filename: 'landing/fixture.ts'},
+        {code: 'browserLogger.info("section", "Saved " + id);', filename: 'app/fixture.ts'},
+        {code: 'BrowserLogger.warn("section", `Save ${id} failed`);', filename: 'app/fixture.vue'},
+    ].map((fixture) => ({
+        ...fixture,
+        errors: [{message: 'Use a stable log message and pass variable details as structured data.'}],
+    })),
+});
+
+tester.run('pdfjs-read-only-surface', rules['pdfjs-read-only-surface']!, {
+    valid: [
+        {code: 'saveDocument(doc, {expected: 2});', filename: 'packages/document-store/fixture.ts'},
+        {code: 'pdfDocument.getData(); proxy.getPage(1);', filename: 'app/fixture.ts'},
+        {code: 'document.saveDocument();', filename: 'scripts/generate-interop-corpus.mjs'},
+        {code: 'document.saveDocument();', filename: 'tests/fixture.ts'},
+        {code: 'document.saveDocument();', filename: 'app/__tests__/fixture.ts'},
+    ],
+    invalid: [
+        {code: 'pdfDocument.saveDocument();', filename: 'app/fixture.ts'},
+        {code: 'state.pdfDoc.value?.saveDocument();', filename: 'electron/fixture.ts'},
+        {code: 'documentProxy["saveDocument"]();', filename: 'packages/fixture.ts'},
+        {code: 'doc.saveDocument();', filename: 'server/fixture.ts'},
+        {code: '(await getDocument({data}).promise).saveDocument();', filename: 'landing/fixture.ts'},
+    ].map((fixture) => ({
+        ...fixture,
+        errors: [{message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.'}],
+    })),
+});
+
+tester.run('save-to-original-boundary', rules['save-to-original-boundary']!, {
+    valid: [
+        {
+            code: 'getDocumentFilesCapability().saveFileStructured(path);',
+            filename: 'app/modules/workspace-shell/composables/document-session/createDocumentPersistence.ts',
+        },
+        {
+            code: 'capability.commitStagedPdfNativeMutations(path, stagedOutput);',
+            filename: 'app/platform/browser-api/createBrowserDocumentsCapability.ts',
+        },
+        {
+            code: 'import {saveWorkingBytesToSource} from "./browserSaveTargets"; saveWorkingBytesToSource(path);',
+            filename: 'app/platform/browser-api/createBrowserDocumentsFileCapability.ts',
+        },
+        ...[
+            'files.savePdfAs(path); files.applyPdfNativeMutationsToWorkingCopy(path, mutations);',
+            'typeof files.repairPdf === "function";',
+            'files.savePdfData(path, data, {...options, workingCopyOnly: true});',
+        ].map((code) => ({code, filename: 'app/fixture.ts'})),
+        {code: 'files.saveFileStructured(path);', filename: 'app/fixture.spec.ts'},
+        {code: 'files.saveFileStructured(path);', filename: 'electron/fixture.ts'},
+    ],
+    invalid: [
+        'getDocumentFilesCapability().saveFileStructured(path);',
+        'files["commitStagedPdfNativeMutations"](path, stagedOutput);',
+        'files.repairPdf?.(path);',
+        'const optimize = files.optimizePdfForInteraction; optimize(path);',
+        'const {saveFileStructured: publish} = files; publish(path);',
+        'import {saveWorkingBytesToSource as publish} from "@app/platform/browser-api/browserSaveTargets";',
+        'files.savePdfData(path, data);',
+        'files.savePdfData(path, data, {workingCopyOnly: true, ...options});',
+    ].map((code) => ({
+        code,
+        filename: 'app/fixture.ts',
+        errors: [{message: 'Publish to the original through saveToOriginalFile in createDocumentPersistence.'}],
+    })),
+});
+
 tester.run('annotation-storage-public-access', rules['annotation-storage-public-access']!, {
     valid: [{code: 'annotationDiagnostics.snapshot();', filename: 'app/fixture.ts'}],
     invalid: [

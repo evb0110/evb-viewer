@@ -196,11 +196,16 @@ export const stylelintCustomPlugins = [
 ];
 
 const RAW_DIMENSION_VALUE_PATTERN = /^-?(?!0(?:\.0+)?(?:\D|$))\d*\.?\d+(?:px|rem|em)\b/u;
-const RAW_LAYOUT_VALUE_RULES = {
+const RAW_COLOR_VALUE_PATTERNS = [
+    /(?:^|[\s,(])(?:#(?:[a-f0-9]{8}|[a-f0-9]{6}|[a-f0-9]{4}|[a-f0-9]{3})(?![\w-])|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\()/iu,
+    /^(?!(?:inherit|initial|unset|revert(?:-layer)?|currentcolor|transparent)$)[a-z]+$/iu,
+];
+const RAW_STYLE_VALUE_RULES = {
     '/^(?:width|height|min-width|max-width|min-height|max-height|inline-size|block-size|min-inline-size|max-inline-size|min-block-size|max-block-size|padding(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|margin(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|gap|row-gap|column-gap|top|right|bottom|left|inset(?:-(?:inline|block)(?:-(?:start|end))?)?|border-radius)$/':
         [RAW_DIMENSION_VALUE_PATTERN],
     'font-size': [/^\d*\.?\d+(?:px|rem|em)\b/u],
     'z-index': [/^-?\d+\b/u],
+    '/^(?:color|background-color|border-color)$/': RAW_COLOR_VALUE_PATTERNS,
 };
 
 export default {
@@ -211,7 +216,7 @@ export default {
         [CUSTOM_PROPERTY_RULE]: true,
         [IMPORTANT_POLICY_RULE]: true,
         [STYLE_ASSET_RULE]: true,
-        'declaration-property-value-disallowed-list': RAW_LAYOUT_VALUE_RULES,
+        'declaration-property-value-disallowed-list': RAW_STYLE_VALUE_RULES,
         // Disallow SCSS parent selector concatenation (&- and &_)
         // Vue scoped styles eliminate the need for BEM - use flat class names
         'selector-nested-pattern': '^(?!&[-_])',

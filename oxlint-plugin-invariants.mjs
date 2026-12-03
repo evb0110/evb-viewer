@@ -1,5 +1,5 @@
-// Only invariants from ARCHITECTURE.md, the design charter, ADR 0002,
-// behavior contract C4, and AGENTS.md's real-input evidence policy live here.
+// These invariants enforce ARCHITECTURE.md, the design charter, ADR 0002,
+// the logging guide, behavior contract C4, and AGENTS.md's real-input evidence policy.
 // Oxlint supplies the AST for TypeScript and extracted Vue scripts; template
 // visitors are not available through its JS plugin API.
 import path from 'node:path';
@@ -218,7 +218,152 @@ function hasRepoPathPrefix(fileName, prefix) {
     return fileName === prefix || fileName.startsWith(`${prefix}/`);
 }
 
+function isTestSource(fileName) {
+    return /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(fileName) || fileName.includes('/__tests__/');
+}
+
+function isProductionSource(fileName) {
+    return (isApplicationSource(fileName) || hasRepoPathPrefix(fileName, 'packages')) && !isTestSource(fileName);
+}
+
+function getMemberName(node) {
+    if (node?.type !== 'MemberExpression') {
+        return null;
+    }
+    return !node.computed && node.property.type === 'Identifier' ? node.property.name : getLiteralValue(node.property);
+}
+
+function getReferenceName(node) {
+    return node?.type === 'Identifier' ? node.name : getMemberName(node);
+}
+
+const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
+const ORIGINAL_WRITE_PORTS = new Set([
+    'saveFileStructured',
+    'commitStagedPdfNativeMutations',
+    'repairPdf',
+    'optimizePdfForInteraction',
+    'savePdfData',
+    'saveWorkingBytesToSource',
+    'saveWorkingBytesToSourceStructured',
+]);
+const ORIGINAL_WRITE_OWNERS = new Set([
+    'app/modules/workspace-shell/composables/document-session/createDocumentPersistence.ts',
+    'app/platform/browser-api/createBrowserDocumentsCapability.ts',
+    'app/platform/browser-api/createBrowserDocumentsFileCapability.ts',
+]);
+
+function isWorkingCopyOnly(options) {
+    if (options?.type !== 'ObjectExpression') {
+        return false;
+    }
+    // A later spread or dynamic key could overwrite the explicit option.
+    for (const property of [...options.properties].reverse()) {
+        if (property.type !== 'Property' || (property.computed && getLiteralValue(property.key) === null)) {
+            return false;
+        }
+        const name = property.computed ? getLiteralValue(property.key) : getStaticPropertyName(property);
+        if (name === 'workingCopyOnly') {
+            return property.kind === 'init' && property.value.type === 'Literal' && property.value.value === true;
+        }
+    }
+    return false;
+}
+
 const architectureRules = {
+    'no-interpolated-log-message': makeArchitectureRule('Keep structured log messages constant', (context) => {
+        if (!isProductionSource(toRepoPath(context.physicalFilename ?? context.filename))) {
+            return {};
+        }
+        return {
+            CallExpression(node) {
+                if (!LOG_LEVELS.has(getMemberName(node.callee))) {
+                    return;
+                }
+                const receiver = node.callee.object;
+                const name = getReferenceName(receiver);
+                const fromFactory = receiver.type === 'CallExpression' && getReferenceName(receiver.callee) === 'createLogger';
+                if (!fromFactory && name !== 'log' && name !== 'logger' && !name?.endsWith('Logger')) {
+                    return;
+                }
+
+                // BrowserLogger takes a section before the message.
+                const message = node.arguments[name?.toLowerCase() === 'browserlogger' && node.arguments.length > 1 ? 1 : 0];
+                if (
+                    (message?.type === 'TemplateLiteral' && message.expressions.length > 0) ||
+                    (message?.type === 'BinaryExpression' && message.operator === '+') ||
+                    (message?.type === 'CallExpression' &&
+                        getMemberName(message.callee) === 'stringify' &&
+                        message.callee.object.type === 'Identifier' &&
+                        message.callee.object.name === 'JSON')
+                ) {
+                    context.report({node: message, message: 'Use a stable log message and pass variable details as structured data.'});
+                }
+            },
+        };
+    }),
+    'pdfjs-read-only-surface': makeArchitectureRule('Keep PDF.js on the read-only renderer surface', (context) => {
+        if (!isProductionSource(toRepoPath(context.physicalFilename ?? context.filename))) {
+            return {};
+        }
+        return {
+            CallExpression(node) {
+                // The product reserves this member name for the PDF.js writer API. The document-store save is a free function.
+                if (getMemberName(node.callee) === 'saveDocument') {
+                    context.report({node, message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.'});
+                }
+            },
+        };
+    }),
+    'save-to-original-boundary': makeArchitectureRule('Keep original publication inside the document persistence owner', (context) => {
+        const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+        if (!hasRepoPathPrefix(fileName, 'app') || isTestSource(fileName) || ORIGINAL_WRITE_OWNERS.has(fileName)) {
+            return {};
+        }
+
+        function report(node) {
+            context.report({node, message: 'Publish to the original through saveToOriginalFile in createDocumentPersistence.'});
+        }
+
+        return {
+            ImportSpecifier(node) {
+                if (
+                    node.parent.importKind !== 'type' &&
+                    node.importKind !== 'type' &&
+                    ORIGINAL_WRITE_PORTS.has(getReferenceName(node.imported) ?? getLiteralValue(node.imported))
+                ) {
+                    report(node);
+                }
+            },
+            MemberExpression(node) {
+                const name = getMemberName(node);
+                if (!ORIGINAL_WRITE_PORTS.has(name)) {
+                    return;
+                }
+                const parent = node.parent;
+                if (parent.type === 'UnaryExpression' && parent.operator === 'typeof') {
+                    return;
+                }
+                if (
+                    name === 'savePdfData' &&
+                    parent.type === 'CallExpression' &&
+                    parent.callee === node &&
+                    isWorkingCopyOnly(parent.arguments[2])
+                ) {
+                    return;
+                }
+                report(node);
+            },
+            Property(node) {
+                if (
+                    node.parent.type === 'ObjectPattern' &&
+                    ORIGINAL_WRITE_PORTS.has(node.computed ? getLiteralValue(node.key) : getStaticPropertyName(node))
+                ) {
+                    report(node);
+                }
+            },
+        };
+    }),
     'annotation-storage-public-access': makeArchitectureRule('Require public annotation storage diagnostics access', (context) => {
         const fileName = toRepoPath(context.filename);
         if (!['app', 'electron', 'landing', 'packages', 'scripts', 'server'].some((root) => hasRepoPathPrefix(fileName, root))) {
@@ -252,7 +397,7 @@ const architectureRules = {
     }),
     'platform-api-narrow-getter': makeArchitectureRule('Require narrow platform capability getters', (context) => {
         const fileName = toRepoPath(context.filename);
-        if (!hasRepoPathPrefix(fileName, 'app') || /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(fileName) || fileName.includes('/__tests__/')) {
+        if (!hasRepoPathPrefix(fileName, 'app') || isTestSource(fileName)) {
             return {};
         }
         const allowed = new Set([

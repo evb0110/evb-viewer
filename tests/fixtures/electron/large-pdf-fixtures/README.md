@@ -12,16 +12,19 @@ generates its own oversized file.
 
 `tests/e2e/electron/nightly/large-pdf/largePdfAnnotationSave.e2e.test.ts` opens a large PDF,
 preserves an existing FreeText note, then adds, saves, reopens, and verifies
-another FreeText popup note. The default fixture it expects is:
+another FreeText popup note. It looks for this local fixture by default:
 
 ```text
 turkish-english-lexicon-letter-bookmarks.pdf
 ```
 
+If no local fixture is available and no override is set, the lane generates a
+sparse PDF with an existing FreeText note.
+
 Run it with:
 
 ```sh
-pnpm run test:e2e:electron:large
+pnpm run test:e2e e2e-large-pdf
 ```
 
 The resolver also supports these alternatives:
@@ -30,7 +33,7 @@ The resolver also supports these alternatives:
 - Place the same relative path under `.devkit/`, for example
   `.devkit/large-pdf-fixtures/turkish-english-lexicon-letter-bookmarks.pdf`.
 - Set `EVB_E2E_REQUIRE_LARGE_PDF_FIXTURE=1` to make a missing fixture fail the
-  lane instead of skipping it. `pnpm run test:e2e:electron:large` sets it.
+  lane instead of skipping it.
 
 The fixture tests annotation content, not file size. Oversized path-backed PDFs
 open in PDF.js like any other and use the same annotation surface.
@@ -55,7 +58,7 @@ few hundred KiB of real disk, and is cached under
 undersized PDF, and it needs no local binary and no CI download step:
 
 ```sh
-pnpm run test:e2e:electron:large
+pnpm run test:e2e e2e-large-pdf
 ```
 
 Generate one by hand only when inspecting the fixture:

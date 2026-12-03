@@ -24,7 +24,7 @@ const REVERT_SUBJECT_PATTERN = /^(?:revert(?:\([^)]*\))?!?:|revert\b)/iu;
 // alongside most fixes without being the thing that keeps breaking.
 const PRODUCT_PATH_PATTERN = /^(?:app|electron|packages|native|server|landing)\//u;
 const EXCLUDED_PATH_PATTERN =
-    /^(?:packages\/i18n-app\/messages\/|landing\/app\/locales\/)|\/tests?\/|_tests?\.rs$|\.(?:test|spec)\.[cm]?[jt]s$/u;
+    /^(?:packages\/i18n-app\/messages\/|landing\/app\/locales\/)|\/tests?\/|_tests?\.rs$|\.(?:test|spec)\.[cm]?[jt]s$|\.md$/u;
 
 const SIGNED = new Intl.NumberFormat('en-US', {signDisplay: 'exceptZero'});
 

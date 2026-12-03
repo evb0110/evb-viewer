@@ -162,6 +162,8 @@
     "vue/valid-define-props": "error",
     "vue/valid-next-tick": "error",
     "invariants/annotation-storage-public-access": "error",
+    "invariants/pdfjs-read-only-surface": "error",
+    "invariants/save-to-original-boundary": "error",
     "invariants/platform-api-narrow-getter": "error",
     "invariants/workspace-format-comparison": "error",
     "invariants/component-directory-source": "error",
@@ -189,6 +191,12 @@
     }
   ],
   "overrides": [
+    {
+      "files": ["packages/**", "server/**", "landing/**"],
+      "rules": {
+        "invariants/no-interpolated-log-message": "error"
+      }
+    },
     {
       "files": ["app/**/*.{ts,vue}"],
       "rules": {

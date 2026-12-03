@@ -46,6 +46,7 @@ interface IAddedChecksModule {
         readAddedLines: (path: string) => Map<number, string>,
         readSource: (path: string) => string,
     ) => string[];
+    findStagedAddedChecks: (cwd: string) => string[];
     readCommitMetadata: (
         commits: string[],
         cwd: string,
@@ -470,6 +471,24 @@ describe('added check and flake tolerance detection', () => {
             ],
             ['.oxlintrc.json', 'M', ['    "no-console": "error",'], 'newly enabled lint rule: .oxlintrc.json ("no-console": "error",)'],
             [
+                'stylelint.config.mjs',
+                'M',
+                ['    stylelint.createPlugin(EXTRA_RULE, extraRule),'],
+                'new Stylelint plugin: stylelint.config.mjs (stylelint.createPlugin(EXTRA_RULE, extraRule),)',
+            ],
+            [
+                'stylelint.config.mjs',
+                'M',
+                ['        [EXTRA_RULE]: true,'],
+                'new Stylelint rule: stylelint.config.mjs ([EXTRA_RULE]: true,)',
+            ],
+            [
+                '.dependency-cruiser.cjs',
+                'M',
+                ["addZone('app', 'server');"],
+                "new dependency boundary: .dependency-cruiser.cjs (addZone('app', 'server');)",
+            ],
+            [
                 'scripts/release/policy.mjs',
                 'M',
                 ["            id: 'extra',"],
@@ -487,6 +506,104 @@ describe('added check and flake tolerance detection', () => {
                     lines,
                 ),
             ).toEqual([expected]);
+        });
+
+        it.each([
+            {
+                filePath: 'stylelint.config.mjs',
+                base: [
+                    'const options = {',
+                    "    'font-size': ['14px'],",
+                    '};',
+                    'const plugins = [',
+                    '    stylelint.createPlugin(EXISTING_RULE, oldImplementation),',
+                    '];',
+                    'export default {',
+                    '    plugins,',
+                    '    rules: {',
+                    '        [EXISTING_RULE]: true,',
+                    "        'color-hex-length': 'short',",
+                    "        'selector-max-id': 0,",
+                    '    },',
+                    '};',
+                ].join('\n'),
+                edit: (source: string) =>
+                    source
+                        .replace("    'font-size': ['14px'],", "    'line-height': [1.5],")
+                        .replace('oldImplementation', 'updatedImplementation')
+                        .replace('[EXISTING_RULE]: true', '[EXISTING_RULE]: null')
+                        .replace("'color-hex-length': 'short'", '"color-hex-length": "long"')
+                        .replace("        'selector-max-id': 0,\n", '')
+                        .replace('    rules: {', "    rules: {\n        /*\n        'commented-rule': true,\n        */"),
+                add: (source: string) =>
+                    source
+                        .replace('const plugins = [', 'const plugins = [\n    stylelint.createPlugin(EXTRA_RULE, extraRule),')
+                        .replace('    rules: {', "    rules: {\n        'number-max-precision': 3,"),
+                expectedRules: [
+                    'new Stylelint plugin: stylelint.config.mjs (stylelint.createPlugin(EXTRA_RULE, extraRule),)',
+                    "new Stylelint rule: stylelint.config.mjs ('number-max-precision': 3,)",
+                ],
+            },
+            {
+                filePath: '.dependency-cruiser.cjs',
+                base: [
+                    'const boundaryRules = [];',
+                    'const options = {',
+                    "    name: 'old-options',",
+                    '};',
+                    "addZone('app', 'electron');",
+                    'module.exports = {',
+                    '    forbidden: [',
+                    '        ...boundaryRules,',
+                    "        {name: 'old-boundary', severity: 'warn'},",
+                    '    ],',
+                    '    options,',
+                    '};',
+                ].join('\n'),
+                edit: (source: string) =>
+                    source
+                        .replace("name: 'old-options'", "name: 'new-options'")
+                        .replace("severity: 'warn'", "severity: 'error'")
+                        .replace("addZone('app', 'electron');\n", "// addZone('app', 'electron');\n"),
+                add: (source: string) =>
+                    source
+                        .replace('module.exports = {', "addZone('app', 'server');\nmodule.exports = {")
+                        .replace(
+                            '        ...boundaryRules,',
+                            "        ...boundaryRules,\n        {name: 'new-boundary', severity: 'error'},",
+                        ),
+                expectedRules: [
+                    "new dependency boundary: .dependency-cruiser.cjs (addZone('app', 'server');)",
+                    "new dependency boundary: .dependency-cruiser.cjs ({name: 'new-boundary', severity: 'error'},)",
+                ],
+            },
+        ])('distinguishes additions from edits and deletions in $filePath', async ({filePath, base, edit, add, expectedRules}) => {
+            const repository = createRepository('evb-config-checks-');
+            try {
+                const source = `${base}\n`;
+                await commit(repository, 'Existing config', {[filePath]: source});
+                const edits = await commit(repository, 'Edit existing config', {[filePath]: edit(source)});
+                const addition = add(edit(source));
+                await writeFiles(repository, {[filePath]: addition});
+                runGit(repository, ['add', '--all']);
+                const staged = addedChecks.findStagedAddedChecks(repository);
+                expect(staged).toEqual(expectedRules);
+
+                const unauthorized = await commit(repository, 'Add config checks');
+                const authorized = runGit(repository, [
+                    'commit-tree',
+                    `${unauthorized}^{tree}`,
+                    '-p',
+                    edits,
+                    '-m',
+                    'Add config checks\n\nAdds-Checks: owner asked for these rules',
+                ]);
+                const violations = checker.findPushPolicyViolations([edits, unauthorized, authorized], repository);
+                expect(violationSubjects(violations)).toEqual([unauthorized]);
+                expect(violations[0]?.matches[0]).toContain(staged.join('; '));
+            } finally {
+                await removeRepository(repository);
+            }
         });
 
         it('enforces infrastructure, new Electron E2E lanes, quoted paths, and flake-tolerance rules through committed history', async () => {
@@ -1053,6 +1170,8 @@ describe('pushed range resolution for CI', () => {
 });
 
 describe('fix chains', () => {
+    const productDocPath = 'packages/viewport/README.md';
+
     function repositoryWithThreeFixes(
         tail: (body: string) => Array<{
             message: string;
@@ -1064,14 +1183,14 @@ describe('fix chains', () => {
         const history = [
             {
                 message: 'Add viewport state',
-                files: {'app/viewport.ts': body},
+                files: {'app/viewport.ts': body, [productDocPath]: '# Viewport\n'},
             },
         ];
         for (const index of [1, 2, 3]) {
             body += `export const fence${index} = ${index};\n`;
             history.push({
                 message: `fix(viewer): fence stale viewport write ${index}`,
-                files: {'app/viewport.ts': body},
+                files: {'app/viewport.ts': body, [productDocPath]: `# Viewport\n\nBehavior revision ${index}.\n`},
             });
         }
         // This check reads committed trees, not an index or working tree. One
@@ -1121,6 +1240,20 @@ describe('fix chains', () => {
             expect(violations[0]?.matches.join('\n')).toContain(
                 'app/viewport.ts grows (+1 lines, +20 non-whitespace characters) after 3 fix commits',
             );
+        } finally {
+            await removeRepository(repository);
+        }
+    });
+
+    it('allows a fourth fix to expand Markdown documentation under a product root', async () => {
+        const {repository, commits} = repositoryWithThreeFixes(() => [
+            {
+                message: 'fix(viewer): clarify viewport behavior',
+                files: {[productDocPath]: '# Viewport\n\nBehavior revision 3.\n\nExplain when the viewport restores its position.\n'},
+            },
+        ]);
+        try {
+            expect(checker.findPushPolicyViolations(commits, repository)).toEqual([]);
         } finally {
             await removeRepository(repository);
         }
