@@ -28,6 +28,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {tsImport} from 'tsx/esm/api';
+import {resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
 import {createScanCleanupDiagnosticsManifestScope} from './scan-cleanup-diagnostics-manifest.mjs';
 import {loadGrayscaleImage} from './load-grayscale-image.mjs';
 import {composePreviewTransition, measurePreviewPresentationStability} from './scan-cleanup-preview-presentation.mjs';
@@ -52,7 +53,7 @@ const [
     {buildRunnableNativeScanCleanupManifest},
     {resolveReusablePagePlan},
     {createScanCleanupRenderers},
-    {runCliNativeToolCommand, resolveCliNativeToolPath},
+    {CLI_PDFJS_RASTER_IDENTITY, createCliPdfjsRenderers, resolveCliScanCleanupEngine, runCliNativeToolCommand, resolveCliNativeToolPath},
     {detectSourceDpiDetails},
     {
         createScanCleanupDetectionCacheKey,
@@ -229,7 +230,8 @@ function resolveTool(binaryName, crateName, environmentName) {
         environmentName === undefined ? undefined : process.env[environmentName],
     );
     if (!path) {
-        throw new Error(`Required tool is unavailable: ${binaryName}`);
+        const hint = environmentName ? ` Set ${environmentName} or install ${binaryName} on PATH.` : '';
+        throw new Error(`Required tool is unavailable: ${binaryName}.${hint}`);
     }
     return path;
 }
@@ -932,10 +934,11 @@ async function runFinalConversion(args) {
 }
 
 export async function loadDetection(args, tools) {
-    const cacheKey = await createScanCleanupDetectionCacheKey(args.source, defaultOptions, {
+    const detectorPaths = tools.detectionCacheDetectorPaths ?? {
         pdftoppmBinaryPath: tools.pdftoppm,
         scanCleanupBinaryPath: tools.scanCleanup,
-    });
+    };
+    const cacheKey = await createScanCleanupDetectionCacheKey(args.source, defaultOptions, detectorPaths);
     const path = resolveScanCleanupDetectionCacheEntryPath(args.detectionCache, cacheKey);
     let resultStore = await openScanCleanupDetectionCacheStore(args.detectionCache, cacheKey);
     if (resultStore === null) {
@@ -990,16 +993,31 @@ async function main() {
         return;
     }
     await mkdir(args.out, {recursive: true});
+    const explicitPdftoppmPath = process.env.EVB_PDFTOPPM_PATH?.trim();
+    const scanCleanupEngine = resolveCliScanCleanupEngine(projectRoot, process.env.EVB_SCAN_CLEANUP_PATH);
+    const nativePageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
     const tools = {
-        pdfimages: resolveTool('pdfimages', 'poppler'),
-        pdftoppm: resolveTool('pdftoppm', 'poppler'),
+        pdfimages: resolveExternalPdfOracle('pdfimages'),
+        pdftoppm: resolveExternalPdfOracle('pdftoppm'),
+        pageOps: nativePageOpsBinary,
         scanCleanup: resolveTool('evb-scan-cleanup', 'scan-cleanup', 'EVB_SCAN_CLEANUP_PATH'),
+        detectionCacheDetectorPaths: {
+            ...(explicitPdftoppmPath
+                ? {pdftoppmBinaryPath: resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})}
+                : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
+            ...(scanCleanupEngine.engineIdentity === undefined
+                ? {scanCleanupBinaryPath: scanCleanupEngine.binaryPath}
+                : {scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity}),
+        },
     };
     const suppliedFinal = process.argv.includes('--final-pdf');
     if (!suppliedFinal) {
         await runFinalConversion(args);
     }
     const detection = await loadDetection(args, tools);
+    const sourcePdfjsRenderers = explicitPdftoppmPath
+        ? null
+        : createCliPdfjsRenderers(projectRoot, {pdfPageOpsBinary: tools.pageOps, runCommand: runCliNativeToolCommand});
     try {
         // Anchors exist only where the CLI applies ink alignment; elsewhere it passes none.
         const placementAnchorSummary = usesScanCleanupInkAlignment(defaultOptions)
@@ -1040,13 +1058,12 @@ async function main() {
         const renderers = createScanCleanupRenderers(runCommand);
         const sourceRasterDetails = await detectSourceDpiDetails(
             args.source,
-            tools.pdfimages,
             () => undefined,
-            undefined,
             undefined,
             args.pages,
             undefined,
             runCommand,
+            {pdfPageOpsBinary: tools.pageOps},
         );
         const finalSummary = JSON.parse(await readFile(`${args.finalPdf}.summary.json`, 'utf8'));
         const finalMappings = new Map(finalSummary.sourcePageToOutputPages.map((mapping) => [mapping.sourcePage, mapping.outputPages]));
@@ -1108,14 +1125,25 @@ async function main() {
                     ? requestedPreviewRenderDpi
                     : Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(processingDocumentCanvas))));
             const rawPath = join(pageDirectory, `source-${String(previewRenderDpi)}dpi.png`);
-            await renderers.renderPage(
-                {pdftoppmBinary: tools.pdftoppm},
-                () => undefined,
-                pageNumber,
-                args.source,
-                rawPath,
-                previewRenderDpi,
-            );
+            if (sourcePdfjsRenderers) {
+                await sourcePdfjsRenderers.renderPage(
+                    {pdftoppmBinary: null},
+                    () => undefined,
+                    pageNumber,
+                    args.source,
+                    rawPath,
+                    previewRenderDpi,
+                );
+            } else {
+                await renderers.renderPage(
+                    {pdftoppmBinary: tools.pdftoppm},
+                    () => undefined,
+                    pageNumber,
+                    args.source,
+                    rawPath,
+                    previewRenderDpi,
+                );
+            }
             const nativeOutputs = [0, 1].map((index) => ({
                 outputPath: join(pageDirectory, `preview-output-${String(index)}.png`),
                 metadataPath: join(pageDirectory, `preview-output-${String(index)}.json`),
@@ -1498,6 +1526,7 @@ async function main() {
             process.exitCode = 1;
         }
     } finally {
+        await sourcePdfjsRenderers?.dispose();
         await detection.resultStore.close();
     }
 }

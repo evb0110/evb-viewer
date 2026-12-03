@@ -1,78 +1,62 @@
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
-import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IOcrPdfPageRequest, TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import {extractPdfjsAppendedPageTextBoxes} from '@electron/features/search/public';
-import {iterateOcrPageRanges} from '@ocr-core/ocrPageSelection';
-import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
-import {parsePdftotextBboxPages} from '@ocr-core/paintedTextBoxes';
-import {OCR_TEXT_PROBE_UNAVAILABLE, selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
+import {extractPdfjsAppendedPageTextBoxes, probePdfjsOcrPageBatches, type IPdfjsOcrProbeBatch} from '@electron/features/search/public';
 import {inspectPdfPageTextVisibility, readEvbOcrStripIncrement} from '@electron/pdf/inspectPdfPageTextVisibility';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {groupContiguousPages, splitPdfTextOutput} from '@electron/pdf/pdfTextPageBatching';
+import {groupContiguousPages} from '@electron/pdf/pdfTextPageBatching';
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
+import {iterateOcrPageRanges} from '@ocr-core/ocrPageSelection';
+import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
+import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 
 const TEXT_PROBE_TIMEOUT_MS = 2 * 60 * 1000;
-const TEXT_PROBE_MAX_STDOUT_BYTES = 64 * 1024 * 1024;
+const TEXT_PROBE_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const TEXT_PROBE_MAX_BATCH_PAGES = 256;
+
+function buildProbeBatches(pageNumbers: readonly number[]): {orderedPages: number[]; batches: IPdfjsOcrProbeBatch[]} {
+    const orderedPages = Array.from(new Set(pageNumbers)).sort((left, right) => left - right);
+    const batches: IPdfjsOcrProbeBatch[] = [];
+    for (const range of groupContiguousPages(orderedPages)) {
+        const rangeLength = range.lastPage - range.firstPage + 1;
+        for (const pageBatch of iterateOcrPageRanges(rangeLength, TEXT_PROBE_MAX_BATCH_PAGES)) {
+            batches.push({
+                firstPage: range.firstPage + pageBatch.firstPage - 1,
+                lastPage: range.firstPage + pageBatch.lastPage - 1,
+            });
+        }
+    }
+    return {orderedPages, batches};
+}
 
 async function extractPageTextForClassification(input: {
     sourcePdfPath: string;
     pageNumbers: readonly number[];
-    pdftotextBinary: string | undefined;
     log: TWorkerLog;
     signal: AbortSignal;
 }) {
-    const texts = new Map<number, string>();
     const warnings: string[] = [];
-    // Probe failures fail closed so OCR cannot be appended beside text that
-    // the worker was unable to inspect.
-    const failClosed = (firstPage: number, lastPage: number, reason: string) => {
-        for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
-            texts.set(pageNumber, OCR_TEXT_PROBE_UNAVAILABLE);
-        }
-        const message = `Existing-text probe failed for pages ${firstPage}-${lastPage}; they were left untouched: ${reason}`;
-        input.log('warn', message);
-        warnings.push(message);
-    };
+    const {orderedPages, batches} = buildProbeBatches(input.pageNumbers);
+    const probeResults = await probePdfjsOcrPageBatches({
+        pdfPath: input.sourcePdfPath,
+        batches,
+        timeoutMs: TEXT_PROBE_TIMEOUT_MS,
+        maxOutputBytes: TEXT_PROBE_MAX_OUTPUT_BYTES,
+        signal: input.signal,
+        onWarning: (message) => {
+            input.log('warn', message);
+            warnings.push(message);
+        },
+    });
 
-    const orderedPages = Array.from(new Set(input.pageNumbers)).sort((left, right) => left - right);
-    for (const range of groupContiguousPages(orderedPages)) {
-        const rangeLength = range.lastPage - range.firstPage + 1;
-        for (const pageBatch of iterateOcrPageRanges(rangeLength, TEXT_PROBE_MAX_BATCH_PAGES)) {
-            const firstPage = range.firstPage + pageBatch.firstPage - 1;
-            const lastPage = range.firstPage + pageBatch.lastPage - 1;
-            if (input.pdftotextBinary === undefined) {
-                failClosed(firstPage, lastPage, 'pdftotext is unavailable');
-                continue;
-            }
-
-            const batchLength = lastPage - firstPage + 1;
-            try {
-                const probe = await runNativeToolCommand(
-                    input.pdftotextBinary,
-                    ['-f', String(firstPage), '-l', String(lastPage), input.sourcePdfPath, '-'],
-                    {
-                        commandLabel: 'pdftotext(ocr-supersession-probe)',
-                        timeoutMs: TEXT_PROBE_TIMEOUT_MS,
-                        maxStdoutBytes: TEXT_PROBE_MAX_STDOUT_BYTES,
-                        rejectOnStdoutTruncation: true,
-                        signal: input.signal,
-                    },
-                );
-                const rangeTexts = splitPdfTextOutput(probe.stdout, batchLength);
-                for (let index = 0; index < batchLength; index += 1) {
-                    texts.set(firstPage + index, rangeTexts[index] ?? '');
-                }
-            } catch (err) {
-                if (isAbortError(err) || getUnprovenNativeTerminationDetail(err) !== undefined) {
-                    throw err;
-                }
-                failClosed(firstPage, lastPage, getErrorMessage(err));
-            }
+    const texts = new Map<number, string>();
+    for (const pageNumber of orderedPages) {
+        const result = probeResults.get(pageNumber);
+        if (result?.status === 'available') {
+            texts.set(pageNumber, result.text);
         }
     }
+
     return {
         texts,
         warnings,
@@ -82,51 +66,26 @@ async function extractPageTextForClassification(input: {
 async function extractPaintedTextBoxesForHybridPages(input: {
     sourcePdfPath: string;
     pageNumbers: readonly number[];
-    visibility: ReadonlyMap<number, IPdfOcrPageTextVisibility>;
-    pdftotextBinary: string | undefined;
     log: TWorkerLog;
     signal: AbortSignal;
-}) {
-    const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();
-    if (input.pageNumbers.length === 0 || input.pdftotextBinary === undefined) {
-        return boxesByPage;
+}): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
+    if (input.pageNumbers.length === 0) {
+        return new Map();
     }
-    const orderedPages = Array.from(new Set(input.pageNumbers)).sort((left, right) => left - right);
-    for (const range of groupContiguousPages(orderedPages)) {
-        const rangeLength = range.lastPage - range.firstPage + 1;
-        for (const pageBatch of iterateOcrPageRanges(rangeLength, TEXT_PROBE_MAX_BATCH_PAGES)) {
-            const firstPage = range.firstPage + pageBatch.firstPage - 1;
-            const lastPage = range.firstPage + pageBatch.lastPage - 1;
-            const batchLength = lastPage - firstPage + 1;
-            try {
-                const probe = await runNativeToolCommand(
-                    input.pdftotextBinary,
-                    ['-cropbox', '-bbox', '-f', String(firstPage), '-l', String(lastPage), input.sourcePdfPath, '-'],
-                    {
-                        commandLabel: 'pdftotext(ocr-painted-bbox-probe)',
-                        timeoutMs: TEXT_PROBE_TIMEOUT_MS,
-                        maxStdoutBytes: TEXT_PROBE_MAX_STDOUT_BYTES,
-                        rejectOnStdoutTruncation: true,
-                        signal: input.signal,
-                    },
-                );
-                const pageRotations = Array.from(
-                    {length: batchLength},
-                    (_, index) => input.visibility.get(firstPage + index)?.rotation ?? 0,
-                );
-                const pageBoxes = parsePdftotextBboxPages(probe.stdout, batchLength, pageRotations);
-                for (let index = 0; index < batchLength; index += 1) {
-                    boxesByPage.set(firstPage + index, pageBoxes[index] ?? []);
-                }
-            } catch (err) {
-                if (isAbortError(err) || getUnprovenNativeTerminationDetail(err) !== undefined) {
-                    throw err;
-                }
-                input.log('warn', `Painted-text box probe failed for pages ${firstPage}-${lastPage}: ${getErrorMessage(err)}`);
-            }
+    try {
+        return await extractPdfjsAppendedPageTextBoxes({
+            pdfPath: input.sourcePdfPath,
+            increment: new Uint8Array(0),
+            pageNumbers: input.pageNumbers,
+            signal: input.signal,
+        });
+    } catch (err) {
+        if (isAbortError(err) || input.signal.aborted) {
+            throw err;
         }
+        input.log('warn', `Painted-text box probe failed for hybrid pages: ${getErrorMessage(err)}`);
+        return new Map();
     }
-    return boxesByPage;
 }
 
 /**
@@ -176,7 +135,6 @@ export async function selectOcrPagesForSupersession(input: {
     sourcePdfPath: string;
     pages: readonly IOcrPdfPageRequest[];
     supersessionPolicy: TOcrTextSupersessionPolicy;
-    pdftotextBinary?: string;
     pdfPageOpsBinary?: string;
     tempDir: string;
     log: TWorkerLog;
@@ -198,22 +156,21 @@ export async function selectOcrPagesForSupersession(input: {
     const textProbe = await extractPageTextForClassification({
         sourcePdfPath: input.sourcePdfPath,
         pageNumbers: requestedPageNumbers,
-        pdftotextBinary: input.pdftotextBinary,
         log: input.log,
         signal: input.signal,
     });
     warnings.push(...textProbe.warnings);
 
     // Candidate hybrid pages need painted-text suppression boxes: fresh pages
-    // have no EVB layer and probe directly via `pdftotext -cropbox -bbox`, while
-    // repeat hybrid pages probe an EVB-stripped view so prior EVB text cannot
-    // hide overlapping painted folios. Failed probes stay absent and fail closed.
+    // have no EVB layer and probe directly via PDF.js, while repeat hybrid
+    // pages probe an EVB-stripped view so prior EVB text cannot hide
+    // overlapping painted folios. Failed probes stay absent and fail closed.
     const freshHybridPageNumbers: number[] = [];
     const repeatHybridPageNumbers: number[] = [];
     for (const page of input.pages) {
         const pageVisibility = visibilityAnalysis.visibility.get(page.pageNumber);
-        const extractedText = textProbe.texts.get(page.pageNumber) ?? OCR_TEXT_PROBE_UNAVAILABLE;
-        if (extractedText === OCR_TEXT_PROBE_UNAVAILABLE || pageVisibility?.paintedText !== true || pageVisibility.unsupported !== null) {
+        const extractedText = textProbe.texts.get(page.pageNumber);
+        if (extractedText === undefined || pageVisibility?.paintedText !== true || pageVisibility.unsupported !== null) {
             continue;
         }
         const classification = classifyOcrPageText({
@@ -233,8 +190,6 @@ export async function selectOcrPagesForSupersession(input: {
     const rawPaintedBoxes = await extractPaintedTextBoxesForHybridPages({
         sourcePdfPath: input.sourcePdfPath,
         pageNumbers: freshHybridPageNumbers,
-        visibility: visibilityAnalysis.visibility,
-        pdftotextBinary: input.pdftotextBinary,
         log: input.log,
         signal: input.signal,
     });

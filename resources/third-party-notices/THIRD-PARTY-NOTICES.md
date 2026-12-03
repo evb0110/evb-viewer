@@ -21,15 +21,7 @@ texts are included in the `licenses/` directory alongside this file.
 
 - Upstream: https://github.com/qpdf/qpdf
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
-- Bundled as: `qpdf/<platform>-<arch>` binaries and support libraries.
-
-## Poppler
-
-- Upstream: https://poppler.freedesktop.org/
-- License: GNU General Public License, version 2 or version 3
-  (`licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`)
-- Bundled as: `poppler/<platform>-<arch>` binaries, support libraries, and
-  the CMap/encoding data under `poppler/<platform>-<arch>/share`.
+- Bundled as: `evb-qpdf.wasm` and `evb-qpdf.mjs` in the application archive.
 
 ## DjVuLibre
 
@@ -83,13 +75,12 @@ texts are included in the `licenses/` directory alongside this file.
 
 ## Source availability
 
-Poppler and DjVuLibre are distributed under the GNU GPL. EVB Viewer bundles
-unmodified upstream builds of Poppler invoked as separate processes, and builds
-the DjVuLibre WebAssembly engine with the patch and build script in the EVB
-Viewer repository (`scripts/build-djvulibre-wasm.sh` and
-`scripts/patches/djvulibre-3.5.30-emscripten-nothreads.patch`). Their complete
-corresponding source code is available from the upstream project pages listed
-above. Requests about the exact source of the bundled builds can be filed at
+DjVuLibre is distributed under the GNU GPL. EVB Viewer builds the DjVuLibre
+WebAssembly engine with the patch and build script in the EVB Viewer repository
+(`scripts/build-djvulibre-wasm.sh` and
+`scripts/patches/djvulibre-3.5.30-emscripten-nothreads.patch`). Its complete
+corresponding source code is available from the upstream project page listed
+above. Requests about the exact source of the bundled build can be filed at
 https://github.com/evb0110/evb-viewer.
 
 ## T3 Code provider handling and chat UI

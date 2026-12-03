@@ -52,7 +52,7 @@ import {
     type IScanCleanupRenderedOutput,
 } from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 import {composeScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/provenanceStamp';
-import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
+import {selectScanCleanupPageRasterFacts, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
 import {buildScanCleanupTextLayerPlanFromPageSizeMap, reduceScanCleanupSourceTextOmission} from '@evb/scan-cleanup/core/sourceTextLayer';
 import type {IScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/compactManifest';
 import {buildScanCleanupPageOpsInstructions} from '@evb/scan-cleanup/core/compactManifest';
@@ -272,7 +272,7 @@ export async function runBrowserScanCleanupConversion({
                     const probedPages = probesWholeDocument ? null : new Set(pageNumbers);
                     const inScope = (pageNumber: number) => probedPages === null || probedPages.has(pageNumber);
                     const structural = toScanCleanupPageRasterSource(
-                        reduceScanCleanupRasterRows(source.rasterRows.filter((row) => inScope(row.pageNumber))),
+                        probedPages === null ? source.rasterFacts : selectScanCleanupPageRasterFacts(source.rasterFacts, inScope),
                         ![...source.incompleteRasterPages].some(inScope),
                     );
                     const geometry = structural.detected

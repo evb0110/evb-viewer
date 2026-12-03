@@ -199,10 +199,7 @@ export async function fetchRuntimeBinaries({
 } = {}) {
     validateRuntimeBinaryManifest(RUNTIME_BINARY_MANIFEST);
     const target = parseNativeResourcePlatformArch(targetTag);
-    const requestedFamilies = familyIds ? new Set(familyIds) : null;
-    if (requestedFamilies?.size === 0) {
-        throw new Error('At least one runtime family is required.');
-    }
+    const requestedFamilies = familyIds && familyIds.length > 0 ? new Set(familyIds) : null;
     const entries = dataOnly
         ? []
         : RUNTIME_BINARY_MANIFEST.entries.filter(
@@ -271,7 +268,7 @@ export async function fetchRuntimeBinaries({
     };
 }
 
-const RUNTIME_FAMILIES = ['poppler'] as const;
+const RUNTIME_FAMILIES: readonly TNativeToolResourceFamilyId[] = [];
 
 function parseArguments(argv: readonly string[]) {
     let targetTag: string | undefined;

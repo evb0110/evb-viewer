@@ -32,6 +32,7 @@ export interface IScanCleanupScratchFileSystem {
 }
 
 export interface IScanCleanupScratchSweepOptions {
+    beforeRemove?: (scratchPath: string) => Promise<void>;
     fileSystem?: Partial<IScanCleanupScratchFileSystem>;
     isProcessAlive?: (pid: number) => boolean;
     log?: (level: 'debug' | 'warn', message: string) => void;
@@ -102,6 +103,9 @@ export async function sweepStaleScanCleanupScratchDirs(parentPath: string, optio
             const scratchStat = await fileSystem.lstat(scratchPath);
             if (!scratchStat.isDirectory() || scratchStat.isSymbolicLink() || now() - scratchStat.mtimeMs < maxAgeMs) {
                 continue;
+            }
+            if (options.beforeRemove !== undefined) {
+                await options.beforeRemove(scratchPath);
             }
             await fileSystem.rm(scratchPath, {
                 force: true,

@@ -133,7 +133,7 @@ describe('resolveOcrPageConcurrency', () => {
                 globalPageSlots: 6,
                 cpuTokens: 6,
                 maxPageConcurrency: 8,
-                hasScanCleanupBinary: true,
+                hasScanCleanupEngine: true,
                 preprocessingMode: 'off',
             }),
         ).toEqual({
@@ -145,7 +145,7 @@ describe('resolveOcrPageConcurrency', () => {
                 globalPageSlots: 6,
                 cpuTokens: 6,
                 maxPageConcurrency: 8,
-                hasScanCleanupBinary: true,
+                hasScanCleanupEngine: true,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
@@ -159,7 +159,7 @@ describe('resolveOcrPageConcurrency', () => {
                 globalPageSlots: 8,
                 cpuTokens: 8,
                 maxPageConcurrency: 11,
-                hasScanCleanupBinary: true,
+                hasScanCleanupEngine: true,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
@@ -173,7 +173,7 @@ describe('resolveOcrPageConcurrency', () => {
                 globalPageSlots: 12,
                 cpuTokens: 12,
                 maxPageConcurrency: 16,
-                hasScanCleanupBinary: true,
+                hasScanCleanupEngine: true,
                 preprocessingMode: 'off',
             }),
         ).toEqual({
@@ -185,7 +185,7 @@ describe('resolveOcrPageConcurrency', () => {
                 globalPageSlots: 12,
                 cpuTokens: 12,
                 maxPageConcurrency: 16,
-                hasScanCleanupBinary: true,
+                hasScanCleanupEngine: true,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
@@ -194,37 +194,61 @@ describe('resolveOcrPageConcurrency', () => {
         });
     });
 
-    it('gives single-lane clean jobs all broker CPU tokens and defaults to 1 thread without binary', () => {
+    it('grants single-lane clean jobs min(cpuTokens, 4) threads for Rayon Host B and keys availability on the Wasm engine', () => {
         expect(
             resolveOcrPageConcurrency({
                 globalPageSlots: 1,
                 cpuTokens: 6,
                 maxPageConcurrency: 8,
-                hasScanCleanupBinary: true,
+                hasScanCleanupEngine: true,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
             lanes: 1,
-            cleanupThreads: 6,
+            cleanupThreads: 4,
         });
         expect(
             resolveOcrPageConcurrency({
                 globalPageSlots: 8,
                 cpuTokens: 8,
                 maxPageConcurrency: 1,
-                hasScanCleanupBinary: true,
+                hasScanCleanupEngine: true,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
             lanes: 1,
-            cleanupThreads: 8,
+            cleanupThreads: 4,
+        });
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 3,
+                maxPageConcurrency: 1,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'clean',
+            }),
+        ).toEqual({
+            lanes: 1,
+            cleanupThreads: 3,
+        });
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 1,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({
+            lanes: 1,
+            cleanupThreads: 1,
         });
         expect(
             resolveOcrPageConcurrency({
                 globalPageSlots: 6,
                 cpuTokens: 6,
                 maxPageConcurrency: 8,
-                hasScanCleanupBinary: false,
+                hasScanCleanupEngine: false,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
@@ -242,7 +266,7 @@ describe('resolveOcrPreprocessResources', () => {
         ioWeight: 4,
     };
 
-    it('charges granted cleanup threads and decoded raster bytes per preprocessing mode', () => {
+    it('charges zero native processes, threads up to 4 plus 32 MiB per Rayon thread for Host B, and Host A base for 1 thread', () => {
         const pixels = 2_480 * 3_508;
         expect(
             resolveOcrPreprocessResources({
@@ -252,9 +276,9 @@ describe('resolveOcrPreprocessResources', () => {
                 capacity,
             }),
         ).toEqual({
-            cpuTokens: 6,
-            estimatedResidentBytes: OCR_PREPROCESS_BASE_RESIDENT_BYTES + pixels * OCR_PREPROCESS_BYTES_PER_PIXEL.clean,
-            nativeProcesses: 1,
+            cpuTokens: 4,
+            estimatedResidentBytes: OCR_PREPROCESS_BASE_RESIDENT_BYTES + pixels * OCR_PREPROCESS_BYTES_PER_PIXEL.clean + 4 * 32 * MIB,
+            nativeProcesses: 0,
             ioWeight: 1,
         });
 
@@ -268,12 +292,12 @@ describe('resolveOcrPreprocessResources', () => {
         ).toEqual({
             cpuTokens: 1,
             estimatedResidentBytes: OCR_PREPROCESS_BASE_RESIDENT_BYTES + pixels * OCR_PREPROCESS_BYTES_PER_PIXEL['polarity-only'],
-            nativeProcesses: 1,
+            nativeProcesses: 0,
             ioWeight: 1,
         });
     });
 
-    it('clamps preprocessing CPU and memory to broker capacity', () => {
+    it('clamps preprocessing CPU and memory to broker capacity with zero native processes', () => {
         expect(
             resolveOcrPreprocessResources({
                 pixelCount: 45_000_000,
@@ -289,7 +313,7 @@ describe('resolveOcrPreprocessResources', () => {
         ).toEqual({
             cpuTokens: 2,
             estimatedResidentBytes: 512 * MIB,
-            nativeProcesses: 1,
+            nativeProcesses: 0,
             ioWeight: 1,
         });
     });

@@ -7,7 +7,6 @@ import {getErrorMessage} from '@app/utils/error';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
-import {OCR_TEXT_PROBE_UNAVAILABLE} from '@ocr-core/selectOcrPagesByExistingText';
 
 /** Bounded window size for browser visibility requests so large selections stay bounded and partial results are retained. */
 export const BROWSER_OCR_VISIBILITY_BATCH_PAGES = 256;
@@ -159,7 +158,7 @@ export async function resolveBrowserPagePaintedBoxes(
     let strippedPage: IPdfPage | null = null;
     try {
         strippedPage = await getPdfPageWithAbort(strippedPdf, pageNumber, signal);
-        return (await awaitWithAbort(probePdfjsPageTextAndBoxes(strippedPage, OCR_TEXT_PROBE_UNAVAILABLE), signal)).boxes;
+        return (await awaitWithAbort(probePdfjsPageTextAndBoxes(strippedPage, ''), signal)).boxes;
     } catch {
         throwIfAborted(signal);
         return undefined;

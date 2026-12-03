@@ -25,7 +25,7 @@ ports:
 
 | Port              | Desktop                                                                                       | Browser                                                                                |
 | ----------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Page raster       | Poppler `pdftoppm` PPM, cleaned by native `evb-scan-cleanup`                                  | PDF.js tiles, cleaned by the scan-cleanup WASM                                         |
+| Page raster       | Isolated PDF.js raster host (`pdfRasterHost.ts`) PPM, cleaned by scan-cleanup WASM            | PDF.js tiles, cleaned by the scan-cleanup WASM                                         |
 | Engine pool       | worker threads in one Electron utility process (`ocrEnginePool.ts`, `ocrEngineHostClient.ts`) | Web Workers (`browserOcrEngineClient.ts`)                                              |
 | Text-layer writer | page layer checkpoints, then `pdf-page-ops ocr-text-layer`                                    | page layer checkpoints in OPFS or memory, then a page-ops append in the storage worker |
 
@@ -89,28 +89,23 @@ once those models are ready, or once the job ended without needing any; a job
 that fails or is canceled before then, in its text probe for instance, reports
 that failure and its error code as its start result.
 
-Poppler renders pages in batches. After selection, checkpoint validation and
-page-size probing, the pages left to render are grouped into runs of
-consecutive pages whose resolved `pdftoppm` switches are equal (resolution,
-crop box, annotations included, no crop window or scaling) and that share a
-planned Primary-first script pass key (`getMultilingualPassPlanKey`), at most
-`OCR_RASTER_BATCH_CHUNK_SIZE` pages (`packages/ocr-core/ocrRasterBatches.ts`).
-Lanes take pages grouped by planned script pass key, so a run's pages are read
-one after another and none waits on disk while another language set runs.
-A run renders in one `pdftoppm` process when a lane first needs one of its
-pages, with the switches single-page renders use
-(`buildPdftoppmRenderArgs`, shared with Scan Cleanup; OCR renders annotations,
-Scan Cleanup hides them), so each page's PPM is byte-identical to a single-page render.
-Each output is checked against its own page's limits. The run holds one broker
-lease, with memory for its largest page (`w * h * 3` plus 64 MiB). Its summed
-rasters, with those of every page raster still on disk (batched or rendered
-alone, from the start of its render until its file is deleted), must fit the
-free-scratch budget Scan Cleanup uses; otherwise its pages render one at a
-time. A page with unknown or oversized geometry renders alone; while its
-raster is on disk, an unknown-size page counts as the largest raster the
-renderer accepts (45 megapixels of RGB). A failed
-run removes the pages it already published and renders each of its pages
-alone, with the qpdf repair a single page may use. One
+The isolated hidden-renderer PDF.js raster host (`electron/pdf/pdfRasterHost.ts`)
+renders pages in scratch-bounded batches. After selection, checkpoint validation
+and page-size probing (`evb-pdf-page-ops.wasm`), the pages left to render are
+grouped into runs of consecutive pages sharing a planned Primary-first script
+pass key (`getMultilingualPassPlanKey`), at most `OCR_RASTER_BATCH_CHUNK_SIZE`
+pages (`packages/ocr-core/ocrRasterBatches.ts`). Lanes take pages grouped by
+planned script pass key, so a run's pages are read one after another and none
+waits on disk while another language set runs. Each batch opens an ephemeral
+sandboxed raster host job (`intent: 'display'`, annotations enabled, RGB P6 PPM
+output), verifies each page's pixel dimensions against OCR's 45 MP / 40,000 px
+caps, and proves renderer teardown before handing the staged PPMs to
+preprocessing and Tesseract. Its summed rasters, with those of every page raster
+still on disk (from the start of its render until its file is deleted), must fit
+the free-scratch budget Scan Cleanup uses; otherwise its pages render one at a
+time. A page with unknown geometry uses a bounded `probePage` call before
+rendering; while its raster is on disk, an unknown-size page counts as the
+largest raster the renderer accepts (45 megapixels of RGB). One
 `pdf-page-ops ocr-text-layer` call writes the searchable layer for the whole
 document. Saved PDFs, search, selection and DOCX export consume the resulting
 logical text.
@@ -120,11 +115,9 @@ logical text.
 The browser workspace runs the same job and engine as desktop. Pages are
 rendered by PDF.js (`browserOcrRaster.ts`) at the resolution desktop's rule
 picks (`ocrRenderDpi`), in RGB on white with annotations, tiled below browser
-canvas limits and assembled into one raster. PDF.js and Poppler resample scans
-slightly differently, so difficult pages can read a few words differently;
-measured against reference text, the two rasters recognize equally well
-overall. Neither supersampling the PDF.js raster nor reading the embedded
-image directly improved on it.
+canvas limits and assembled into one raster, matching desktop's PDF.js raster
+host. Neither supersampling the PDF.js raster nor reading the embedded image
+directly improved on it.
 
 OCR rasters use the renderer's promise scheduler, with
 `useRequestAnimationFrame: false`, so hidden tabs do not wait for a repaint.
@@ -311,7 +304,7 @@ mounts (`ell+grc` runs as `ell`).
 - Because each lane holds at most one page-owned raster across all script
   passes, multi-script runs require no extra chunk-raster reservation on
   desktop scratch or browser memory beyond normal per-lane sizing and desktop's
-  scratch-bounded Poppler prefetch batches.
+  scratch-bounded raster host batches.
 - Checkpoint fingerprints (`ocrPageCheckpoints.ts`, recipe version 7) record
   the planned Primary-first script passes and `MULTILINGUAL_FUSION_RECIPE_REVISION`
   (revision 2, with own-script span scoring, edge-sliver suppression, symmetric
@@ -444,7 +437,9 @@ single-block and sparse-text recognition. The shared agent contract rejects
 segmentation modes that produce no recognized text or require an unbundled
 orientation model.
 
-Clean preprocessing uses `evb-scan-cleanup` with fixed pixel options. The pipeline
+Clean preprocessing uses the shipped scan-cleanup WebAssembly engine
+(`public/wasm/evb-scan-cleanup.wasm` / `evb-scan-cleanup-threads.wasm`) with
+fixed pixel options. The pipeline
 requires the original image dimensions and an invertible transform for deskewed
 word positions. Unusable output falls back to the original raster and records a
 per-page diagnostic. There is no unpaper fallback because its output cannot
@@ -502,38 +497,37 @@ English and on Greek with `grc` (`tests/unit/electron/tesseractEngineWasm.test.t
 
 ## Quality evidence
 
-Run the production quality corpus with the app's engine and native tools:
+The production quality corpus harness (`scripts/test-ocr-quality-corpus.mjs`) is
+currently blocked in plain Node because `runOcrJob` now rasterizes via
+Electron's `pdfRasterHost` (`BrowserWindow`); see the documented blocker in
+[development.md](../contributing/development.md#ocr-tuning) until the production
+PDF stage is migrated to a hidden Electron harness.
 
-```sh
-pnpm run build:scan-cleanup
-EVB_OCR_QUALITY_REQUIRED=1 EVB_SCAN_CLEANUP_PATH="$PWD/native/target/release/evb-scan-cleanup" node scripts/test-ocr-quality-corpus.mjs
-```
-
-Required mode includes degraded pages. Without `EVB_OCR_QUALITY_REQUIRED=1`,
-set `EVB_OCR_QUALITY_DEGRADED=1` to include them. The language and degraded
-corpora use the popup's default recognition options; set
+Once migrated, required mode includes degraded pages (`EVB_OCR_QUALITY_REQUIRED=1`,
+or `EVB_OCR_QUALITY_DEGRADED=1`), and comparing against the dev-only native
+`evb-scan-cleanup` CLI oracle uses `pnpm run build:scan-cleanup` with
+`EVB_SCAN_CLEANUP_PATH="$PWD/native/target/release/evb-scan-cleanup"`. The
+language and degraded corpora use the popup's default recognition options; set
 `EVB_OCR_QUALITY_OPTIONS=poor-scan` to measure the Poor scan preset instead. Both
 presets come from `packages/contracts/electronApiOcr.ts`, so the benchmark cannot
 drift from what the popup runs. The benchmark reports faithful
 NFC character and word error separately from compatibility normalization, and
-measures raw recognition, PDF.js and Poppler extraction. On the clean language
-pages (MLOCR-02) the report lists every non-zero score, and the run fails when a
-page goes unscored, when the PDF.js text layer reads worse than raw recognition,
-or when any language's faithful error rises above its ceiling in
-`MLOCR_02_BASELINE_MAX_ERRORS`. Those ceilings are the measured rates rounded up
-to four decimals, so a measured zero stays zero and one more wrong character or
-word on any language fails the run.
-Search, DOCX export and the assistant read page text with `pdftotext`. A page
-whose only text is an invisible OCR layer is read in recognition order instead:
-column by column, one recognized line per line. On a skewed scan each OCR line
-has a rotated baseline that Poppler's layout analysis breaks into short, often
-reversed fragments, and only recent Poppler releases keep such lines whole in
-`-raw` mode. So `pdf-page-ops ocr-text-visibility --with-evb-ocr-text` decodes
-EVB's own layer from its operators (a text object per block, `T*` or a `Td`
-step per line), whichever version wrote it, and another tool's layer is
-reread with `-raw`. Painted text keeps the layout order, because
-some producers omit word spaces and leave them to the gaps the analysis
-measures; `-raw` would join those words.
+measures raw recognition, PDF.js, and external Poppler oracle extraction. On the
+clean language pages (MLOCR-02) the report lists every non-zero score, and the
+run fails when a page goes unscored, when the PDF.js text layer reads worse than
+raw recognition, or when any language's faithful error rises above its ceiling
+in `MLOCR_02_BASELINE_MAX_ERRORS`. Those ceilings are the measured rates rounded
+up to four decimals, so a measured zero stays zero and one more wrong character
+or word on any language fails the run.
+Search, DOCX export and the assistant read page text through PDF.js and
+`pdf-page-ops`. A page whose only text is an invisible OCR layer is read in
+recognition order instead: column by column, one recognized line per line. On a
+skewed scan each OCR line has a rotated baseline that external readers such as
+Poppler can break into short, reversed fragments in layout mode. So
+`pdf-page-ops ocr-text-visibility --with-evb-ocr-text` decodes EVB's own layer
+from its operators (a text object per block, `T*` or a `Td` step per line),
+whichever version wrote it, while painted text keeps visual reading order from
+PDF.js.
 
 Confidence alone does not establish recognition quality. Inspect saved-PDF
 text and real-app search and copying before accepting changes to text order.

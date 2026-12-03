@@ -16,6 +16,7 @@ import {createBrowserPdfCombineOutputErrorEnvelope} from '@app/platform/browser-
 
 const REQUEST_MAGIC = 'EPIC';
 const REQUEST_VERSION = 1;
+const REQUEST_VERSION_FLAT_PAGE_SIZES = 2;
 const REQUEST_VERSION_PAGE_SPECS = 4;
 const REQUEST_VERSION_PAGE_TRANSFORMS = 5;
 const REQUEST_VERSION_COMPACT_MANIFEST = 6;
@@ -31,11 +32,12 @@ const DEFAULT_DPI = 0;
 const MAX_TIFF_FRAMES = 250;
 const REQUEST_HEADER_BYTES = 4 + 6 * 4;
 const INPUT_HEADER_BYTES = 8;
+const V2_INPUT_OPTIONS_BYTES = 4 * 4 + 2 * 8;
 const PAGE_SPEC_HEADER_BYTES = 4 + 2 * 8 + 2 * 4;
 const PAGE_SPEC_TRANSFORM_HEADER_BYTES = PAGE_SPEC_HEADER_BYTES + 4;
 const PAGE_SPEC_FOREGROUND_COLOR_BYTES = 3 * 4;
 export const PDF_IMAGE_COMBINE_WASM_PATH = '/wasm/evb-pdf-image-combine.wasm';
-const WASM_IMAGE_EXTENSIONS = new Set(['.jpeg', '.jpg', '.jp2', '.pgm', '.png', '.ppm', '.tif', '.tiff']);
+const WASM_IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.jpeg', '.jpg', '.jp2', '.pgm', '.png', '.ppm', '.tif', '.tiff', '.webp']);
 const WASM_PREPROCESSABLE_IMAGE_EXTENSIONS = new Set(['.pgm', '.ppm']);
 const WASM_LAYER_IMAGE_EXTENSIONS = new Set(['.jpeg', '.jpg', '.pgm', '.png', '.ppm']);
 const WASM_MASK_EXTENSIONS = new Set(['.pbm']);
@@ -52,6 +54,15 @@ const imageCombineWasm = createNativeWasmToolLoader({
     maxOutputBytes: BROWSER_PDF_COMBINE_MAX_OUTPUT_BYTES,
     trapErrorCode: 'too-large',
 });
+
+export interface ITryCombineImageInputsWasmOptions extends IBrowserPdfCombineWasmImagePreprocessing {
+    /**
+     * Optional per-input page sizes encoded with V2 (`FramePolicy::All`).
+     * Nullish entries encode `(0, 0)` so the combiner keeps each neighbor's
+     * default sizing and multi-frame expansion (e.g. multi-page TIFF).
+     */
+    flatPageSizes?: ReadonlyArray<IBrowserPdfCombinePageSize | null | undefined>;
+}
 
 export type TBrowserPdfCombineWasmOutcome =
     | {
@@ -198,11 +209,25 @@ function resolvePageSpecRequestVersion(pageSpecs: IBrowserPdfCombineWasmPageSpec
     return pageSpecs.some((spec) => spec.rotationDegrees !== undefined) ? REQUEST_VERSION_PAGE_TRANSFORMS : REQUEST_VERSION_PAGE_SPECS;
 }
 
+function hasFlatPageSizeOverrides(
+    inputs: IBrowserPdfCombineInput[],
+    options: ITryCombineImageInputsWasmOptions | undefined,
+): options is ITryCombineImageInputsWasmOptions & {flatPageSizes: ReadonlyArray<IBrowserPdfCombinePageSize | null | undefined>} {
+    return (
+        inputs.length > 0 &&
+        Boolean(options?.flatPageSizes && options.flatPageSizes.length >= inputs.length && options.flatPageSizes.some(Boolean))
+    );
+}
+
 function getV1RequestLength(inputs: IBrowserPdfCombineInput[], encodedNames: Uint8Array[]) {
     return inputs.reduce(
         (total, input, index) => total + INPUT_HEADER_BYTES + (encodedNames[index]?.byteLength ?? 0) + input.data.byteLength,
         REQUEST_HEADER_BYTES,
     );
+}
+
+function getV2RequestLength(inputs: IBrowserPdfCombineInput[], encodedNames: Uint8Array[]) {
+    return getV1RequestLength(inputs, encodedNames) + inputs.length * V2_INPUT_OPTIONS_BYTES;
 }
 
 function getV4RequestLength(pageSpecs: IBrowserPdfCombineWasmPageSpec[], encodedPageInputs: IEncodedWasmInput[][], version: number) {
@@ -216,7 +241,7 @@ function getV4RequestLength(pageSpecs: IBrowserPdfCombineWasmPageSpec[], encoded
     );
 }
 
-function getWasmRequestLength(inputs: IBrowserPdfCombineInput[], options: IBrowserPdfCombineWasmImagePreprocessing | undefined) {
+function getWasmRequestLength(inputs: IBrowserPdfCombineInput[], options: ITryCombineImageInputsWasmOptions | undefined) {
     if (options?.compactManifestLines !== undefined) {
         const encoder = new TextEncoder();
         return (
@@ -240,10 +265,11 @@ function getWasmRequestLength(inputs: IBrowserPdfCombineInput[], options: IBrows
         return getV4RequestLength(pageSpecs, encodedPageInputs, resolvePageSpecRequestVersion(pageSpecs));
     }
     const encoder = new TextEncoder();
-    return getV1RequestLength(
-        inputs,
-        inputs.map((input) => getEncodedName(input, encoder)),
-    );
+    const encodedNames = inputs.map((input) => getEncodedName(input, encoder));
+    if (hasFlatPageSizeOverrides(inputs, options)) {
+        return getV2RequestLength(inputs, encodedNames);
+    }
+    return getV1RequestLength(inputs, encodedNames);
 }
 
 function writeU32(view: DataView, offset: number, value: number) {
@@ -316,6 +342,40 @@ function buildV1WasmRequest(inputs: IBrowserPdfCombineInput[]) {
         if (name === undefined) {
             throw new Error('Missing encoded PDF combine input name');
         }
+        offset = writeInput(request, view, offset, {
+            input,
+            name,
+        });
+    }
+
+    return request;
+}
+
+function buildV2WasmRequest(
+    inputs: IBrowserPdfCombineInput[],
+    flatPageSizes: ReadonlyArray<IBrowserPdfCombinePageSize | null | undefined>,
+) {
+    const encoder = new TextEncoder();
+    const encodedNames = inputs.map((input) => getEncodedName(input, encoder));
+    const request = new Uint8Array(getV2RequestLength(inputs, encodedNames));
+    const view = new DataView(request.buffer);
+    let offset = writeRequestHeader(request, view, REQUEST_VERSION_FLAT_PAGE_SIZES, inputs.length);
+
+    for (const [index, input] of inputs.entries()) {
+        const name = encodedNames[index];
+        if (name === undefined) {
+            throw new Error('Missing encoded PDF combine input name');
+        }
+        const pageSize = flatPageSizes[index];
+        if (pageSize !== null && pageSize !== undefined && !isValidPageSize(pageSize)) {
+            throw new Error('Invalid WASM page spec size');
+        }
+        offset = writeU32(view, offset, 0); // target_ppi
+        offset = writeU32(view, offset, 1); // max_scale (minimum 1 in V2 ABI)
+        offset = writeU32(view, offset, 0); // dark_speckle_area
+        offset = writeU32(view, offset, 0); // jpeg_quality
+        offset = writeF64(view, offset, pageSize ? pageSize.widthPoints : 0);
+        offset = writeF64(view, offset, pageSize ? pageSize.heightPoints : 0);
         offset = writeInput(request, view, offset, {
             input,
             name,
@@ -404,13 +464,16 @@ function buildCompactManifestWasmRequest(inputs: IBrowserPdfCombineInput[], line
     return request;
 }
 
-function buildWasmRequest(inputs: IBrowserPdfCombineInput[], options?: IBrowserPdfCombineWasmImagePreprocessing) {
+function buildWasmRequest(inputs: IBrowserPdfCombineInput[], options?: ITryCombineImageInputsWasmOptions) {
     if (options?.compactManifestLines !== undefined) {
         return buildCompactManifestWasmRequest(inputs, options.compactManifestLines);
     }
     const pageSpecs = resolveRequestPageSpecs(inputs, options);
     if (pageSpecs) {
         return buildV3WasmRequest(pageSpecs, options);
+    }
+    if (hasFlatPageSizeOverrides(inputs, options)) {
+        return buildV2WasmRequest(inputs, options.flatPageSizes);
     }
     return buildV1WasmRequest(inputs);
 }
@@ -436,7 +499,7 @@ function createWasmRequestTooLargeOutcome(): Extract<TBrowserPdfCombineWasmOutco
 
 export async function tryCombineImageInputsWithWasm(
     inputs: IBrowserPdfCombineInput[],
-    options?: IBrowserPdfCombineWasmImagePreprocessing,
+    options?: ITryCombineImageInputsWasmOptions,
     signal?: AbortSignal,
 ): Promise<TBrowserPdfCombineWasmOutcome> {
     throwIfAborted(signal);

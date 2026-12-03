@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'fs/promises';
 import {basename, dirname, isAbsolute, join, resolve} from 'path';
 import {createLogger} from '@electron/utils/createLogger';
@@ -320,14 +321,88 @@ async function applyManagedScratchRecord(scratchPath: string) {
     return settled;
 }
 
+interface IManagedScratchScopeContext {
+    readonly pendingProofs: Set<Promise<boolean>>;
+    readonly childCleanups: Set<Promise<void>>;
+    readonly parent: IManagedScratchScopeContext | undefined;
+    settled: boolean;
+    unprovable: boolean;
+    provenProofCount: number;
+}
+
+const managedScratchScopeStorage = new AsyncLocalStorage<IManagedScratchScopeContext>();
+
+function recordProofInManagedScratchScope(scope: IManagedScratchScopeContext | undefined, proof: Promise<boolean>): void {
+    let current = scope;
+    while (current !== undefined) {
+        const targetScope = current;
+        if (!targetScope.pendingProofs.has(proof)) {
+            targetScope.pendingProofs.add(proof);
+            void proof.then(
+                (proven) => {
+                    if (!proven) {
+                        targetScope.unprovable = true;
+                        targetScope.pendingProofs.delete(proof);
+                    } else if (!targetScope.settled) {
+                        targetScope.provenProofCount += 1;
+                        targetScope.pendingProofs.delete(proof);
+                    }
+                },
+                () => {
+                    targetScope.unprovable = true;
+                    targetScope.pendingProofs.delete(proof);
+                },
+            );
+        }
+        current = targetScope.parent;
+    }
+}
+
+/**
+ * Registers a worker or child-process termination proof with the active
+ * `usingManagedScratchScope` (and any enclosing parent scopes) so scratch
+ * retained on unproven termination is removed once every registered proof
+ * resolves to `true`.
+ */
+export function recordManagedScratchTerminationProof(proof: Promise<boolean>): void {
+    recordProofInManagedScratchScope(managedScratchScopeStorage.getStore(), proof);
+}
+
+/**
+ * Captures a termination-proof sink bound to the current `usingManagedScratchScope`
+ * (if any) so proofs emitted later from external IPC abort handlers, timers, or
+ * worker event callbacks still register with the owning scratch scope.
+ */
+export function captureManagedScratchTerminationProofSink(): ((proof: Promise<boolean>) => void) | undefined {
+    const scope = managedScratchScopeStorage.getStore();
+    if (scope === undefined) {
+        return undefined;
+    }
+    return (proof: Promise<boolean>) => recordProofInManagedScratchScope(scope, proof);
+}
+
+async function finalizeManagedScratchDir(scratchPath: string): Promise<string | undefined> {
+    if (!(await applyManagedScratchRecord(scratchPath))) {
+        return 'its record is not settled';
+    }
+    return rm(scratchPath, {
+        force: true,
+        recursive: true,
+    }).then(
+        () => undefined,
+        (error: unknown) => `removal failed: ${getErrorMessage(error)}`,
+    );
+}
+
 /**
  * Runs `run` in a fresh managed scratch directory and removes it afterwards,
- * unless `run` failed while a native child it started may still be alive: the
- * child may still read or write there, so the directory stays for the stale
- * sweep. Otherwise its record is applied first, and a record that is not
- * settled keeps the directory, so the next start can still recover the
- * originals it names. A failed removal also leaves it to the sweep instead of
- * replacing the outcome of `run`.
+ * unless `run` failed while a native child or worker it started may still be
+ * alive: the child may still read or write there, so removal is deferred until
+ * all registered termination proofs confirm exit (or left for the stale sweep
+ * if no proof was registered or exit cannot be proven). Otherwise its record is
+ * applied first, and a record that is not settled keeps the directory, so the
+ * next start can still recover the originals it names. A failed removal also
+ * leaves it to the sweep instead of replacing the outcome of `run`.
  */
 export async function usingManagedScratchScope<T>(
     prefix: TManagedScratchPrefix,
@@ -335,26 +410,61 @@ export async function usingManagedScratchScope<T>(
     run: (scratchPath: string) => Promise<T>,
 ): Promise<T> {
     const scratchPath = await createManagedScratchTempDir(prefix, rootPath);
+    const scope: IManagedScratchScopeContext = {
+        pendingProofs: new Set(),
+        childCleanups: new Set(),
+        parent: managedScratchScopeStorage.getStore(),
+        settled: false,
+        unprovable: false,
+        provenProofCount: 0,
+    };
     let unprovenTermination: string | undefined;
     try {
-        return await run(scratchPath);
+        return await managedScratchScopeStorage.run(scope, () => run(scratchPath));
     } catch (error) {
         unprovenTermination = getUnprovenNativeTerminationDetail(error);
         throw error;
     } finally {
-        let keepReason = unprovenTermination;
-        if (keepReason === undefined && !(await applyManagedScratchRecord(scratchPath))) {
-            keepReason = 'its record is not settled';
-        }
-        keepReason ??= await rm(scratchPath, {
-            force: true,
-            recursive: true,
-        }).then(
-            () => undefined,
-            (error: unknown) => `removal failed: ${getErrorMessage(error)}`,
-        );
-        if (keepReason !== undefined) {
-            logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${keepReason}`);
+        scope.settled = true;
+        if (unprovenTermination !== undefined) {
+            const pendingProofs = [...scope.pendingProofs];
+            const childCleanups = [...scope.childCleanups];
+            if (!scope.unprovable && pendingProofs.length === 0 && scope.provenProofCount > 0) {
+                if (childCleanups.length > 0) {
+                    await Promise.allSettled(childCleanups);
+                }
+                const keepReason = await finalizeManagedScratchDir(scratchPath);
+                if (keepReason !== undefined) {
+                    logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${keepReason}`);
+                }
+            } else if (!scope.unprovable && pendingProofs.length > 0) {
+                logger.warn(`Deferring managed scratch "${scratchPath}" removal until termination proof settles: ${unprovenTermination}`);
+                const deferredCleanup = (async () => {
+                    const settledProofs = await Promise.allSettled(pendingProofs);
+                    await Promise.allSettled(childCleanups);
+                    const allProven =
+                        !scope.unprovable && settledProofs.every((result) => result.status === 'fulfilled' && result.value === true);
+                    if (!allProven) {
+                        logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: termination proof did not confirm exit`);
+                        return;
+                    }
+                    const deferredKeepReason = await finalizeManagedScratchDir(scratchPath);
+                    if (deferredKeepReason !== undefined) {
+                        logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${deferredKeepReason}`);
+                    }
+                })();
+                if (scope.parent !== undefined) {
+                    scope.parent.childCleanups.add(deferredCleanup);
+                }
+                void deferredCleanup;
+            } else {
+                logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${unprovenTermination}`);
+            }
+        } else {
+            const keepReason = await finalizeManagedScratchDir(scratchPath);
+            if (keepReason !== undefined) {
+                logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${keepReason}`);
+            }
         }
     }
 }

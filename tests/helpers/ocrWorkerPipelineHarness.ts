@@ -1,17 +1,18 @@
-import {mkdtemp, writeFile} from 'node:fs/promises';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
+import {randomUUID} from 'node:crypto';
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {vi} from 'vitest';
 import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
 import type {TDesktopOcrEngineRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import {readPnmSize} from '@ocr-core/ppmRaster';
+import type {IOcrRasterRecipeIdentity} from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
+import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
+import {encodePnm, readPnmSize} from '@ocr-core/ppmRaster';
+import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import {tesseractHocrLine} from '@tests/helpers/tesseractHocr';
 import {getErrorMessage} from '@electron/utils/error';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 
 export interface IOcrWorkerPipelineHarness {
@@ -23,14 +24,117 @@ export interface IOcrWorkerPipelineHarness {
     start: (jobId?: string) => Promise<{result: TOcrJobResult}>;
     /** The word the engine reads before "page N"; change it to tell a fresh recognition from a restored one. */
     word: string;
+    /** Optional raster recipe identity override to test checkpoint invalidation on raster policy/asset changes. */
+    rasterRecipeIdentity?: IOcrRasterRecipeIdentity;
 }
 
 // Page N is 600 + 10 N points wide, so its 72 DPI raster tells the engine which page it reads.
 const PAGE_WIDTH = (pageNumber: number) => 600 + 10 * pageNumber;
+const PAGE_HEIGHT = 800;
+
+function createInProcessRasterHostOpener(pageCount: number, fallbackRoot: string) {
+    return async (options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
+        options.signal?.throwIfAborted();
+        const jobDir = join(options.scratchRoot ?? fallbackRoot, `harness-raster-${randomUUID()}`);
+        const stagedDir = join(jobDir, 'staged');
+        await mkdir(stagedDir, {recursive: true});
+        let seq = 0;
+        let pagesRendered = 0;
+
+        return {
+            jobId: `harness-job-${randomUUID()}`,
+            revisionId: 'harness-rev-1',
+            numPages: pageCount,
+            rendererPid: process.pid,
+            rendererStartTime: '0',
+            engineIdentity: 'harness-pdf-raster-host',
+            stagedDir,
+            sourceWitness: options.expectedSourceWitness ?? {dev: '0', ino: '0', size: '1', mtimeNs: '0'},
+            probePage: async (request) => {
+                options.signal?.throwIfAborted();
+                request.signal?.throwIfAborted();
+                seq += 1;
+                return {
+                    seq,
+                    page: request.page,
+                    view: [0, 0, PAGE_WIDTH(request.page), PAGE_HEIGHT],
+                    userUnit: 1,
+                    rotate: 0,
+                };
+            },
+            renderPage: async (request) => {
+                options.signal?.throwIfAborted();
+                request.signal?.throwIfAborted();
+                seq += 1;
+                pagesRendered += 1;
+                const dims = resolvePdfRasterDimensions(
+                    {
+                        widthPoints: request.box.widthPoints,
+                        heightPoints: request.box.heightPoints,
+                        rotation: request.rotation,
+                        userUnit: request.userUnit,
+                    },
+                    request.dpi,
+                );
+                const channels = request.channels ?? 3;
+                const pixels = new Uint8Array(dims.widthPx * dims.heightPx * channels).fill(255);
+                const pnm = encodePnm(dims.widthPx, dims.heightPx, channels, pixels);
+                const outputPath = join(stagedDir, `page-${request.page}-seq${seq}.${channels === 1 ? 'pgm' : 'ppm'}`);
+                await writeFile(outputPath, pnm);
+                return {
+                    seq,
+                    page: request.page,
+                    outputPath,
+                    width: dims.widthPx,
+                    height: dims.heightPx,
+                    channels,
+                    format: channels === 1 ? 'P5' : 'P6',
+                    bytes: pnm.byteLength,
+                    headerBytes: pnm.byteLength - pixels.byteLength,
+                    renderDurationMs: 1,
+                    downloadDurationMs: 1,
+                    verifyDurationMs: 1,
+                    totalDurationMs: 3,
+                    rendererWorkingSetKb: 1024,
+                };
+            },
+            getMetrics: () => ({
+                jobId: 'harness-job',
+                rendererPid: process.pid,
+                rendererStartTime: '0',
+                engineIdentity: 'harness-pdf-raster-host',
+                rangeRequests: 1,
+                aggregateReadBytes: 1024,
+                uniqueReadBytes: 1024,
+                pagesRendered,
+                peakScratchReservedBytes: 4096,
+                peakRendererWorkingSetKb: 1024,
+                openDurationMs: 1,
+                closeDurationMs: 1,
+                terminationProven: true,
+            }),
+            close: async (closeOptions) => {
+                if (!closeOptions?.keepStagedOutputs) {
+                    await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+                }
+                return {
+                    terminationProven: true,
+                    closeDurationMs: 1,
+                    scratchRemoved: !closeOptions?.keepStagedOutputs,
+                    stagedDir,
+                };
+            },
+            cleanupStagedOutputs: async () => {
+                await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+            },
+        };
+    };
+}
 
 /**
- * Runs the real desktop OCR job in this process with real Poppler rasters and
- * a scripted engine in place of the worker pool.
+ * Runs the real desktop OCR job in plain Node with an injected in-process
+ * `pdfRasterHost` mock (zero `pdftoppm` fallback) and a scripted engine in
+ * place of the worker pool.
  */
 export async function createOcrWorkerPipelineHarness(
     options: {
@@ -47,7 +151,7 @@ export async function createOcrWorkerPipelineHarness(
     const document = await PDFDocument.create();
     const pages = Array.from({length: options.pageCount ?? 3}, (_, index) => index + 1);
     for (const pageNumber of pages) {
-        document.addPage([PAGE_WIDTH(pageNumber), 800]);
+        document.addPage([PAGE_WIDTH(pageNumber), PAGE_HEIGHT]);
     }
     await writeFile(sourcePdfPath, await document.save());
 
@@ -78,6 +182,7 @@ export async function createOcrWorkerPipelineHarness(
         controller: AbortController;
         settled: Promise<unknown>;
     } | null = null;
+    const openRasterJob = createInProcessRasterHostOpener(pages.length, root);
 
     const harness: IOcrWorkerPipelineHarness = {
         calls: [],
@@ -139,10 +244,10 @@ export async function createOcrWorkerPipelineHarness(
                 },
                 paths: {
                     tessdataPath: root,
-                    pdftoppmBinary: getPdfNativeToolPaths().pdftoppm,
-                    pdftotextBinary: getPdfNativeToolPaths().pdftotext,
                     tempDir: root,
                 },
+                openRasterJob,
+                ...(harness.rasterRecipeIdentity === undefined ? {} : {rasterRecipeIdentity: harness.rasterRecipeIdentity}),
                 runEngine,
                 prepareLanguageModels: async () => {},
                 prepareEarlyPrintModels: async () => {},
@@ -169,18 +274,12 @@ export async function createOcrWorkerPipelineHarness(
     return harness;
 }
 
-/** Probe the same bundled/system executables the pipeline will spawn. */
+/** Probe Wasm tool readiness for pipeline tests (zero Poppler requirement). */
 export async function hasOcrWorkerPipelineTools() {
-    const tools = getPdfNativeToolPaths();
-    const run = promisify(execFile);
-    return Promise.all([
-        runDesktopQpdfWasm(['--version'], {
-            timeoutMs: 10_000,
-            commandLabel: 'qpdf(ocr-harness-probe)',
-        }),
-        run(tools.pdftoppm, ['-v']),
-        run(tools.pdftotext, ['-v']),
-    ])
+    return runDesktopQpdfWasm(['--version'], {
+        timeoutMs: 10_000,
+        commandLabel: 'qpdf(ocr-harness-probe)',
+    })
         .then(() => true)
         .catch(() => false);
 }

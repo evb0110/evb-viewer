@@ -3,6 +3,7 @@ import type {IPdfNativePageGeometry, IPdfNativePageSizesExactOptions, IPdfOpenin
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
+import {getUnprovenNativeTerminationDetail, hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
@@ -11,13 +12,10 @@ import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/
 import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getRecentFiles} from '@electron/recentFiles';
 import {readingViewSourceOf, readRecentReadingViewOf} from '@electron/recentReadingViews';
-import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
-import {runNativeToolCommand, type IRunNativeToolCommandOptions} from '@electron/native-tools/runNativeToolCommand';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
 import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
-import {NativeProcessError} from '@electron/native-tools/processResult';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
@@ -35,18 +33,15 @@ import {getAppTempDir} from '@electron/utils/appTempDir';
 import {readPdfNativePageGeometry} from '@electron/pdf/pdfPageSizes';
 import * as v from 'valibot';
 
-const PDFINFO_TIMEOUT_MS = 20_000;
-const PDFINFO_BASE_STDOUT_BYTES = 256 * 1024;
 const logger = createLogger('native-pdf-metadata');
 
-function withPopplerEnv(env: NodeJS.ProcessEnv | undefined, options: IRunNativeToolCommandOptions): IRunNativeToolCommandOptions {
-    return env
-        ? {
-              ...options,
-              env,
-          }
-        : options;
-}
+const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
+    'encrypted',
+    'needs-password',
+    'corrupt-xref',
+    'unsupported-filter',
+    'no-pages',
+]);
 
 function normalizePdfOpeningIdentity(value: {size: number; modifiedAt: unknown}) {
     return {
@@ -73,17 +68,6 @@ async function resolvePdfOpeningGeometryPath(context: IDocumentsSenderIdContext,
         }
     }
     return resolvePdfPath(context, filePath);
-}
-
-// Poppler's answer for an encrypted PDF read without its password. Opening
-// geometry is read before the password prompt, so this is an expected outcome.
-function isPasswordRequiredPdfInfoFailure(error: unknown) {
-    return (
-        error instanceof NativeProcessError &&
-        error.kind === 'exit-code' &&
-        error.exitCode === 1 &&
-        error.message.includes('Command Line Error: Incorrect password')
-    );
 }
 
 function throwIfAborted(signal: AbortSignal) {
@@ -417,29 +401,26 @@ async function readPdfOpeningGeometry(
                     pages = prepared?.pages ?? (await readExactPageGeometry(physicalPath, signal, cancelGroup));
                 } catch (error) {
                     throwIfAborted(signal);
-                    logger.warn(`PDF opening page geometry unavailable: ${getErrorMessage(error)}`);
-                    // Preserve password prompting and Poppler's malformed/recovery
-                    // handling. Its dimensions omit UserUnit, so only a complete
-                    // exact table may size the opening skeleton.
-                    const tools = getPdfNativeToolPaths();
-                    await runNativeToolCommand(
-                        tools.pdfinfo,
-                        ['-f', '1', '-l', '1', physicalPath],
-                        withPopplerEnv(buildPopplerEnv(tools), {
-                            timeoutMs: PDFINFO_TIMEOUT_MS,
-                            maxStdoutBytes: PDFINFO_BASE_STDOUT_BYTES,
-                            rejectOnStdoutTruncation: true,
-                            commandLabel: 'pdfinfo-opening-geometry',
-                            signal,
-                            cancelGroup,
-                        }),
-                    ).catch((error: unknown) => {
-                        if (!isPasswordRequiredPdfInfoFailure(error)) {
-                            throw error;
-                        }
-                    });
-                    throwIfAborted(signal);
-                    return null;
+                    if (
+                        isAbortError(error) ||
+                        getUnprovenNativeTerminationDetail(error) !== undefined ||
+                        error instanceof NativeToolBuildMismatchError
+                    ) {
+                        throw error;
+                    }
+                    if (hasNativeErrorCode(error) && (error.code === 'encrypted' || error.code === 'needs-password')) {
+                        // Opening geometry runs before the password prompt, so
+                        // an encrypted trailer is an expected no-shape outcome.
+                        logger.debug(`PDF opening page geometry skipped for encrypted PDF: ${getErrorMessage(error)}`);
+                        return null;
+                    }
+                    if (hasNativeErrorCode(error) && NON_FATAL_OPENING_GEOMETRY_ERROR_CODES.has(error.code)) {
+                        // Leave repairable recovery or malformed refusal to the
+                        // ordinary document open flow without an uncertain shape.
+                        logger.warn(`PDF opening page geometry unavailable: ${getErrorMessage(error)}`);
+                        return null;
+                    }
+                    throw error;
                 }
                 const pageNumber = requirePageNumber(openingPage, pages.length);
                 const opening = pages[pageNumber - 1]!;

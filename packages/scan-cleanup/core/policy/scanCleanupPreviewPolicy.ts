@@ -23,7 +23,7 @@ import {
 import {detectPageRasterFromPageSize, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {resolveScanCleanupPipelineMaxPixels, resolveScanCleanupRequestedRenderDpi} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {describeScanCleanupNativeWarnings, formatScanCleanupWarningEvent} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
-import {PREVIEW_DPI, toCropBoxPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {PREVIEW_DPI, resolveScanCleanupHostPageGeometry, toCropBoxPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     createScanCleanupFacingPairGeometry,
     type IScanCleanupFacingPairGeometry,
@@ -392,6 +392,7 @@ export function planScanCleanupDetailPreview(input: {
     sourceDpiCandidate: number | null | undefined;
     sourceRasterDetected: boolean;
     rasterMaxPixels?: number;
+    pageSize?: IPdfPageSize | undefined;
 }): TScanCleanupDetailPreviewPlan {
     const {request, baseRaw} = input;
     const pendingViewports = filterUnenlargedDetailViewports(request.detail.viewports, input.baseOutputs, input.baseRenderDpi);
@@ -415,8 +416,9 @@ export function planScanCleanupDetailPreview(input: {
     }
     const renderScale = renderDpi / input.baseRenderDpi;
     const rawRenderScale = renderDpi / baseRaw.dpi;
-    const fullSourceWidthPx = Math.max(1, Math.round(baseRaw.width * rawRenderScale));
-    const fullSourceHeightPx = Math.max(1, Math.round(baseRaw.height * rawRenderScale));
+    const geometryExtent = input.pageSize === undefined ? null : resolveScanCleanupHostPageGeometry(input.pageSize, renderDpi);
+    const fullSourceWidthPx = geometryExtent?.expectedWidthPx ?? Math.max(1, Math.round(baseRaw.width * rawRenderScale));
+    const fullSourceHeightPx = geometryExtent?.expectedHeightPx ?? Math.max(1, Math.round(baseRaw.height * rawRenderScale));
     const maxSourcePixels = resolveScanCleanupPipelineMaxPixels(request.detail.outputMode, input.rasterMaxPixels);
     const pageOverride = getScanCleanupPageOverride(
         request.options.pageOverrides,

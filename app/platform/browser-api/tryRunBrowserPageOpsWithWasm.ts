@@ -27,6 +27,8 @@ import {
     type IBrowserPageOpsWorkerResultMap,
 } from '@contracts/browserPageOpsWorker';
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
+import {isRecord} from '@contracts/runtimeGuards';
+import {resolvePdfjsPageCropStatus, type IPdfjsRectBox, type TPdfjsPageCropStatus} from '@pdf-core/pdfjsPageText';
 import {exceedsWasmMemoryHighWater} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {
@@ -76,7 +78,7 @@ type TFileReadType =
     | 'ocrTextVisibility'
     | 'classifyPageImages';
 /** Requests that carry their document in the request buffer. */
-type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree' | 'decrypt'>;
+type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree' | 'decrypt' | 'readPageCropStatuses'>;
 
 type TBrowserPageOpsWasmRequest = {
     [K in TByteRequestType]: {
@@ -639,6 +641,121 @@ async function runRepairPageTree(
     }
 }
 
+function decodeSidecarBox(record: Record<string, unknown>, prefix: 'media' | 'crop'): IPdfjsRectBox | null | undefined {
+    const x = record[`${prefix}XPoints`];
+    const y = record[`${prefix}YPoints`];
+    const width = record[`${prefix}WidthPoints`];
+    const height = record[`${prefix}HeightPoints`];
+    if (
+        (x === undefined || x === null) &&
+        (y === undefined || y === null) &&
+        (width === undefined || width === null) &&
+        (height === undefined || height === null)
+    ) {
+        return null;
+    }
+    if (
+        typeof x === 'number' &&
+        Number.isFinite(x) &&
+        typeof y === 'number' &&
+        Number.isFinite(y) &&
+        typeof width === 'number' &&
+        Number.isFinite(width) &&
+        typeof height === 'number' &&
+        Number.isFinite(height)
+    ) {
+        return {x, y, width, height};
+    }
+    return undefined;
+}
+
+/**
+ * Classifies effective crop status for a window of pages in one range-backed
+ * metadata-only pass over `payload.source`, discarding each bounded JSONL
+ * sidecar chunk immediately after extracting requested pages.
+ */
+async function runReadPageCropStatuses(
+    tool: IPdfPageOpsWasmExports,
+    payload: IBrowserPageOpsWasmRequestMap['readPageCropStatuses'],
+): Promise<IBrowserPageOpsWasmResultMap['readPageCropStatuses'] | IBrowserPageOpsWasmFailure> {
+    const requested = new Set(payload.pages);
+    const statuses = new Map<number, TPdfjsPageCropStatus>();
+    const decoder = new TextDecoder();
+    let pendingLine = '';
+    let sawHeader = false;
+    const processLine = (rawLine: string) => {
+        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+        if (line.length === 0) {
+            return;
+        }
+        if (!sawHeader) {
+            sawHeader = true;
+            return;
+        }
+        const parsed: unknown = JSON.parse(line);
+        if (!isRecord(parsed) || !Array.isArray(parsed.pages)) {
+            return;
+        }
+        for (const entry of parsed.pages) {
+            if (!isRecord(entry) || typeof entry.pageNumber !== 'number' || !requested.has(entry.pageNumber)) {
+                continue;
+            }
+            const mediaBox = decodeSidecarBox(entry, 'media');
+            const cropBox = decodeSidecarBox(entry, 'crop');
+            const cropStatus: TPdfjsPageCropStatus =
+                cropBox === undefined ? 'unknown' : resolvePdfjsPageCropStatus(mediaBox ?? null, cropBox);
+            statuses.set(entry.pageNumber, cropStatus);
+        }
+    };
+    const files: IPageStructureFiles = {
+        sources: [await blobSource(payload.source)],
+        sink: {
+            write: (bytes) => {
+                pendingLine += decoder.decode(bytes, {stream: true});
+                for (let newline = pendingLine.indexOf('\n'); newline >= 0; newline = pendingLine.indexOf('\n')) {
+                    processLine(pendingLine.slice(0, newline));
+                    pendingLine = pendingLine.slice(newline + 1);
+                }
+            },
+            read: () => {
+                throw new Error('Page crop status read reads nothing');
+            },
+        },
+        copy: () => Promise.reject(new Error('Page crop status read copies nothing')),
+    };
+    try {
+        const output = await withOpenFiles(files, async () =>
+            runFileRequest(
+                tool,
+                {
+                    operation: OPERATION_CODES.readPageSizesSidecar,
+                    sourceCount: 1,
+                    afterPage: 1,
+                },
+                cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : undefined,
+            ),
+        );
+        if (isBrowserPageOpsWasmFailure(output)) {
+            return output;
+        }
+        pendingLine += decoder.decode();
+        if (pendingLine.length > 0) {
+            processLine(pendingLine);
+            pendingLine = '';
+        }
+        return {
+            pages: payload.pages.map((pageNumber) => ({
+                pageNumber,
+                cropStatus: statuses.get(pageNumber) ?? 'unknown',
+            })),
+        };
+    } catch (error) {
+        return createWasmFailure('invalid-request', getErrorMessage(error));
+    } finally {
+        evictIfAboveHighWater(tool);
+    }
+}
+
 /**
  * Runs a page operation in this thread's engine. `beforeRun` is awaited once
  * the module has loaded and before any input enters the engine; a caller
@@ -668,6 +785,11 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         type === 'classifyPageImages'
     ) {
         return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
+            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
+        >;
+    }
+    if (type === 'readPageCropStatuses') {
+        return runReadPageCropStatuses(tool, payload as IBrowserPageOpsWasmRequestMap['readPageCropStatuses']) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

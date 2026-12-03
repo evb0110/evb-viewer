@@ -665,7 +665,11 @@ fn editing_a_stamp_preserves_shared_appearance_and_raster_pixels_in_both_writers
                     image_bytes
                 );
                 let render = |path: &Path, x: &str| {
-                    let rendered = std::process::Command::new("pdftoppm")
+                    let rendered = std::process::Command::new(markup_external_tool::tool_path(
+                        "PDFTOPPM_PATH",
+                        "poppler",
+                        "pdftoppm",
+                    ))
                         .args([
                             "-singlefile",
                             "-r",
@@ -921,11 +925,15 @@ fn nested_managed_stamp_moves_resizes_reuses_image_and_renders_at_new_coordinate
     assert!((moved.rect.width - 0.40).abs() < 1e-6);
     assert!((moved.rect.height - 0.25).abs() < 1e-6);
 
-    let rendered = std::process::Command::new("pdftoppm")
-        .args(["-singlefile", "-r", "72"])
-        .arg(&pdf_path)
-        .output()
-        .unwrap();
+    let rendered = std::process::Command::new(markup_external_tool::tool_path(
+        "PDFTOPPM_PATH",
+        "poppler",
+        "pdftoppm",
+    ))
+    .args(["-singlefile", "-r", "72"])
+    .arg(&pdf_path)
+    .output()
+    .unwrap();
     assert!(
         rendered.status.success(),
         "{}",

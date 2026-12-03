@@ -16,6 +16,7 @@ import {
     resolveSourceDpi,
     type IRunScanCleanupPipelineDependencies,
     type IRunScanCleanupPipelineRequest,
+    type IScanCleanupExecutedEngineModule,
     type IScanCleanupWorkerPaths,
     type IPdfPageSize,
     type IDetectedPageRaster,
@@ -218,12 +219,12 @@ export async function runLosslessScanCleanup(
         pageNumbers,
         pageSizeStore,
         pdftoppmBinary: paths.pdftoppmBinary,
-        pdfinfoBinary: paths.pdfinfoBinary,
         qpdfBinary: paths.qpdfBinary,
         runCommand: dependencies.runCommand,
         signal,
         log,
     });
+    const executedScanCleanupModules: IScanCleanupExecutedEngineModule[] = [];
     for (const batch of iterateScanCleanupPageBatches(pageNumbers.length)) {
         signal.throwIfAborted();
         const batchPageNumbers = collectScanCleanupPageScopeBatch(pageNumbers, batch);
@@ -384,6 +385,11 @@ export async function runLosslessScanCleanup(
                 allowedPathRoot: scratch,
                 maxThreads: losslessSidecarMaxThreads,
                 ...(context.onRecoveryPending === undefined ? {} : {onRecoveryPending: context.onRecoveryPending}),
+                onResult: (result) => {
+                    if (result.executedEngineModules !== undefined) {
+                        executedScanCleanupModules.push(...result.executedEngineModules);
+                    }
+                },
             },
         );
         activePages.clear();
@@ -461,6 +467,7 @@ export async function runLosslessScanCleanup(
                 (isScanCleanupCliFallbackSentinel(paths.pdfPageOpsBinary) ? 'cli-fallback-qpdf-page-ops' : 'native-pdf-page-ops'),
             transportMode: request.transportMode ?? paths.transportMode ?? 'source-preserved',
             ...(request.provenance === undefined ? {} : {reusableNativeBinarySha256s: request.provenance.nativeBinarySha256s}),
+            ...(executedScanCleanupModules.length === 0 ? {} : {executedScanCleanupModules}),
         }),
     });
     await writeFile(join(scratch, 'scan-cleanup-provenance-stamp.json'), `${JSON.stringify(stamp, null, 2)}\n`);

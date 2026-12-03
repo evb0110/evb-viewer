@@ -17,6 +17,7 @@ import {
     runCliNativeToolCommand,
     runCliScanCleanupSidecar,
 } from '@scripts/scanCleanupCliAdapters';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 const MIB = 1024 * 1024;
 const PAGE_COUNT = 8;
@@ -47,15 +48,9 @@ const scanCleanupBinary =
         const debugBuild = join(process.cwd(), 'native', 'target', 'debug', 'evb-scan-cleanup');
         return existsSync(debugBuild) ? debugBuild : null;
     })();
-const pdftoppmBinary = resolveCliNativeToolPath('pdftoppm', 'poppler', process.cwd());
 const pdfPageOpsBinary = resolveCliNativeToolPath('evb-pdf-page-ops', 'pdf-page-ops', process.cwd(), process.env.EVB_PDF_PAGE_OPS_PATH);
-const missingNativeTools = [
-    scanCleanupBinary === null ? 'evb-scan-cleanup' : '',
-    pdftoppmBinary === null ? 'pdftoppm' : '',
-    pdfPageOpsBinary === null ? 'evb-pdf-page-ops' : '',
-].filter(Boolean);
-if (process.env.EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS === '1' && missingNativeTools.length > 0) {
-    throw new Error(`Required native detection integration prerequisites missing: ${missingNativeTools.join(', ')}`);
+if (process.env.EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS === '1' && scanCleanupBinary === null) {
+    throw new Error('Required native detection integration prerequisites missing: evb-scan-cleanup');
 }
 
 const dirs: string[] = [];
@@ -100,17 +95,23 @@ async function writeVariableGeometryPdf(path: string) {
     await writeFile(path, await pdf.save());
 }
 
-describe.skipIf(scanCleanupBinary === null || pdftoppmBinary === null || pdfPageOpsBinary === null)(
-    `scan cleanup detection against the real sidecar under a bounded window${missingNativeTools.length ? ` (skipped: missing ${missingNativeTools.join(', ')})` : ''}`,
+describe.skipIf(scanCleanupBinary === null)(
+    `scan cleanup detection against the real sidecar under a bounded window${scanCleanupBinary === null ? ' (skipped: missing evb-scan-cleanup)' : ''}`,
     () => {
         it('analyzes every page of a document that does not fit the scratch budget whole', async () => {
+            const pdftoppmBinary = resolveExternalPdfOracle('pdftoppm');
+            if (pdfPageOpsBinary === null) {
+                throw new Error(
+                    'Required pdf-page-ops Wasm module is missing; run node scripts/ensure-wasm-artifacts.mjs or set EVB_PDF_PAGE_OPS_PATH.',
+                );
+            }
             const temporaryRoot = await mkdtemp(join(tmpdir(), 'scan-cleanup-window-e2e-'));
             dirs.push(temporaryRoot);
             const sourcePdfPath = join(temporaryRoot, 'source.pdf');
             await writeVariableGeometryPdf(sourcePdfPath);
             const pageSizes: IPdfPageSize[] = [];
             for await (const chunk of readPdfPageSizeChunks(sourcePdfPath, {
-                pdfPageOpsBinary: pdfPageOpsBinary!,
+                pdfPageOpsBinary,
                 tempDir: temporaryRoot,
                 runCommand: runCliNativeToolCommand,
                 log: () => undefined,
@@ -205,7 +206,7 @@ describe.skipIf(scanCleanupBinary === null || pdftoppmBinary === null || pdfPage
                     fileSystem,
                     getTempDir: () => temporaryRoot,
                     getAvailableScratchBytes: () => Promise.resolve(AVAILABLE_SCRATCH_BYTES),
-                    getPdftoppmBinary: () => pdftoppmBinary!,
+                    getPdftoppmBinary: () => pdftoppmBinary,
                     resolveBinary: () => scanCleanupBinary,
                     renderPage: renderers.renderPage,
                     renderPagePpm: renderers.renderPagePpm,

@@ -6,6 +6,8 @@ import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {availableParallelism} from 'node:os';
 import {promisify} from 'node:util';
 import {basename, join, resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {isExternalPdfOracleTool, resolveExternalPdfOracle} from './externalPdfOracle.mjs';
 import {checkQpdf, inspectPdf, validateCorpus} from './verify-interop-corpus.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -24,13 +26,14 @@ function fail(message) {
 }
 
 async function runCommand(command, args, options = {}) {
+    const resolvedCommand = isExternalPdfOracleTool(command) ? resolveExternalPdfOracle(command, {env: options.env}) : command;
     try {
-        return await execFileAsync(command, args, {
+        return await execFileAsync(resolvedCommand, args, {
             maxBuffer: 1024 * 1024,
             ...options,
         });
     } catch (caught) {
-        throw new Error(`${command} ${args.join(' ')} failed: ${caught.message}`, {cause: caught});
+        throw new Error(`${resolvedCommand} ${args.join(' ')} failed: ${caught.message}`, {cause: caught});
     }
 }
 
@@ -228,6 +231,8 @@ function argumentValues(name) {
 }
 
 export async function verifyInteropRendering({artifactDirectory, corpusDirectory, inputPaths}) {
+    resolveExternalPdfOracle('pdftoppm');
+    resolveExternalPdfOracle('pdfinfo');
     const outputDirectory = artifactDirectory ? resolve(artifactDirectory) : await mkdtemp('/tmp/evb-interop-render-');
     await mkdir(outputDirectory, {recursive: true});
     let expectedEntries = new Map();
@@ -277,7 +282,7 @@ export async function verifyInteropRendering({artifactDirectory, corpusDirectory
     return result;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
     const corpusDirectory = resolve(
         process.env.EVB_INTEROP_CORPUS_DIR ?? join(import.meta.dirname, '..', 'tests/fixtures/electron/interop'),
     );

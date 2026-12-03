@@ -15,10 +15,11 @@ import type {
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {createStableJobBrokerOwnerId, mainJobBroker} from '@electron/resources/jobBroker';
+import {createStableJobBrokerOwnerId, mainJobBroker, resolveLiveMemoryReserveBytes} from '@electron/resources/jobBroker';
+import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
-import {resolveNativePdfImageCombinePath} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
+import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import {resolveHostImageCombineWasmPath} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
@@ -55,16 +56,32 @@ import {reclaimScanCleanupCheckpoint} from '@evb/scan-cleanup/core/conversionChe
 import {
     SCAN_CLEANUP_JOB_RETENTION_POLICY,
     classifyScanCleanupPreviewError as classifyPreviewError,
-    resolveScanCleanupPreviewPath as resolvePreviewPath,
     resolveScanCleanupPreviewRasterAdmissionPolicy as resolvePreviewRasterAdmissionPolicy,
+    resolveScanCleanupPreviewRasterMaxPixels,
     resolveScanCleanupPreviewRasterSlotResidentBytes,
     scanCleanupScratchShortfall,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
+import {
+    getScanCleanupEngineIdentity,
+    recoverAndSweepAbandonedScanCleanupScratchDirs,
+    resolveScanCleanupConversionLeaseResidentBytes,
+    resolveScanCleanupSingleWasmPath,
+    resolveScanCleanupThreadsWasmPath,
+} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+
+export {recoverAndSweepAbandonedScanCleanupScratchDirs};
 import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
 import {createEpochMs} from '@contracts/timestamps';
 import {createJobId, requireJobId, type TJobId} from '@contracts/shared';
 import {attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import {
+    resolveScanCleanupDocumentGuardrail,
+    resolveScanCleanupPipelineMaxPixels,
+    resolveScanCleanupPlannedDpi,
+} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import {resolveScanCleanupPageRasterPixels} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {normalizeScanCleanupUserUnit, SCAN_CLEANUP_HOST_RASTER_SENTINEL} from '@evb/scan-cleanup/core/types';
 import {
     claimScanCleanupDetectionResultStore,
     isScanCleanupDetectionResultStoreRegistered,
@@ -455,6 +472,177 @@ export interface IScanCleanupService {
     acknowledgeCompletedOutputs: (outputPaths: readonly TDocumentRef[]) => Promise<void>;
 }
 
+function mayScanCleanupOptionsProduceLayeredFinalOutput(options: IScanCleanupStartRequest['options']): boolean {
+    if (options.preserveOriginalQuality === true) {
+        return false;
+    }
+    const configuredModes = [
+        options.outputMode,
+        ...(options.pageOverrideDefaults?.outputModeOverride === undefined ? [] : [options.pageOverrideDefaults.outputModeOverride]),
+        ...Object.values(options.pageOverrides ?? {}).flatMap((override) =>
+            override.outputModeOverride === undefined ? [] : [override.outputModeOverride],
+        ),
+    ];
+    return configuredModes.some((mode) => mode === 'mixed' || mode === 'auto');
+}
+
+const DEFAULT_PLANNED_SCAN_SOURCE_DPI = 300;
+const LOSSLESS_ANALYSIS_DPI = 150;
+
+/**
+ * Estimates the peak planned raster pixel count for a conversion job from the
+ * PDF's page geometry and dominant-image metadata before taking the conversion
+ * broker lease, so small jobs are not held behind mode-maximum worst-case caps.
+ * Falls back to `fallbackMaxPixels` when geometry cannot be probed ahead of time.
+ */
+export interface IScanCleanupConversionPlanMetrics {
+    peakPixels: number;
+    inspectedPages: number;
+}
+
+const MATCHED_CANVAS_DESKEW_HEADROOM = 1.1;
+
+export async function estimateScanCleanupConversionPlanMetrics(input: {
+    sourcePdfPath: string;
+    options: IScanCleanupStartRequest['options'];
+    sourcePageNumbers?: readonly number[];
+    sourcePageRange?: {startPageNumber: number; endPageNumber: number};
+    fallbackMaxPixels: number;
+    pdfPageOpsBinary: string | null;
+    tempDir: string;
+    signal?: AbortSignal;
+}): Promise<IScanCleanupConversionPlanMetrics> {
+    const fallback = Math.max(1, Math.floor(input.fallbackMaxPixels));
+    if (!input.pdfPageOpsBinary) {
+        return {peakPixels: fallback, inspectedPages: 0};
+    }
+    const selectedSet = input.sourcePageNumbers !== undefined ? new Set(input.sourcePageNumbers) : null;
+    const range = input.sourcePageRange;
+    const isLossless = input.options.preserveOriginalQuality === true;
+    const matchPageSize = input.options.matchPageSize === true;
+    let peakPixels = 0;
+    let maxMatchedWidthPx = 0;
+    let maxMatchedHeightPx = 0;
+    let inspectedPages = 0;
+    const store = createPdfPageSizeStore(input.sourcePdfPath, {
+        pdfPageOpsBinary: input.pdfPageOpsBinary,
+        tempDir: input.tempDir,
+        ...(input.signal === undefined ? {} : {signal: input.signal}),
+    });
+    try {
+        await store.forEachChunk((chunk) => {
+            for (const pageSize of chunk.pages) {
+                if (selectedSet !== null && !selectedSet.has(pageSize.pageNumber)) {
+                    continue;
+                }
+                if (range !== undefined && (pageSize.pageNumber < range.startPageNumber || pageSize.pageNumber > range.endPageNumber)) {
+                    continue;
+                }
+                const pageOverride = getScanCleanupPageOverride(
+                    input.options.pageOverrides,
+                    requirePageNumber(pageSize.pageNumber),
+                    input.options.pageOverrideDefaults,
+                    input.options.marginsMm,
+                );
+                if (pageOverride.excluded) {
+                    continue;
+                }
+                inspectedPages += 1;
+                const configuredMode = pageOverride.outputModeOverride ?? input.options.outputMode;
+                const pageMaxPixels = resolveScanCleanupPipelineMaxPixels(configuredMode === 'auto' ? undefined : configuredMode, fallback);
+                const userUnit = normalizeScanCleanupUserUnit(pageSize.userUnit);
+                let plannedDpi = LOSSLESS_ANALYSIS_DPI;
+                if (!isLossless) {
+                    const hasDominantImage =
+                        pageSize.dominantImageWidthPx !== undefined &&
+                        pageSize.dominantImageHeightPx !== undefined &&
+                        pageSize.dominantImageWidthPoints !== undefined &&
+                        pageSize.dominantImageHeightPoints !== undefined &&
+                        pageSize.dominantImageWidthPx > 0 &&
+                        pageSize.dominantImageHeightPx > 0 &&
+                        pageSize.dominantImageWidthPoints > 0 &&
+                        pageSize.dominantImageHeightPoints > 0;
+                    const sourceDpi = hasDominantImage
+                        ? Math.max(
+                              72,
+                              Math.min(
+                                  1200,
+                                  Math.round(
+                                      Math.max(
+                                          (pageSize.dominantImageWidthPx! / (pageSize.dominantImageWidthPoints! * userUnit)) * 72,
+                                          (pageSize.dominantImageHeightPx! / (pageSize.dominantImageHeightPoints! * userUnit)) * 72,
+                                      ),
+                                  ),
+                              ),
+                          )
+                        : DEFAULT_PLANNED_SCAN_SOURCE_DPI;
+                    const outputCarriesBinaryLayer = configuredMode === 'auto' || configuredMode === 'bw' || configuredMode === 'mixed';
+                    const guardrail = resolveScanCleanupDocumentGuardrail(undefined, undefined, pageSize);
+                    const planned = resolveScanCleanupPlannedDpi({
+                        sourceDpi,
+                        outputCarriesBinaryLayer,
+                        sourceRasterDetected: hasDominantImage,
+                        maxPixels: pageMaxPixels,
+                        guardrail,
+                    });
+                    plannedDpi = planned.dpi;
+                }
+                const pixels = resolveScanCleanupPageRasterPixels(pageSize, plannedDpi, pageMaxPixels);
+                if (pixels > peakPixels) {
+                    peakPixels = pixels;
+                }
+                if (matchPageSize && !isLossless) {
+                    const rawWidthPx = Math.max(1, Math.round((pageSize.widthPoints * userUnit * plannedDpi) / 72));
+                    const rawHeightPx = Math.max(1, Math.round((pageSize.heightPoints * userUnit * plannedDpi) / 72));
+                    const rawPixels = rawWidthPx * rawHeightPx;
+                    const scale = rawPixels > pageMaxPixels ? Math.sqrt(pageMaxPixels / rawPixels) : 1;
+                    const boundedWidthPx = Math.max(1, Math.ceil(rawWidthPx * scale));
+                    const boundedHeightPx = Math.max(1, Math.ceil(rawHeightPx * scale));
+                    const rotation = pageOverride.rotationDegrees ?? 0;
+                    const orientedWidthPx = rotation === 90 || rotation === 270 ? boundedHeightPx : boundedWidthPx;
+                    const orientedHeightPx = rotation === 90 || rotation === 270 ? boundedWidthPx : boundedHeightPx;
+                    const margins = pageOverride.marginsMm ?? input.options.marginsMm;
+                    const horizontalMarginPx = Math.ceil(((margins.leftMm + margins.rightMm) / 25.4) * plannedDpi);
+                    const verticalMarginPx = Math.ceil(((margins.topMm + margins.bottomMm) / 25.4) * plannedDpi);
+                    maxMatchedWidthPx = Math.max(maxMatchedWidthPx, orientedWidthPx + horizontalMarginPx);
+                    maxMatchedHeightPx = Math.max(maxMatchedHeightPx, orientedHeightPx + verticalMarginPx);
+                }
+            }
+        });
+    } catch (error) {
+        if (input.signal?.aborted || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        return {peakPixels: fallback, inspectedPages: 0};
+    } finally {
+        await store.close().catch(() => undefined);
+    }
+    if (matchPageSize && !isLossless && maxMatchedWidthPx > 0 && maxMatchedHeightPx > 0) {
+        const matchedCanvasPixels = Math.ceil(maxMatchedWidthPx * maxMatchedHeightPx * MATCHED_CANVAS_DESKEW_HEADROOM);
+        if (matchedCanvasPixels > peakPixels) {
+            peakPixels = matchedCanvasPixels;
+        }
+    }
+    return {
+        peakPixels: inspectedPages > 0 && peakPixels > 0 ? Math.min(fallback, peakPixels) : fallback,
+        inspectedPages,
+    };
+}
+
+export async function estimateScanCleanupConversionPlannedPeakPixels(input: {
+    sourcePdfPath: string;
+    options: IScanCleanupStartRequest['options'];
+    sourcePageNumbers?: readonly number[];
+    sourcePageRange?: {startPageNumber: number; endPageNumber: number};
+    fallbackMaxPixels: number;
+    pdfPageOpsBinary: string | null;
+    tempDir: string;
+    signal?: AbortSignal;
+}): Promise<number> {
+    const metrics = await estimateScanCleanupConversionPlanMetrics(input);
+    return metrics.peakPixels;
+}
+
 function resolveScanCleanupRuntimePolicy(
     profile: IHostResourceProfileSnapshot,
     options: IScanCleanupStartRequest['options'],
@@ -464,9 +652,10 @@ function resolveScanCleanupRuntimePolicy(
     nativeProcesses?: number;
     ioWeight?: number;
     serializeStages?: boolean;
+    overlappingProducerResidentBytes?: number;
 } {
     const rasterPolicy = resolvePreviewRasterAdmissionPolicy(mainJobBroker.getSnapshot().capacity, options, profile.logicalCpus, {
-        overlapSidecarProcess: true,
+        overlapSidecarProcess: false,
     });
     return {
         ...rasterPolicy,
@@ -489,6 +678,17 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
     const progressSubscriptions = new Map<number, Map<string, IScanCleanupProgressSubscription>>();
     let pruneOutputsInFlight: Promise<number> | null = null;
     let pruneOutputsStartedAt: number | null = null;
+    let abandonedScratchRecoveryPromise: Promise<void> | null = null;
+    const ensureAbandonedScratchRecovered = () => {
+        abandonedScratchRecoveryPromise ??= recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), {
+            log: (level, message) => scanCleanupJobLogger[level](message),
+        })
+            .then(() => undefined)
+            .catch((error) => {
+                scanCleanupJobLogger.warn(`Could not recover abandoned scan-cleanup scratch directories: ${getErrorMessage(error)}`);
+            });
+        return abandonedScratchRecoveryPromise;
+    };
     function forgetProgressSubscription(senderId: number, jobId: string, expected: IScanCleanupProgressSubscription) {
         const subscriptions = progressSubscriptions.get(senderId);
         if (subscriptions?.get(jobId) !== expected) {
@@ -642,9 +842,9 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                     partial,
                 );
                 // Allocate the run-owned scratch before handing the job to the
-                // registry. This keeps the start reservation ordered through
-                // all main-owned setup, so a second start cannot observe the
-                // handoff while the first run is still preparing its worker.
+                // registry. Replay any abandoned publication recovery journals
+                // from dead prior runs once per service lifetime first.
+                await ensureAbandonedScratchRecovered();
                 const scratchPath = await createScanCleanupScratchDir(getAppTempDir());
                 runScratchPath = scratchPath;
                 const {detectionResultStoreId: _detectionResultStoreId, ...requestWithoutDetectionStoreId} = request;
@@ -715,28 +915,76 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                         runStarted = true;
                         let retainRunArtifacts = false;
                         try {
+                            const materializedSourcePdfPath = await materializeScanCleanupSourcePath(
+                                request.sourcePdfPath,
+                                sender.id,
+                                job.signal,
+                            );
+                            const fallbackMaxPixels =
+                                runtimePolicy.rasterMaxPixels ?? resolveScanCleanupPreviewRasterMaxPixels(request.options);
+                            const planMetrics = await estimateScanCleanupConversionPlanMetrics({
+                                sourcePdfPath: materializedSourcePdfPath,
+                                options: request.options,
+                                ...(request.sourcePageNumbers === undefined ? {} : {sourcePageNumbers: request.sourcePageNumbers}),
+                                ...(request.sourcePageRange === undefined ? {} : {sourcePageRange: request.sourcePageRange}),
+                                fallbackMaxPixels,
+                                pdfPageOpsBinary: resolveNativePageOpsPath(),
+                                tempDir: scratchPath,
+                                signal: job.signal,
+                            });
+                            const plannedPeakPixels = planMetrics.peakPixels;
+                            const effectivePageCount = planMetrics.inspectedPages > 0 ? planMetrics.inspectedPages : undefined;
+                            const effectiveRasterConcurrency =
+                                effectivePageCount !== undefined
+                                    ? Math.min(Math.max(1, Math.floor(runtimePolicy.rasterConcurrency)), effectivePageCount)
+                                    : Math.max(1, Math.floor(runtimePolicy.rasterConcurrency));
+                            const plannedRasterSlotResidentBytes = resolveScanCleanupPreviewRasterSlotResidentBytes(
+                                request.options,
+                                plannedPeakPixels,
+                            );
+                            const conversionRuntimePolicy = {
+                                ...runtimePolicy,
+                                overlappingProducerResidentBytes:
+                                    runtimePolicy.serializeStages === true
+                                        ? 0
+                                        : effectiveRasterConcurrency * plannedRasterSlotResidentBytes,
+                            };
+                            const liveMemoryInfo = readSystemMemoryInfo();
+                            const liveMemoryHeadroomBytes =
+                                liveMemoryInfo === null
+                                    ? undefined
+                                    : Math.max(0, liveMemoryInfo.availableBytes - resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes));
                             return await runWithScanCleanupConversionPhaseBroker(
                                 {
                                     broker: mainJobBroker,
                                     ownerId: brokerOwnerId,
                                     conversionResources: {
-                                        cpuTokens: runtimePolicy.cpuTokens ?? runtimePolicy.rasterConcurrency,
-                                        estimatedResidentBytes:
-                                            runtimePolicy.rasterConcurrency *
-                                            resolveScanCleanupPreviewRasterSlotResidentBytes(
-                                                request.options,
-                                                runtimePolicy.rasterMaxPixels,
-                                            ),
-                                        nativeProcesses: runtimePolicy.nativeProcesses ?? runtimePolicy.rasterConcurrency,
-                                        ioWeight: runtimePolicy.ioWeight ?? 3,
+                                        cpuTokens: conversionRuntimePolicy.cpuTokens ?? conversionRuntimePolicy.rasterConcurrency,
+                                        estimatedResidentBytes: resolveScanCleanupConversionLeaseResidentBytes({
+                                            capacity: mainJobBroker.getSnapshot().capacity,
+                                            rasterConcurrency: effectiveRasterConcurrency,
+                                            rasterSlotResidentBytes: plannedRasterSlotResidentBytes,
+                                            rasterMaxPixels: plannedPeakPixels,
+                                            wasmLanes: conversionRuntimePolicy.sidecarThreads ?? 1,
+                                            mayProduceLayeredFinalOutput: mayScanCleanupOptionsProduceLayeredFinalOutput(request.options),
+                                            serializeStages: conversionRuntimePolicy.serializeStages === true,
+                                            ...(effectivePageCount === undefined ? {} : {pageCount: effectivePageCount}),
+                                            ...(liveMemoryHeadroomBytes === undefined ? {} : {liveMemoryHeadroomBytes}),
+                                        }),
+                                        nativeProcesses:
+                                            conversionRuntimePolicy.nativeProcesses ?? conversionRuntimePolicy.rasterConcurrency,
+                                        ioWeight: conversionRuntimePolicy.ioWeight ?? 3,
                                     },
-                                    logicalCpus: runtimePolicy.logicalCpus,
+                                    logicalCpus: conversionRuntimePolicy.logicalCpus,
                                     signal: job.signal,
                                 },
                                 async (phaseBroker) => {
-                                    const pdfPaths = getPdfNativeToolPaths();
-                                    const scanCleanupBinary = resolvePreviewPath();
-                                    const pdfImageCombineBinary = resolveNativePdfImageCombinePath();
+                                    const scanCleanupEngineIdentity = await getScanCleanupEngineIdentity();
+                                    const scanCleanupBinary =
+                                        scanCleanupEngineIdentity === null ? null : resolveScanCleanupSingleWasmPath();
+                                    const scanCleanupThreadsBinary =
+                                        scanCleanupEngineIdentity === null ? null : resolveScanCleanupThreadsWasmPath();
+                                    const pdfImageCombineBinary = resolveHostImageCombineWasmPath();
                                     const pdfPageOpsBinary = resolveNativePageOpsPath();
                                     if (!pdfPageOpsBinary) {
                                         throw new ScanCleanupNativeToolUnavailableError('evb-pdf-page-ops');
@@ -758,18 +1006,13 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                             ...(detectionResultStoreLease === null
                                                 ? {}
                                                 : {detectionResultStore: detectionResultStoreLease.resultStore}),
-                                            sourcePdfPath: await materializeScanCleanupSourcePath(
-                                                request.sourcePdfPath,
-                                                sender.id,
-                                                job.signal,
-                                            ),
+                                            sourcePdfPath: materializedSourcePdfPath,
                                         },
                                         {
                                             qpdfBinary: resolveDesktopQpdfPath(),
-                                            pdftoppmBinary: pdfPaths.pdftoppm,
-                                            pdfinfoBinary: pdfPaths.pdfinfo,
-                                            ...(pdfPaths.pdfimages ? {pdfimagesBinary: pdfPaths.pdfimages} : {}),
+                                            pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
                                             scanCleanupBinary,
+                                            ...(scanCleanupThreadsBinary ? {scanCleanupThreadsBinary} : {}),
                                             pdfImageCombineBinary,
                                             pdfPageOpsBinary,
                                             tempDir: getAppTempDir(),
@@ -777,7 +1020,7 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                             checkpointDir,
                                             deferCheckpointCleanup: true,
                                         },
-                                        runtimePolicy,
+                                        conversionRuntimePolicy,
                                         job.signal,
                                         (nextProgress) => {
                                             job.publish({

@@ -2,21 +2,31 @@ import {DJVU_COMPACT_FOREGROUND_DOMINANT_NON_WHITE_MAX, type IDjvuCompactForegro
 
 const asciiEncoder = new TextEncoder();
 
-/** Encodes the ASCII header for a binary Netpbm PBM (`P4`) image. */
+/** Encodes a binary Netpbm PBM (`P4`) header. */
 export function encodePbmP4Header(width: number, height: number): Uint8Array {
     return asciiEncoder.encode(`P4\n${width} ${height}\n`);
 }
 
-/** Encodes the ASCII header for a binary Netpbm PGM (`P5`) image. */
+/** Encodes a binary Netpbm PGM (`P5`) header. */
 export function encodePgmP5Header(width: number, height: number): Uint8Array {
     return asciiEncoder.encode(`P5\n${width} ${height}\n255\n`);
 }
 
-/** Encodes the ASCII header for a binary Netpbm PPM (`P6`) image. */
+/** Encodes a binary Netpbm PPM (`P6`) header. */
 export function encodePpmP6Header(width: number, height: number): Uint8Array {
     return asciiEncoder.encode(`P6\n${width} ${height}\n255\n`);
 }
 
+/** Converts interleaved RGB24 pixels into 8-bit grayscale using `(5r + 9g + 2b) >> 4`. */
+export function convertRgb24ToPgm8(rgbBytes: Uint8Array, rgbByteOffset: number, pixelCount: number, outGray: Uint8Array): void {
+    for (let index = 0; index < pixelCount; index += 1) {
+        const base = rgbByteOffset + index * 3;
+        const r = rgbBytes[base] ?? 255;
+        const g = rgbBytes[base + 1] ?? 255;
+        const b = rgbBytes[base + 2] ?? 255;
+        outGray[index] = (5 * r + 9 * g + 2 * b) >> 4;
+    }
+}
 /** Wraps packed 1-bit MSB-first scanlines in a binary Netpbm PBM (`P4`) envelope. */
 export function encodePbmP4(width: number, height: number, packedBits: Uint8Array): Uint8Array {
     const header = encodePbmP4Header(width, height);

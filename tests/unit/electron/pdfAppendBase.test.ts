@@ -12,7 +12,6 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: (args: string[], options?: unknown) => runNativeToolCommandMock('/native/qpdf', args, options),
 }));
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/native/evb-pdf-page-ops'}));
-vi.mock('@electron/pdf/nativeToolPaths', () => ({getPdfNativeToolPaths: () => ({qpdf: '/native/qpdf'})}));
 
 const {normalizePdfAppendBase} = await import('@electron/pdf/pdfAppendBase');
 

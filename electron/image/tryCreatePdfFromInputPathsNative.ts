@@ -6,9 +6,9 @@ import {extname, dirname, join} from 'path';
 import {cancelConversion, convertDjvuToPdfFile, getDjvuPageCount} from '@electron/features/djvu/public';
 import {assertNonEmptyPdfOutput, getPdfPageCount, runPageStructureCommand} from '@electron/features/page-ops/publicNative';
 import {createLogger} from '@electron/utils/createLogger';
-import {runtimeConfig} from '@electron/runtimeConfig';
 import {getErrorMessage} from '@electron/utils/error';
 import {isNativePdfImageCombineBitmapPath, tryWritePdfWithNativeImageCombiner} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
+import {resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
 import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
 import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
@@ -74,7 +74,7 @@ function throwNativeCapabilityError(code: 'native-unavailable' | 'native-failure
 }
 
 function isNativePdfAssemblerDisabled() {
-    return process.env.VITEST === 'true' && !runtimeConfig.test.nativePdfAssemblerEnabled;
+    return process.env.VITEST === 'true' && process.env.EVB_PDF_ASSEMBLER_NATIVE_ENABLE === '0';
 }
 
 function isPdfPath(inputPath: string) {
@@ -219,6 +219,7 @@ async function flushImageChunk(
         maxOutputBytes: limits.maxOutputBytes,
         outputMode: limits.outputMode,
         ...(options?.failureMode === 'capability-error' ? {maxInputBytes: NATIVE_IMAGE_COMBINER_MAX_INPUT_BYTES} : {}),
+        ...(options?.brokerRun ? {combineThreads: resolvePdfImageCombineThreads(options.brokerRun.lease.resources)} : {}),
         onProgress,
         ...(options?.brokerRun ? {brokerRun: options.brokerRun} : {}),
         ...(options?.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),

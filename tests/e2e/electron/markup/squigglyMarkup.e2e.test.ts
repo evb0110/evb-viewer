@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import {decode} from 'fast-png';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
 import {delay} from 'es-toolkit/promise';
 import type {Page} from 'puppeteer-core';
@@ -98,7 +98,7 @@ async function countPdfJsRedPixels(filePath: string) {
 }
 
 function countPopplerRedPixels(filePath: string, outputPrefix: string) {
-    const {pdftoppm} = getPdfNativeToolPaths();
+    const pdftoppm = resolveExternalPdfOracle('pdftoppm');
     execFileSync(pdftoppm, ['-f', '1', '-l', '1', '-singlefile', '-png', '-r', '150', filePath, outputPrefix]);
     const image = decode(readFileSync(`${outputPrefix}.png`));
     return {

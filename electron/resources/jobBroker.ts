@@ -262,7 +262,7 @@ const PRIORITY_RANK: Record<TJobBrokerPriority, number> = {
     background: 3,
 };
 
-function resolveLiveMemoryReserveBytes(totalBytes: number) {
+export function resolveLiveMemoryReserveBytes(totalBytes: number) {
     if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
         return 0;
     }

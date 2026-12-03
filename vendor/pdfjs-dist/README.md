@@ -1,12 +1,12 @@
 # EVB PDF.js artifact
 
-This directory contains the complete generated `pdfjs-dist@6.3.317` package
+This directory contains the complete generated `pdfjs-dist@6.3.321` package
 from the public EVB fork at
 `https://github.com/evb0110/pdf.js`, commit
-`0b4dd364e07b4370cf5e53b6e57a3b0816afb0cb`, tree
-`5a047db1e92a13b5f7cb7dad13e69c2d076eba76`, branch
-`evb-1734-wide-xref-offsets`, based on the background-rendering & abort-fix
-pin at `c6bd72136`. The fork rebases the EVB changes onto upstream `v6.3.289`.
+`5a5d644d5e54ed1f87e7596dd5abe268e0e8976a`, tree
+`4aeb0d15e8637acb1886413156a3ccee4d7c735d`, branch
+`evb-p2-03-extraction-string-cache`, based on the MediaBox/ActualText pin at
+`8c9e7adf0a`. The fork rebases the EVB changes onto upstream `v6.3.289`.
 
 The generated fork metadata keeps `sourceVersion: 5.7.284` to identify the
 original EVB fork base. The upstream rebase is identified separately by the
@@ -49,3 +49,29 @@ those rejections before cleanup, so replacing a document can await its teardown.
 base-256 arithmetic with `Number.isSafeInteger()` validation instead of 32-bit
 bitwise shifts, allowing range-backed PDF 1.5+ files with >2 GiB, >4 GiB, and
 >10 GiB cross-reference stream offsets to open without truncation.
+
+`page.getTextContent()` and `page.streamTextContent()` accept request-scoped
+`textBox: 'view' | 'media'` (default `'view'`), `applyActualText?: boolean`
+(default `false`), and `includeAnnotationText?: boolean` (default `false`).
+Passing `textBox: 'media'` evaluates against the page's resolved inherited
+MediaBox (propagating into nested Form XObjects) without mutating `page.view`,
+viewport, render, or concurrent requests. Passing `applyActualText: true` honors
+inline and named `/Properties` `/ActualText` replacement scopes, emits
+replacement text once per admitted span in logical Unicode order, suppresses
+covered glyph text, marks replacement items with `actualText: true`, and sets
+`hasUnsupportedActualText: true` when a non-empty or malformed `/ActualText`
+replacement cannot be associated with a source span. Passing
+`includeAnnotationText: true` also extracts text from visible/printable
+annotation normal appearance streams (`/AP /N`), skipping Hidden and NoView
+annotations while honoring `textBox` and `applyActualText`. Form XObjects are
+only cached as empty when proven to contain no source text operators.
+
+`Font.charsToGlyphs(chars, remember = true)` accepts an optional `remember`
+flag guarding only `this.#charsCache.set(chars, glyphs)`. Both calls inside
+`PartialEvaluator.getTextContent()` (normal text and active `/ActualText`) pass
+`false` so dense text extraction stays within bounded worker heap limits while
+canvas rendering keeps the default whole-string cache and unchanged pixels.
+
+`PartialEvaluator.getTextContent()` resolves named `/Properties` resources when
+handling `OPS.beginMarkedContentProps` so indirect property lists emit their
+`/MCID`-derived `id` identically to inline marked-content property dictionaries.

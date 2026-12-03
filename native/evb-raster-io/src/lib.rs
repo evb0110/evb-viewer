@@ -1,3 +1,6 @@
+#[cfg(any(test, feature = "wasm"))]
+mod wasm;
+
 use std::{
     borrow::Cow,
     io::{self, Cursor, Read, Write},
@@ -694,7 +697,12 @@ fn write_png_impl<W: Write>(
         return Err(RasterError::invalid("PNG pixel buffer is too short"));
     }
     let mut encoder = ZlibEncoder::new(Vec::new(), compression);
-    let mut filtered_row = Vec::with_capacity(row_bytes);
+    let mut filtered_row = Vec::new();
+    if filter_up {
+        filtered_row
+            .try_reserve_exact(row_bytes)
+            .map_err(|_| RasterError::too_large("Unable to allocate PNG filter row buffer"))?;
+    }
     for y in 0..height {
         let start = y * stride;
         let current = &data[start..start + row_bytes];
@@ -743,6 +751,50 @@ pub fn encode_png(pixels: PixelBuffer<'_>) -> Result<Vec<u8>, RasterError> {
 }
 pub fn encode_png_fast(pixels: PixelBuffer<'_>) -> Result<Vec<u8>, RasterError> {
     write_png_fast(Vec::new(), pixels)
+}
+
+/// Compresses one RGBA8 TIFF strip using TIFF horizontal differencing
+/// (Predictor 2) and Adobe Deflate (`zlib-rs` fast level, Compression 8).
+pub fn encode_tiff_rgba_strip_deflate(
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+) -> Result<Vec<u8>, RasterError> {
+    if width == 0 || height == 0 {
+        return Err(RasterError::invalid(
+            "TIFF strip dimensions must be non-zero",
+        ));
+    }
+    let row_bytes = width
+        .checked_mul(4)
+        .ok_or_else(|| RasterError::invalid("TIFF strip row overflow"))?;
+    let expected_len = row_bytes
+        .checked_mul(height)
+        .ok_or_else(|| RasterError::invalid("TIFF strip payload length overflow"))?;
+    if rgba.len() != expected_len {
+        return Err(RasterError::invalid(
+            "TIFF strip RGBA payload length does not match dimensions",
+        ));
+    }
+    let mut predicted_row = Vec::new();
+    predicted_row
+        .try_reserve_exact(row_bytes)
+        .map_err(|_| RasterError::too_large("Unable to allocate TIFF strip row buffer"))?;
+    predicted_row.resize(row_bytes, 0);
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    for row in rgba.chunks_exact(row_bytes) {
+        predicted_row[..4].copy_from_slice(&row[..4]);
+        for ((dst, &cur), &prev) in predicted_row[4..]
+            .iter_mut()
+            .zip(&row[4..])
+            .zip(&row[..row_bytes - 4])
+        {
+            *dst = cur.wrapping_sub(prev);
+        }
+        encoder.write_all(&predicted_row)?;
+    }
+    Ok(encoder.finish()?)
 }
 pub fn decode_p4(
     bytes: &[u8],

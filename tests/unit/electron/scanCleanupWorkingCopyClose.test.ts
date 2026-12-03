@@ -1,4 +1,3 @@
-import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
 import type * as TInputLimits from '@contracts/scan-cleanup/inputLimits';
 
 import {existsSync, writeFileSync} from 'node:fs';
@@ -119,16 +118,10 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
     };
 });
 vi.mock('@electron/resources/hostResourceProfile', () => ({getHostResourceProfileSnapshot: mocks.hostProfile}));
-vi.mock('@electron/pdf/nativeToolPaths', async (importOriginal_1) => ({
-    ...(await importOriginal_1<typeof TViMockOriginalModule>()),
-    getPdfNativeToolPaths: () => ({
-        qpdf: '/qpdf',
-        pdftoppm: '/pdftoppm',
-        pdfinfo: '/pdfinfo',
-    }),
-}));
 vi.mock('@electron/native-tools/resolveNativeToolPath', () => ({resolveNativeToolPath: () => '/scan-cleanup'}));
-vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({resolveNativePdfImageCombinePath: () => '/pdf-image-combine'}));
+vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
+    resolveHostImageCombineWasmPath: () => '/wasm/evb-pdf-image-combine-host.wasm',
+}));
 vi.mock('@electron/features/page-ops/public', async (importOriginal) => ({
     ...(await importOriginal<typeof TPageOpsModule>()),
     resolveNativePageOpsPath: () => '/page-ops',

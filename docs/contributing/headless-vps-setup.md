@@ -12,9 +12,10 @@ From the repository root on Ubuntu:
 bash scripts/setup-linux-dev-host.sh
 ```
 
-The script installs host packages, `fpm` for Linux packaging, Rust 1.89.0 plus
-the WASM target, root and landing `pnpm` dependencies, Playwright Chromium,
-Linux native document-tool bundles, and then runs:
+The script installs host packages (including `poppler-utils` as a test oracle),
+`fpm` for Linux packaging, Rust 1.89.0 plus the WASM targets, root and landing
+`pnpm` dependencies, Playwright Chromium, pinned OCR tessdata resources, and
+then runs:
 
 ```bash
 pnpm run check:dev-env -- --strict

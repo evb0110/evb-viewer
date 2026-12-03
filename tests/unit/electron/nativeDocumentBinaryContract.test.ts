@@ -1,25 +1,184 @@
 import {execFile} from 'node:child_process';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {chmod, mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {delimiter, join, resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {degrees, PDFDocument, popGraphicsState, pushGraphicsState, setTextRenderingMode, StandardFonts, TextRenderingMode} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
 import {readPdfPageTexts, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {resolveCliNativeToolPath} from '@scripts/scanCleanupCliAdapters';
+import {
+    createProductEnvWithoutPopplerOracle,
+    EXTERNAL_PDF_ORACLE_ENV_VARS,
+    isBundledPopplerResourcePath,
+    resolveExternalPdfOracle,
+    type TExternalPdfOracleTool,
+} from '@tests/helpers/externalPdfOracle';
 
 const execFileAsync = promisify(execFile);
-const hostResourceDirectory = `${process.platform}-${process.arch}`;
-const executableSuffix = process.platform === 'win32' ? '.exe' : '';
-const hostIsPackaged = ['darwin-arm64', 'linux-x64', 'win32-x64'].includes(hostResourceDirectory);
 const nativeToolCommandTimeoutMs = 15_000;
 const nativeToolContractTestTimeoutMs = nativeToolCommandTimeoutMs + 5_000;
 
-function nativeToolPath(tool: 'pdftotext') {
-    return resolve(process.cwd(), 'resources', 'poppler', hostResourceDirectory, 'bin', `${tool}${executableSuffix}`);
-}
+describe('external PDF oracle resolver and product PATH isolation', () => {
+    it.each(['pdftotext', 'pdftoppm', 'pdfimages', 'pdfinfo'] as const)(
+        'resolves external %s from driver PATH without touching app resources',
+        (tool) => {
+            const resolved = resolveExternalPdfOracle(tool);
+            expect(isBundledPopplerResourcePath(resolved)).toBe(false);
+            expect(resolved).toMatch(new RegExp(`${tool}(?:\\.exe)?$`, 'iu'));
+        },
+    );
 
-describe.skipIf(!hostIsPackaged)('shipped native document binary contracts', () => {
+    it.each(['pdftotext', 'pdftoppm', 'pdfimages', 'pdfinfo'] as const)(
+        'fails with a clear error naming %s env var when PATH has no Poppler and override is unset',
+        (tool: TExternalPdfOracleTool) => {
+            const envVar = EXTERNAL_PDF_ORACLE_ENV_VARS[tool];
+            expect(() => resolveExternalPdfOracle(tool, {env: {PATH: ''}})).toThrow(new RegExp(envVar, 'u'));
+        },
+    );
+
+    it('rejects explicit overrides and PATH entries pointing into app-bundled Poppler resources', async () => {
+        const scratch = await mkdtemp(join(tmpdir(), 'evb-oracle-reject-bundled-'));
+        try {
+            const fakeBundledBin = join(scratch, 'resources', 'poppler', 'darwin-arm64', 'bin');
+            const fakeMacOsNativeBin = join(scratch, 'Contents', 'MacOS', 'native-tools', 'poppler', 'darwin-arm64', 'bin');
+            const fakeAsarBin = join(scratch, 'app.asar.unpacked', 'poppler', 'bin');
+            await mkdir(fakeBundledBin, {recursive: true});
+            await mkdir(fakeMacOsNativeBin, {recursive: true});
+            await mkdir(fakeAsarBin, {recursive: true});
+
+            const toolName = process.platform === 'win32' ? 'pdftoppm.exe' : 'pdftoppm';
+            const fakeBundledPdftoppm = join(fakeBundledBin, toolName);
+            const fakeMacOsPdftoppm = join(fakeMacOsNativeBin, toolName);
+            const fakeAsarPdftoppm = join(fakeAsarBin, toolName);
+            for (const fakeTool of [fakeBundledPdftoppm, fakeMacOsPdftoppm, fakeAsarPdftoppm]) {
+                await writeFile(fakeTool, '#!/bin/sh\nexit 0\n');
+                if (process.platform !== 'win32') {
+                    await chmod(fakeTool, 0o755);
+                }
+            }
+
+            expect(() => resolveExternalPdfOracle('pdftoppm', {env: {EVB_PDFTOPPM_PATH: fakeBundledPdftoppm, PATH: ''}})).toThrow(
+                /EVB_PDFTOPPM_PATH.*app-bundled resources/u,
+            );
+            expect(() =>
+                resolveExternalPdfOracle('pdftoppm', {env: {EVB_PDFTOPPM_PATH: fakeBundledPdftoppm, PATH: ''}, required: false}),
+            ).toThrow(/EVB_PDFTOPPM_PATH.*app-bundled resources/u);
+            expect(() => resolveExternalPdfOracle('pdftoppm', {env: {EVB_PDFTOPPM_PATH: fakeMacOsPdftoppm, PATH: ''}})).toThrow(
+                /EVB_PDFTOPPM_PATH.*app-bundled resources/u,
+            );
+            expect(() => resolveExternalPdfOracle('pdftoppm', {env: {EVB_PDFTOPPM_PATH: fakeAsarPdftoppm, PATH: ''}})).toThrow(
+                /EVB_PDFTOPPM_PATH.*app-bundled resources/u,
+            );
+            expect(() => resolveExternalPdfOracle('pdftoppm', {env: {PATH: fakeBundledBin}})).toThrow(/EVB_PDFTOPPM_PATH/u);
+            expect(() => resolveCliNativeToolPath('pdftoppm', 'poppler', process.cwd(), fakeBundledPdftoppm)).toThrow(
+                /EVB_PDFTOPPM_PATH.*app-bundled resources/u,
+            );
+
+            if (process.platform !== 'win32') {
+                const symlinkBin = join(scratch, 'external-symlink-bin');
+                await mkdir(symlinkBin, {recursive: true});
+                const symlinkedTool = join(symlinkBin, 'pdftoppm');
+                await symlink(fakeBundledPdftoppm, symlinkedTool);
+                expect(() => resolveExternalPdfOracle('pdftoppm', {env: {EVB_PDFTOPPM_PATH: symlinkedTool, PATH: ''}})).toThrow(
+                    /EVB_PDFTOPPM_PATH.*app-bundled resources/u,
+                );
+            }
+        } finally {
+            await rm(scratch, {recursive: true, force: true});
+        }
+    });
+
+    it(
+        'rejects EVB_PDFTOPPM_PATH pointing into resources/poppler in verify-interop-rendering.mjs and scan-cleanup-corpus-verify.mjs',
+        async () => {
+            const scratch = await mkdtemp(join(tmpdir(), 'evb-script-reject-bundled-'));
+            try {
+                const sentinelFile = join(scratch, 'bundled-tool-executed.txt');
+                const fakeBundledBin = join(scratch, 'resources', 'poppler', 'darwin-arm64', 'bin');
+                await mkdir(fakeBundledBin, {recursive: true});
+                const fakeBundledPdftoppm = join(fakeBundledBin, process.platform === 'win32' ? 'pdftoppm.exe' : 'pdftoppm');
+                await writeFile(fakeBundledPdftoppm, `#!/bin/sh\necho executed > "${sentinelFile}"\nexit 0\n`);
+                if (process.platform !== 'win32') {
+                    await chmod(fakeBundledPdftoppm, 0o755);
+                }
+
+                const envWithBundledPdftoppm: NodeJS.ProcessEnv = {
+                    ...process.env,
+                    EVB_PDFTOPPM_PATH: fakeBundledPdftoppm,
+                };
+                const fixture = resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
+
+                const runExpectingRejection = async (scriptPath: string, args: string[]) => {
+                    try {
+                        await execFileAsync(process.execPath, [scriptPath, ...args], {
+                            env: envWithBundledPdftoppm,
+                            timeout: nativeToolCommandTimeoutMs,
+                        });
+                    } catch (error) {
+                        return error as Error & {code?: number | string | null; stderr?: string};
+                    }
+                    throw new Error(`Expected ${scriptPath} to reject bundled EVB_PDFTOPPM_PATH`);
+                };
+
+                const interopScript = resolve(process.cwd(), 'scripts/verify-interop-rendering.mjs');
+                const interopError = await runExpectingRejection(interopScript, ['--input', fixture]);
+                expect(interopError.code).not.toBe(0);
+                expect(interopError.stderr ?? '').toMatch(/EVB_PDFTOPPM_PATH.*app-bundled resources/u);
+
+                const corpusScript = resolve(process.cwd(), 'scripts/diagnostics/scan-cleanup-corpus-verify.mjs');
+                const corpusError = await runExpectingRejection(corpusScript, []);
+                expect(corpusError.code).not.toBe(0);
+                expect(corpusError.stderr ?? '').toMatch(/EVB_PDFTOPPM_PATH.*app-bundled resources/u);
+
+                expect(existsSync(sentinelFile)).toBe(false);
+            } finally {
+                await rm(scratch, {recursive: true, force: true});
+            }
+        },
+        nativeToolContractTestTimeoutMs,
+    );
+
+    it('strips Poppler oracle overrides and Poppler PATH directories from launched product environments', async () => {
+        const scratch = await mkdtemp(join(tmpdir(), 'evb-oracle-isolate-'));
+        try {
+            const oracleDir = join(scratch, 'external-poppler-bin');
+            const safeDir = join(scratch, 'safe-bin');
+            await mkdir(oracleDir, {recursive: true});
+            await mkdir(safeDir, {recursive: true});
+            const fakePdftotext = join(oracleDir, process.platform === 'win32' ? 'pdftotext.exe' : 'pdftotext');
+            await writeFile(fakePdftotext, '#!/bin/sh\nexit 0\n');
+            if (process.platform !== 'win32') {
+                await chmod(fakePdftotext, 0o755);
+            }
+
+            const driverEnv: NodeJS.ProcessEnv = {
+                PATH: [oracleDir, safeDir].join(delimiter),
+                EVB_PDFTOTEXT_PATH: fakePdftotext,
+                EVB_PDFTOPPM_PATH: fakePdftotext,
+                EVB_PDFIMAGES_PATH: fakePdftotext,
+                EVB_PDFINFO_PATH: fakePdftotext,
+                KEEP_ME: '1',
+            };
+            expect(resolveExternalPdfOracle('pdftotext', {env: driverEnv})).toBe(fakePdftotext);
+
+            const productEnv = createProductEnvWithoutPopplerOracle(driverEnv, {shadowDirRoot: scratch});
+            expect(productEnv.KEEP_ME).toBe('1');
+            expect(productEnv.EVB_PDFTOTEXT_PATH).toBeUndefined();
+            expect(productEnv.EVB_PDFTOPPM_PATH).toBeUndefined();
+            expect(productEnv.EVB_PDFIMAGES_PATH).toBeUndefined();
+            expect(productEnv.EVB_PDFINFO_PATH).toBeUndefined();
+            expect(productEnv.PATH).toBe(safeDir);
+            expect(() => resolveExternalPdfOracle('pdftotext', {env: productEnv})).toThrow(/EVB_PDFTOTEXT_PATH/u);
+        } finally {
+            await rm(scratch, {recursive: true, force: true});
+        }
+    });
+});
+
+describe('shipped native document binary contracts', () => {
     it(
         'keeps qpdf WASM JSON compatible with the JavaScript page contract',
         async () => {
@@ -42,10 +201,12 @@ describe.skipIf(!hostIsPackaged)('shipped native document binary contracts', () 
     );
 
     it(
-        'keeps pdftotext output compatible with the JavaScript text contract',
+        'keeps external pdftotext oracle output compatible with the JavaScript text contract',
         async () => {
             const fixture = resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
-            const {stdout} = await execFileAsync(nativeToolPath('pdftotext'), [fixture, '-'], {timeout: nativeToolCommandTimeoutMs});
+            const {stdout} = await execFileAsync(resolveExternalPdfOracle('pdftotext'), [fixture, '-'], {
+                timeout: nativeToolCommandTimeoutMs,
+            });
 
             expect(stdout).toContain('Hello Arabic world');
             expect(stdout).toContain('First');

@@ -72,7 +72,8 @@ describe('build artifact generation', () => {
                 expect(rendered.includes(sourcePath), `${family.id} on ${platform}`).toBe(isPackagedForPlatform);
             }
         }
-        expect(rendered).toContain('!share/poppler/CMakeLists.txt');
+        expect(rendered).not.toContain('poppler');
+        expect(rendered).not.toContain('scan-cleanup');
     });
 
     it('writes the release target manifest byte-stably and repairs generated drift', async () => {

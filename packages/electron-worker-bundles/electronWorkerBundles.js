@@ -1,5 +1,5 @@
 /**
- * @typedef {'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'image-export-tiff' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine'} TWorkerBundleId
+ * @typedef {'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'image-export-tiff' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine' | 'scan-cleanup-engine' | 'scan-cleanup-engine-threads-controller' | 'scan-cleanup-engine-thread'} TWorkerBundleId
  */
 
 /**
@@ -60,6 +60,27 @@ export const WORKER_BUNDLES = [
         id: 'ocr-engine',
         entryPoint: 'electron/features/ocr/main/ocrEngineWorker.ts',
         fileName: 'ocr-engine-worker.js',
+        format: 'esm',
+        unpacked: true,
+    },
+    {
+        id: 'scan-cleanup-engine',
+        entryPoint: 'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
+        fileName: 'scan-cleanup-engine-worker.js',
+        format: 'esm',
+        unpacked: true,
+    },
+    {
+        id: 'scan-cleanup-engine-threads-controller',
+        entryPoint: 'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
+        fileName: 'scan-cleanup-engine-threads-controller.js',
+        format: 'esm',
+        unpacked: true,
+    },
+    {
+        id: 'scan-cleanup-engine-thread',
+        entryPoint: 'electron/features/scan-cleanup/engine/scanCleanupEngineThreadWorker.ts',
+        fileName: 'scan-cleanup-engine-thread-worker.js',
         format: 'esm',
         unpacked: true,
     },

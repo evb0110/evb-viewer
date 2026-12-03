@@ -68,6 +68,21 @@ pub struct InkConsistencyDiagnostics {
     pub applied: bool,
 }
 
+impl DocumentInkSample {
+    /// The admission a page ink sample passes across a trust boundary.
+    pub fn validate(&self) -> Result<(), String> {
+        let unit = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
+        if !unit(self.metrics.ink_fraction)
+            || !unit(self.metrics.erosion_survival)
+            || self.width == 0
+            || self.height == 0
+        {
+            return Err("Document ink sample is out of range".to_string());
+        }
+        Ok(())
+    }
+}
+
 impl PageInkConsistencyContext {
     /// The admission a context passes when it comes back across a trust
     /// boundary: the in-range evidence a document prior and a page sample are
@@ -75,7 +90,6 @@ impl PageInkConsistencyContext {
     pub fn validate(&self) -> Result<(), String> {
         let unit = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
         let prior = self.prior;
-        let sample = self.source_sample;
         if prior.sample_count < MINIMUM_PRIOR_PAGES
             || ![
                 prior.survival_p10,
@@ -86,10 +100,7 @@ impl PageInkConsistencyContext {
             .all(unit)
             || prior.reference_width == 0
             || prior.reference_height == 0
-            || !unit(sample.metrics.ink_fraction)
-            || !unit(sample.metrics.erosion_survival)
-            || sample.width == 0
-            || sample.height == 0
+            || self.source_sample.validate().is_err()
         {
             return Err("Page ink consistency evidence is out of range".to_string());
         }

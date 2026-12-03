@@ -19,7 +19,7 @@ import {
     handlePdfNativePageSizes,
     parseNativePdfPageLabelRanges,
 } from '@electron/features/documents/main/nativePdfMetadata';
-import {NativeProcessError} from '@electron/native-tools/processResult';
+import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
 import {readNativePdfCatalogPart} from '@electron/features/page-ops/main/readNativePdfCatalog';
 
 const mocks = vi.hoisted(() => ({
@@ -54,16 +54,16 @@ vi.mock('@electron/features/documents/main/documentFileReadHandlers', async (imp
     mocks.actualReadTransport = actual.resolveDocumentReadTransport!;
     return {...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args)};
 });
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runNativeToolCommand}));
-vi.mock('@electron/native-tools/buildPopplerEnv', () => ({buildPopplerEnv: () => undefined}));
-vi.mock('@electron/pdf/nativeToolPaths', () => ({
-    getPdfNativeToolPaths: () => ({
-        pdfinfo: '/tools/pdfinfo',
-    }),
+vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
+    NativeToolBuildMismatchError: class NativeToolBuildMismatchError extends Error {},
+    runNativeToolCommand: mocks.runNativeToolCommand,
 }));
 
 beforeEach(() => {
-    mocks.readPdfNativePageGeometry.mockReset().mockRejectedValue(new Error('Exact native geometry unavailable'));
+    mocks.runNativeToolCommand.mockReset();
+    mocks.readPdfNativePageGeometry
+        .mockReset()
+        .mockRejectedValue(new PdfPageOpsNativeError('corrupt-xref', 'Exact native geometry unavailable'));
 });
 
 describe('native PDF metadata parsing', () => {
@@ -306,13 +306,12 @@ Page 1 rot: 0`,
             },
             read: async <T>(read: (path: string) => Promise<T>) => read('/books/recovered.pdf'),
         });
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stdout: `Pages: 3
-Page 1 size: 612 x 792 pts
-Page 1 rot: 0`,
-        });
+        mocks.readPdfNativePageGeometry.mockRejectedValue(
+            new PdfPageOpsNativeError('corrupt-xref', 'Failed to parse PDF structure: invalid xref'),
+        );
 
         await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/recovered.pdf')).resolves.toBeNull();
+        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
     });
 });
 
@@ -346,13 +345,6 @@ describe('PDF opening geometry of a working copy that reads its original', () =>
                 userUnit: 1,
             })),
         );
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stdout: `
-Pages:           3
-Page    1 size:  612 x 792 pts (letter)
-Page    1 rot:   0
-`,
-        });
 
         await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/open-twice.pdf')).resolves.toMatchObject({width: 612});
         originalChanged = true;
@@ -363,12 +355,8 @@ Page    1 rot:   0
     });
 });
 
-describe('PDF opening geometry of an encrypted PDF before its password', () => {
-    function pdfinfoFailure(stderr: string) {
-        return new NativeProcessError('exit-code', 1, null, `pdfinfo-opening-geometry failed with exit code 1. ${stderr}`);
-    }
-
-    it('answers no geometry when pdfinfo needs the password', async () => {
+describe('PDF opening geometry typed page-ops outcomes without pdfinfo', () => {
+    it('answers no geometry when page-ops reports an encrypted PDF', async () => {
         mocks.resolveExistingReadablePdfPath.mockResolvedValue('/tmp/evb-working-copies/locked.pdf');
         mocks.resolveOriginalBackedReadTransport.mockReturnValue({
             identity: {
@@ -377,12 +365,15 @@ describe('PDF opening geometry of an encrypted PDF before its password', () => {
             },
             read: async <T>(reader: (physicalPath: string) => Promise<T>) => reader('/books/locked.pdf'),
         });
-        mocks.runNativeToolCommand.mockRejectedValue(pdfinfoFailure('Command Line Error: Incorrect password'));
+        mocks.readPdfNativePageGeometry.mockRejectedValue(
+            new PdfPageOpsNativeError('encrypted', 'Encrypted PDFs are not supported by native page ops'),
+        );
 
         await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/locked.pdf')).resolves.toBeNull();
+        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
     });
 
-    it('still rejects a malformed PDF', async () => {
+    it('still rejects unexpected native-failure errors', async () => {
         mocks.resolveExistingReadablePdfPath.mockResolvedValue('/tmp/evb-working-copies/broken.pdf');
         mocks.resolveOriginalBackedReadTransport.mockReturnValue({
             identity: {
@@ -391,9 +382,12 @@ describe('PDF opening geometry of an encrypted PDF before its password', () => {
             },
             read: async <T>(reader: (physicalPath: string) => Promise<T>) => reader('/books/broken.pdf'),
         });
-        mocks.runNativeToolCommand.mockRejectedValue(pdfinfoFailure("Syntax Error: Couldn't find trailer dictionary"));
+        mocks.readPdfNativePageGeometry.mockRejectedValue(
+            new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops.wasm worker crashed'),
+        );
 
-        await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/broken.pdf')).rejects.toBeInstanceOf(NativeProcessError);
+        await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/broken.pdf')).rejects.toBeInstanceOf(PdfPageOpsNativeError);
+        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
     });
 });
 

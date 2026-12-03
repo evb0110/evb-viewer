@@ -1046,6 +1046,9 @@ async function runDjvuConvertToPdf(
                 });
 
                 if (!convertResult.success) {
+                    if ('cause' in convertResult && getUnprovenNativeTerminationDetail(convertResult.cause) !== undefined) {
+                        throw convertResult.cause;
+                    }
                     const conversionFailure = getDjvuFailureReceipt(convertResult);
                     const conversionExpected = getDjvuExpectedOutcome(convertResult);
                     throw Object.assign(new Error(convertResult.error ?? 'DjVu conversion failed'), {

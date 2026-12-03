@@ -7,7 +7,7 @@ export {
     searchPdfPages,
     type ISearchIndexedDocument,
 } from '@electron/features/search/searchIndex';
-export {readPdfPageTexts, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
-export {extractPdfjsAppendedPageTextBoxes} from '@electron/features/search/pdfjsPageTexts';
+export {probePdfjsOcrPageBatches, readPdfPageTexts, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
+export {extractPdfjsAppendedPageTextBoxes, type IPdfjsOcrProbeBatch} from '@electron/features/search/pdfjsPageTexts';
 export {streamItems} from '@electron/features/search/streamItems';
 export type {IPageText} from '@electron/features/search/pageText';

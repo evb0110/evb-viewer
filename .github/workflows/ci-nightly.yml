@@ -238,16 +238,13 @@ jobs:
       - name: Restore staged Electron native binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/scan-cleanup
-            .tmp/pdf-image-combine
+          path: .tmp/windows-job-launcher
           key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**', 'packages/contracts/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml', 'public/fonts/annotation/**', 'pnpm-lock.yaml') }}
           restore-keys: |
             electron-native-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build renderer, Electron and native tools
-        run: pnpm run build && pnpm run build:electron && pnpm run build:native:e2e
+        run: pnpm run build && pnpm run build:electron && pnpm run build:native
 
       - name: List lanes
         id: lanes
@@ -262,7 +259,7 @@ jobs:
 
       # A tarball keeps the native tools executable.
       - name: Pack build
-        run: tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/scan-cleanup .tmp/pdf-image-combine
+        run: tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm .tmp/wasm-build-ids.json .tmp/windows-job-launcher
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -305,7 +302,7 @@ jobs:
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
 
-      - name: Fetch pinned native tools
+      - name: Fetch pinned runtime data
         run: node --import tsx scripts/fetchRuntimeBinaries.ts --target darwin-arm64
 
       - name: Install PDF test tools
@@ -444,7 +441,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Fetch pinned native tools
+      - name: Fetch pinned runtime data
         shell: bash
         run: node --import tsx scripts/fetchRuntimeBinaries.ts --target win32-arm64
 

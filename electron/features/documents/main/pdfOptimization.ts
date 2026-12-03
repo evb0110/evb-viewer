@@ -1,19 +1,39 @@
-import {open, readdir, rm, stat, writeFile} from 'fs/promises';
-import {extname, join} from 'path';
+import {open, rm, stat, writeFile} from 'fs/promises';
+import {join} from 'path';
+import {app} from 'electron';
 import {copyNewWorkingFile} from '@document-store/nodeStorePort';
 import type {IPdfOptimizeOptions, IPdfOptimizeProgress, IPdfOptimizeResult, TPdfOptimizePreset} from '@contracts/electronApiDocuments';
 import {isPdfOptimizePreset} from '@contracts/electronApiDocuments';
+import {
+    PDF_RASTER_LIMIT_PRESETS,
+    type IPdfRasterBox,
+    type TPdfRasterChannels,
+    type TPdfRasterFailureCode,
+    type TPdfRasterQuarterRotation,
+} from '@contracts/pdfRasterJob';
 import {isRecord} from '@contracts/runtimeGuards';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
-import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
-import {createPdftoppmPageProgress} from '@electron/native-tools/createPdftoppmPageProgress';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {computePnmByteLength} from '@ocr-core/ppmRaster';
+import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import {
+    estimatePdfRasterPageResources,
+    estimatePdfRasterScratchBytes,
+    openPdfRasterJob,
+    PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
+    PdfRasterHostError,
+    resolvePdfRasterOpenLimits,
+    type IPdfRasterJob,
+    type IPdfRasterPageComplexity,
+} from '@electron/pdf/pdfRasterHost';
 import {assertNonEmptyPdfOutput, getPdfPageCount, resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {QPDF_OUTPUT_SUCCESS_EXIT_CODES, runQpdfCommand} from '@electron/features/page-ops/publicNative';
 import {createPdfPageSizeStore, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
 import {isAbortError} from '@electron/utils/abort';
+import {createLogger} from '@electron/utils/createLogger';
+import {getErrorMessage} from '@electron/utils/error';
+import {readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {writePdfWithNativeImageCombineManifest} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
+import {resolvePdfImageCombineLeaseResources} from '@electron/native-tools/pdfImageCombineBudget';
+import {mainJobBroker} from '@electron/resources/jobBroker';
 import {optimizePdfForSave} from '@electron/features/documents/main/pdfSaveAsOptimization';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
 import {assertDestinationWritable} from '@electron/file-access/documentPublication';
@@ -36,19 +56,65 @@ import {
     type IPdfRasterOptimizePreset,
 } from '@pdf-core/pdfOptimization';
 import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
-import {
-    buildCanonicalCropSaveMutationsPayload,
-    buildPopplerPageRenderArgs,
-    groupConsecutivePopplerRenderPlans,
-    resolvePopplerCanonicalRotationArgs,
-    resolvePopplerPageRenderPlan,
-    type IPopplerPageRenderPlan,
-} from '@pdf-core/popplerPageGeometry';
+import {resolvePdfRasterDimensions, resolvePopplerPageRenderPlan, type IPopplerPageRenderPlan} from '@pdf-core/popplerPageGeometry';
 
+const logger = createLogger('documents-pdfOptimization');
 const PDF_OPTIMIZE_RENDER_CHUNK_PAGES = 10;
 const PDF_OPTIMIZE_CLASSIFY_WINDOW_PAGES = 100;
 const NETPBM_HEADER_BYTES = 512;
-const OPTIMIZE_STAGED_CROP_MODIFIED_AT = 'D:20260101000000Z';
+const BOX_EQUALITY_EPSILON = 1e-4;
+
+const OPTIMIZE_SKIPPABLE_PDF_RASTER_HOST_CODES: ReadonlySet<TPdfRasterFailureCode> = new Set([
+    'DIMENSION_MISMATCH',
+    'RANGE_LIMIT_EXCEEDED',
+    'RASTER_TOO_LARGE',
+    'DOCUMENT_OPEN_FAILED',
+    'RENDER_FAILED',
+    'COMPLEXITY_BUDGET_EXCEEDED',
+    'STAGING_DISK_BUDGET',
+    'LAYER_POLICY_UNAVAILABLE',
+    'PAGE_OUT_OF_RANGE',
+]);
+
+const DOCUMENT_LEVEL_SKIP_CODES: ReadonlySet<TPdfRasterFailureCode> = new Set(['RANGE_LIMIT_EXCEEDED', 'DOCUMENT_OPEN_FAILED']);
+const OPTIMIZE_RASTER_OPEN_LIMITS = resolvePdfRasterOpenLimits(PDF_RASTER_LIMIT_PRESETS.optimize);
+
+function buildOptimizeRasterPageComplexity(pagePixels: number): IPdfRasterPageComplexity {
+    return {
+        pagePixels,
+        hasTransparencyGroup: true,
+        inventoryComplete: false,
+        largestImagesDecodedBytes: [0, 0],
+    };
+}
+
+export type TOptimizePdfRasterProbeReason = 'unprovable-user-unit' | 'unprovable-box';
+export type TOptimizePdfRasterSkipReason = 'raster-too-large';
+
+export type TOptimizePdfRasterPagePlan =
+    | {
+          kind: 'render';
+          pageNumber: number;
+          plan: IPopplerPageRenderPlan;
+          box: IPdfRasterBox;
+          rotation: TPdfRasterQuarterRotation;
+          userUnit: number;
+          widthPx: number;
+          heightPx: number;
+          requiresRemoveCrop: boolean;
+      }
+    | {
+          kind: 'probe';
+          probeReason: TOptimizePdfRasterProbeReason;
+          pageNumber: number;
+          plan: IPopplerPageRenderPlan;
+      }
+    | {
+          kind: 'skip';
+          skipReason: TOptimizePdfRasterSkipReason;
+          pageNumber: number;
+          plan: IPopplerPageRenderPlan;
+      };
 
 interface IPdfOptimizePageRange {
     firstPage: number;
@@ -149,140 +215,13 @@ function signalOptions(context: IOptimizeProgressContext) {
     };
 }
 
-function parsePageNumber(fileName: string) {
-    const match = fileName.match(/-(\d+)\.[^.]+$/u);
-    if (!match) {
-        return Number.POSITIVE_INFINITY;
-    }
-    return Number.parseInt(match[1] ?? '', 10);
-}
-
 interface IRenderedOptimizePage {
     pageNumber: number;
     path: string;
     plan: IPopplerPageRenderPlan;
 }
 
-async function collectRenderedPages(renderDir: string, prefixBaseName: string) {
-    const entries = await readdir(renderDir);
-    return entries
-        .filter((entry) => {
-            if (!entry.startsWith(`${prefixBaseName}-`)) {
-                return false;
-            }
-            const extension = extname(entry).toLowerCase();
-            return extension === '.ppm' || extension === '.pgm';
-        })
-        .sort((left, right) => parsePageNumber(left) - parsePageNumber(right))
-        .map((entry) => ({
-            pageNumber: parsePageNumber(entry),
-            path: join(renderDir, entry),
-        }));
-}
-
-async function tryStageCanonicalRotationPdf(
-    inputPath: string,
-    renderDir: string,
-    plannedPages: ReadonlyArray<{pageNumber: number; plan: IPopplerPageRenderPlan}>,
-    pdfinfoBinary: string,
-    popplerEnv: NodeJS.ProcessEnv | undefined,
-    context: IOptimizeProgressContext,
-): Promise<string | null> {
-    const stagedPdfPath = join(renderDir, 'canonical-rotation-input.pdf');
-    try {
-        const rotationArgs = await resolvePopplerCanonicalRotationArgs(
-            plannedPages.map(({pageNumber, plan}) => ({
-                pageNumber,
-                rotation: plan.rotation,
-            })),
-            async (firstPage, lastPage) => {
-                const {stdout} = await runNativeToolCommand(pdfinfoBinary, ['-f', String(firstPage), '-l', String(lastPage), inputPath], {
-                    timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
-                    commandLabel: 'pdfinfo(optimize-rotation-probe)',
-                    ...(popplerEnv === undefined ? {} : {env: popplerEnv}),
-                    ...signalOptions(context),
-                });
-                return stdout;
-            },
-        );
-        if (rotationArgs.length === 0) {
-            return null;
-        }
-        await runQpdfCommand([inputPath, ...rotationArgs, stagedPdfPath], {
-            scratchDirectory: renderDir,
-            timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
-            allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
-            commandLabel: 'qpdf(optimize-canonical-rotation)',
-            ...signalOptions(context),
-        });
-        return stagedPdfPath;
-    } catch (error) {
-        if (context.signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
-        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
-        return null;
-    }
-}
-
-async function tryStageCanonicalCropPdf(
-    inputPath: string,
-    renderDir: string,
-    pdfPageOpsBinary: string,
-    fractionalPages: ReadonlyArray<{pageNumber: number; plan: IPopplerPageRenderPlan}>,
-    context: IOptimizeProgressContext,
-): Promise<string | null> {
-    if (fractionalPages.length === 0) {
-        return null;
-    }
-    const mutationsPath = join(renderDir, 'canonical-crop-mutations.json');
-    const stagedPdfPath = join(renderDir, 'canonical-crop-input.pdf');
-    await writeFile(
-        mutationsPath,
-        JSON.stringify(
-            buildCanonicalCropSaveMutationsPayload(
-                fractionalPages.map(({pageNumber, plan}) => ({
-                    pageNumber,
-                    cropMargins: plan.cropMargins!,
-                })),
-            ),
-        ),
-        'utf8',
-    );
-    try {
-        await runNativeToolCommand(
-            pdfPageOpsBinary,
-            [
-                'save-mutations',
-                '--input',
-                inputPath,
-                '--output',
-                stagedPdfPath,
-                '--mutations-file',
-                mutationsPath,
-                '--modified-at',
-                OPTIMIZE_STAGED_CROP_MODIFIED_AT,
-                '--append',
-            ],
-            {
-                timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
-                commandLabel: 'evb-pdf-page-ops(optimize-canonical-crop)',
-                ...signalOptions(context),
-            },
-        );
-        return stagedPdfPath;
-    } catch (error) {
-        if (context.signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
-        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
-        return null;
-    } finally {
-        await rm(mutationsPath, {force: true}).catch(() => undefined);
-    }
-}
-
-/** Width and height in pixels from the header pdftoppm writes. */
+/** Width and height in pixels from the Netpbm header the raster host writes. */
 async function readNetpbmDimensions(path: string) {
     const handle = await open(path, 'r');
     let header: string;
@@ -305,118 +244,610 @@ async function readNetpbmDimensions(path: string) {
     };
 }
 
-async function renderPdfRange(
-    inputPath: string,
-    renderDir: string,
-    rangePageSizes: readonly IPdfPageSize[],
-    pdfPageOpsBinary: string,
-    preset: IPdfRasterOptimizePreset,
-    context: IOptimizeProgressContext,
-    onPageRendered: (pageNumber: number) => void,
-): Promise<IRenderedOptimizePage[]> {
-    const paths = getPdfNativeToolPaths();
-    const popplerEnv = buildPopplerEnv(paths);
-    const grayscale = preset.encoding.kind === 'black-and-white' || preset.encoding.grayscale;
-    const expectedCount = rangePageSizes.length;
-    if (expectedCount === 0) {
-        return [];
+function hasFinitePositiveBox(
+    x: number | undefined,
+    y: number | undefined,
+    width: number | undefined,
+    height: number | undefined,
+): boolean {
+    return (
+        typeof x === 'number' &&
+        typeof y === 'number' &&
+        typeof width === 'number' &&
+        typeof height === 'number' &&
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        Number.isFinite(width) &&
+        Number.isFinite(height) &&
+        width > 0 &&
+        height > 0
+    );
+}
+
+function isWithinOptimizeRasterLimits(widthPx: number, heightPx: number) {
+    const limits = PDF_RASTER_LIMIT_PRESETS.optimize;
+    const pixels = widthPx * heightPx;
+    return (
+        Number.isSafeInteger(pixels) &&
+        pixels > 0 &&
+        widthPx <= limits.maxDimensionPx &&
+        heightPx <= limits.maxDimensionPx &&
+        pixels <= limits.maxPixels
+    );
+}
+
+/**
+ * Resolves how an Optimize page runs on the isolated hidden-renderer PDF.js
+ * raster host under D26: direct render (optionally via a job-scoped
+ * `remove-crop` derived view for off-crop MediaBox pages), bounded `probePage`
+ * geometry probe for unprovable UserUnit/box, or skip (leaving original page
+ * content intact) when above the Optimize preset limits (80 MP / 40,000 px).
+ */
+export function planOptimizePdfRasterPage(pageSize: IPdfPageSize, dpi: number): TOptimizePdfRasterPagePlan {
+    const plan = resolvePopplerPageRenderPlan(pageSize, dpi);
+    if (typeof pageSize.userUnit !== 'number' || !Number.isFinite(pageSize.userUnit) || pageSize.userUnit <= 0) {
+        return {
+            kind: 'probe',
+            probeReason: 'unprovable-user-unit',
+            pageNumber: pageSize.pageNumber,
+            plan,
+        };
+    }
+    if (
+        !hasFinitePositiveBox(pageSize.xPoints, pageSize.yPoints, pageSize.widthPoints, pageSize.heightPoints) ||
+        !Number.isFinite(pageSize.rotation)
+    ) {
+        return {
+            kind: 'probe',
+            probeReason: 'unprovable-box',
+            pageNumber: pageSize.pageNumber,
+            plan,
+        };
     }
 
-    const plannedPages = rangePageSizes.map((pageSize) => ({
-        pageNumber: pageSize.pageNumber,
-        plan: resolvePopplerPageRenderPlan(pageSize, preset.dpi),
-    }));
-    const stagedRotationPdfPath = await tryStageCanonicalRotationPdf(
-        inputPath,
-        renderDir,
-        plannedPages,
-        paths.pdfinfo,
-        popplerEnv,
-        context,
+    const hasMediaBox = hasFinitePositiveBox(
+        pageSize.mediaXPoints,
+        pageSize.mediaYPoints,
+        pageSize.mediaWidthPoints,
+        pageSize.mediaHeightPoints,
     );
-    const effectiveInputPath = stagedRotationPdfPath ?? inputPath;
-    const stagedCropPdfPath = await tryStageCanonicalCropPdf(
-        effectiveInputPath,
-        renderDir,
-        pdfPageOpsBinary,
-        plannedPages.filter(({plan}) => plan.kind === 'fractional-crop'),
-        context,
+    const hasCropBox = hasFinitePositiveBox(
+        pageSize.cropXPoints,
+        pageSize.cropYPoints,
+        pageSize.cropWidthPoints,
+        pageSize.cropHeightPoints,
     );
-    const batches = groupConsecutivePopplerRenderPlans(
-        plannedPages.map(({pageNumber, plan}) => {
-            const useStagedCropBox = plan.kind === 'fractional-crop' && stagedCropPdfPath !== null;
-            const sourcePath = useStagedCropBox ? stagedCropPdfPath : effectiveInputPath;
-            const renderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
+
+    let effectiveBox: IPdfRasterBox;
+    if (pageSize.renderBox === 'mediabox') {
+        if (!hasMediaBox) {
             return {
-                pageNumber,
-                batchKey: `${sourcePath}\u0000${renderArgs.join('\u0000')}`,
-                page: {
-                    sourcePath,
-                    renderArgs,
-                    plan,
-                },
+                kind: 'probe',
+                probeReason: 'unprovable-box',
+                pageNumber: pageSize.pageNumber,
+                plan,
             };
-        }),
+        }
+        effectiveBox = {
+            xPoints: pageSize.mediaXPoints!,
+            yPoints: pageSize.mediaYPoints!,
+            widthPoints: pageSize.mediaWidthPoints!,
+            heightPoints: pageSize.mediaHeightPoints!,
+        };
+    } else if (hasMediaBox) {
+        const mx0 = pageSize.mediaXPoints!;
+        const my0 = pageSize.mediaYPoints!;
+        const mx1 = mx0 + pageSize.mediaWidthPoints!;
+        const my1 = my0 + pageSize.mediaHeightPoints!;
+        const cx0 = Math.max(mx0, pageSize.xPoints);
+        const cy0 = Math.max(my0, pageSize.yPoints);
+        const cx1 = Math.min(mx1, pageSize.xPoints + pageSize.widthPoints);
+        const cy1 = Math.min(my1, pageSize.yPoints + pageSize.heightPoints);
+        if (cx1 <= cx0 + BOX_EQUALITY_EPSILON || cy1 <= cy0 + BOX_EQUALITY_EPSILON) {
+            // Disjoint CropBox falls back to MediaBox in both page-ops and PDF.js.
+            effectiveBox = {
+                xPoints: mx0,
+                yPoints: my0,
+                widthPoints: pageSize.mediaWidthPoints!,
+                heightPoints: pageSize.mediaHeightPoints!,
+            };
+        } else {
+            effectiveBox = {
+                xPoints: cx0,
+                yPoints: cy0,
+                widthPoints: cx1 - cx0,
+                heightPoints: cy1 - cy0,
+            };
+        }
+    } else {
+        effectiveBox = {
+            xPoints: pageSize.xPoints,
+            yPoints: pageSize.yPoints,
+            widthPoints: pageSize.widthPoints,
+            heightPoints: pageSize.heightPoints,
+        };
+    }
+
+    // PDF.js clips page drawing to CropBox ∩ MediaBox; any request extending outside
+    // a valid intersecting CropBox renders through a job-scoped D20 `remove-crop` view.
+    let requiresRemoveCrop = false;
+    if (hasCropBox) {
+        let cropX0 = pageSize.cropXPoints!;
+        let cropY0 = pageSize.cropYPoints!;
+        let cropX1 = cropX0 + pageSize.cropWidthPoints!;
+        let cropY1 = cropY0 + pageSize.cropHeightPoints!;
+        let cropIntersectsMedia = true;
+        if (hasMediaBox) {
+            cropX0 = Math.max(cropX0, pageSize.mediaXPoints!);
+            cropY0 = Math.max(cropY0, pageSize.mediaYPoints!);
+            cropX1 = Math.min(cropX1, pageSize.mediaXPoints! + pageSize.mediaWidthPoints!);
+            cropY1 = Math.min(cropY1, pageSize.mediaYPoints! + pageSize.mediaHeightPoints!);
+            cropIntersectsMedia = cropX1 > cropX0 + BOX_EQUALITY_EPSILON && cropY1 > cropY0 + BOX_EQUALITY_EPSILON;
+        }
+        if (cropIntersectsMedia) {
+            const reqX0 = effectiveBox.xPoints;
+            const reqY0 = effectiveBox.yPoints;
+            const reqX1 = reqX0 + effectiveBox.widthPoints;
+            const reqY1 = reqY0 + effectiveBox.heightPoints;
+            if (
+                reqX0 < cropX0 - BOX_EQUALITY_EPSILON ||
+                reqY0 < cropY0 - BOX_EQUALITY_EPSILON ||
+                reqX1 > cropX1 + BOX_EQUALITY_EPSILON ||
+                reqY1 > cropY1 + BOX_EQUALITY_EPSILON
+            ) {
+                requiresRemoveCrop = true;
+            }
+        }
+    }
+
+    const hostDimensions = resolvePdfRasterDimensions(
+        {
+            widthPoints: effectiveBox.widthPoints,
+            heightPoints: effectiveBox.heightPoints,
+            rotation: plan.rotation,
+            userUnit: plan.userUnit,
+        },
+        dpi,
     );
+    if (!isWithinOptimizeRasterLimits(hostDimensions.widthPx, hostDimensions.heightPx)) {
+        return {
+            kind: 'skip',
+            skipReason: 'raster-too-large',
+            pageNumber: pageSize.pageNumber,
+            plan,
+        };
+    }
+
+    return {
+        kind: 'render',
+        pageNumber: pageSize.pageNumber,
+        plan,
+        box: effectiveBox,
+        rotation: plan.rotation,
+        userUnit: plan.userUnit,
+        widthPx: hostDimensions.widthPx,
+        heightPx: hostDimensions.heightPx,
+        requiresRemoveCrop,
+    };
+}
+
+export interface IOptimizePdfPlannedChunk {
+    range: IPdfOptimizePageRange;
+    plannedPages: TOptimizePdfRasterPagePlan[];
+}
+
+/**
+ * Splits a contiguous planned Optimize page range into sub-chunks so the sum of
+ * retained host-rendered P5/P6 files plus the next page's double-copy scratch
+ * and session overhead never exceeds `maxScratchBytes`, always keeping at least
+ * one page per chunk.
+ */
+export function splitOptimizeRasterPageChunks(
+    plannedPages: readonly TOptimizePdfRasterPagePlan[],
+    dpi: number,
+    channels: TPdfRasterChannels,
+    maxScratchBytes = PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
+): IOptimizePdfPlannedChunk[] {
+    if (plannedPages.length === 0) {
+        return [];
+    }
+    const chunks: IOptimizePdfPlannedChunk[] = [];
+    let currentPages: TOptimizePdfRasterPagePlan[] = [];
+    let retainedHostBytes = 0;
+
+    for (const planned of plannedPages) {
+        let nextPageBytes = 0;
+        if (planned.kind === 'render') {
+            const dims = resolvePdfRasterDimensions(
+                {
+                    widthPoints: planned.box.widthPoints,
+                    heightPoints: planned.box.heightPoints,
+                    rotation: planned.rotation,
+                    userUnit: planned.userUnit,
+                },
+                dpi,
+            );
+            nextPageBytes = computePnmByteLength(dims.widthPx, dims.heightPx, channels).totalBytes;
+            if (
+                currentPages.length > 0 &&
+                retainedHostBytes > 0 &&
+                estimatePdfRasterScratchBytes(nextPageBytes, retainedHostBytes) > maxScratchBytes
+            ) {
+                chunks.push({
+                    range: {
+                        firstPage: currentPages[0]!.pageNumber,
+                        lastPage: currentPages.at(-1)!.pageNumber,
+                    },
+                    plannedPages: currentPages,
+                });
+                currentPages = [];
+                retainedHostBytes = 0;
+            }
+        }
+        currentPages.push(planned);
+        retainedHostBytes += nextPageBytes;
+    }
+
+    if (currentPages.length > 0) {
+        chunks.push({
+            range: {
+                firstPage: currentPages[0]!.pageNumber,
+                lastPage: currentPages.at(-1)!.pageNumber,
+            },
+            plannedPages: currentPages,
+        });
+    }
+    return chunks;
+}
+
+/**
+ * Only bounded host/geometry refusals allow an Optimize page to keep its
+ * original content; cancellation, deadline expiry, revision replacement,
+ * scratch/host integrity faults, and unproven K1 termination stay fatal.
+ */
+function isOptimizeSkippableHostError(error: unknown, signal?: AbortSignal): error is PdfRasterHostError {
+    if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+        return false;
+    }
+    return error instanceof PdfRasterHostError && OPTIMIZE_SKIPPABLE_PDF_RASTER_HOST_CODES.has(error.code);
+}
+
+function isDerivedViewFatalError(error: unknown, signal?: AbortSignal): boolean {
+    if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+        return true;
+    }
+    return (
+        error instanceof PdfDerivedViewError &&
+        (error.code === 'CANCELED' || error.code === 'SOURCE_REPLACED' || error.code === 'TERMINATION_UNPROVEN')
+    );
+}
+
+function canUsePdfRasterHost() {
+    return typeof app?.isReady === 'function' && app.isReady();
+}
+
+interface IRenderedOptimizeRange {
+    pages: IRenderedOptimizePage[];
+    cleanup?: () => Promise<void>;
+}
+
+function buildProbedOptimizePlan(
+    basePlan: IPopplerPageRenderPlan,
+    box: IPdfRasterBox,
+    rotation: TPdfRasterQuarterRotation,
+    userUnit: number,
+    widthPx: number,
+    heightPx: number,
+): IPopplerPageRenderPlan {
+    const swaps = rotation === 90 || rotation === 270;
+    const widthPts = (swaps ? box.heightPoints : box.widthPoints) * userUnit;
+    const heightPts = (swaps ? box.widthPoints : box.heightPoints) * userUnit;
+    return {
+        ...basePlan,
+        rotation,
+        userUnit,
+        widthPts,
+        heightPts,
+        widthPx,
+        heightPx,
+    };
+}
+
+async function renderPdfRange(
+    inputPath: string,
+    derivedView: IPdfDerivedView | null,
+    renderDir: string,
+    range: IPdfOptimizePageRange,
+    plannedPages: readonly TOptimizePdfRasterPagePlan[],
+    preset: IPdfRasterOptimizePreset,
+    expectedSourceWitness: IFileIdentity | null,
+    context: IOptimizeProgressContext,
+    onPageRendered: (processedCount: number) => void,
+): Promise<IRenderedOptimizeRange> {
+    const grayscale = preset.encoding.kind === 'black-and-white' || preset.encoding.grayscale;
+    if (plannedPages.length === 0) {
+        return {pages: []};
+    }
+
+    const brokerCapacityBytes = mainJobBroker.getSnapshot().capacity.estimatedResidentBytes;
+    const hostPages: Array<Extract<TOptimizePdfRasterPagePlan, {kind: 'render' | 'probe'}>> = [];
+    let initialMaxPagePixels = 0;
+    for (const planned of plannedPages) {
+        if (planned.kind === 'skip') {
+            logger.debug('Optimize page skipped to keep original content', {
+                pageNumber: planned.pageNumber,
+                skipReason: planned.skipReason,
+            });
+            continue;
+        }
+        if (planned.kind === 'render' && planned.requiresRemoveCrop && derivedView === null) {
+            logger.debug('Optimize off-crop page skipped because remove-crop derived view is unavailable', {
+                pageNumber: planned.pageNumber,
+            });
+            continue;
+        }
+        if (planned.kind === 'render') {
+            const pagePixels = planned.widthPx * planned.heightPx;
+            const pageResources = estimatePdfRasterPageResources(
+                OPTIMIZE_RASTER_OPEN_LIMITS,
+                buildOptimizeRasterPageComplexity(pagePixels),
+            );
+            if (pageResources.estimatedResidentBytes > brokerCapacityBytes) {
+                logger.warn('Keeping original content for Optimize page: estimated raster memory exceeds broker capacity', {
+                    pageNumber: planned.pageNumber,
+                    pagePixels,
+                    estimatedResidentBytes: pageResources.estimatedResidentBytes,
+                    brokerCapacityBytes,
+                });
+                continue;
+            }
+            if (pagePixels > initialMaxPagePixels) {
+                initialMaxPagePixels = pagePixels;
+            }
+        }
+        hostPages.push(planned);
+    }
+
+    if (hostPages.length === 0) {
+        return {pages: []};
+    }
+
+    if (!canUsePdfRasterHost()) {
+        throw new PdfRasterHostError('open', 'INVALID_STATE', 'PDF raster host is unavailable before Electron app is ready');
+    }
 
     const renderedPages: IRenderedOptimizePage[] = [];
-    for (const [partIndex, batch] of batches.entries()) {
-        const firstPage = batch[0]!.pageNumber;
-        const lastPage = batch.at(-1)!.pageNumber;
-        const {sourcePath, renderArgs} = batch[0]!.page;
-        const prefixBaseName = `part-${String(partIndex).padStart(4, '0')}-page`;
-        const commandOptions: Parameters<typeof runNativeToolCommand>[2] = {
-            timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
-            commandLabel: 'pdftoppm(pdf-optimize)',
-            // pdftoppm renders a whole page range before it returns; its page
-            // lines move the first stage of a large chunk while it runs.
-            onStderr: createPdftoppmPageProgress(onPageRendered),
-            ...signalOptions(context),
-        };
-        if (popplerEnv !== undefined) {
-            commandOptions.env = popplerEnv;
+    const renderedPageNumbers = new Set<number>();
+    const markPageRendered = (pageNumber: number) => {
+        if (!renderedPageNumbers.has(pageNumber)) {
+            renderedPageNumbers.add(pageNumber);
+            onPageRendered(range.firstPage - 1 + renderedPageNumbers.size);
         }
+    };
 
-        // The page's view, as a viewer shows it. Annotations stay live on the
-        // page, so they are not painted into its image too.
-        const args = [
-            '-q',
-            '-progress',
-            '-hide-annotations',
-            ...renderArgs,
-            ...(grayscale ? ['-gray'] : []),
-            '-f',
-            String(firstPage),
-            '-l',
-            String(lastPage),
-            sourcePath,
-            join(renderDir, prefixBaseName),
-        ];
-        await runNativeToolCommand(paths.pdftoppm, args, commandOptions);
+    const usesDerivedView = derivedView !== null && hostPages.some((page) => page.kind === 'render' && page.requiresRemoveCrop);
+    const openChunkHostJob = (complexity: IPdfRasterPageComplexity) =>
+        openPdfRasterJob({
+            sourcePath: usesDerivedView ? derivedView.path : inputPath,
+            ...(usesDerivedView ? {derivedView} : expectedSourceWitness === null ? {} : {expectedSourceWitness}),
+            limitPreset: 'optimize',
+            complexity,
+            scratchRoot: renderDir,
+            ownerId: `pdf-optimize:${context.requestId}`,
+            priority: 'user',
+            ...(context.signal === undefined ? {} : {signal: context.signal}),
+        });
+    const cleanupHostOutputsList: Array<() => Promise<void>> = [];
+    let hostJob: IPdfRasterJob | null = null;
+    try {
+        let activeComplexity = buildOptimizeRasterPageComplexity(initialMaxPagePixels);
+        let activeLeaseBytes = estimatePdfRasterPageResources(OPTIMIZE_RASTER_OPEN_LIMITS, activeComplexity).estimatedResidentBytes;
+        hostJob = await openChunkHostJob(activeComplexity);
+        let renderedInCurrentJob = 0;
+        let retainedCallerPagesBytes = 0;
+        for (const entry of hostPages) {
+            try {
+                if (hostJob === null) {
+                    hostJob = await openChunkHostJob(activeComplexity);
+                    renderedInCurrentJob = 0;
+                }
+                let targetBox: IPdfRasterBox;
+                let targetRotation: TPdfRasterQuarterRotation;
+                let targetUserUnit: number;
+                let targetPlan = entry.plan;
+                let targetPagePixels: number;
 
-        const partFiles = await collectRenderedPages(renderDir, prefixBaseName);
-        if (partFiles.length !== batch.length) {
-            throw new Error(`PDF optimization rendered ${partFiles.length} pages, expected ${batch.length}`);
-        }
-        const planByPage = new Map(batch.map((entry) => [entry.pageNumber, entry.page.plan]));
-        for (const file of partFiles) {
-            const plan = planByPage.get(file.pageNumber);
-            if (plan === undefined) {
-                throw new Error(`PDF optimization rendered unexpected page ${file.pageNumber}`);
+                if (entry.kind === 'probe') {
+                    if (typeof hostJob.probePage !== 'function') {
+                        logger.warn('Optimize page skipped: PDF raster host does not support geometry probing', {
+                            pageNumber: entry.pageNumber,
+                            probeReason: entry.probeReason,
+                        });
+                        continue;
+                    }
+                    const probed = await hostJob.probePage({
+                        page: entry.pageNumber,
+                        timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
+                        ...(context.signal === undefined ? {} : {signal: context.signal}),
+                    });
+                    const xPoints = probed.view[0];
+                    const yPoints = probed.view[1];
+                    const widthPoints = probed.view[2] - probed.view[0];
+                    const heightPoints = probed.view[3] - probed.view[1];
+                    if (
+                        !hasFinitePositiveBox(xPoints, yPoints, widthPoints, heightPoints) ||
+                        !Number.isFinite(probed.userUnit) ||
+                        probed.userUnit <= 0
+                    ) {
+                        logger.warn('Optimize page skipped: probed page geometry remains unprovable', {
+                            pageNumber: entry.pageNumber,
+                            probeReason: entry.probeReason,
+                        });
+                        continue;
+                    }
+                    const probedDims = resolvePdfRasterDimensions(
+                        {
+                            widthPoints,
+                            heightPoints,
+                            rotation: probed.rotate,
+                            userUnit: probed.userUnit,
+                        },
+                        preset.dpi,
+                    );
+                    if (!isWithinOptimizeRasterLimits(probedDims.widthPx, probedDims.heightPx)) {
+                        logger.warn('Optimize page skipped: probed raster exceeds Optimize preset limits', {
+                            pageNumber: entry.pageNumber,
+                            widthPx: probedDims.widthPx,
+                            heightPx: probedDims.heightPx,
+                        });
+                        continue;
+                    }
+                    targetPagePixels = probedDims.widthPx * probedDims.heightPx;
+                    const probedComplexity = buildOptimizeRasterPageComplexity(targetPagePixels);
+                    const probedResources = estimatePdfRasterPageResources(OPTIMIZE_RASTER_OPEN_LIMITS, probedComplexity);
+                    const currentBrokerCapacityBytes = mainJobBroker.getSnapshot().capacity.estimatedResidentBytes;
+                    if (probedResources.estimatedResidentBytes > currentBrokerCapacityBytes) {
+                        logger.warn('Keeping original content for Optimize probed page: estimated raster memory exceeds broker capacity', {
+                            pageNumber: entry.pageNumber,
+                            pagePixels: targetPagePixels,
+                            estimatedResidentBytes: probedResources.estimatedResidentBytes,
+                            brokerCapacityBytes: currentBrokerCapacityBytes,
+                        });
+                        continue;
+                    }
+                    if (probedResources.estimatedResidentBytes > activeLeaseBytes) {
+                        const closingJob = hostJob;
+                        const keepCurrentOutputs = renderedInCurrentJob > 0;
+                        hostJob = null;
+                        await closingJob.close({
+                            keepStagedOutputs: keepCurrentOutputs,
+                            reason: 'Resizing optimize raster lease after probe',
+                        });
+                        if (keepCurrentOutputs) {
+                            cleanupHostOutputsList.push(closingJob.cleanupStagedOutputs);
+                        }
+                        renderedInCurrentJob = 0;
+                        hostJob = await openChunkHostJob(probedComplexity);
+                        activeComplexity = probedComplexity;
+                        activeLeaseBytes = probedResources.estimatedResidentBytes;
+                    }
+                    targetBox = {xPoints, yPoints, widthPoints, heightPoints};
+                    targetRotation = probed.rotate;
+                    targetUserUnit = probed.userUnit;
+                    targetPlan = buildProbedOptimizePlan(
+                        entry.plan,
+                        targetBox,
+                        targetRotation,
+                        targetUserUnit,
+                        probedDims.widthPx,
+                        probedDims.heightPx,
+                    );
+                } else {
+                    targetBox = entry.box;
+                    targetRotation = entry.rotation;
+                    targetUserUnit = entry.userUnit;
+                    targetPagePixels = entry.widthPx * entry.heightPx;
+                }
+
+                // Display intent on white with annotations disabled: annotations stay live on
+                // the page dictionary and are never baked into the replacement raster.
+                const rendered = await hostJob.renderPage({
+                    page: entry.pageNumber,
+                    box: targetBox,
+                    rotation: targetRotation,
+                    userUnit: targetUserUnit,
+                    dpi: preset.dpi,
+                    intent: 'display',
+                    annotations: 'disable',
+                    channels: grayscale ? 1 : 3,
+                    complexity: buildOptimizeRasterPageComplexity(targetPagePixels),
+                    timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
+                    retainedCallerPagesBytes,
+                    ...(context.signal === undefined ? {} : {signal: context.signal}),
+                });
+                renderedInCurrentJob += 1;
+                retainedCallerPagesBytes += rendered.bytes;
+                renderedPages.push({
+                    pageNumber: entry.pageNumber,
+                    path: rendered.outputPath,
+                    plan: targetPlan,
+                });
+                markPageRendered(entry.pageNumber);
+            } catch (pageError) {
+                if (!isOptimizeSkippableHostError(pageError, context.signal)) {
+                    throw pageError;
+                }
+                logger.warn('Keeping original content for Optimize page after PDF raster host refusal', {
+                    pageNumber: entry.pageNumber,
+                    code: pageError.code,
+                    stage: pageError.stage,
+                    reason: pageError.message,
+                });
+                if (DOCUMENT_LEVEL_SKIP_CODES.has(pageError.code)) {
+                    break;
+                }
             }
-            renderedPages.push({
-                pageNumber: file.pageNumber,
-                path: file.path,
-                plan,
-            });
         }
+        if (hostJob !== null) {
+            const keepStagedOutputs = renderedInCurrentJob > 0;
+            // Prove K1 renderer exit and release the raster broker lease BEFORE image assembly.
+            await hostJob.close({
+                keepStagedOutputs,
+                reason: keepStagedOutputs ? 'Optimize chunk rendered' : 'Optimize chunk skipped all pages',
+            });
+            if (keepStagedOutputs) {
+                cleanupHostOutputsList.push(hostJob.cleanupStagedOutputs);
+            }
+            hostJob = null;
+        }
+    } catch (hostError) {
+        let closeError: unknown;
+        if (hostJob !== null) {
+            try {
+                await hostJob.close({
+                    keepStagedOutputs: false,
+                    reason: getErrorMessage(hostError),
+                });
+            } catch (teardownError) {
+                closeError = teardownError;
+            }
+            hostJob = null;
+        }
+        // K1: Unproven renderer termination takes precedence; never continue or delete scratch.
+        if (closeError !== undefined) {
+            throw closeError;
+        }
+        if (getUnprovenNativeTerminationDetail(hostError) === undefined) {
+            for (const cleanupOutputs of cleanupHostOutputsList) {
+                await cleanupOutputs().catch(() => undefined);
+            }
+        }
+        if (isOptimizeSkippableHostError(hostError, context.signal)) {
+            logger.warn('Keeping original content for Optimize chunk after PDF raster host refusal', {
+                firstPage: range.firstPage,
+                lastPage: range.lastPage,
+                code: hostError.code,
+                stage: hostError.stage,
+                reason: hostError.message,
+            });
+            return {pages: []};
+        }
+        throw hostError;
     }
 
     renderedPages.sort((left, right) => left.pageNumber - right.pageNumber);
-    if (renderedPages.length !== expectedCount) {
-        throw new Error(`PDF optimization rendered ${renderedPages.length} pages, expected ${expectedCount}`);
-    }
-    return renderedPages;
+    const cleanupHostOutputs =
+        cleanupHostOutputsList.length === 0
+            ? undefined
+            : async () => {
+                  for (const cleanupOutputs of cleanupHostOutputsList) {
+                      await cleanupOutputs();
+                  }
+              };
+    return {
+        pages: renderedPages,
+        ...(cleanupHostOutputs === undefined ? {} : {cleanup: cleanupHostOutputs}),
+    };
 }
 
 async function writeChunkManifest(renderedPages: readonly IRenderedOptimizePage[], manifestPath: string, preset: IPdfRasterOptimizePreset) {
@@ -445,19 +876,38 @@ async function assembleRenderedChunk(
     const manifestPath = join(renderDir, 'pages.tsv');
     await writeChunkManifest(renderedPages, manifestPath, preset);
     // Chunks stay files until the pages are placed, so they are not held to
-    // the cap on bytes returned into memory.
-    const ok = await writePdfWithNativeImageCombineManifest(manifestPath, chunkPath, {
-        maxPages: renderedPages.length,
-        outputMode: 'file-backed',
-        onProgress: (progress) =>
-            emitProgress(
-                context,
-                'assembling',
-                progress.processed > 0 ? (renderedPages[progress.processed - 1]?.pageNumber ?? rangeLastPage) : 0,
-                pageCount,
-            ),
-        ...(context.signal ? {signal: context.signal} : {}),
+    // the cap on bytes returned into memory. Admit the combine phase through
+    // mainJobBroker so host-I/O WASM workers stay within broker CPU/memory
+    // budgets and report K1 termination proofs to the active lease.
+    const capacity = mainJobBroker.getSnapshot().capacity;
+    const {workerCount, resources} = resolvePdfImageCombineLeaseResources({
+        capacity,
+        pageCount: renderedPages.length,
     });
+    const ok = await mainJobBroker.run(
+        {
+            ownerId: `pdf-optimize:${context.requestId}`,
+            kind: 'pdf-image-combine',
+            priority: 'user',
+            resources,
+            ...(context.signal ? {signal: context.signal} : {}),
+        },
+        (brokerRun) =>
+            writePdfWithNativeImageCombineManifest(manifestPath, chunkPath, {
+                brokerRun,
+                combineThreads: workerCount,
+                maxPages: renderedPages.length,
+                outputMode: 'file-backed',
+                onProgress: (progress) =>
+                    emitProgress(
+                        context,
+                        'assembling',
+                        progress.processed > 0 ? (renderedPages[progress.processed - 1]?.pageNumber ?? rangeLastPage) : 0,
+                        pageCount,
+                    ),
+                ...(context.signal ? {signal: context.signal} : {}),
+            }),
+    );
     if (!ok) {
         throw new Error('Native PDF image assembler failed to write the re-encoded pages');
     }
@@ -507,6 +957,7 @@ async function optimizeRasterCopy(
     context: IOptimizeProgressContext,
 ): Promise<IOptimizedCandidate> {
     const replacements: IReplacementPage[] = [];
+    const expectedSourceWitness = await readFileIdentity(inputPath);
     context.pages = {
         total: pageCount,
         rendered: 0,
@@ -524,7 +975,52 @@ async function optimizeRasterCopy(
             nativeMetadataOnly: true,
             ...signalOptions(context),
         });
+        let derivedView: IPdfDerivedView | null = null;
+        let rasterError: unknown;
+        let hasRasterError = false;
+        let disposeError: unknown;
         try {
+            const offCropPages: number[] = [];
+            let scannedPageCount = 0;
+            await pageSizeStore.forEachChunk((chunk) => {
+                for (const pageSize of chunk.pages) {
+                    scannedPageCount += 1;
+                    const planned = planOptimizePdfRasterPage(pageSize, preset.dpi);
+                    if (planned.kind === 'render' && planned.requiresRemoveCrop) {
+                        offCropPages.push(planned.pageNumber);
+                    }
+                }
+            });
+            if (scannedPageCount !== pageCount) {
+                throw new Error(`PDF optimization received ${scannedPageCount} page sizes, expected ${pageCount}`);
+            }
+            if (offCropPages.length > 0) {
+                try {
+                    derivedView = await createPdfDerivedView({
+                        kind: 'remove-crop',
+                        sourcePath: inputPath,
+                        ...(expectedSourceWitness === null ? {} : {sourceWitness: expectedSourceWitness}),
+                        pages: offCropPages,
+                        scratchRoot: tempDir,
+                        ownerId: `pdf-optimize:${context.requestId}`,
+                        priority: 'user',
+                        pageOpsBinaryPath: pdfPageOpsBinary,
+                        ...(context.signal === undefined ? {} : {signal: context.signal}),
+                    });
+                } catch (viewError) {
+                    if (isDerivedViewFatalError(viewError, context.signal)) {
+                        throw viewError;
+                    }
+                    logger.warn('Keeping original content for Optimize off-crop pages after remove-crop derived view refusal', {
+                        pages: offCropPages,
+                        error: getErrorMessage(viewError),
+                    });
+                    derivedView = null;
+                }
+            }
+
+            const grayscale = preset.encoding.kind === 'black-and-white' || preset.encoding.grayscale;
+            const channels: TPdfRasterChannels = grayscale ? 1 : 3;
             let classifiedUpTo = 0;
             let eligibleInWindow = new Set<number>();
             for (const range of createPageRanges(pageCount)) {
@@ -548,39 +1044,78 @@ async function optimizeRasterCopy(
                     emitProgress(context, 'assembling', range.lastPage, pageCount);
                     continue;
                 }
-                const chunkPath = join(tempDir, `chunk-${String(range.firstPage).padStart(6, '0')}.pdf`);
                 const rangePageSizes = (await pageSizeStore.readRange(range.firstPage, range.lastPage + 1)).filter((page) =>
                     eligibleInWindow.has(page.pageNumber),
                 );
                 if (rangePageSizes.length !== eligibleInRangeCount) {
                     throw new Error(`PDF optimization received ${rangePageSizes.length} page sizes, expected ${eligibleInRangeCount}`);
                 }
-                await usingManagedScratchScope('pdfExport-', tempDir, async (renderDir) => {
-                    // Ranges run in order from page 1 and emit each eligible
-                    // page's number as it finishes, advancing across skipped pages.
-                    const renderedPages = await renderPdfRange(
-                        inputPath,
-                        renderDir,
-                        rangePageSizes,
-                        pdfPageOpsBinary,
-                        preset,
-                        context,
-                        (pageNumber) => emitProgress(context, 'rendering', pageNumber, pageCount),
-                    );
-                    emitProgress(context, 'rendering', range.lastPage, pageCount);
-                    await assembleRenderedChunk(renderedPages, renderDir, chunkPath, range.lastPage, pageCount, preset, context);
-                    emitProgress(context, 'assembling', range.lastPage, pageCount);
-                    for (const [index, renderedPage] of renderedPages.entries()) {
-                        replacements.push({
-                            pageNumber: renderedPage.pageNumber,
-                            replacement: chunkPath,
-                            replacementPageNumber: index + 1,
-                        });
-                    }
-                });
+                const plannedPages = rangePageSizes.map((pageSize) => planOptimizePdfRasterPage(pageSize, preset.dpi));
+                for (const chunk of splitOptimizeRasterPageChunks(plannedPages, preset.dpi, channels)) {
+                    const chunkPath = join(tempDir, `chunk-${String(chunk.range.firstPage).padStart(6, '0')}.pdf`);
+                    await usingManagedScratchScope('pdfExport-', tempDir, async (renderDir) => {
+                        const renderedRange = await renderPdfRange(
+                            inputPath,
+                            derivedView,
+                            renderDir,
+                            chunk.range,
+                            chunk.plannedPages,
+                            preset,
+                            expectedSourceWitness,
+                            context,
+                            (processedCount) => emitProgress(context, 'rendering', processedCount, pageCount),
+                        );
+                        let chunkError: unknown;
+                        try {
+                            emitProgress(context, 'rendering', chunk.range.lastPage, pageCount);
+                            if (renderedRange.pages.length > 0) {
+                                await assembleRenderedChunk(
+                                    renderedRange.pages,
+                                    renderDir,
+                                    chunkPath,
+                                    chunk.range.lastPage,
+                                    pageCount,
+                                    preset,
+                                    context,
+                                );
+                                for (const [index, renderedPage] of renderedRange.pages.entries()) {
+                                    replacements.push({
+                                        pageNumber: renderedPage.pageNumber,
+                                        replacement: chunkPath,
+                                        replacementPageNumber: index + 1,
+                                    });
+                                }
+                            }
+                        } catch (error) {
+                            chunkError = error;
+                            throw error;
+                        } finally {
+                            if (getUnprovenNativeTerminationDetail(chunkError) === undefined) {
+                                await renderedRange.cleanup?.().catch(() => undefined);
+                            }
+                        }
+                    });
+                }
             }
+        } catch (error) {
+            rasterError = error;
+            hasRasterError = true;
         } finally {
-            await pageSizeStore.close();
+            if (derivedView !== null) {
+                try {
+                    await derivedView.dispose();
+                } catch (error) {
+                    disposeError = error;
+                }
+                derivedView = null;
+            }
+            await pageSizeStore.close().catch(() => undefined);
+        }
+        if (disposeError !== undefined && (getUnprovenNativeTerminationDetail(disposeError) !== undefined || !hasRasterError)) {
+            throw disposeError;
+        }
+        if (hasRasterError) {
+            throw rasterError;
         }
 
         emitProgress(context, 'compressingImages', pageCount, pageCount);

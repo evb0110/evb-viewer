@@ -37,6 +37,9 @@ thread_local! {
     /// Single-open OCR text visibility sessions keyed by caller session id (LRU at front).
     static VISIBILITY_SESSIONS: RefCell<Vec<(u32, OcrTextVisibilitySession<HostSource>)>> =
         const { RefCell::new(Vec::new()) };
+    /// Single-open scan-cleanup inventory sessions keyed by caller session id (LRU at front).
+    static SCAN_CLEANUP_SESSIONS: RefCell<Vec<(u32, ScanCleanupSourceSession<HostSource>)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 fn host_result(status: i32) -> io::Result<()> {
@@ -157,6 +160,13 @@ pub(crate) fn run_file_request(request: &[u8]) -> Result<Vec<u8>> {
         OP_CROP_FILE => return crop_file(after_page != 0, &pages, tail, source_count),
         OP_REMOVE_CROP_FILE => return remove_crop_file(&pages, tail, source_count),
         OP_REPAIR_PAGE_TREE_FILE => return repair_page_tree_file(&pages, tail, source_count),
+        OP_EXTRACT_MRC_LAYER_FILE => return extract_mrc_layer_file(&pages, tail, source_count),
+        OP_RENDER_SCAN_CLEANUP_RASTER_FILE => {
+            return render_scan_cleanup_raster_file(after_page, &pages, tail, source_count)
+        }
+        OP_EXTRACT_MRC_DECODED_FILE => {
+            return extract_mrc_decoded_file(after_page, &pages, tail, source_count)
+        }
         OP_GET_PAGE_GEOMETRY
         | OP_PARSE_ANNOTATIONS
         | OP_READ_CATALOG
@@ -164,6 +174,7 @@ pub(crate) fn run_file_request(request: &[u8]) -> Result<Vec<u8>> {
         | OP_OCR_TEXT_VISIBILITY
         | OP_READ_PAGE_SIZES
         | OP_APPEND_ADMISSION
+        | OP_INSPECT_SCAN_CLEANUP_PDF_FILE
         | OP_CLASSIFY_PAGE_IMAGES => {
             return read_source(operation, after_page, &pages, tail, source_count)
         }
@@ -219,9 +230,20 @@ fn read_source(
         });
         return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
     }
+    if operation == OP_INSPECT_SCAN_CLEANUP_PDF_FILE
+        && after_page != 0
+        && source_count == 0
+        && pages.is_empty()
+        && tail == b"close"
+    {
+        SCAN_CLEANUP_SESSIONS.with(|sessions| {
+            sessions.borrow_mut().retain(|(id, _)| *id != after_page);
+        });
+        return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
+    }
     let valid_shape = source_count == 1
         && match operation {
-            OP_OCR_TEXT_VISIBILITY => true,
+            OP_OCR_TEXT_VISIBILITY | OP_INSPECT_SCAN_CLEANUP_PDF_FILE => true,
             OP_CLASSIFY_PAGE_IMAGES => tail.is_empty(),
             OP_READ_CATALOG => pages.is_empty(),
             OP_GET_PAGE_GEOMETRY => pages.len() == 1 && tail.is_empty(),
@@ -304,6 +326,71 @@ fn read_source(
                 )?)?
             };
             encode_bytes(RESPONSE_JSON, payload)
+        }
+        OP_INSPECT_SCAN_CLEANUP_PDF_FILE => {
+            let page_range = if tail.is_empty() {
+                None
+            } else {
+                let spec = std::str::from_utf8(tail)
+                    .ok()
+                    .and_then(|value| value.strip_prefix("range:"))
+                    .and_then(|value| value.split_once(':'))
+                    .and_then(|(first, last)| {
+                        Some((first.parse::<u32>().ok()?, last.parse::<u32>().ok()?))
+                    })
+                    .filter(|(first, last)| *first >= 1 && *last >= *first)
+                    .ok_or_else(|| {
+                        domain_error(
+                            NativeErrorCode::InvalidRequest,
+                            "Invalid inspectScanCleanupPdfFile tail option",
+                        )
+                    })?;
+                if !pages.is_empty() {
+                    return Err(domain_error(
+                        NativeErrorCode::InvalidRequest,
+                        "inspectScanCleanupPdfFile cannot combine an explicit page list with a page range",
+                    ));
+                }
+                Some(spec)
+            };
+            let run_with_session = |session: &mut ScanCleanupSourceSession<HostSource>| {
+                if let Some((first_page, last_page)) = page_range {
+                    inspect_scan_cleanup_pdf_range_session(session, first_page, last_page)
+                } else {
+                    inspect_scan_cleanup_pdf_session(session, pages)
+                }
+            };
+            let report = if after_page == 0 {
+                if let Some((first_page, last_page)) = page_range {
+                    let mut session = ScanCleanupSourceSession::open(HostSource(0), len)?;
+                    inspect_scan_cleanup_pdf_range_session(&mut session, first_page, last_page)?
+                } else {
+                    inspect_scan_cleanup_pdf_source(HostSource(0), len, pages)?
+                }
+            } else {
+                let cached = SCAN_CLEANUP_SESSIONS.with(|sessions| {
+                    let mut sessions = sessions.borrow_mut();
+                    sessions
+                        .iter()
+                        .position(|(id, _)| *id == after_page)
+                        .map(|index| sessions.remove(index).1)
+                });
+                let mut session = match cached {
+                    Some(session) if session.source_len() == len => session,
+                    _ => ScanCleanupSourceSession::open(HostSource(0), len)?,
+                };
+                let report = run_with_session(&mut session)?;
+                SCAN_CLEANUP_SESSIONS.with(|sessions| {
+                    let mut sessions = sessions.borrow_mut();
+                    sessions.retain(|(id, _)| *id != after_page);
+                    if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
+                        sessions.remove(0);
+                    }
+                    sessions.push((after_page, session));
+                });
+                report
+            };
+            encode_bytes(RESPONSE_JSON, report)
         }
         OP_CLASSIFY_PAGE_IMAGES => {
             if after_page != 0 {
@@ -570,6 +657,109 @@ fn repair_page_tree_file(pages: &[u32], tail: &[u8], source_count: u32) -> Resul
         append_to_source_file(len, revision)
     })?;
     Ok(written_response(page_count, SINK_LEN.get()))
+}
+
+fn with_scan_cleanup_session<T>(
+    session_id: u32,
+    len: u64,
+    work: impl FnOnce(&mut ScanCleanupSourceSession<HostSource>) -> Result<T>,
+) -> Result<T> {
+    if session_id == 0 {
+        let mut session = ScanCleanupSourceSession::open(HostSource(0), len)?;
+        return work(&mut session);
+    }
+    let cached = SCAN_CLEANUP_SESSIONS.with(|sessions| {
+        let mut sessions = sessions.borrow_mut();
+        sessions
+            .iter()
+            .position(|(id, _)| *id == session_id)
+            .map(|index| sessions.remove(index).1)
+    });
+    let mut session = match cached {
+        Some(session) if session.source_len() == len => session,
+        _ => ScanCleanupSourceSession::open(HostSource(0), len)?,
+    };
+    let result = work(&mut session)?;
+    SCAN_CLEANUP_SESSIONS.with(|sessions| {
+        let mut sessions = sessions.borrow_mut();
+        sessions.retain(|(id, _)| *id != session_id);
+        if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
+            sessions.remove(0);
+        }
+        sessions.push((session_id, session));
+    });
+    Ok(result)
+}
+
+fn extract_mrc_layer_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    if source_count != 1 || !pages.is_empty() || tail.is_empty() {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "extract-mrc-layer takes one source and a JSON descriptor",
+        ));
+    }
+    let len = host_source_len(0)?;
+    SINK_LEN.set(0);
+    let outcome = extract_mrc_layer_from_source(HostSource(0), len, tail, &mut HostSink)?;
+    let written_pages = match &outcome {
+        ExtractMrcLayerOutcome::Extracted(_) => 1,
+        ExtractMrcLayerOutcome::Unsupported { .. } => 0,
+    };
+    let mut response = written_response(written_pages, SINK_LEN.get());
+    response.extend(serde_json::to_vec(&outcome)?);
+    Ok(response)
+}
+
+fn render_scan_cleanup_raster_file(
+    after_page: u32,
+    pages: &[u32],
+    tail: &[u8],
+    source_count: u32,
+) -> Result<Vec<u8>> {
+    if source_count != 1 || !pages.is_empty() || tail.is_empty() {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "render-scan-cleanup-raster takes one source and a JSON request",
+        ));
+    }
+    let len = host_source_len(0)?;
+    SINK_LEN.set(0);
+    let report = with_scan_cleanup_session(after_page, len, |session| {
+        render_scan_cleanup_raster_session(session, tail, &mut HostSink)
+    })?;
+    let written_pages = match &report {
+        RenderScanCleanupRasterFileReport::Rendered { .. } => 1,
+        RenderScanCleanupRasterFileReport::Unsupported { .. } => 0,
+    };
+    let mut response = written_response(written_pages, SINK_LEN.get());
+    response.extend(serde_json::to_vec(&report)?);
+    Ok(response)
+}
+
+fn extract_mrc_decoded_file(
+    after_page: u32,
+    pages: &[u32],
+    tail: &[u8],
+    source_count: u32,
+) -> Result<Vec<u8>> {
+    if source_count != 1 || !pages.is_empty() || tail.is_empty() {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "extract-mrc-decoded takes one source and a JSON request",
+        ));
+    }
+    let len = host_source_len(0)?;
+    SINK_LEN.set(0);
+    let outcome = with_scan_cleanup_session(after_page, len, |session| {
+        extract_mrc_decoded_session(session, tail, &mut HostSink)
+    })?;
+    let written_pages = match &outcome {
+        ExtractMrcDecodedOutcome::Extracted(_) => 1,
+        ExtractMrcDecodedOutcome::Unsupported { .. } | ExtractMrcDecodedOutcome::Failed { .. } => 0,
+    };
+    let mut response = written_response(written_pages, SINK_LEN.get());
+    response.extend(serde_json::to_vec(&outcome)?);
+    Ok(response)
 }
 
 fn print_layout_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {

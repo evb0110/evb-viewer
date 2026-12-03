@@ -1082,6 +1082,224 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         expect(corruptProfile.pdfaLevel).toBeNull();
     }, TIMEOUT_MS);
 
+    it('runs P2-04 scan raster and decoded MRC commands through the worker with session reuse, 0o600 partials, and encrypted contract', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-p2-04-'));
+        const wasmPath = resolveNativePageOpsPath()!;
+
+        // Build a minimal single-image 4x2 RGB PDF for Op 47 exact raster + session reuse.
+        const rgbSamples = Buffer.from([
+            10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120,
+            130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240,
+        ]);
+        const buildSimpleImagePdf = (): Buffer => {
+            const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
+            const offsets: number[] = [0];
+            let pos = chunks[0]!.length;
+            const addObj = (body: Buffer) => {
+                offsets.push(pos);
+                const head = Buffer.from(`${offsets.length - 1} 0 obj\n`, 'latin1');
+                const tail = Buffer.from('\nendobj\n', 'latin1');
+                chunks.push(head, body, tail);
+                pos += head.length + body.length + tail.length;
+            };
+            addObj(Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1'));
+            addObj(Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1'));
+            addObj(Buffer.from(
+                '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>',
+                'latin1',
+            ));
+            addObj(Buffer.concat([
+                Buffer.from(
+                    `<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ${rgbSamples.length} >>\nstream\n`,
+                    'latin1',
+                ),
+                rgbSamples,
+                Buffer.from('\nendstream', 'latin1'),
+            ]));
+            const content = Buffer.from('q 4 0 0 2 0 0 cm /Im Do Q', 'latin1');
+            addObj(Buffer.concat([
+                Buffer.from(`<< /Length ${content.length} >>\nstream\n`, 'latin1'),
+                content,
+                Buffer.from('\nendstream', 'latin1'),
+            ]));
+            const xrefPos = pos;
+            let xref = `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+            for (let i = 1; i < offsets.length; i += 1) {
+                xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+            }
+            xref += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+            chunks.push(Buffer.from(xref, 'latin1'));
+            return Buffer.concat(chunks);
+        };
+
+        const rasterPdf = join(tempRoot, 'raster-4x2.pdf');
+        await writeFile(rasterPdf, buildSimpleImagePdf());
+
+        const sessionId = 4204;
+        const inspectRes = await runNativeToolCommand(wasmPath, [
+            'inspect-scan-cleanup-pdf',
+            '--input',
+            rasterPdf,
+            '--page',
+            '1',
+            '--session-id',
+            String(sessionId),
+        ]);
+        const inspected = JSON.parse(inspectRes.stdout) as {pages: Array<{rasterUses: Array<{widthPx: number; heightPx: number}>}>};
+        expect(inspected.pages[0]?.rasterUses[0]?.widthPx).toBe(4);
+        expect(inspected.pages[0]?.rasterUses[0]?.heightPx).toBe(2);
+
+        const rasterOut = join(tempRoot, 'raster-4x2.ppm');
+        const rasterRes = await runNativeToolCommand(wasmPath, [
+            'render-scan-cleanup-raster',
+            '--input',
+            rasterPdf,
+            '--session-id',
+            String(sessionId),
+            '--keep-partials',
+            '--request-json',
+            JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000}),
+            '--output',
+            rasterOut,
+        ]);
+        const rasterReport = JSON.parse(rasterRes.stdout) as {
+            status: string;
+            width: number;
+            height: number;
+            compatibility: string;
+            byteLength: number;
+            partialPath?: string;
+        };
+        expect(rasterReport.status).toBe('rendered');
+        expect(rasterReport.compatibility).toBe('exact');
+        expect(rasterReport.width).toBe(4);
+        expect(rasterReport.height).toBe(2);
+        expect(rasterReport.partialPath).toBeTruthy();
+        await expect(access(rasterOut)).rejects.toThrow();
+        const partialStat = await stat(rasterReport.partialPath!);
+        expect(partialStat.size).toBe(rasterReport.byteLength);
+        if (process.platform !== 'win32') {
+            expect(partialStat.mode & 0o777).toBe(0o600);
+        }
+        const partialBytes = await readFile(rasterReport.partialPath!);
+        expect(partialBytes.subarray(0, 11).toString('latin1')).toBe('P6\n4 2\n255\n');
+        expect(partialBytes.length).toBe(11 + rgbSamples.length);
+        expect(Array.from(partialBytes.subarray(11, 14))).toEqual([10, 20, 30]);
+
+        const closeRes = await runNativeToolCommand(wasmPath, [
+            'render-scan-cleanup-raster',
+            '--close-session',
+            String(sessionId),
+        ]);
+        expect(JSON.parse(closeRes.stdout)).toEqual({});
+
+        // Encrypted input contract: I1, I2, I3, and Op 47 return typed `encrypted` at the trailer
+        // without creating any output file, while `decrypt` (Op 35) writes plaintext + receipt.
+        const encryptedPdf = join(tempRoot, 'encrypted-empty-user.pdf');
+        await runQpdf([
+            '--encrypt',
+            '',
+            'owner456',
+            '256',
+            '--',
+            rasterPdf,
+            encryptedPdf,
+        ]);
+
+        const expectEncrypted = async (args: string[]) => {
+            try {
+                await runNativeToolCommand(wasmPath, args);
+                throw new Error(`Expected encrypted error for ${args[0]}`);
+            } catch (error) {
+                expect(String((error as {code?: string}).code ?? '')).toBe('encrypted');
+            }
+        };
+
+        await expectEncrypted(['inspect-scan-cleanup-pdf', '--input', encryptedPdf, '--page', '1']);
+        const encI2Out = join(tempRoot, 'enc-i2.bin');
+        await expectEncrypted([
+            'extract-mrc-layer',
+            '--input',
+            encryptedPdf,
+            '--request-json',
+            JSON.stringify({
+                pageNumber: 1,
+                role: 'selectionMask',
+                objectNumber: 4,
+                generationNumber: 0,
+                parentObjectNumber: 3,
+                parentGenerationNumber: 0,
+                expectedFilter: 'JBIG2Decode',
+                expectedWidthPx: 4,
+                expectedHeightPx: 2,
+                expectedBitsPerComponent: 1,
+                expectedStreamLength: 24,
+            }),
+            '--output',
+            encI2Out,
+        ]);
+        await expect(access(encI2Out)).rejects.toThrow();
+
+        const encBg = join(tempRoot, 'enc-bg.png');
+        const encFg = join(tempRoot, 'enc-fg.jp2');
+        const encMask = join(tempRoot, 'enc-mask.png');
+        await expectEncrypted([
+            'extract-mrc-decoded',
+            '--input',
+            encryptedPdf,
+            '--page',
+            '1',
+            '--background-output',
+            encBg,
+            '--foreground-output',
+            encFg,
+            '--selection-mask-output',
+            encMask,
+        ]);
+        await expect(access(encBg)).rejects.toThrow();
+        await expect(access(encFg)).rejects.toThrow();
+        await expect(access(encMask)).rejects.toThrow();
+
+        const encOp47Out = join(tempRoot, 'enc-op47.ppm');
+        await expectEncrypted([
+            'render-scan-cleanup-raster',
+            '--input',
+            encryptedPdf,
+            '--request-json',
+            JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000}),
+            '--output',
+            encOp47Out,
+        ]);
+        await expect(access(encOp47Out)).rejects.toThrow();
+
+        // Plaintext decrypt view (Op 35) allows Op 47 to render cleanly.
+        const decryptedPdf = join(tempRoot, 'decrypted.pdf');
+        await runNativeToolCommand(wasmPath, [
+            'decrypt',
+            '--input',
+            encryptedPdf,
+            '--output',
+            decryptedPdf,
+        ]);
+        expect(JSON.parse(await readFile(`${decryptedPdf}.decrypt.json`, 'utf8'))).toMatchObject({
+            outcome: 'rewritten',
+            wasEncrypted: true,
+        });
+        const decryptedOut = join(tempRoot, 'decrypted-4x2.ppm');
+        const decryptedRaster = JSON.parse((await runNativeToolCommand(wasmPath, [
+            'render-scan-cleanup-raster',
+            '--input',
+            decryptedPdf,
+            '--request-json',
+            JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000}),
+            '--output',
+            decryptedOut,
+        ])).stdout) as {status: string; compatibility: string};
+        expect(decryptedRaster.status).toBe('rendered');
+        expect(decryptedRaster.compatibility).toBe('exact');
+        expect(await readFile(decryptedOut)).toEqual(partialBytes);
+    }, TIMEOUT_MS);
+
     it('preserves and mints distinct 16-byte trailer IDs across desktop WASM instances and aborts on entropy failure', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-ids-'));
         const wasmPath = resolveNativePageOpsPath();

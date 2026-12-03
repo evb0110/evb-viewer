@@ -30,6 +30,9 @@ use crate::engine::lossless_placement::{
 use crate::engine::output_geometry::{
     place_metadata_on_document_canvas, plan_document_canvas_placements,
 };
+use crate::engine::page_statistics::{
+    derive_page_ink_contexts_with_prior, ink_sample_eligible, ink_sample_of,
+};
 use crate::engine::page_workflow::{
     classify_page, finish_page, render_page, DetailSourceRasters, FinishedPage, OutputPlane,
     OutputPlanes, PageRaster, PageRasterSource, PageRenderRequest, PageResultMetadata, PlaneFile,
@@ -37,16 +40,17 @@ use crate::engine::page_workflow::{
 };
 use crate::engine::render::CleanupMetadata;
 use crate::engine::resource_planning::{manifest_cache, PlanningOperation};
+use crate::ink_consistency::{DocumentInkPrior, DocumentInkSample};
 use crate::io::raster;
 use crate::protocol::manifest_v3::{
     validate_document_canvas, validate_matched_canvas_plan, validate_page_options, AnalysisPurpose,
     CanvasScope, DetailRenderGeometry, DocumentCanvas, Operation, PageAdmission, RenderMode,
-    MAX_MANIFEST_BYTES, MAX_MANIFEST_PAGES_PER_BATCH,
+    ResolvedDocumentInkPrior, MAX_MANIFEST_BYTES, MAX_MANIFEST_PAGES_PER_BATCH,
 };
 use crate::split::DocumentPrior;
-use crate::CleanupOptions;
+use crate::{CleanupOptions, OutputMode};
 use evb_native_support::{
-    bounded_io::deserialize_json_slice,
+    bounded_io::{deserialize_bounded_vec, deserialize_json_slice},
     wasm_request_allocation::{
         WasmRequestAllocation, WASM_MAX_BUFFER_BYTES, WASM_REQUEST_ALLOCATION_ABI_VERSION,
     },
@@ -73,6 +77,12 @@ pub(crate) const OP_ANALYZE_PAGE: u32 = 2;
 /// Plans an analyze manifest's document sequence from the analyses so far:
 /// the next jobs, or every page's finished metadata.
 pub(crate) const OP_PLAN_ANALYSIS: u32 = 3;
+/// Samples one producer MRC page for document-wide ink calibration.
+pub(crate) const OP_SAMPLE_INK: u32 = 4;
+/// Reduces per-page ink samples into a document-level ink prior.
+pub(crate) const OP_REDUCE_INK_PRIOR: u32 = 5;
+/// Maximum page ink samples admitted in one reduce-ink-prior request.
+pub(crate) const MAX_INK_PRIOR_SAMPLES: usize = 1_000_000;
 /// Planes come back as pixels.
 pub(crate) const PLANES_RAW: u32 = 0;
 /// Planes come back as the file bytes the CLI writes to their destination.
@@ -169,6 +179,77 @@ pub(crate) struct WasmRenderPageRequestV2 {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) outputs: Option<Vec<OutputPlanes>>,
+    /// Optional document-wide ink prior and source sample for stabilizing a
+    /// thin producer-authored bilevel foreground. Absent keeps uncalibrated
+    /// rendering behavior.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) ink_consistency: Option<WasmRenderInkConsistencyV3>,
+}
+
+/// Per-page document ink consistency evidence passed to a render request.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WasmRenderInkConsistencyV3 {
+    pub(crate) document_ink_prior: ResolvedDocumentInkPrior,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) source_sample: Option<DocumentInkSample>,
+}
+
+/// Samples one producer MRC page for document-wide ink calibration.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WasmSampleInkRequestV3 {
+    pub(crate) source_page_index: usize,
+    pub(crate) output_mode: OutputMode,
+    pub(crate) source_has_bilevel_layer: bool,
+    pub(crate) thickness: i8,
+    pub(crate) max_pixels: u64,
+    #[serde(rename = "maxDimensionPx")]
+    pub(crate) max_dimension: u32,
+    /// The trusted foreground selection is a PDF JBIG2 generic region, which
+    /// the CLI recognizes by its `.jb2e` file type, rather than a raster.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) trusted_foreground_jbig2: bool,
+}
+
+/// The ink sample returned for one producer MRC page, or null when ineligible,
+/// incomplete, or carrying no body text.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WasmSampleInkDetailsV3 {
+    pub(crate) sample: Option<DocumentInkSample>,
+}
+
+fn deserialize_ink_samples<'de, D>(
+    deserializer: D,
+) -> Result<Vec<Option<DocumentInkSample>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, Option<DocumentInkSample>, MAX_INK_PRIOR_SAMPLES>(deserializer)
+}
+
+/// Reduces per-page ink samples into a document-level ink prior.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WasmReduceInkPriorRequestV3 {
+    #[serde(deserialize_with = "deserialize_ink_samples")]
+    pub(crate) samples: Vec<Option<DocumentInkSample>>,
+}
+
+/// The resolved document-level ink prior reduced from page samples.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WasmReduceInkPriorDetailsV3 {
+    pub(crate) document_ink_prior: ResolvedDocumentInkPrior,
 }
 
 /// An analyze request: one page of an analyze manifest's first pass, or its
@@ -314,6 +395,27 @@ struct RequestRasters<'a> {
     source_page_index: usize,
 }
 
+fn decode_raster<T>(
+    source_page_index: usize,
+    label: impl std::fmt::Display,
+    bytes: &[u8],
+    decode: impl FnOnce(&[u8]) -> Result<T, raster::RasterReadError>,
+) -> Result<T, NativeError> {
+    decode(bytes).map_err(|error| {
+        NativeError::new(
+            match error {
+                raster::RasterReadError::Io(_) => NativeErrorCode::Io,
+                raster::RasterReadError::Invalid(_) => NativeErrorCode::InvalidRequest,
+                raster::RasterReadError::TooLarge(_) => NativeErrorCode::TooLarge,
+            },
+            format!(
+                "Unable to read scan-cleanup raster for page {} ({label}): {error}",
+                source_page_index.saturating_add(1),
+            ),
+        )
+    })
+}
+
 impl RequestRasters<'_> {
     fn bytes(&self, raster: PageRaster) -> Result<&[u8], NativeError> {
         match (raster, &self.analysis) {
@@ -338,19 +440,7 @@ impl RequestRasters<'_> {
         bytes: &[u8],
         decode: impl FnOnce(&[u8]) -> Result<T, raster::RasterReadError>,
     ) -> Result<T, NativeError> {
-        decode(bytes).map_err(|error| {
-            NativeError::new(
-                match error {
-                    raster::RasterReadError::Io(_) => NativeErrorCode::Io,
-                    raster::RasterReadError::Invalid(_) => NativeErrorCode::InvalidRequest,
-                    raster::RasterReadError::TooLarge(_) => NativeErrorCode::TooLarge,
-                },
-                format!(
-                    "Unable to read scan-cleanup raster for page {} ({label}): {error}",
-                    self.source_page_index.saturating_add(1),
-                ),
-            )
-        })
+        decode_raster(self.source_page_index, label, bytes, decode)
     }
 }
 
@@ -578,6 +668,8 @@ pub(crate) fn run_request(request: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
         OP_RENDER_PAGE => run_render_page(&frame),
         OP_ANALYZE_PAGE => run_analyze_page(&frame),
         OP_PLAN_ANALYSIS => run_plan_analysis(&frame),
+        OP_SAMPLE_INK => run_sample_ink(&frame),
+        OP_REDUCE_INK_PRIOR => run_reduce_ink_prior(&frame),
         operation => Err(invalid(format!(
             "Unsupported scan-cleanup WASM operation: {operation}"
         ))
@@ -871,6 +963,23 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
         detail_base_cleaned: detail_attachments[2],
         source_page_index: request.source_page_index,
     };
+    let page_ink_consistency = match request.ink_consistency {
+        Some(ink_consistency) => {
+            ink_consistency.document_ink_prior.validate()?;
+            if let Some(sample) = ink_consistency.source_sample {
+                sample.validate().map_err(invalid)?;
+            }
+            let context = derive_page_ink_contexts_with_prior(
+                &[ink_consistency.source_sample],
+                ink_consistency.document_ink_prior.as_prior(),
+            )[0];
+            if let Some(context) = context {
+                context.validate().map_err(invalid)?;
+            }
+            context
+        }
+        None => None,
+    };
     let final_render = request.render_mode == RenderMode::Final;
     let declared = request.outputs.as_deref().unwrap_or_default();
     let rendered = render_page(
@@ -884,7 +993,7 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
             canvas_scope: request.canvas_scope,
             final_render,
             layer_destinations: OutputPlanes::take_layers(declared),
-            page_ink_consistency: None,
+            page_ink_consistency,
         },
         &page_cache(request.source_page_index),
         &NEVER_CANCELED,
@@ -1109,6 +1218,86 @@ fn run_plan_analysis(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>
         },
     };
     encode_result(&[], &serde_json::to_vec(&result)?, Vec::new())
+}
+
+fn run_sample_ink(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    frame.admit(
+        &[
+            ATTACHMENT_TRUSTED_FOREGROUND_SELECTION,
+            ATTACHMENT_TRUSTED_MRC_BACKGROUND,
+        ],
+        &[PLANES_RAW],
+    )?;
+    let request: WasmSampleInkRequestV3 =
+        deserialize_json_slice(frame.request_json, "scan-cleanup WASM ink sample request")?;
+    let selection_bytes = frame.required(
+        ATTACHMENT_TRUSTED_FOREGROUND_SELECTION,
+        "trusted foreground selection",
+    )?;
+    let background_bytes =
+        frame.required(ATTACHMENT_TRUSTED_MRC_BACKGROUND, "trusted MRC background")?;
+    let page_number = request.source_page_index.saturating_add(1);
+    if request.max_pixels == 0
+        || request.max_pixels > crate::DEFAULT_MAX_PIXELS
+        || request.max_dimension == 0
+        || request.max_dimension > crate::DEFAULT_MAX_DIMENSION
+    {
+        return Err(NativeError::new(
+            NativeErrorCode::TooLarge,
+            format!(
+                "Ink calibration page {page_number} raster guardrails exceed the native admission limits"
+            ),
+        )
+        .into());
+    }
+    let sample = if ink_sample_eligible(
+        request.output_mode,
+        request.source_has_bilevel_layer,
+        request.thickness,
+    ) {
+        let selection = decode_raster(
+            request.source_page_index,
+            format!("{:?}", PageRaster::TrustedForegroundMask),
+            selection_bytes,
+            |bytes| {
+                raster::decode_foreground_selection_bytes(
+                    bytes,
+                    request.trusted_foreground_jbig2,
+                    request.max_pixels,
+                    request.max_dimension,
+                )
+            },
+        )?;
+        let (background_width, _) = decode_raster(
+            request.source_page_index,
+            format!("{:?}", PageRaster::TrustedMrcBackground),
+            background_bytes,
+            |bytes| {
+                raster::decode_dimensions_bytes(bytes, request.max_pixels, request.max_dimension)
+            },
+        )?;
+        ink_sample_of(&selection, background_width)
+    } else {
+        None
+    };
+    let details = WasmSampleInkDetailsV3 { sample };
+    encode_result(&[], &serde_json::to_vec(&details)?, Vec::new())
+}
+
+fn run_reduce_ink_prior(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    frame.admit(&[], &[PLANES_RAW])?;
+    let request: WasmReduceInkPriorRequestV3 = deserialize_json_slice(
+        frame.request_json,
+        "scan-cleanup WASM ink prior reduce request",
+    )?;
+    for sample in request.samples.iter().flatten() {
+        sample.validate().map_err(invalid)?;
+    }
+    let prior = DocumentInkPrior::from_page_samples(request.samples.into_iter().flatten());
+    let details = WasmReduceInkPriorDetailsV3 {
+        document_ink_prior: ResolvedDocumentInkPrior::from_option(prior),
+    };
+    encode_result(&[], &serde_json::to_vec(&details)?, Vec::new())
 }
 
 fn encode_result(

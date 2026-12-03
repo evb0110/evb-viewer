@@ -4,14 +4,7 @@ import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 
 export interface IOcrPipelinePaths {
     tessdataPath: string;
-    pdftoppmBinary: string;
-    pdfinfoBinary?: string;
-    pdftotextBinary?: string;
-    pdfimagesBinary?: string;
-    popplerDataDir?: string;
-    popplerFontConfigDir?: string;
     pdfPageOpsBinary?: string;
-    scanCleanupBinary?: string;
     tempDir: string;
 }
 

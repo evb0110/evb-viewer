@@ -1523,6 +1523,76 @@ describe('scanCleanupRasterRetentionTest', () => {
         expect(owner).toHaveProperty('retain');
         await expect(owner.dispose()).resolves.toBeUndefined();
     });
+
+    it('invalidates retained rasters on paint policy change with unchanged source bytes under scan-cleanup-raster-v2, re-renders, and hits on subsequent read', async () => {
+        const {SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE} = await import('@electron/features/scan-cleanup/scanCleanupPreviewShared');
+        const {computeScanCleanupRasterRecipeDigest} = await import('@evb/scan-cleanup/core/conversionCheckpoint');
+        expect(SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE).toBe('scan-cleanup-raster-v2');
+
+        const {dir, deps} = await previewDependencies();
+        const sourcePdfPath = join(dir, 'source.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7\n');
+
+        let activePolicy = {
+            intent: 'display' as const,
+            annotations: 'disable' as const,
+            layerPolicy: 'pdf-default' as const,
+            channels: 3 as const,
+            whiteRgb: [255, 255, 255] as const,
+        };
+        const digestForPolicy = (policy: typeof activePolicy) =>
+            computeScanCleanupRasterRecipeDigest({
+                recipeVersion: 2,
+                policyVersion: 2,
+                rasterProtocolVersion: 1,
+                pdfjsVersion: '5.5.207',
+                pdfjsAssetDigest: 'a'.repeat(64),
+                rasterHostBundleDigest: 'b'.repeat(64),
+                pageOpsWasmSha256: 'c'.repeat(64),
+                paintPolicy: policy,
+            });
+        let renderCount = 0;
+        deps.renderScanPage = vi.fn(async (req) => {
+            renderCount += 1;
+            await writeFile(req.outputPath, PNG);
+            return {
+                backend: 'host' as const,
+                grid: 'cropbox' as const,
+                box: {xPoints: 0, yPoints: 0, widthPoints: 10, heightPoints: 10},
+                rotation: 0 as const,
+                userUnit: 1,
+                physicalDpi: req.physicalDpi,
+                width: 1,
+                height: 1,
+                format: 'png' as const,
+            };
+        });
+        deps.getRasterRecipeDigest = async () => digestForPolicy(activePolicy);
+
+        const retention = scanCleanupRasterRetention(deps);
+        try {
+            // 1. Seed retained raster under policy A.
+            const docA = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'});
+            await retention.materializeRawRasterPath(docA, 1, new AbortController().signal, deps, 1, 150, undefined, 'owner-a');
+            expect(renderCount).toBe(1);
+            // Second read with same policy A hits cache (no re-render).
+            await retention.materializeRawRasterPath(docA, 1, new AbortController().signal, deps, 1, 150, undefined, 'owner-a');
+            expect(renderCount).toBe(1);
+
+            // 2. Change paint policy (annotations: 'enable') with UNCHANGED source bytes & revision -> real miss & re-render!
+            activePolicy = {...activePolicy, annotations: 'enable' as unknown as 'disable'};
+            const docB = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'});
+            expect(docB.rasterRecipeDigest).not.toBe(docA.rasterRecipeDigest);
+            await retention.materializeRawRasterPath(docB, 1, new AbortController().signal, deps, 1, 150, undefined, 'owner-b');
+            expect(renderCount).toBe(2);
+
+            // 3. Subsequent read under policy B hits the newly seeded cache.
+            await retention.materializeRawRasterPath(docB, 1, new AbortController().signal, deps, 1, 150, undefined, 'owner-b');
+            expect(renderCount).toBe(2);
+        } finally {
+            await retention.dispose();
+        }
+    });
     const scenarios = [
         ['avoid reading path-only processing PNGs', scenarioDoesNotReadTheFullRetainedPNGWhenAProcessingRasterIsPathOnly],
         ['surface corrupt path-only rasters', scenarioSurfacesACorruptRetainedPathOnlyRasterWithoutSilentlyRerenderingIt],

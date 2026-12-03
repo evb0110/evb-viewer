@@ -14,13 +14,16 @@ import {
     describeOcrRecipePlan,
     iterateOcrPageCheckpoints,
     persistOcrPageCheckpoint,
+    resolveOcrRasterRecipeIdentity,
     restoreOcrPageCheckpoint,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
+import {OCR_RASTER_PAINT_OPTIONS, OCR_RASTER_POLICY_VERSION} from '@electron/features/ocr/pipeline/popplerStage';
 import {MULTILINGUAL_FUSION_RECIPE_REVISION} from '@ocr-core/multilingualFusion';
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
 import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
+import {getScanCleanupEngineIdentitySync} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 import {afterEach, describe, expect, it} from 'vitest';
 
@@ -175,6 +178,27 @@ describe('ocrPageCheckpoints', () => {
         expect(await restoreOcrPageCheckpoint(dir, 1)).toBeNull();
     });
 
+    it('rejects a legacy Poppler rasterBackend checkpoint while restoring a pdf-raster-host checkpoint', async () => {
+        const dir = await makeCheckpointDir();
+        const page = makeRecognizedPage({pageNumber: 1});
+        await persistOcrPageCheckpoint(dir, page, {rasterBackend: 'pdf-raster-host'});
+        const jsonPath = join(dir, 'page-1.json');
+        const stored = JSON.parse(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
+        await writeFile(jsonPath, JSON.stringify({...stored, rasterBackend: 'pdftoppm'}));
+
+        // Legacy Poppler checkpoint misses cleanly and is purged on restore.
+        expect(await restoreOcrPageCheckpoint(dir, 1, 'pdf-raster-host')).toBeNull();
+        expect(existsSync(jsonPath)).toBe(false);
+        expect(existsSync(join(dir, 'page-1.layer.json'))).toBe(false);
+
+        // Host-rendered checkpoint persists, merges, and restores cleanly.
+        const page2 = makeRecognizedPage({pageNumber: 2}, 'HostWord');
+        await persistOcrPageCheckpoint(dir, page2, {rasterBackend: 'pdf-raster-host'});
+        expect(await restoreOcrPageCheckpoint(dir, 2, 'pdf-raster-host')).toEqual(page2);
+        const merged = await collect(iterateOcrPageCheckpoints(new Set([2]), dir, new AbortController().signal));
+        expect(merged).toEqual([{pageNumber: 2, layerPath: join(dir, 'page-2.layer.json')}]);
+    });
+
     it('rejects persisting an oversized (>16 MiB) page layer before writing any checkpoint files', async () => {
         const dir = await makeCheckpointDir();
         const oversizedPage = makeRecognizedPage({}, 'a'.repeat(OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES));
@@ -318,7 +342,23 @@ describe('createOcrCheckpointFingerprint', () => {
         expect(engPlan).not.toHaveProperty('earlyPrint');
         expect(hebPlan).not.toHaveProperty('earlyPrint');
 
-        const buildExpectedFingerprint = (targetJob: typeof engPrimaryJob, plan: Record<string, unknown>, recipeVersion = 7) =>
+        const raster = resolveOcrRasterRecipeIdentity();
+        const scanCleanup = getScanCleanupEngineIdentitySync();
+        expect(scanCleanup).toMatchObject({
+            engine: 'wasm',
+            modules: {
+                single: expect.stringMatching(/^[\da-f]{64}$/u),
+                threads: expect.stringMatching(/^[\da-f]{64}$/u),
+            },
+            runner: expect.any(String),
+        });
+        const buildExpectedFingerprint = (
+            targetJob: typeof engPrimaryJob,
+            plan: Record<string, unknown>,
+            recipeVersion = 10,
+            scanCleanupIdentity: unknown = scanCleanup,
+            includePoppler = false,
+        ) =>
             createHash('sha256')
                 .update(
                     JSON.stringify({
@@ -329,10 +369,11 @@ describe('createOcrCheckpointFingerprint', () => {
                         recipe: {
                             version: recipeVersion,
                             engine: BROWSER_OCR_ENGINE_REVISION,
-                            scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
+                            scanCleanup: scanCleanupIdentity,
                             pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
-                            poppler: getRuntimeToolArchiveIdentity('poppler'),
+                            ...(includePoppler ? {poppler: getRuntimeToolArchiveIdentity('poppler')} : {}),
                             qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
+                            raster,
                             plan: [plan],
                         },
                     }),
@@ -341,10 +382,134 @@ describe('createOcrCheckpointFingerprint', () => {
 
         expect(engPrimary).toBe(buildExpectedFingerprint(engPrimaryJob, expectedEngPlan));
         expect(hebPrimary).toBe(buildExpectedFingerprint(hebPrimaryJob, expectedHebPlan));
+        // Pre-P2-13 v9 checkpoint recipe with Poppler archive identity misses cleanly.
+        expect(engPrimary).not.toBe(buildExpectedFingerprint(engPrimaryJob, expectedEngPlan, 9, scanCleanup, true));
+        // Native-era v8 checkpoint recipe misses the Wasm scan-cleanup identity.
+        expect(engPrimary).not.toBe(
+            buildExpectedFingerprint(engPrimaryJob, expectedEngPlan, 8, getNativeToolBuildIdentity('evb-scan-cleanup'), true),
+        );
+        // Changing the Wasm module digest or runner revision invalidates checkpoints.
+        expect(
+            createOcrCheckpointFingerprint({
+                ...engPrimaryJob,
+                scanCleanup: {...scanCleanup!, modules: {single: '0'.repeat(64), threads: null}},
+            }),
+        ).not.toBe(engPrimary);
         // Dropping the Primary-order fusion metadata (for the exact same `pages`) must change the fingerprint.
         const {multilingualFusion: _omitted, ...planWithoutFusion} = expectedEngPlan;
         expect(engPrimary).not.toBe(buildExpectedFingerprint(engPrimaryJob, planWithoutFusion));
-        expect(engPrimary).not.toBe(buildExpectedFingerprint(engPrimaryJob, expectedEngPlan, 6));
+        expect(engPrimary).not.toBe(buildExpectedFingerprint(engPrimaryJob, expectedEngPlan, 7, scanCleanup, true));
+        expect(engPrimary).not.toBe(buildExpectedFingerprint(engPrimaryJob, expectedEngPlan, 6, scanCleanup, true));
+    });
+
+    it('drops Poppler archive from the recipe and isolates checkpoints across PDF.js asset digests, paint options, and raster policy version', () => {
+        const hostRaster = resolveOcrRasterRecipeIdentity();
+
+        expect(hostRaster).toMatchObject({
+            backend: 'pdf-raster-host',
+            policyVersion: OCR_RASTER_POLICY_VERSION,
+            paintOptions: {
+                intent: OCR_RASTER_PAINT_OPTIONS.intent,
+                annotations: OCR_RASTER_PAINT_OPTIONS.annotations,
+                channels: OCR_RASTER_PAINT_OPTIONS.channels,
+            },
+        });
+        expect(hostRaster.pdfjsVersion).toMatch(/^\d+\.\d+\.\d+/u);
+        expect(hostRaster.pdfjsAssetDigest).toMatch(/^[\da-f]{64}$/u);
+
+        const hostFp = createOcrCheckpointFingerprint({...job, raster: hostRaster});
+
+        // Pre-P2-13 v9 fingerprint with Poppler archive identity misses cleanly.
+        const legacyV9Fp = createHash('sha256')
+            .update(
+                JSON.stringify({
+                    sourcePdfPath: job.sourcePdfPath,
+                    documentRevision: job.documentRevision.token,
+                    pages: job.pages,
+                    options: job.options,
+                    recipe: {
+                        version: 9,
+                        engine: BROWSER_OCR_ENGINE_REVISION,
+                        scanCleanup: getScanCleanupEngineIdentitySync(),
+                        pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
+                        poppler: getRuntimeToolArchiveIdentity('poppler'),
+                        qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
+                        raster: hostRaster,
+                        plan: describeOcrRecipePlan(job.pages, job.options),
+                    },
+                }),
+            )
+            .digest('hex');
+        expect(hostFp).not.toBe(legacyV9Fp);
+
+        // Old version-7 pdftoppm fingerprint without raster identity never matches.
+        const legacyV7Fp = createHash('sha256')
+            .update(
+                JSON.stringify({
+                    sourcePdfPath: job.sourcePdfPath,
+                    documentRevision: job.documentRevision.token,
+                    pages: job.pages,
+                    options: job.options,
+                    recipe: {
+                        version: 7,
+                        engine: BROWSER_OCR_ENGINE_REVISION,
+                        scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
+                        pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
+                        poppler: getRuntimeToolArchiveIdentity('poppler'),
+                        qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
+                        plan: describeOcrRecipePlan(job.pages, job.options),
+                    },
+                }),
+            )
+            .digest('hex');
+        expect(hostFp).not.toBe(legacyV7Fp);
+
+        // Changing PDF.js asset digest, version, paint options, or raster policy version invalidates checkpoints.
+        expect(
+            createOcrCheckpointFingerprint({
+                ...job,
+                raster: {...hostRaster, pdfjsAssetDigest: 'a'.repeat(64)},
+            }),
+        ).not.toBe(hostFp);
+        expect(
+            createOcrCheckpointFingerprint({
+                ...job,
+                raster: {...hostRaster, pdfjsVersion: '9.9.9'},
+            }),
+        ).not.toBe(hostFp);
+        expect(
+            createOcrCheckpointFingerprint({
+                ...job,
+                raster: {
+                    ...hostRaster,
+                    paintOptions: {...hostRaster.paintOptions, annotations: 'disable'},
+                },
+            }),
+        ).not.toBe(hostFp);
+        expect(
+            createOcrCheckpointFingerprint({
+                ...job,
+                raster: {
+                    ...hostRaster,
+                    paintOptions: {...hostRaster.paintOptions, intent: 'print'},
+                },
+            }),
+        ).not.toBe(hostFp);
+        expect(
+            createOcrCheckpointFingerprint({
+                ...job,
+                raster: {
+                    ...hostRaster,
+                    paintOptions: {...hostRaster.paintOptions, channels: 1},
+                },
+            }),
+        ).not.toBe(hostFp);
+        expect(
+            createOcrCheckpointFingerprint({
+                ...job,
+                raster: {...hostRaster, policyVersion: hostRaster.policyVersion + 1},
+            }),
+        ).not.toBe(hostFp);
     });
 
     it('gates early-print recipe metadata strictly to all-Latin selections', () => {

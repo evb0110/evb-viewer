@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {decode, encode} from 'fast-png';
 import {PDFDocument} from 'pdf-lib';
 import {describe, expect, it, onTestFinished} from 'vitest';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
@@ -90,7 +90,7 @@ async function createScannedBookPdf(path: string, pages: ReadonlyArray<readonly 
 
 /** The first painted row of an output page, in millimetres from its top. */
 function readInkTopMm(pdfPath: string, pageNumber: number, outputPrefix: string) {
-    execFileSync(getPdfNativeToolPaths().pdftoppm, [
+    execFileSync(resolveExternalPdfOracle('pdftoppm'), [
         '-f',
         String(pageNumber),
         '-l',

@@ -189,6 +189,58 @@ export function isScanCleanupDocumentPersistenceTokenCurrent(token: IScanCleanup
     );
 }
 
+export function extractPendingScanCleanupDocumentDefaultsPatch(
+    sourceSha256: string | null | undefined,
+    legacyDocumentKey: string | null | undefined,
+): IScanCleanupDocumentPreferencePatch {
+    const normalizedSha256 = isScanCleanupSourceSha256(sourceSha256) ? sourceSha256.toLowerCase() : null;
+    let defaultsPatch: IScanCleanupDocumentPreferencePatch = {};
+    const collectDefaults = (patch: IScanCleanupDocumentPreferencePatch | undefined) => {
+        if (!patch) {
+            return;
+        }
+        const next: IScanCleanupDocumentPreferencePatch = {};
+        if (patch.marginsMm !== undefined) {
+            next.marginsMm = cloneScanCleanupPreferenceValue(patch.marginsMm);
+        }
+        if (patch.outputMode !== undefined) {
+            next.outputMode = patch.outputMode;
+        }
+        if (patch.pageOverrideDefaults !== undefined) {
+            next.pageOverrideDefaults = cloneScanCleanupPreferenceValue(patch.pageOverrideDefaults);
+        }
+        if (Object.keys(next).length > 0) {
+            defaultsPatch = mergeScanCleanupDocumentPreferencePatches(defaultsPatch, next);
+        }
+    };
+    for (const pending of pendingLegacyDocumentUpdates.values()) {
+        if (!isScanCleanupDocumentPersistenceTokenCurrent(pending.token)) {
+            continue;
+        }
+        const matchesSha = normalizedSha256 !== null && pending.sourceSha256?.toLowerCase() === normalizedSha256;
+        const matchesLegacy =
+            legacyDocumentKey !== undefined && legacyDocumentKey !== null && pending.legacyDocumentKey === legacyDocumentKey;
+        if (matchesSha || matchesLegacy) {
+            collectDefaults(pending.patch);
+        }
+    }
+    for (const pending of pendingDocumentUpdates.values()) {
+        if (!isScanCleanupDocumentPersistenceTokenCurrent(pending.token)) {
+            continue;
+        }
+        const doc = pending.request.document;
+        if (!doc) {
+            continue;
+        }
+        const matchesSha = normalizedSha256 !== null && doc.sourceSha256.toLowerCase() === normalizedSha256;
+        const matchesLegacy = legacyDocumentKey !== undefined && legacyDocumentKey !== null && doc.legacyDocumentKey === legacyDocumentKey;
+        if (matchesSha || matchesLegacy) {
+            collectDefaults(doc.patch);
+        }
+    }
+    return defaultsPatch;
+}
+
 export function invalidateScanCleanupDocumentPersistence(
     sourceSha256: string | null | undefined,
     legacyDocumentKey: string | null | undefined,

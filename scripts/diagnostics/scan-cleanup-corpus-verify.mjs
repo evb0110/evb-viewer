@@ -9,6 +9,7 @@ import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tsImport} from 'tsx/esm/api';
 import {assertStagedCargoArtifactFresh, collectCargoSourceInputs} from '../cargo-artifacts.mjs';
+import {isExternalPdfOracleTool, resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
 import {crossResolutionModeEvidence, pagePlanParityFailures, resolveFixturePages, reusablePagePlan} from './scan-cleanup-corpus-plan.mjs';
 import {runDiagnosticCommand} from './scan-cleanup-command.mjs';
 import {createScanCleanupDiagnosticsManifestScope} from './scan-cleanup-diagnostics-manifest.mjs';
@@ -384,13 +385,15 @@ Options:
 }
 
 async function run(command, args, options = {}) {
-    return runDiagnosticCommand(command, args, {
+    const env = {
+        ...process.env,
+        ...options.env,
+    };
+    const resolvedCommand = isExternalPdfOracleTool(command) ? resolveExternalPdfOracle(command, {env}) : command;
+    return runDiagnosticCommand(resolvedCommand, args, {
         allowFailure: options.allowFailure,
         cwd: projectRoot,
-        env: {
-            ...process.env,
-            ...options.env,
-        },
+        env,
     });
 }
 
@@ -2097,6 +2100,9 @@ async function writeFixtureAdmissionReport(fixture, admission, workRoot) {
 
 async function main() {
     const args = parseArgs(process.argv.slice(2));
+    resolveExternalPdfOracle('pdftoppm');
+    resolveExternalPdfOracle('pdfimages');
+    resolveExternalPdfOracle('pdfinfo');
     const config = JSON.parse(await readFile(args.config, 'utf8'));
     const expected = JSON.parse(await readFile(args.expected, 'utf8'));
     if (!Array.isArray(config.fixtures) || config.fixtures.length === 0) {

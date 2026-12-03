@@ -30,14 +30,25 @@ export type TPdfPageRenderOptions = Omit<RenderParameters, 'viewport'> & {
     viewport: IPdfViewport;
 };
 
+export type TPdfTextBox = 'view' | 'media';
+
+export interface IPdfTextContentOptions {
+    includeMarkedContent?: boolean | undefined;
+    disableNormalization?: boolean | undefined;
+    textBox?: TPdfTextBox | undefined;
+    applyActualText?: boolean | undefined;
+    includeAnnotationText?: boolean | undefined;
+}
+
 export interface IPdfPage {
     readonly pageNumber: number;
     readonly rotate: number;
+    readonly userUnit?: number;
     readonly view: readonly number[];
     readonly objs: Iterable<unknown>;
     getViewport(options: {scale: number; rotation?: number}): IPdfViewport;
-    getTextContent(options?: {includeMarkedContent?: boolean; disableNormalization?: boolean}): Promise<IPdfTextContent>;
-    streamTextContent(options?: {includeMarkedContent?: boolean; disableNormalization?: boolean}): ReadableStream<IPdfTextContentChunk>;
+    getTextContent(options?: IPdfTextContentOptions): Promise<IPdfTextContent>;
+    streamTextContent(options?: IPdfTextContentOptions): ReadableStream<IPdfTextContentChunk>;
     getStructTree?(): Promise<unknown | null>;
     getAnnotations(options?: {intent?: string}): Promise<readonly IPdfAnnotation[]>;
     getOperatorList(options?: {annotationMode?: number}): Promise<IPdfOperatorList>;
@@ -85,10 +96,11 @@ export interface IPdfTextContent {
     readonly items: Array<IPdfTextItem | IPdfMarkedContent>;
     readonly styles: Record<string, IPdfTextStyle>;
     readonly lang: string | null;
+    readonly hasUnsupportedActualText?: boolean | undefined;
 }
 
 export interface IPdfTextContentChunk extends IPdfTextContent {
-    readonly last?: boolean;
+    readonly last?: boolean | undefined;
 }
 
 export interface IPdfTextItem {
@@ -99,6 +111,7 @@ export interface IPdfTextItem {
     readonly height: number;
     readonly fontName?: string;
     readonly hasEOL: boolean;
+    readonly actualText?: boolean | undefined;
 }
 
 export interface IPdfMarkedContent {

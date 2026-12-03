@@ -243,6 +243,8 @@ topCurve: Array<Point>, bottomCurve: Array<Point>, depth: number, };
 
 export type DocumentCanvas = { widthPoints: number, heightPoints: number, widthPx: number, heightPx: number, };
 
+export type DocumentInkSample = { metrics: StrokeMassMetrics, width: number, height: number, };
+
 export type DocumentPrior = { dominantLayout: LayoutClassification, cutterRatioMedian?: number | null, clusterDims: ClusterDimensions, agreementStrength: number, 
 /**
  * Robust document-level body-text calibration, measured in the analysis
@@ -544,6 +546,8 @@ export type SpreadBinarizationPlanDecision = "sharedJoint" | "perLeafAnchorDrift
 
 export type SpreadBinarizationPlanDiagnostics = { route: BinarizationMode, thresholdAnchor: number, thresholdRadius: number, strokeWidthAnchorPx: number, xHeightAnchorPx: number, documentAnchor: boolean, jointCandidateRoute: BinarizationMode, leftCandidateRoute: BinarizationMode, rightCandidateRoute: BinarizationMode, decision: SpreadBinarizationPlanDecision, };
 
+export type StrokeMassMetrics = { inkFraction: number, erosionSurvival: number, };
+
 /**
  * Fine-grained processing stage inside a single page's analysis or render.
  */
@@ -613,6 +617,24 @@ export type WasmPlanAnalysisRequestV3 = { renderMode: RenderMode, documentCanvas
 export type WasmPlanAnalysisResultV3 = { "kind": "analyze", jobs: Array<AnalysisJob>, } | { "kind": "finished", pages: Array<string>, };
 
 /**
+ * The resolved document-level ink prior reduced from page samples.
+ */
+
+export type WasmReduceInkPriorDetailsV3 = { documentInkPrior: ResolvedDocumentInkPrior, };
+
+/**
+ * Reduces per-page ink samples into a document-level ink prior.
+ */
+
+export type WasmReduceInkPriorRequestV3 = { samples: Array<DocumentInkSample | null>, };
+
+/**
+ * Per-page document ink consistency evidence passed to a render request.
+ */
+
+export type WasmRenderInkConsistencyV3 = { documentInkPrior: ResolvedDocumentInkPrior, sourceSample?: DocumentInkSample | null, };
+
+/**
  * A render request: one page of a render manifest. Its input raster is the
  * `input` attachment; the separate analysis plane, the producer MRC layers
  * and a detail render's base are their own attachments.
@@ -634,4 +656,28 @@ trustedForegroundJbig2?: boolean, detailRenderPlan?: DetailRenderGeometry | null
  * them. Absent, every output takes its composite only, as the direct
  * CLI's destinations do.
  */
-outputs?: Array<OutputPlanes> | null, };
+outputs?: Array<OutputPlanes> | null, 
+/**
+ * Optional document-wide ink prior and source sample for stabilizing a
+ * thin producer-authored bilevel foreground. Absent keeps uncalibrated
+ * rendering behavior.
+ */
+inkConsistency?: WasmRenderInkConsistencyV3 | null, };
+
+/**
+ * The ink sample returned for one producer MRC page, or null when ineligible,
+ * incomplete, or carrying no body text.
+ */
+
+export type WasmSampleInkDetailsV3 = { sample: DocumentInkSample | null, };
+
+/**
+ * Samples one producer MRC page for document-wide ink calibration.
+ */
+
+export type WasmSampleInkRequestV3 = { sourcePageIndex: number, outputMode: OutputMode, sourceHasBilevelLayer: boolean, thickness: number, maxPixels: number, maxDimensionPx: number, 
+/**
+ * The trusted foreground selection is a PDF JBIG2 generic region, which
+ * the CLI recognizes by its `.jb2e` file type, rather than a raster.
+ */
+trustedForegroundJbig2?: boolean, };

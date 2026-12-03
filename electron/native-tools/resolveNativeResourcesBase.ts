@@ -1,7 +1,7 @@
 import {existsSync} from 'fs';
 import {join} from 'path';
 
-const DEFAULT_NATIVE_RESOURCE_ROOTS = ['tesseract', 'poppler', 'pdf-image-combine', 'pdf-page-ops', 'scan-cleanup'] as const;
+const DEFAULT_NATIVE_RESOURCE_ROOTS = ['tesseract', 'pdf-image-combine', 'pdf-page-ops'] as const;
 
 interface IResolveNativeResourcesBaseOptions {
     cwd?: string;

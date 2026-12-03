@@ -34,7 +34,7 @@ function entry(overrides: Partial<IRuntimeBinaryManifestEntry> = {}): IRuntimeBi
         archiveSha256,
         archiveUrl: 'https://example.test/runtime.zip',
         executableEntry: 'bin/runtime.exe',
-        familyId: 'poppler',
+        familyId: 'windows-job-launcher',
         target,
         ...overrides,
     };
@@ -60,7 +60,7 @@ type TFetchArchiveOptions = Omit<Parameters<typeof fetchVerifiedRuntimeArchive>[
 function fetchArchive(options: TFetchArchiveOptions) {
     return fetchVerifiedRuntimeArchive({
         ...options,
-        familyId: 'poppler',
+        familyId: 'windows-job-launcher',
     });
 }
 
@@ -170,13 +170,36 @@ describe('runtime binary manifest and verified archive cache', () => {
         expect(computeRuntimeBinaryManifestSha256([first])).toBe(computeRuntimeBinaryManifestSha256([second]));
     });
 
+    it('accepts a data-only manifest with zero binary targets and rejects a completely empty manifest', () => {
+        const dataEntry = {
+            archiveKind: 'tar.gz' as const,
+            archiveBytes: archiveBytes.byteLength,
+            archiveSha256,
+            archiveUrl: 'https://example.test/tessdata.tar.gz',
+            resourceRoot: 'tesseract/tessdata',
+        };
+        const dataOnlyManifest: IRuntimeBinaryManifest = {
+            entries: [],
+            dataEntries: [dataEntry],
+            manifestSha256: computeRuntimeBinaryManifestSha256([], [dataEntry]),
+        };
+        expect(validateRuntimeBinaryManifest(dataOnlyManifest)).toBe(dataOnlyManifest);
+        expect(() =>
+            validateRuntimeBinaryManifest({
+                entries: [],
+                dataEntries: [],
+                manifestSha256: computeRuntimeBinaryManifestSha256([], []),
+            }),
+        ).toThrow('at least one target or data resource');
+    });
+
     it('includes family and byte length in the manifest identity', () => {
         const base = entry();
         expect(computeRuntimeBinaryManifestSha256([base])).not.toBe(
             computeRuntimeBinaryManifestSha256([
                 {
                     ...base,
-                    familyId: 'pdf-image-combine',
+                    familyId: 'pdf-print-dialog',
                 },
             ]),
         );
@@ -452,42 +475,42 @@ describe('runtime binary manifest and verified archive cache', () => {
     });
 
     it('separates tools that share a native target by family id', async () => {
-        const combinerEntry = entry({familyId: 'pdf-image-combine'});
-        const popplerEntry = entry({
-            archiveUrl: 'https://example.test/poppler.zip',
-            familyId: 'poppler',
+        const printEntry = entry({familyId: 'pdf-print-dialog'});
+        const launcherEntry = entry({
+            archiveUrl: 'https://example.test/launcher.zip',
+            familyId: 'windows-job-launcher',
         });
-        const value = manifest([combinerEntry, popplerEntry]);
+        const value = manifest([printEntry, launcherEntry]);
 
         expect(validateRuntimeBinaryManifest(value)).toBe(value);
-        expect(() => validateRuntimeBinaryManifest(manifest([combinerEntry, entry({familyId: 'pdf-image-combine'})]))).toThrow(
+        expect(() => validateRuntimeBinaryManifest(manifest([printEntry, entry({familyId: 'pdf-print-dialog'})]))).toThrow(
             'duplicate family target',
         );
 
         const cacheDirectory = await createCacheDirectory();
         directories.push(cacheDirectory);
-        const combiner = await fetchVerifiedRuntimeArchive({
+        const printArchive = await fetchVerifiedRuntimeArchive({
             cacheDirectory,
-            familyId: 'pdf-image-combine',
+            familyId: 'pdf-print-dialog',
             manifest: value,
             target,
             transport: async function* (url) {
-                expect(url).toBe(combinerEntry.archiveUrl);
+                expect(url).toBe(printEntry.archiveUrl);
                 yield archiveBytes;
             },
         });
-        const poppler = await fetchVerifiedRuntimeArchive({
+        const launcherArchive = await fetchVerifiedRuntimeArchive({
             cacheDirectory,
-            familyId: 'poppler',
+            familyId: 'windows-job-launcher',
             manifest: value,
             target,
             transport: async function* (url) {
-                expect(url).toBe(popplerEntry.archiveUrl);
+                expect(url).toBe(launcherEntry.archiveUrl);
                 yield archiveBytes;
             },
         });
 
-        expect(combiner.archivePath).not.toBe(poppler.archivePath);
+        expect(printArchive.archivePath).not.toBe(launcherArchive.archivePath);
     });
 
     it('keeps concurrent downloads isolated until verified promotion', async () => {

@@ -1,5 +1,11 @@
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {describe, expect, it, vi} from 'vitest';
-import {readBrowserRasterImageMetadata, readBrowserTiffFrameDpi} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {
+    classifyBrowserDirectWasmImage,
+    readBrowserRasterImageMetadata,
+    readBrowserTiffFrameDpi,
+} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {assertBrowserCombinedPdfOutputBytes} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import {probeBrowserImageFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS} from '@app/platform/browser-api/browserImageResourcePolicy';
 
@@ -196,6 +202,103 @@ describe('browserRasterImageMetadata', () => {
     it('checks nonempty output', () => {
         expect(() => assertBrowserCombinedPdfOutputBytes(new Uint8Array())).toThrow('ERR_BROWSER_PDF_COMBINE_INVALID_OUTPUT');
         expect(() => assertBrowserCombinedPdfOutputBytes(new Uint8Array(16 * 1024 * 1024 + 1))).not.toThrow();
+    });
+
+    it('classifies proven ordinary BMP, GIF, and WebP variants for direct WASM decode and retains exceptions on Canvas', () => {
+        const fixture = (name: string) =>
+            new Uint8Array(readFileSync(join(process.cwd(), 'tests/fixtures/browser/image-combine-w01', name)));
+
+        // Direct BMP variants
+        expect(classifyBrowserDirectWasmImage(fixture('bmp-24-no-density.bmp'), '.bmp')).toEqual({
+            canDirectDecode: true,
+            needsExplicit72DpiPageSize: false,
+        });
+        expect(classifyBrowserDirectWasmImage(fixture('bmp-24-300dpi.bmp'), '.bmp')).toEqual({
+            canDirectDecode: true,
+            needsExplicit72DpiPageSize: true,
+        });
+        expect(classifyBrowserDirectWasmImage(fixture('bmp-24-unequal-dpi.bmp'), '.bmp')).toEqual({
+            canDirectDecode: true,
+            needsExplicit72DpiPageSize: true,
+        });
+        expect(classifyBrowserDirectWasmImage(fixture('bmp-bitfields-16.bmp'), '.bmp')).toEqual({
+            canDirectDecode: true,
+            needsExplicit72DpiPageSize: false,
+        });
+        expect(classifyBrowserDirectWasmImage(fixture('bmp-32-no-alpha-mask.bmp'), '.bmp')).toEqual({
+            canDirectDecode: true,
+            needsExplicit72DpiPageSize: false,
+        });
+        expect(classifyBrowserDirectWasmImage(fixture('bmp-32-with-alpha-mask.bmp'), '.bmp')).toEqual({
+            canDirectDecode: true,
+            needsExplicit72DpiPageSize: false,
+        });
+
+        // Retained BMP variants: V5 embedded ICC, V4 calibrated RGB, OS/2 12-byte DIB, unsupported BI_JPEG
+        expect(classifyBrowserDirectWasmImage(fixture('bmp-24-v5-adobe-rgb.bmp'), '.bmp').canDirectDecode).toBe(false);
+        const v4Calibrated = fixture('bmp-32-with-alpha-mask.bmp').slice();
+        new DataView(v4Calibrated.buffer).setUint32(70, 0, true); // LCS_CALIBRATED_RGB
+        expect(classifyBrowserDirectWasmImage(v4Calibrated, '.bmp').canDirectDecode).toBe(false);
+        const os2Bmp = new Uint8Array(26);
+        os2Bmp[0] = 0x42;
+        os2Bmp[1] = 0x4d;
+        new DataView(os2Bmp.buffer).setUint32(14, 12, true);
+        new DataView(os2Bmp.buffer).setUint16(18, 16, true);
+        new DataView(os2Bmp.buffer).setUint16(20, 8, true);
+        expect(readBrowserRasterImageMetadata(os2Bmp, '.bmp')).toMatchObject({width: 16, height: 8});
+        expect(classifyBrowserDirectWasmImage(os2Bmp, '.bmp').canDirectDecode).toBe(false);
+        const os2Short16Bmp = new Uint8Array(30);
+        os2Short16Bmp[0] = 0x42;
+        os2Short16Bmp[1] = 0x4d;
+        new DataView(os2Short16Bmp.buffer).setUint32(14, 16, true);
+        new DataView(os2Short16Bmp.buffer).setUint32(18, 24, true);
+        new DataView(os2Short16Bmp.buffer).setUint32(22, 16, true);
+        expect(readBrowserRasterImageMetadata(os2Short16Bmp, '.bmp')).toMatchObject({width: 24, height: 16});
+        expect(classifyBrowserDirectWasmImage(os2Short16Bmp, '.bmp').canDirectDecode).toBe(false);
+        const biJpegBmp = fixture('bmp-24-no-density.bmp').slice();
+        new DataView(biJpegBmp.buffer).setUint32(30, 4, true); // BI_JPEG
+        expect(classifyBrowserDirectWasmImage(biJpegBmp, '.bmp').canDirectDecode).toBe(false);
+
+        // Direct GIF variants
+        for (const name of ['gif-static.gif', 'gif-transparent.gif', 'gif-animated-subframe.gif']) {
+            expect(classifyBrowserDirectWasmImage(fixture(name), '.gif')).toEqual({
+                canDirectDecode: true,
+                needsExplicit72DpiPageSize: false,
+            });
+        }
+        // Retained GIF variant: ICC profile application extension (ICCRGBG1012)
+        const baseGif = fixture('gif-static.gif');
+        const iccExt = new Uint8Array([0x21, 0xff, 0x0b, 0x49, 0x43, 0x43, 0x52, 0x47, 0x42, 0x47, 0x31, 0x30, 0x31, 0x32, 0x00]);
+        const iccGif = new Uint8Array(baseGif.length + iccExt.length);
+        iccGif.set(baseGif.subarray(0, 13), 0);
+        iccGif.set(iccExt, 13);
+        iccGif.set(baseGif.subarray(13), 13 + iccExt.length);
+        expect(classifyBrowserDirectWasmImage(iccGif, '.gif').canDirectDecode).toBe(false);
+
+        // Direct WebP variants
+        for (const name of ['webp-lossy.webp', 'webp-lossless.webp', 'webp-alpha.webp', 'webp-animated.webp', 'webp-odd-dims.webp']) {
+            expect(classifyBrowserDirectWasmImage(fixture(name), '.webp')).toEqual({
+                canDirectDecode: true,
+                needsExplicit72DpiPageSize: false,
+            });
+        }
+
+        // Retained WebP variants: embedded ICC, EXIF orientation != 1, animated partial first frame
+        expect(classifyBrowserDirectWasmImage(fixture('webp-icc-adobe-rgb.webp'), '.webp').canDirectDecode).toBe(false);
+        expect(classifyBrowserDirectWasmImage(fixture('webp-exif-orient6.webp'), '.webp').canDirectDecode).toBe(false);
+
+        // EXIF orientation === 1 WebP is allowed direct
+        const webpExifOrient1 = fixture('webp-exif-orient6.webp').slice();
+        const exifOffset = Buffer.from(webpExifOrient1).indexOf('EXIF');
+        // Orientation tag value byte in our 26-byte TIFF EXIF payload is at payload+18
+        webpExifOrient1[exifOffset + 8 + 18] = 1;
+        expect(classifyBrowserDirectWasmImage(webpExifOrient1, '.webp').canDirectDecode).toBe(true);
+
+        // Animated WebP with non-zero frame 0 offset stays on Canvas
+        const webpAnimSubframe = fixture('webp-animated.webp').slice();
+        const anmfOffset = Buffer.from(webpAnimSubframe).indexOf('ANMF');
+        webpAnimSubframe[anmfOffset + 8] = 3; // frameX = 6 != 0
+        expect(classifyBrowserDirectWasmImage(webpAnimSubframe, '.webp').canDirectDecode).toBe(false);
     });
 });
 

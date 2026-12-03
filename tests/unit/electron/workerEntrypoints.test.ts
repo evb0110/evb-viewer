@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
     workerData: {
         tesseractBinary: '/tmp/tesseract',
         tessdataPath: '/tmp/tessdata',
-        pdftoppmBinary: '/tmp/pdftoppm',
         tempDir: '/tmp',
     },
 }));
@@ -23,6 +22,7 @@ vi.mock('worker_threads', () => ({
 }));
 const entrypoints = [
     [() => import('@electron/features/image-export/main/tiffCombineWorker'), 'Invalid TIFF combine worker payload'],
+    [() => import('@electron/features/scan-cleanup/engine/scanCleanupEngineWorker'), 'Invalid scan-cleanup engine worker payload'],
 ] as const;
 
 const startupMessages: unknown[][] = [];
@@ -51,6 +51,6 @@ describe('Node worker entrypoints', () => {
                 }),
             ]),
         );
-        expect(cancellationListeners).toEqual([true]);
+        expect(cancellationListeners).toEqual([true, true]);
     });
 });

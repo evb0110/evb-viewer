@@ -308,7 +308,7 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
         expect(Buffer.from(decoded.data)).toEqual(mocks.tinyPixels);
     });
 
-    it('forwards onTerminationProof without bypassing the separate DjVu engine decode lease', async () => {
+    it('forwards active brokerRun and onTerminationProof so preview decode reuses the preview lease', async () => {
         const onTerminationProof = vi.fn();
         const brokerRun = {
             broker: {} as IJobBrokerRunContext['broker'],
@@ -325,9 +325,131 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             expect.stringMatching(/^djvu-preview-page-1-/u),
             {
                 format: 'ppm',
+                brokerRun,
                 onTerminationProof,
             },
         );
+    });
+
+    it('S3: admits and completes a 45 MP preview under a 2-core / 4 GiB / 600 MiB available real JobBroker without nested leaf stalls', async () => {
+        const {EventEmitter} = await import('node:events');
+        const {estimateDjvuRenderResidentBytes} = await import('@contracts/djvuEngine');
+        const {DJVU_PREVIEW_MAX_PIXELS, resolveDjvuPreviewResidentBytes} = await import('@electron/features/djvu/main/djvuPreviewBudget');
+        const MIB = 1024 * 1024;
+        const GIB = 1024 * MIB;
+
+        vi.resetModules();
+        class FakePreviewWorker extends EventEmitter {
+            public postMessage(message: {id: number; type: string; outputPath?: string}) {
+                queueMicrotask(() => {
+                    if (message.type === 'getDocInfo') {
+                        this.emit('message', {
+                            id: message.id,
+                            ok: true,
+                            heapBytes: 16 * MIB,
+                            result: {pageCount: 1, sourceDpi: 300, isIndirect: false, files: []},
+                        });
+                    } else if (message.type === 'getPageSizes') {
+                        this.emit('message', {
+                            id: message.id,
+                            ok: true,
+                            heapBytes: 16 * MIB,
+                            result: [{width: 7_500, height: 6_000, dpi: 300}],
+                        });
+                    } else if (message.type === 'renderPageToFile') {
+                        this.emit('message', {
+                            id: message.id,
+                            ok: true,
+                            heapBytes: 64 * MIB,
+                            result: {width: 3, height: 2, present: true},
+                        });
+                    }
+                });
+            }
+
+            public terminate() {
+                queueMicrotask(() => this.emit('exit', 0));
+                return Promise.resolve(0);
+            }
+        }
+        vi.doMock('node:worker_threads', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('node:worker_threads')>();
+            return {
+                ...actual,
+                Worker: FakePreviewWorker,
+            };
+        });
+        const lowTierProfile = {
+            logicalCpus: 2,
+            totalRamBytes: 4 * GIB,
+            safeMode: false,
+            detectedTier: 'low' as const,
+            performanceMode: 'auto' as const,
+            tier: 'low' as const,
+        };
+        vi.doMock('@electron/resources/hostResourceProfile', () => ({
+            getHostResourceProfileSnapshot: () => lowTierProfile,
+        }));
+        vi.doUnmock('@electron/features/djvu/main/djvuEnginePool');
+        vi.doUnmock('@electron/features/djvu/main/ddjvuConversion');
+
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        const {JobBroker, resolveMainJobBrokerCapacity} = jobBrokerModule;
+        const capacity = resolveMainJobBrokerCapacity(lowTierProfile);
+        const testBroker = new JobBroker(capacity, {
+            readSystemMemoryInfo: () => ({
+                totalBytes: 4 * GIB,
+                availableBytes: 600 * MIB,
+                freeBytes: 600 * MIB,
+                platform: 'darwin',
+            }),
+        });
+        const acquireSpy = vi.spyOn(testBroker, 'acquire');
+        const brokerSpy = vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(testBroker);
+        const realPool = await import('@electron/features/djvu/main/djvuEnginePool');
+        const realPagePreview = await import('@electron/features/djvu/main/pagePreview');
+
+        try {
+            const previewResidentBytes = resolveDjvuPreviewResidentBytes(capacity);
+            expect(previewResidentBytes).toBeGreaterThanOrEqual(estimateDjvuRenderResidentBytes(DJVU_PREVIEW_MAX_PIXELS));
+
+            const preview = await testBroker.run(
+                {
+                    ownerId: 'djvu-preview:1',
+                    kind: 'djvu-preview',
+                    priority: 'visible',
+                    perOwnerLimit: 1,
+                    resources: {
+                        cpuTokens: 1,
+                        estimatedResidentBytes: previewResidentBytes,
+                        nativeProcesses: 0,
+                        ioWeight: 1,
+                    },
+                },
+                (brokerRun) =>
+                    realPagePreview.renderDjvuPagePreview(
+                        '/tmp/book-45mp.djvu',
+                        1,
+                        {subsample: 1},
+                        {
+                            brokerRun,
+                            onTerminationProof: brokerRun.onTerminationProof,
+                        },
+                    ),
+            );
+
+            expect(preview.width).toBe(3);
+            expect(preview.height).toBe(2);
+            // Only the outer djvu-preview lease was acquired; no nested leaf lease stalled under 600 MiB available.
+            expect(acquireSpy).toHaveBeenCalledTimes(1);
+            expect(testBroker.getSnapshot().active).toBe(0);
+        } finally {
+            realPool.shutdownDjvuEnginePool();
+            realPagePreview.clearDjvuPageSizeCacheForTests();
+            brokerSpy.mockRestore();
+            vi.doUnmock('@electron/resources/hostResourceProfile');
+            vi.doUnmock('node:worker_threads');
+        }
     });
 
     it('stops cooperatively between decode and PNG encode when aborted right after decode', async () => {

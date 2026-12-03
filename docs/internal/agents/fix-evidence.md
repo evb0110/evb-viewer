@@ -167,12 +167,13 @@ in between, update and revalidate.
 
 Before the first push of a viewer-core change, run a focused local real-app
 pass rather than duplicating every CI-selected lane across fleet hosts:
+
 1. Run the real-app reproduction or verification script required by this standard
    plus any changed or directly relevant E2E test file(s).
 2. Run one sanity lane (`e2e-smoke`, or the single directly affected Electron
    lane when the change is scoped to one area).
 
-After `pnpm run build`, `pnpm run build:native:e2e` and `pnpm run build:electron`,
+After `pnpm run build:desktop`,
 an Electron lane runs with `bash scripts/test-electron-e2e-headless.sh --no-build <lane>`,
 where `node scripts/electron-e2e-lanes.mjs` lists the lanes; a single file in a
 lane runs with `bash scripts/test-electron-e2e-headless.sh --no-build <lane> <file>`.

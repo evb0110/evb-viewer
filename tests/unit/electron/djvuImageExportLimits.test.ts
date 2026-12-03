@@ -81,9 +81,14 @@ vi.mock('@electron/features/image-export/main/export', async () => ({
     commitStagedFilePublications: mocks.commitStagedFilePublications,
     rollbackStagedFilePublications: mocks.rollbackStagedFilePublications,
 }));
-vi.mock('@electron/features/image-export/main/tryCombinePagesWithNativeTiffCombiner', () => ({
-    tryCombinePagesWithNativeTiffCombiner: mocks.combineTiff,
-}));
+vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
+    return {
+        ...actual,
+        tryResolvePdfImageCombineHostWasmPath: () => '/wasm/evb-pdf-image-combine-host.wasm',
+        runPdfImageCombineHostTiffInWorker: mocks.combineTiff,
+    };
+});
 vi.mock('@electron/resources/jobBroker', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     mainJobBroker: new Proxy(
@@ -251,9 +256,14 @@ describe('DjVu image export limits', () => {
             };
         });
         const batchSizes: number[] = [];
-        mocks.combineTiff.mockImplementation(async (inputPaths: string[]) => {
-            batchSizes.push(inputPaths.length);
-            return true;
+        mocks.combineTiff.mockImplementation(async (options: {inputPaths: string[]}) => {
+            batchSizes.push(options.inputPaths.length);
+            return {
+                outputPath: '',
+                bytesWritten: 4,
+                pageCount: options.inputPaths.length,
+                wasmLinearMemoryBytes: 0,
+            };
         });
         const {exportDjvuAsMultiPageTiff} = await import('@electron/features/image-export/main/djvuImageExport');
 
@@ -265,17 +275,14 @@ describe('DjVu image export limits', () => {
         ).resolves.toEqual([join(tempDir, 'book-part-001.tiff'), join(tempDir, 'book-part-002.tiff')]);
         expect(batchSizes).toEqual([8, 1]);
         expect(mocks.combineTiff).toHaveBeenCalledWith(
-            expect.any(Array),
-            expect.stringContaining(tempDir),
-            expect.any(String),
-            undefined,
-            300,
             expect.objectContaining({
-                lease: expect.objectContaining({token: expect.any(String)}),
+                wasmPath: '/wasm/evb-pdf-image-combine-host.wasm',
+                inputPaths: expect.any(Array),
+                outputPath: expect.stringContaining(tempDir),
+                stagedOutputPath: expect.any(String),
+                dpi: 300,
                 onTerminationProof: expect.any(Function),
             }),
-            1,
-            'djvu-tiff-cancel-group',
         );
         expect((await readdir(tempDir)).filter((name) => name.endsWith('.ppm'))).toEqual([]);
     });
@@ -294,16 +301,9 @@ describe('DjVu image export limits', () => {
         let batchPaths: string[] = [];
         const writerGone = Promise.withResolvers<boolean>();
         mocks.combineTiff.mockImplementation(
-            async (
-                pagePaths: string[],
-                _outputPath: string,
-                _tempPath: string,
-                _signal: AbortSignal | undefined,
-                _dpi: number | undefined,
-                brokerRun?: {onTerminationProof?: (proof: Promise<boolean>) => void},
-            ) => {
-                batchPaths = pagePaths;
-                brokerRun?.onTerminationProof?.(writerGone.promise);
+            async (options: {inputPaths: string[]; onTerminationProof?: (proof: Promise<boolean>) => void}) => {
+                batchPaths = options.inputPaths;
+                options.onTerminationProof?.(writerGone.promise);
                 throw markUnprovenNativeTermination(new Error('native TIFF writer timed out'), 'native TIFF writer was not proven dead');
             },
         );
@@ -369,18 +369,25 @@ describe('DjVu image export limits', () => {
         await expect(djvuImageExport[exportName]('/books/book.djvu', join(tempDir, outputName))).rejects.toThrow('ddjvu timed out');
 
         await expect(readFile(ppmPath, 'utf8')).resolves.toBe('partial ppm');
-        // The page lease stays charged until the renderer is proven gone.
+        // The page lease stays charged until the renderer is proven gone, using nativeProcesses: 0 for worker-thread renders.
         expect(mocks.broker!.getSnapshot()).toMatchObject({
             active: 1,
-            used: {nativeProcesses: 1},
+            used: {
+                cpuTokens: 1,
+                nativeProcesses: 0,
+            },
         });
         rendererGone.resolve(true);
         await vi.waitFor(() =>
             expect(mocks.broker!.getSnapshot()).toMatchObject({
                 active: 0,
-                used: {nativeProcesses: 0},
+                used: {
+                    cpuTokens: 0,
+                    nativeProcesses: 0,
+                },
             }),
         );
+        await vi.waitFor(() => expect(existsSync(ppmPath)).toBe(false));
     });
 
     it('does not promote an early PNG page when a later render fails', async () => {
@@ -729,9 +736,14 @@ describe('DjVu image export limits', () => {
                 fileSize: 3,
             };
         });
-        mocks.combineTiff.mockImplementation(async (_pagePaths: string[], outputPath: string) => {
-            await writeFile(outputPath, 'tiff');
-            return true;
+        mocks.combineTiff.mockImplementation(async (options: {outputPath: string}) => {
+            await writeFile(options.outputPath, 'tiff');
+            return {
+                outputPath: options.outputPath,
+                bytesWritten: 4,
+                pageCount: 1,
+                wasmLinearMemoryBytes: 0,
+            };
         });
         const outputPath = join(tempDir, 'crash.tif');
         await writeFile(join(tempDir, '.fedcba9876543210.tmp'), 'not recorded');
@@ -781,9 +793,14 @@ describe('DjVu image export limits', () => {
                     fileSize: 3,
                 };
             });
-            mocks.combineTiff.mockImplementation(async (_pagePaths: string[], outputPath: string) => {
-                await writeFile(outputPath, 'new-tiff');
-                return true;
+            mocks.combineTiff.mockImplementation(async (options: {outputPath: string}) => {
+                await writeFile(options.outputPath, 'new-tiff');
+                return {
+                    outputPath: options.outputPath,
+                    bytesWritten: 8,
+                    pageCount: 1,
+                    wasmLinearMemoryBytes: 0,
+                };
             });
             const targets = [join(tempDir, 'book-part-001.tif'), join(tempDir, 'book-part-002.tif')];
             mocks.beforeAppend = refuseCompletionAppend;
@@ -877,9 +894,14 @@ describe('DjVu image export limits', () => {
 
         // Multi-page TIFF also renders pages in parallel and passes them to the combiner in exact page order.
         let tiffCombinedPaths: string[] = [];
-        mocks.combineTiff.mockImplementation(async (batchPaths: string[]) => {
-            tiffCombinedPaths = [...batchPaths];
-            return true;
+        mocks.combineTiff.mockImplementation(async (options: {inputPaths: string[]}) => {
+            tiffCombinedPaths = [...options.inputPaths];
+            return {
+                outputPath: '',
+                bytesWritten: 4,
+                pageCount: options.inputPaths.length,
+                wasmLinearMemoryBytes: 0,
+            };
         });
         peakRenders = 0;
         pageGates.clear();
@@ -968,6 +990,57 @@ describe('DjVu image export limits', () => {
             active: 0,
             queued: 0,
         });
+    });
+
+    it('forwards sized brokerRun with nativeProcesses: 0 without double admission for PNG and TIFF page renders', async () => {
+        tempDir = await mkdtemp(join(tmpdir(), 'djvu-k7-broker-run-test-'));
+        const {estimateDjvuRenderResidentBytes} = await import('@contracts/djvuEngine');
+        const {exportDjvuAsMultiPageTiff, exportDjvuPagesAsPng} = await import('@electron/features/image-export/main/djvuImageExport');
+
+        mocks.getPageCount.mockResolvedValue(1);
+        mocks.getPageSizeWindows.mockImplementation(async function* () {
+            yield {
+                firstPage: 1,
+                sizes: [{width: 6_000, height: 6_000, dpi: 300}],
+            };
+        });
+        const expectedResidentBytes = estimateDjvuRenderResidentBytes(6_000 * 6_000);
+        const capturedCharges: Array<{estimatedResidentBytes: number; nativeProcesses: number}> = [];
+        mocks.convertPage.mockImplementation(
+            async (
+                _source: string,
+                ppmPath: string,
+                _page: number,
+                _jobId: string,
+                options?: {brokerRun?: {lease: {resources: {estimatedResidentBytes: number; nativeProcesses: number}}}},
+            ) => {
+                expect(options?.brokerRun).toBeDefined();
+                capturedCharges.push({
+                    estimatedResidentBytes: options!.brokerRun!.lease.resources.estimatedResidentBytes,
+                    nativeProcesses: options!.brokerRun!.lease.resources.nativeProcesses,
+                });
+                await writeFile(ppmPath, 'ppm');
+                return {success: true, outputPath: ppmPath, fileSize: 3};
+            },
+        );
+        mocks.convertPpmToImage.mockImplementation(async (ppmPath: string) => {
+            const pngPath = `${ppmPath}.png`;
+            await writeFile(pngPath, 'png');
+            return pngPath;
+        });
+        mocks.combineTiff.mockResolvedValue({outputPath: '', bytesWritten: 4, pageCount: 1, wasmLinearMemoryBytes: 0});
+
+        await exportDjvuPagesAsPng('/books/sized.djvu', join(tempDir, 'page.png'), {
+            scratch: {using: async (_prefix, run) => run(tempDir)},
+        });
+        await exportDjvuAsMultiPageTiff('/books/sized.djvu', join(tempDir, 'book.tiff'), {
+            scratch: {using: async (_prefix, run) => run(tempDir)},
+        });
+
+        expect(capturedCharges).toEqual([
+            {estimatedResidentBytes: expectedResidentBytes, nativeProcesses: 0},
+            {estimatedResidentBytes: expectedResidentBytes, nativeProcesses: 0},
+        ]);
     });
 });
 

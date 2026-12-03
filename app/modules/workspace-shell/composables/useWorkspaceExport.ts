@@ -1,5 +1,6 @@
 import type {Ref} from 'vue';
 import {useTimeoutFn} from '@vueuse/core';
+import {isAbortError} from '@contracts/isAbortError';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IWorkspaceDocumentDriverExportTarget} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
@@ -86,8 +87,17 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
     const exportScopeDialogPageSelection = shallowRef<TPageSelection | null>(null);
     let exportScopeDialogResolver: ((selection: TPageSelection | undefined | null) => void) | null = null;
     let exportProgressCleanup: (() => void) | null = null;
+    let activeExportAbortController: AbortController | null = null;
     let exportGeneration = 0;
     let isDisposed = false;
+
+    function abortActiveExport() {
+        const controller = activeExportAbortController;
+        activeExportAbortController = null;
+        if (controller && !controller.signal.aborted) {
+            controller.abort(new DOMException('Multi-page TIFF export was canceled.', 'AbortError'));
+        }
+    }
 
     interface IExportIdentity {
         generation: number;
@@ -379,6 +389,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             return;
         }
         const selectedPageCount = getSelectedPageCount(pageNumbers);
+        abortActiveExport();
         const generation = ++exportGeneration;
         try {
             const preflight = beginRasterExportPreflight(generation, targetRef.value);
@@ -460,12 +471,39 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                     const imageExport = getImageExportCapability();
                     const requestId = createExportRequestId();
                     subscribeExportProgress(imageExport, requestId, 'multipage-tiff');
-                    const result = await imageExport.exportPdfToMultiPageTiff(
-                        identity.sourcePath,
-                        pageNumbers?.map((pageNumber) => requirePageNumber(pageNumber, totalPages.value)),
-                        requestId,
-                        identity.sourceKind,
+                    const abortController = new AbortController();
+                    activeExportAbortController = abortController;
+                    const stopRetirementWatch = watch(
+                        [workingCopyPath, exportTargets.multiPageTiffTarget, ...(documentRevisionToken ? [documentRevisionToken] : [])],
+                        () => {
+                            if (!ownsExportIdentity(identity, exportTargets.multiPageTiffTarget.value)) {
+                                abortController.abort(new DOMException('Multi-page TIFF export was canceled.', 'AbortError'));
+                            }
+                        },
                     );
+                    let result: Awaited<ReturnType<typeof imageExport.exportPdfToMultiPageTiff>>;
+                    try {
+                        result = await imageExport.exportPdfToMultiPageTiff(
+                            identity.sourcePath,
+                            pageNumbers?.map((pageNumber) => requirePageNumber(pageNumber, totalPages.value)),
+                            requestId,
+                            identity.sourceKind,
+                            abortController.signal,
+                        );
+                    } catch (error) {
+                        if (abortController.signal.aborted && isAbortError(error)) {
+                            if (generation === exportGeneration && !isDisposed) {
+                                setExportOverlay(null);
+                            }
+                            return;
+                        }
+                        throw error;
+                    } finally {
+                        stopRetirementWatch();
+                        if (activeExportAbortController === abortController) {
+                            activeExportAbortController = null;
+                        }
+                    }
                     const outputPaths = result.outputPaths ?? (result.outputPath ? [result.outputPath] : []);
                     if (!ownsExportIdentity(identity, exportTargets.multiPageTiffTarget.value)) {
                         await cleanupExportedOutputRefs(documentWorkingCopy, outputPaths);
@@ -545,6 +583,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
     onScopeDispose(() => {
         isDisposed = true;
         exportGeneration += 1;
+        abortActiveExport();
         clearExportProgressSubscription();
         clearExportOverlayTimer();
         if (exportScopeDialogResolver) {

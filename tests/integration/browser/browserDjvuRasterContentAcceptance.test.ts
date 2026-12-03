@@ -3,7 +3,7 @@ import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
 
@@ -136,7 +136,7 @@ async function renderSavedPageInkPixels(pdfBytes: number[], pageNumber: number) 
     const pdfPath = join(temporaryDirectory, 'saved.pdf');
     const outputPrefix = join(temporaryDirectory, `saved-page-${pageNumber}`);
     await writeFile(pdfPath, Uint8Array.from(pdfBytes));
-    execFileSync(getPdfNativeToolPaths().pdftoppm, [
+    execFileSync(resolveExternalPdfOracle('pdftoppm'), [
         '-r',
         '300',
         '-gray',

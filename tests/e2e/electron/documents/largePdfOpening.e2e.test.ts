@@ -19,7 +19,7 @@ import {join, resolve} from 'node:path';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import type {Page} from 'puppeteer-core';
 import {delay} from 'es-toolkit/promise';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {electronFileLogDir} from '@scripts/electron-run/electronRunSessionPaths';
 import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
@@ -141,8 +141,8 @@ async function hashFile(path: string) {
 }
 
 function readExpectedGeometry(path: string, page: number) {
-    const tools = getPdfNativeToolPaths();
-    const output = execFileSync(tools.pdfinfo, ['-f', String(page), '-l', String(page), '-box', path], {encoding: 'utf8'});
+    const oraclePdfinfo = resolveExternalPdfOracle('pdfinfo');
+    const output = execFileSync(oraclePdfinfo, ['-f', String(page), '-l', String(page), '-box', path], {encoding: 'utf8'});
     const size = /Page(?:\s+\d+)?\s+size:\s+([\d.]+)\s+x\s+([\d.]+)/u.exec(output);
     const crop = /Page(?:\s+\d+)?\s+CropBox:\s+([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)/u.exec(output);
     const rotation = Number(/Page(?:\s+\d+)?\s+rot:\s+(-?\d+)/u.exec(output)?.[1] ?? 0);

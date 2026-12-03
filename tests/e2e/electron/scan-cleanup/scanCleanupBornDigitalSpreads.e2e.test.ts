@@ -7,7 +7,7 @@ import {decode, encode} from 'fast-png';
 import {PDFDict, PDFDocument, type PDFFont, PDFName, PDFNumber, type PDFPage, rgb, StandardFonts} from 'pdf-lib';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
@@ -184,10 +184,7 @@ async function createTintedGutterSpreadPdf(path: string) {
 
 /** Lists image entries from `pdfimages -list` as `{page, color, bpc}`. */
 function listPdfImages(pdfPath: string) {
-    const {pdfimages} = getPdfNativeToolPaths();
-    if (!pdfimages) {
-        throw new Error('The bundled Poppler tools have no pdfimages.');
-    }
+    const pdfimages = resolveExternalPdfOracle('pdfimages');
     const stdout = execFileSync(pdfimages, ['-list', pdfPath], {encoding: 'utf8'});
     return stdout
         .split('\n')
@@ -219,7 +216,7 @@ function readPagePaint(pdfPath: string, pageNumber: number, [fromX, toX]: readon
         }),
     );
     const outputPrefix = join(outputDirectory, 'page');
-    execFileSync(getPdfNativeToolPaths().pdftoppm, [
+    execFileSync(resolveExternalPdfOracle('pdftoppm'), [
         '-f',
         String(pageNumber),
         '-l',

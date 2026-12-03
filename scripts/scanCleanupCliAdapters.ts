@@ -1,17 +1,26 @@
 import {spawn, type ChildProcess} from 'node:child_process';
 import {constants as fsConstants, existsSync} from 'node:fs';
-import {access, mkdir, readFile, stat, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, posix} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import * as v from 'valibot';
-import {constants as osConstants, setPriority} from 'node:os';
+import {constants as osConstants, setPriority, tmpdir} from 'node:os';
+import {createCanvas} from '@napi-rs/canvas';
 import {decode as decodePng} from 'fast-png';
+import {getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import {
+    findExternalExecutableOnPath,
+    isBundledPopplerResourcePath,
+    isExternalPdfOracleTool,
+    resolveExternalPdfOracle,
+} from './externalPdfOracle.mjs';
 import {isNativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {getCheckedWasmMemoryView, WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactManifest';
+import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsCommand,
@@ -20,12 +29,21 @@ import {
     resolvePdfPageOpsWasmPath,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
+import {
+    getScanCleanupEngineIdentitySync,
+    resolveScanCleanupSingleWasmPath,
+    resolveScanCleanupThreadsWasmPath,
+    runScanCleanupEngineManifest,
+    type IScanCleanupEngineIdentity,
+} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {createScanCleanupSidecarProtocolHandler} from '@evb/scan-cleanup/core/createScanCleanupSidecarProtocolHandler';
 import type {
     TScanCleanupLog,
     IScanCleanupProcessResult,
+    TScanCleanupRenderPage,
     TScanCleanupRunCommand,
     IScanCleanupRunCommandOptions,
+    TScanCleanupRunSidecar,
     TScanCleanupSidecarProgress,
 } from '@evb/scan-cleanup/core/types';
 
@@ -636,19 +654,73 @@ function parseNativeError(stderr: string): {
     return null;
 }
 
+export function isCliScanCleanupWasmPath(binaryPath: string) {
+    return binaryPath.toLowerCase().endsWith('.wasm');
+}
+
+export const CLI_PDFJS_RASTER_IDENTITY = 'cli-pdfjs-node-v2' as const;
+
+export interface ICliScanCleanupEngineResolution {
+    mode: 'wasm' | 'native';
+    binaryPath: string;
+    threadsBinaryPath?: string;
+    engineIdentity?: IScanCleanupEngineIdentity;
+}
+
+/**
+ * Resolves the Scan Cleanup execution engine for standalone CLI scripts.
+ * Defaults to the shipped desktop Wasm engine (`public/wasm/evb-scan-cleanup*.wasm`)
+ * keyed by the manifest runner's full module identity, and reserves
+ * `EVB_SCAN_CLEANUP_PATH` strictly for the dev-only native CLI oracle.
+ */
+export function resolveCliScanCleanupEngine(_currentDir: string, envOverride?: string): ICliScanCleanupEngineResolution {
+    const rawOverride = envOverride?.trim();
+    if (rawOverride) {
+        if (isCliScanCleanupWasmPath(rawOverride)) {
+            throw new Error(
+                `EVB_SCAN_CLEANUP_PATH selects the native CLI oracle and does not accept .wasm files (${rawOverride}). ` +
+                    'Unset EVB_SCAN_CLEANUP_PATH to run the shipped Wasm engine.',
+            );
+        }
+        if (!existsSync(rawOverride)) {
+            throw new Error(`EVB_SCAN_CLEANUP_PATH does not exist: ${rawOverride}`);
+        }
+        return {
+            mode: 'native',
+            binaryPath: rawOverride,
+        };
+    }
+    const singleWasm = resolveScanCleanupSingleWasmPath();
+    const engineIdentity = getScanCleanupEngineIdentitySync();
+    if (singleWasm === null || engineIdentity === null) {
+        throw new Error(
+            'Scan cleanup Wasm engine is unavailable (expected public/wasm/evb-scan-cleanup.wasm). ' +
+                'Build Wasm artifacts or set EVB_SCAN_CLEANUP_PATH to select the native CLI oracle.',
+        );
+    }
+    const threadsWasm = resolveScanCleanupThreadsWasmPath();
+    return {
+        mode: 'wasm',
+        binaryPath: singleWasm,
+        ...(threadsWasm === null ? {} : {threadsBinaryPath: threadsWasm}),
+        engineIdentity,
+    };
+}
+
 export async function runCliScanCleanupSidecar(
     binaryPath: string,
     manifestPath: string,
     signal: AbortSignal,
     log: TScanCleanupLog,
     onProgress: TScanCleanupSidecarProgress,
-    options: {
-        priority?: 'background';
-        allowedPathRoot?: string;
-    } = {},
+    options: Partial<NonNullable<Parameters<TScanCleanupRunSidecar>[5]>> = {},
 ) {
     if (signal.aborted) {
         throw signal.reason;
+    }
+    if (isCliScanCleanupWasmPath(binaryPath)) {
+        await runScanCleanupEngineManifest(binaryPath, manifestPath, signal, log, onProgress, options);
+        return;
     }
     const child = spawn(
         binaryPath,
@@ -696,6 +768,10 @@ export async function runCliScanCleanupSidecar(
                 terminalStatus = envelope.result.status;
                 if (envelope.result.status === 'failure') {
                     nativeFailure.value = envelope.result;
+                } else {
+                    await options.onResult?.({
+                        ...(envelope.result.documentInkPrior === undefined ? {} : {documentInkPrior: envelope.result.documentInkPrior}),
+                    });
                 }
             } catch (error) {
                 protocol.failProtocol(error, line);
@@ -803,21 +879,263 @@ export function resolveCliNativeToolPath(binaryName: string, crateName: string, 
             isPackaged: false,
         });
     }
+    if (isExternalPdfOracleTool(binaryName)) {
+        return resolveExternalPdfOracle(binaryName, {
+            ...(envOverride === undefined ? {} : {override: envOverride}),
+            required: false,
+        });
+    }
+    if (crateName === 'poppler') {
+        const rawOverride = envOverride?.trim();
+        if (rawOverride) {
+            if (isBundledPopplerResourcePath(rawOverride)) {
+                throw new Error(`External PDF oracle '${binaryName}' must not point into app-bundled resources: ${rawOverride}`);
+            }
+            return existsSync(rawOverride) ? rawOverride : null;
+        }
+        return findExternalExecutableOnPath(binaryName);
+    }
+
     const executableName = process.platform === 'win32' && !binaryName.toLowerCase().endsWith('.exe') ? `${binaryName}.exe` : binaryName;
     const candidates = [
         envOverride,
         join(currentDir, '.tmp', crateName, platformArchTag(), 'bin', executableName),
-        join(currentDir, 'resources', crateName, platformArchTag(), 'bin', executableName),
-        join(currentDir, 'resources', 'poppler', platformArchTag(), 'bin', executableName),
+        ...(crateName === 'scan-cleanup' ? [] : [join(currentDir, 'resources', crateName, platformArchTag(), 'bin', executableName)]),
         ...(rustTargetTag() === undefined ? [] : [join(currentDir, 'native', 'target', rustTargetTag()!, 'release', executableName)]),
         join(currentDir, 'native', 'target', 'release', executableName),
-        `/opt/homebrew/bin/${binaryName}`,
-        `/usr/local/bin/${binaryName}`,
-        `/usr/bin/${binaryName}`,
     ];
-    return candidates.find((candidate) => candidate !== undefined && existsSync(candidate)) ?? null;
+    const direct = candidates.find(
+        (candidate) => candidate !== undefined && !isBundledPopplerResourcePath(candidate) && existsSync(candidate),
+    );
+    return direct ?? findExternalExecutableOnPath(binaryName);
 }
 
 export function createCliRenderers(runCommand: TScanCleanupRunCommand) {
-    return createScanCleanupRenderers(runCommand);
+    return {
+        ...createScanCleanupRenderers(runCommand),
+        dispose: async () => undefined,
+    };
+}
+
+function encodeRgbPpmFromRgba(rgba: Uint8ClampedArray, width: number, height: number): Uint8Array {
+    const header = Buffer.from(`P6\n${String(width)} ${String(height)}\n255\n`, 'ascii');
+    const pixelCount = width * height;
+    const output = new Uint8Array(header.byteLength + pixelCount * 3);
+    output.set(header, 0);
+    let src = 0;
+    let dst = header.byteLength;
+    for (let i = 0; i < pixelCount; i += 1) {
+        output[dst] = rgba[src]!;
+        output[dst + 1] = rgba[src + 1]!;
+        output[dst + 2] = rgba[src + 2]!;
+        src += 4;
+        dst += 3;
+    }
+    return output;
+}
+
+export interface ICreateCliPdfjsRenderersOptions {
+    runCommand?: TScanCleanupRunCommand;
+    pdfPageOpsBinary?: string;
+    tempDir?: string;
+}
+
+/**
+ * Default Poppler-free PDF.js + `@napi-rs/canvas` renderer for standalone CLI
+ * Scan Cleanup runs. Honors DPI (with `/UserUnit` normalization matching
+ * Poppler-scaled detection DPI), `renderBox === 'mediabox'` via `pdf-page-ops`
+ * `remove-crop`, `scaleToFitPx`, crop rectangles, dimension/pixel ceilings,
+ * and annotation visibility without spawning `pdftoppm`.
+ */
+export function createCliPdfjsRenderers(
+    repoRoot: string,
+    options: ICreateCliPdfjsRenderersOptions = {},
+): {
+    renderPage: TScanCleanupRenderPage;
+    renderPagePpm: TScanCleanupRenderPage;
+    dispose: () => Promise<void>;
+} {
+    const pdfjsRoot = join(repoRoot, 'node_modules', 'pdfjs-dist');
+    // PDF.js's Node asset loaders pass these paths directly to fs.readFile and
+    // require a literal trailing '/' on all platforms (including Windows).
+    const cMapUrl = `${join(pdfjsRoot, 'cmaps')}/`;
+    const standardFontDataUrl = `${join(pdfjsRoot, 'standard_fonts')}/`;
+    const wasmUrl = `${join(pdfjsRoot, 'wasm')}/`;
+    const runCommand = options.runCommand ?? runCliNativeToolCommand;
+    const documents = new Map<string, Promise<{doc: PDFDocumentProxy; loadingTask: PDFDocumentLoadingTask}>>();
+    const mediaBoxDerivedPdfs = new Map<string, Promise<string>>();
+    let ownedScratchDir: Promise<string> | null = null;
+    let derivedCounter = 0;
+
+    const getScratchDir = () => {
+        if (ownedScratchDir === null) {
+            ownedScratchDir = mkdtemp(join(options.tempDir ?? tmpdir(), 'cli-pdfjs-mediabox-'));
+        }
+        return ownedScratchDir;
+    };
+
+    const openDocument = (pdfPath: string): Promise<{doc: PDFDocumentProxy; loadingTask: PDFDocumentLoadingTask}> => {
+        let pending = documents.get(pdfPath);
+        if (!pending) {
+            pending = (async () => {
+                const bytes = await readFile(pdfPath);
+                const loadingTask = getDocument({
+                    data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+                    cMapUrl,
+                    cMapPacked: true,
+                    standardFontDataUrl,
+                    wasmUrl,
+                    useSystemFonts: false,
+                    verbosity: 0,
+                });
+                const doc = await loadingTask.promise;
+                return {doc, loadingTask};
+            })();
+            documents.set(pdfPath, pending);
+        }
+        return pending;
+    };
+
+    const resolveMediaBoxPdfPath = (
+        sourcePdfPath: string,
+        pageCount: number,
+        log: TScanCleanupLog,
+        signal: AbortSignal | undefined,
+    ): Promise<string> => {
+        let pending = mediaBoxDerivedPdfs.get(sourcePdfPath);
+        if (!pending) {
+            pending = (async () => {
+                const pdfPageOpsBinary =
+                    options.pdfPageOpsBinary ??
+                    resolvePdfPageOpsWasmPath({
+                        currentDir: repoRoot,
+                        isPackaged: false,
+                    });
+                if (!pdfPageOpsBinary) {
+                    throw new Error('CLI PDF.js MediaBox render requires evb-pdf-page-ops.wasm for remove-crop');
+                }
+                const scratchDir = await getScratchDir();
+                derivedCounter += 1;
+                const pagesFilePath = join(scratchDir, `pages-${String(derivedCounter)}.txt`);
+                const uncroppedPath = join(scratchDir, `mediabox-${String(derivedCounter)}.pdf`);
+                const pageLines = Array.from({length: pageCount}, (_, index) => String(index + 1)).join('\n');
+                await writeFile(pagesFilePath, `${pageLines}\n`, 'utf8');
+                await runCommand(
+                    pdfPageOpsBinary,
+                    ['remove-crop', '--input', sourcePdfPath, '--pages-file', pagesFilePath, '--output', uncroppedPath],
+                    {
+                        commandLabel: 'evb-pdf-page-ops(cli-remove-crop)',
+                        ...(signal === undefined ? {} : {signal}),
+                        log,
+                    },
+                );
+                return uncroppedPath;
+            })();
+            mediaBoxDerivedPdfs.set(sourcePdfPath, pending);
+            pending.catch(() => {
+                if (mediaBoxDerivedPdfs.get(sourcePdfPath) === pending) {
+                    mediaBoxDerivedPdfs.delete(sourcePdfPath);
+                }
+            });
+        }
+        return pending;
+    };
+
+    const render =
+        (format: 'png' | 'ppm'): TScanCleanupRenderPage =>
+        async (_paths, log, pageNumber, sourcePdfPath, outputPath, dpi, _popplerEnv, signal, crop, limits, renderBox, annotations) => {
+            signal?.throwIfAborted();
+            const maxDimensionPx = limits?.maxDimensionPx ?? SCAN_CLEANUP_MAX_DIMENSION_PX;
+            const maxPixels = limits?.maxPixels ?? SCAN_CLEANUP_MAX_BILEVEL_PIXELS;
+            if (
+                limits !== undefined &&
+                (limits.expectedWidthPx > limits.maxDimensionPx ||
+                    limits.expectedHeightPx > limits.maxDimensionPx ||
+                    limits.expectedWidthPx * limits.expectedHeightPx > limits.maxPixels)
+            ) {
+                throw new RangeError(
+                    `CLI PDF.js raster ${String(limits.expectedWidthPx)}x${String(limits.expectedHeightPx)} exceeds limits`,
+                );
+            }
+            let effectivePdfPath = sourcePdfPath;
+            if (renderBox === 'mediabox') {
+                const {doc: sourceDoc} = await openDocument(sourcePdfPath);
+                signal?.throwIfAborted();
+                effectivePdfPath = await resolveMediaBoxPdfPath(sourcePdfPath, sourceDoc.numPages, log, signal);
+                signal?.throwIfAborted();
+            }
+            const {doc} = await openDocument(effectivePdfPath);
+            signal?.throwIfAborted();
+            const page = await doc.getPage(pageNumber);
+            try {
+                // Detection/conversion pass a Poppler-scaled DPI (already multiplied
+                // by /UserUnit), while PDF.js applies page.userUnit inside getViewport.
+                const userUnit = Number.isFinite(page.userUnit) && page.userUnit > 0 ? page.userUnit : 1;
+                let scale = dpi / (72 * userUnit);
+                let viewport = page.getViewport({scale});
+                if (limits?.scaleToFitPx !== undefined) {
+                    const maxSide = Math.max(viewport.width, viewport.height);
+                    if (maxSide > limits.scaleToFitPx && maxSide > 0) {
+                        scale *= limits.scaleToFitPx / maxSide;
+                        viewport = page.getViewport({scale});
+                    }
+                }
+                const fullWidth = Math.max(1, Math.round(viewport.width));
+                const fullHeight = Math.max(1, Math.round(viewport.height));
+                const targetWidth = crop === undefined ? fullWidth : crop.width;
+                const targetHeight = crop === undefined ? fullHeight : crop.height;
+                if (targetWidth > maxDimensionPx || targetHeight > maxDimensionPx || targetWidth * targetHeight > maxPixels) {
+                    throw new RangeError(`${format.toUpperCase()} raster ${String(targetWidth)}x${String(targetHeight)} exceeds limits`);
+                }
+                const canvas = createCanvas(targetWidth, targetHeight);
+                const context = canvas.getContext('2d');
+                context.fillStyle = '#ffffff';
+                context.fillRect(0, 0, targetWidth, targetHeight);
+                if (crop !== undefined) {
+                    context.translate(-crop.x, -crop.y);
+                }
+                const renderTask = page.render({
+                    canvas: canvas as unknown as HTMLCanvasElement,
+                    canvasContext: context as unknown as CanvasRenderingContext2D,
+                    viewport,
+                    annotationMode: annotations === 'exclude' ? 0 : 1,
+                });
+                await renderTask.promise;
+                signal?.throwIfAborted();
+                if (format === 'png') {
+                    await writeFile(outputPath, canvas.toBuffer('image/png'));
+                } else {
+                    const rgba = context.getImageData(0, 0, targetWidth, targetHeight).data;
+                    await writeFile(outputPath, encodeRgbPpmFromRgba(rgba, targetWidth, targetHeight));
+                }
+            } catch (error) {
+                await rm(outputPath, {force: true}).catch(() => undefined);
+                throw error;
+            } finally {
+                page.cleanup();
+            }
+        };
+
+    return {
+        renderPage: render('png'),
+        renderPagePpm: render('ppm'),
+        dispose: async () => {
+            const entries = [...documents.values()];
+            documents.clear();
+            mediaBoxDerivedPdfs.clear();
+            await Promise.all(
+                entries.map(async (pending) => {
+                    const entry = await pending.catch(() => null);
+                    await entry?.loadingTask.destroy().catch(() => undefined);
+                }),
+            );
+            if (ownedScratchDir !== null) {
+                const scratchDir = await ownedScratchDir.catch(() => null);
+                ownedScratchDir = null;
+                if (scratchDir !== null) {
+                    await rm(scratchDir, {recursive: true, force: true}).catch(() => undefined);
+                }
+            }
+        },
+    };
 }

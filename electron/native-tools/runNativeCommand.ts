@@ -27,7 +27,6 @@ import {
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {createLogger} from '@electron/utils/createLogger';
 import {isNativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {getNativeCommandMemoryLimitBytes, POPPLER_MEMORY_LIMIT_BYTES} from '@electron/native-tools/popplerMemoryLimit';
 import {
     PDF_IMAGE_COMBINE_BINARY,
     PDF_IMAGE_COMBINE_THREADS_ENV,
@@ -282,18 +281,10 @@ function spawnNativeProcess(
     context: ICommandRunContext,
     windowsHide: boolean,
     pipeStdin: boolean,
-    onMemoryLimitExceeded: (bytes: number) => void,
 ): TNativeProcess {
-    const memoryLimitBytes = getNativeCommandMemoryLimitBytes(command);
     const location = {
         ...(context.effectiveCwd === undefined ? {} : {cwd: context.effectiveCwd}),
         ...(context.effectiveEnv === undefined ? {} : {env: context.effectiveEnv}),
-        ...(memoryLimitBytes === undefined
-            ? {}
-            : {
-                  memoryLimitBytes,
-                  onMemoryLimitExceeded,
-              }),
     };
     return spawnNativeChildProcess(command, args, {
         shell: false,
@@ -708,11 +699,7 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
         }
 
         try {
-            proc = spawnNativeProcess(command, args, context, windowsHide, stdin !== undefined, (bytes) => {
-                const message = `${context.displayName} stopped after using more than ${POPPLER_MEMORY_LIMIT_BYTES / 1024 ** 3} GiB of memory`;
-                log?.('error', `${message} (${bytes} bytes); cmd=${context.displayCommand}`);
-                requestTermination(new Error(message));
-            });
+            proc = spawnNativeProcess(command, args, context, windowsHide, stdin !== undefined);
             processAdmitted = true;
             activeNativeProcessCount += 1;
         } catch (error) {

@@ -5,7 +5,7 @@ import {promisify} from 'node:util';
 import {decode} from 'fast-png';
 import {PDFDocument} from 'pdf-lib';
 import {afterAll, describe, expect, it} from 'vitest';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {resolveDjvuFixturePath, selectFixtureDescribe} from '@tests/e2e/electron/helpers/fixtures';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
@@ -39,7 +39,7 @@ afterAll(() => {
 });
 
 async function renderFirstPdfPage(pdfPath: string) {
-    const pdftoppmPath = getPdfNativeToolPaths().pdftoppm;
+    const pdftoppmPath = resolveExternalPdfOracle('pdftoppm');
 
     await execFileAsync(
         pdftoppmPath,

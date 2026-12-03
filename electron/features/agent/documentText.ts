@@ -147,6 +147,20 @@ function createTextRecommendations(textStatus: ReturnType<typeof buildTextStatus
     ];
 }
 
+function mapReadPageTextsOrThrow(readPages: readonly IPageText[], requestedPages: readonly number[]): IPageText[] {
+    const extracted = new Map<number, string>();
+    for (const page of readPages) {
+        if (page.overBudget === true) {
+            throw new RangeError(`Page ${page.pageNumber} text exceeds the extraction size budget; request fewer or smaller pages.`);
+        }
+        extracted.set(page.pageNumber, page.text);
+    }
+    return requestedPages.map((pageNumber) => ({
+        pageNumber,
+        text: extracted.get(pageNumber) ?? '',
+    }));
+}
+
 export async function inspectAgentDocumentText(
     window: BrowserWindow,
     input: IAgentDocumentTextOperationInput<Record<never, never>>,
@@ -223,13 +237,8 @@ export async function searchAgentDocument(
             };
         }
 
-        const extracted = new Map(
-            (await readPdfPageTexts(resolvedPdfPath, pages, signal, {visiblePageOnly: true})).map((page) => [page.pageNumber, page.text]),
-        );
-        const pageTexts = pages.map((pageNumber) => ({
-            pageNumber,
-            text: extracted.get(pageNumber) ?? '',
-        }));
+        const readPages = await readPdfPageTexts(resolvedPdfPath, pages, signal, {visiblePageOnly: true});
+        const pageTexts = mapReadPageTextsOrThrow(readPages, pages);
         const boundedResponse = await searchPdfPages(document, pageTexts, query, scopedQueryOptions, searchContext);
         const results = boundedResponse.results.slice(0, maxResults);
         return {
@@ -301,11 +310,8 @@ export async function readAgentDocumentPages(
                 : `No requested pages are within the document's 1-${pageCount} page range.`,
         );
     }
-    const texts = new Map((await readPdfPageTexts(resolvedPdfPath, requestedPages, signal)).map((page) => [page.pageNumber, page.text]));
-    const pageTexts = requestedPages.map((pageNumber) => ({
-        pageNumber,
-        text: texts.get(pageNumber) ?? '',
-    }));
+    const readPages = await readPdfPageTexts(resolvedPdfPath, requestedPages, signal);
+    const pageTexts = mapReadPageTextsOrThrow(readPages, requestedPages);
     return {
         tabId: input.tab.tabId,
         fileName: input.tab.fileName,

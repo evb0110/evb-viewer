@@ -77,8 +77,12 @@ fn generated() -> String {
     // The browser engine's requests reuse the manifest's page shapes.
     declarations.visit::<crate::wasm::WasmRenderPageRequestV2>();
     declarations.visit::<crate::wasm::WasmAnalyzePageRequestV2>();
+    declarations.visit::<crate::wasm::WasmSampleInkRequestV3>();
+    declarations.visit::<crate::wasm::WasmReduceInkPriorRequestV3>();
     declarations.preserve_optional_null = false;
     declarations.visit::<crate::wasm::WasmAnalyzePageDetailsV2>();
+    declarations.visit::<crate::wasm::WasmSampleInkDetailsV3>();
+    declarations.visit::<crate::wasm::WasmReduceInkPriorDetailsV3>();
     declarations.visit::<crate::wasm::WasmPlanAnalysisResultV3>();
     declarations.visit::<crate::engine::page_workflow::PageResultMetadata>();
     // Its records are analyses the engine returned, so they keep that shape.

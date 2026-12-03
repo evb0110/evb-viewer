@@ -2,18 +2,10 @@ import {describe, expect, it} from 'vitest';
 import * as utifModule from 'utif';
 import {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 import {
-    buildCanonicalCropSaveMutationsPayload,
-    buildPopplerPageRenderArgs,
-    buildQpdfCanonicalRotationArgs,
-    findPopplerRotationMismatches,
-    groupConsecutivePopplerRenderPlans,
     normalizePdfPageRotation,
     normalizePdfUserUnit,
-    normalizePopplerPdfInfoRotation,
-    parsePopplerPdfInfoRotations,
     resolvePdfPhysicalPageSize,
     resolvePdfRasterDimensions,
-    resolvePopplerCanonicalRotationArgs,
     resolvePopplerPageRenderPlan,
     scalePdfDpiForPoppler,
     scalePdfSourceDpiForUserUnit,
@@ -165,7 +157,6 @@ describe('popplerPageGeometry', () => {
         expect(uncroppedPlan.popplerDpi).toBe(288);
         expect(uncroppedPlan.widthPx).toBe(800);
         expect(uncroppedPlan.heightPx).toBe(1200);
-        expect(buildPopplerPageRenderArgs(uncroppedPlan)).toEqual(['-r', '288']);
 
         const disjoint: IPdfPageBoxGeometry = {
             xPoints: 250,
@@ -185,10 +176,6 @@ describe('popplerPageGeometry', () => {
         expect(disjointPlan.heightPts).toBe(200);
         expect(disjointPlan.widthPx).toBe(400);
         expect(disjointPlan.heightPx).toBe(400);
-        const args = buildPopplerPageRenderArgs(disjointPlan);
-        expect(args).toEqual(['-r', '144']);
-        expect(args).not.toContain('-cropbox');
-        expect(args).not.toContain('-x');
     });
 
     it('computes exact media-slice coordinates across all four rotations with negative MediaBox origins', () => {
@@ -227,22 +214,6 @@ describe('popplerPageGeometry', () => {
             expect(plan.slice).toEqual(testCase.expectedSlice);
             expect(plan.widthPx).toBe(testCase.expectedWidthPx);
             expect(plan.heightPx).toBe(testCase.expectedHeightPx);
-
-            const args = buildPopplerPageRenderArgs(plan);
-            expect(args).toEqual([
-                '-r',
-                '72',
-                '-x',
-                String(testCase.expectedSlice.x),
-                '-y',
-                String(testCase.expectedSlice.y),
-                '-W',
-                String(testCase.expectedSlice.width),
-                '-H',
-                String(testCase.expectedSlice.height),
-            ]);
-            // Never combine -cropbox with -x -y -W -H (Poppler bug).
-            expect(args).not.toContain('-cropbox');
         }
     });
 
@@ -275,32 +246,6 @@ describe('popplerPageGeometry', () => {
             width: 120,
             height: 140,
         });
-        // Even for fractional-crop fallback, -cropbox is never combined with -x -y -W -H.
-        const canonicalArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox: true});
-        expect(canonicalArgs).toEqual(['-cropbox', '-r', '72']);
-        expect(canonicalArgs).not.toContain('-x');
-
-        const fallbackArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox: false});
-        expect(fallbackArgs).not.toContain('-cropbox');
-        expect(fallbackArgs).toContain('-x');
-
-        const payload = buildCanonicalCropSaveMutationsPayload([
-            {
-                pageNumber: 3,
-                cropMargins: plan.cropMargins!,
-            },
-        ]);
-        expect(payload).toEqual({
-            pageCrops: [
-                {
-                    pageIndex: 2,
-                    left: 20.5,
-                    bottom: 30.5,
-                    right: 59.5,
-                    top: 29.5,
-                },
-            ],
-        });
     });
 
     it('falls back cleanly to legacy cropbox when MediaBox geometry is unavailable', () => {
@@ -317,48 +262,6 @@ describe('popplerPageGeometry', () => {
         );
         expect(plan.kind).toBe('cropbox');
         expect(plan.popplerDpi).toBe(300);
-        const args = buildPopplerPageRenderArgs(plan);
-        expect(args).toEqual(['-cropbox', '-r', '300']);
-        expect(args).not.toContain('-x');
-    });
-
-    it('partitions consecutive render plans by UserUnit, Poppler args, source PDF, and batch limit', () => {
-        const makeEntry = (pageNumber: number, userUnit: number, xPoints = 0) => {
-            const plan = resolvePopplerPageRenderPlan(
-                {
-                    xPoints,
-                    yPoints: 0,
-                    widthPoints: 200 - xPoints,
-                    heightPoints: 200,
-                    mediaXPoints: 0,
-                    mediaYPoints: 0,
-                    mediaWidthPoints: 200,
-                    mediaHeightPoints: 200,
-                    rotation: 0,
-                    userUnit,
-                },
-                144,
-            );
-            const popplerArgs = buildPopplerPageRenderArgs(plan);
-            return {
-                pageNumber,
-                batchKey: `/a.pdf\0${popplerArgs.join('\0')}`,
-                page: {plan, popplerArgs},
-            };
-        };
-
-        const entries = [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 2), makeEntry(4, 2), makeEntry(5, 1), makeEntry(7, 1)];
-
-        const groups = groupConsecutivePopplerRenderPlans(entries, 50);
-        expect(groups.map((group) => [group[0]!.pageNumber, group.at(-1)!.pageNumber, group[0]!.page.popplerArgs])).toEqual([
-            [1, 2, ['-r', '144']],
-            [3, 4, ['-r', '288']],
-            [5, 5, ['-r', '144']],
-            [7, 7, ['-r', '144']],
-        ]);
-
-        const capped = groupConsecutivePopplerRenderPlans(entries.slice(0, 2), 1);
-        expect(capped).toHaveLength(2);
     });
 
     it('rewrites and reads back JPEG JFIF and little/big-endian TIFF resolution tags accurately', () => {
@@ -384,109 +287,5 @@ describe('popplerPageGeometry', () => {
         const patchedBe = rewriteTiffResolutionDpi(beTiff, 144);
         expect(patchedBe).not.toBeNull();
         expect(readTiffResolutionDpi(patchedBe!)).toEqual({xDpi: 144, yDpi: 144});
-    });
-
-    it('detects Poppler pdfinfo rotation mismatches and formats compact qpdf canonical rotation args', async () => {
-        expect(normalizePopplerPdfInfoRotation(0)).toBe(0);
-        expect(normalizePopplerPdfInfoRotation(90)).toBe(90);
-        expect(normalizePopplerPdfInfoRotation(-90)).toBe(270);
-        expect(normalizePopplerPdfInfoRotation(450)).toBe(90);
-        expect(normalizePopplerPdfInfoRotation(45)).toBe(0);
-
-        const pdfinfoStdout = [
-            'Pages:          5',
-            'Page    1 size: 200 x 100 pts',
-            'Page    1 rot:  0',
-            'Page    2 size: 300 x 120 pts',
-            'Page    2 rot:  90',
-            'Page    3 size: 200 x 100 pts',
-            'Page    3 rot:  0',
-            'Page    4 size: 200 x 100 pts',
-            'Page    4 rot:  0',
-            'Page    5 size: 200 x 100 pts',
-            'Page    5 rot:  0',
-        ].join('\n');
-        const parsed = parsePopplerPdfInfoRotations(pdfinfoStdout);
-        expect(parsed).toEqual(
-            new Map([
-                [1, 0],
-                [2, 90],
-                [3, 0],
-                [4, 0],
-                [5, 0],
-            ]),
-        );
-
-        const mismatches = findPopplerRotationMismatches(
-            [
-                {pageNumber: 1, rotation: 90},
-                {pageNumber: 2, rotation: 90},
-                {pageNumber: 3, rotation: 270},
-                {pageNumber: 4, rotation: 270},
-                {pageNumber: 5, rotation: 90},
-            ],
-            parsed,
-        );
-        expect(mismatches).toEqual([
-            {pageNumber: 1, expectedRotation: 90, popplerRotation: 0},
-            {pageNumber: 3, expectedRotation: 270, popplerRotation: 0},
-            {pageNumber: 4, expectedRotation: 270, popplerRotation: 0},
-            {pageNumber: 5, expectedRotation: 90, popplerRotation: 0},
-        ]);
-        expect(buildQpdfCanonicalRotationArgs(mismatches)).toEqual(['--rotate=90:1,5', '--rotate=270:3-4']);
-
-        // Empty page list never invokes pdfinfo.
-        let probeCalls = 0;
-        const emptyArgs = await resolvePopplerCanonicalRotationArgs([], async () => {
-            probeCalls += 1;
-            return '';
-        });
-        expect(emptyArgs).toEqual([]);
-        expect(probeCalls).toBe(0);
-
-        // Unrotated batches still probe pdfinfo so Real /Rotate 0.0 overriding an inherited /Rotate 90 is caught.
-        const matchingUnrotatedArgs = await resolvePopplerCanonicalRotationArgs(
-            [
-                {pageNumber: 1, rotation: 0},
-                {pageNumber: 2, rotation: 0},
-            ],
-            async (first, last) => {
-                probeCalls += 1;
-                expect([first, last]).toEqual([1, 2]);
-                return 'Page    1 rot:  0\nPage    2 rot:  0\n';
-            },
-        );
-        expect(matchingUnrotatedArgs).toEqual([]);
-        expect(probeCalls).toBe(1);
-
-        const realZeroOverrideArgs = await resolvePopplerCanonicalRotationArgs([{pageNumber: 1, rotation: 0}], async (first, last) => {
-            probeCalls += 1;
-            expect([first, last]).toEqual([1, 1]);
-            return 'Page    1 rot:  90\n';
-        });
-        expect(realZeroOverrideArgs).toEqual(['--rotate=0:1']);
-        expect(probeCalls).toBe(2);
-
-        // Matching integer rotations invoke pdfinfo once and return no rewrite args.
-        const matchingArgs = await resolvePopplerCanonicalRotationArgs([{pageNumber: 2, rotation: 90}], async (first, last) => {
-            probeCalls += 1;
-            expect([first, last]).toEqual([2, 2]);
-            return 'Page    2 rot:  90\n';
-        });
-        expect(matchingArgs).toEqual([]);
-        expect(probeCalls).toBe(3);
-
-        // Real /Rotate 90.0 and Real /Rotate 0.0 overriding inherited /Rotate 90 both produce canonical qpdf --rotate args.
-        const realRotateArgs = await resolvePopplerCanonicalRotationArgs(
-            [
-                {pageNumber: 1, rotation: 90},
-                {pageNumber: 2, rotation: 0},
-            ],
-            async (first, last) => {
-                expect([first, last]).toEqual([1, 2]);
-                return 'Page    1 rot:  0\nPage    2 rot:  90\n';
-            },
-        );
-        expect(realRotateArgs).toEqual(['--rotate=0:2', '--rotate=90:1']);
     });
 });

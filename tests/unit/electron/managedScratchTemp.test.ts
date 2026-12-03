@@ -34,6 +34,7 @@ const {
     createManagedScratchTempDir,
     recordManagedScratchBackup,
     recordManagedScratchPublish,
+    recordManagedScratchTerminationProof,
     removeManagedScratchTempDir,
     sweepStaleManagedScratchTempDirs,
     usingManagedScratchScope,
@@ -273,6 +274,52 @@ describe('managed scratch temp cleanup', () => {
         expect(existsSync(retainedPath)).toBe(false);
     });
 
+    it('removes scratch retained for unproven termination once registered exit proofs resolve true, and keeps it when unprovable', async () => {
+        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const provenExit = Promise.withResolvers<boolean>();
+        let outerPath = '';
+        let innerPath = '';
+        let pagePath = '';
+
+        await expect(
+            usingManagedScratchScope('pdfExport-scope-', mocks.appTempDir, async (scratchPath) => {
+                outerPath = scratchPath;
+                return usingManagedScratchScope('djvu-export-', scratchPath, async (renderPath) => {
+                    innerPath = renderPath;
+                    pagePath = join(renderPath, 'page.ppm');
+                    await writeFile(pagePath, 'unproven page');
+                    recordManagedScratchTerminationProof(provenExit.promise);
+                    throw markUnprovenNativeTermination(new Error('worker alive'), 'termination unproven');
+                });
+            }),
+        ).rejects.toThrow('worker alive');
+
+        expect(existsSync(pagePath)).toBe(true);
+        expect(existsSync(innerPath)).toBe(true);
+        expect(existsSync(outerPath)).toBe(true);
+
+        provenExit.resolve(true);
+        await vi.waitFor(() => expect(existsSync(outerPath)).toBe(false));
+        expect(existsSync(innerPath)).toBe(false);
+        expect(existsSync(pagePath)).toBe(false);
+
+        const unprovableExit = Promise.withResolvers<boolean>();
+        let keptPath = '';
+        await expect(
+            usingManagedScratchScope('djvu-export-', mocks.appTempDir, async (scratchPath) => {
+                keptPath = scratchPath;
+                await writeFile(join(scratchPath, 'page.ppm'), 'still unsafe');
+                recordManagedScratchTerminationProof(unprovableExit.promise);
+                throw markUnprovenNativeTermination(new Error('worker unprovable'), 'termination unprovable');
+            }),
+        ).rejects.toThrow('worker unprovable');
+
+        unprovableExit.resolve(false);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(existsSync(keptPath)).toBe(true);
+        expect(existsSync(join(keptPath, 'page.ppm'))).toBe(true);
+    });
+
     it('removes a managed scope after success and failure', async () => {
         let successfulPath = '';
         await usingManagedScratchScope('pdfExport-', mocks.appTempDir, async (scratchPath) => {
@@ -422,5 +469,31 @@ describe('managed scratch temp cleanup', () => {
         await sweepStaleManagedScratchTempDirs(mocks.appTempDir, 0);
 
         expect(existsSync(stagePath)).toBe(true);
+    });
+
+    it('cleans managed scratch when a registered exit proof resolves true while error unwinding is still in progress', async () => {
+        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const provenExit = Promise.withResolvers<boolean>();
+        let retainedPath = '';
+        let filePath = '';
+
+        await expect(
+            usingManagedScratchScope('djvu-export-', mocks.appTempDir, async (scratchPath) => {
+                retainedPath = scratchPath;
+                filePath = join(scratchPath, 'page.ppm');
+                await writeFile(filePath, 'unwinding page');
+                recordManagedScratchTerminationProof(provenExit.promise);
+                try {
+                    throw markUnprovenNativeTermination(new Error('worker alive'), 'termination unproven');
+                } finally {
+                    // Simulate worker exiting while an inner finally awaits cleanup (e.g. quotaMonitor.stop()).
+                    provenExit.resolve(true);
+                    await provenExit.promise;
+                }
+            }),
+        ).rejects.toThrow('worker alive');
+
+        expect(existsSync(filePath)).toBe(false);
+        expect(existsSync(retainedPath)).toBe(false);
     });
 });

@@ -194,6 +194,7 @@ export async function getDjvuPageSourceInfoForViewing(
             } else {
                 pageCount = await getDjvuPageCount(djvuPath, {
                     ...(options.signal ? {signal: options.signal} : {}),
+                    ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
                     ...(onTerminationProof ? {onTerminationProof} : {}),
                 });
             }
@@ -210,6 +211,7 @@ export async function getDjvuPageSourceInfoForViewing(
                 },
                 {
                     ...(options.signal ? {signal: options.signal} : {}),
+                    ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
                     ...(onTerminationProof ? {onTerminationProof} : {}),
                     timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
                 },
@@ -227,8 +229,8 @@ export async function getDjvuPageSourceInfoForViewing(
                 sourceModifiedAt: sourceRevision.sourceModifiedAt,
             };
         };
-        if (options.onTerminationProof !== undefined) {
-            return runProbe(options.onTerminationProof);
+        if (options.brokerRun !== undefined || options.onTerminationProof !== undefined) {
+            return runProbe(options.onTerminationProof ?? options.brokerRun?.onTerminationProof);
         }
         return withDjvuNativeResourceLease({
             jobId: `djvu-page-source-info:${djvuPath}`,
@@ -265,6 +267,7 @@ export async function getDjvuPageSizesForViewing(
         },
         {
             ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
             ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
             timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
         },
@@ -311,6 +314,7 @@ async function* getDjvuPageSizeWindowsForViewingInternal(
             },
             {
                 ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
                 ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
                 timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
             },
@@ -381,6 +385,7 @@ export async function renderDjvuPagePreview(
                       targetWidthPx: renderPlan.targetWidthPx,
                   }
                 : {}),
+            ...(lifecycleOptions.brokerRun ? {brokerRun: lifecycleOptions.brokerRun} : {}),
             ...(lifecycleOptions.signal ? {signal: lifecycleOptions.signal} : {}),
             ...(lifecycleOptions.onTerminationProof ? {onTerminationProof: lifecycleOptions.onTerminationProof} : {}),
         });

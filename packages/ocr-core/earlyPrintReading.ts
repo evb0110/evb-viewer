@@ -44,7 +44,7 @@ const MAX_DECODED_LETTERS = 30;
  * Bump whenever early-print confirmation, reread pass modes, or word-edit
  * semantics change so checkpointed pages from older recipes are not reused.
  */
-export const EARLY_PRINT_RECIPE_REVISION = 2;
+export const EARLY_PRINT_RECIPE_REVISION = 3;
 
 const LETTER = /\p{L}/u;
 const COMBINING_MARK = /^\p{M}$/u;
@@ -53,7 +53,7 @@ const GRAVE = /^[àèìòù]$/u;
 // Letters a modern model reads where the print has ſ.
 const LONG_S_READINGS = new Set(['f', 'l', 't', 's', 'í', 'i', 'r']);
 // What a modern model reads for the ct ligature, or for its c.
-const CT_READINGS = new Set(['é', '€', '&', 'Q', 'G', '@', 'ć', '£', '¢', 'd', 'è', 'ê', 'C', 'q']);
+const CT_READINGS = new Set(['é', '€', '&', 'Q', 'G', '@', 'ć', '£', '¢', 'd', 'è', 'ê', 'C', 'q', '6']);
 const SHORT_WORD = /^[aàeèoô]$/u;
 
 export function canReadEarlyPrint(languages: readonly string[]) {
@@ -885,6 +885,11 @@ export function planEarlyPrintWordEdits(
                     const next = dictionaryKey(part[index + 1]?.text ?? '');
                     if (slot.text === 'f' && /^[b-df-hj-km-np-qs-tv-xz]/u.test(next) && !/^[lrf]/u.test(next)) {
                         slot.text = 'ſ';
+                    }
+                    // Latin print has no ć; modern models read the arched ct ligature as ćt,
+                    // which dictionaryKey strips to ct before decode() can repair it.
+                    if (slot.text === 'ć' && next.startsWith('t')) {
+                        slot.text = 'c';
                     }
                     // Latin print marks ù and â, which modern models read as ü and å.
                     slot.text = slot.text.replace('ü', 'ù').replace('å', 'â');

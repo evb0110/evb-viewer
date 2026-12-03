@@ -16,17 +16,30 @@ import {isRecord} from '@contracts/runtimeGuards';
 import type {IScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/compactManifest';
 import {
     canonicalScanCleanupJson,
+    hashScanCleanupBackendMarker,
     SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA,
     type TScanCleanupProvenanceStamp,
 } from '@evb/scan-cleanup/core/provenanceStamp';
+import {isScanCleanupCliFallbackSentinel} from '@evb/scan-cleanup/core/compactManifest';
+import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
 import {sha256Utf8Hex} from '@evb/scan-cleanup/core/sha256Utf8Hex';
 import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import type {
-    IRunScanCleanupPipelineRequest,
-    IScanCleanupOutputMapping,
-    IScanCleanupOutputPageForSummary,
-    IScanCleanupRepresentationReport,
-    TScanCleanupLog,
+import {
+    SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+    SCAN_CLEANUP_RASTER_RECIPE_VERSION,
+    type IRunScanCleanupPipelineRequest,
+    type IScanCleanupExecutedEngineModule,
+    type IScanCleanupOutputMapping,
+    type IScanCleanupOutputPageForSummary,
+    type IScanCleanupRasterBox,
+    type IScanCleanupRasterProducerIdentity,
+    type IScanCleanupRasterRoi,
+    type IScanCleanupRepresentationReport,
+    type IScanCleanupWorkerPaths,
+    type TScanCleanupLog,
+    type TScanCleanupQuarterRotation,
+    type TScanCleanupRasterBackend,
+    type TScanCleanupRasterGrid,
 } from '@evb/scan-cleanup/core/types';
 
 const CHECKPOINT_SCHEMA_VERSION = 2 as const;
@@ -63,7 +76,17 @@ export interface IScanCleanupCheckpointArtifactRecord {
 export interface IScanCleanupCheckpointedPageRecord {
     pageNumber: number;
     planSignature: string;
+    rasterBackend?: TScanCleanupRasterBackend | undefined;
+    analysisRasterBackend?: TScanCleanupRasterBackend | undefined;
+    executedEngineModules?: IScanCleanupExecutedEngineModule[] | undefined;
     artifacts: IScanCleanupCheckpointArtifactRecord[];
+}
+
+export interface IScanCleanupExpectedPageRasterBackends {
+    /** Expected primary plane backend for this page, or `null` when the current route cannot be established. */
+    rasterBackend: TScanCleanupRasterBackend | null;
+    /** Expected analysis plane backend when rendered separately from primary, or `null` when unestablished. */
+    analysisRasterBackend?: TScanCleanupRasterBackend | null | undefined;
 }
 
 export interface IScanCleanupCheckpointedInkPriorRecord {
@@ -137,15 +160,25 @@ export interface IScanCleanupConversionCheckpoint {
     readonly entryDir: string;
     readonly resumed: boolean;
     getDocumentInkPrior: (expectedPlanSignature: string, scopeKey?: string) => Promise<TNativeScanCleanupDocumentInkPriorV3 | null>;
+    listRestorableCompletedPages: (
+        expectedPageNumbers: readonly number[],
+        expectedPlanSignature: string,
+        scopeKey?: string,
+    ) => Promise<Set<number>>;
     restoreCompletedPages: (
         scratchDir: string,
         expectedPageNumbers: readonly number[],
         expectedPlanSignature: string,
         scopeKey?: string,
+        expectedRasterBackendsByPage?: ReadonlyMap<number, IScanCleanupExpectedPageRasterBackends>,
+        onRestoredPage?: (page: {pageNumber: number; executedEngineModules?: readonly IScanCleanupExecutedEngineModule[]}) => void,
     ) => Promise<Set<number>>;
     commitCompletedPages: (
         pages: ReadonlyArray<{
             pageNumber: number;
+            rasterBackend?: TScanCleanupRasterBackend | undefined;
+            analysisRasterBackend?: TScanCleanupRasterBackend | undefined;
+            executedEngineModules?: readonly IScanCleanupExecutedEngineModule[] | undefined;
             artifacts: readonly IScanCleanupPageArtifactInput[];
         }>,
         planSignature: string,
@@ -1102,13 +1135,138 @@ async function isEntryActivelyLeased(rootRealPath: string, entryRealPath: string
     return false;
 }
 
+export interface IScanCleanupCheckpointPageRasterIdentity {
+    sourcePageIndex: number;
+    backend?: TScanCleanupRasterBackend | null | undefined;
+    grid?: TScanCleanupRasterGrid | null | undefined;
+    box?: IScanCleanupRasterBox | null | undefined;
+    roi?: IScanCleanupRasterRoi | null | undefined;
+    dpi?: number | null | undefined;
+    rotation?: TScanCleanupQuarterRotation | null | undefined;
+    userUnit?: number | null | undefined;
+}
+
+export function computeScanCleanupRasterRecipeDigest(identity: IScanCleanupRasterProducerIdentity): string {
+    return sha256Utf8Hex(
+        canonicalScanCleanupJson({
+            recipeVersion: identity.recipeVersion,
+            policyVersion: identity.policyVersion,
+            rasterProtocolVersion: identity.rasterProtocolVersion,
+            pdfjsVersion: identity.pdfjsVersion,
+            pdfjsAssetDigest: identity.pdfjsAssetDigest,
+            rasterHostBundleDigest: identity.rasterHostBundleDigest,
+            pageOpsWasmSha256: identity.pageOpsWasmSha256,
+            paintPolicy: identity.paintPolicy,
+        }),
+    );
+}
+
+export function isHostWasmPdfImageCombinePath(toolPath: string): boolean {
+    return !isScanCleanupCliFallbackSentinel(toolPath) && toolPath.toLowerCase().endsWith('.wasm');
+}
+
+export function isWasmScanCleanupPath(toolPath: string): boolean {
+    return !isScanCleanupCliFallbackSentinel(toolPath) && toolPath.toLowerCase().endsWith('.wasm');
+}
+
 /**
- * Compute the cryptographic witness binding resumable conversion checkpoints
- * to the verified on-disk source PDF bytes, native tool identities, and
- * effective conversion options/scope signature.
+ * Resolves real content-hashed tool and raster producer identities for
+ * witness-bound conversion checkpoints. Under host rasterization, binds the
+ * PDF.js artifact/assets digest, raster protocol and policy versions, paint
+ * policy (layer/annotation/intent/channels), and page-ops Wasm digest — and
+ * never records a Poppler (`pdftoppm`) binary hash as producer.
  */
-export function computeScanCleanupCheckpointWitness(input: {
+export async function resolveScanCleanupCheckpointNativeToolIdentity(
+    paths: IScanCleanupWorkerPaths,
+    hashNativeBinary?: (path: string) => Promise<string>,
+    rasterIdentity?: IScanCleanupRasterProducerIdentity | null,
+): Promise<Record<string, string> | null> {
+    const identity: Record<string, string> = {};
+    const usesHostRaster =
+        rasterIdentity !== undefined || paths.rasterBackend === 'host' || paths.pdftoppmBinary === SCAN_CLEANUP_HOST_RASTER_SENTINEL;
+    if (usesHostRaster) {
+        if (rasterIdentity === null || rasterIdentity === undefined) {
+            return null;
+        }
+        const recipeDigest = computeScanCleanupRasterRecipeDigest(rasterIdentity);
+        identity.rasterRecipe = `host-v${String(rasterIdentity.recipeVersion)}:${recipeDigest}`;
+        identity.rasterProtocol = String(rasterIdentity.rasterProtocolVersion);
+        identity.rasterPolicy = String(rasterIdentity.policyVersion);
+        identity.rasterPaintPolicy = sha256Utf8Hex(canonicalScanCleanupJson(rasterIdentity.paintPolicy));
+        if (rasterIdentity.pdfjsVersion !== null) {
+            identity.pdfjsVersion = rasterIdentity.pdfjsVersion;
+        }
+        if (rasterIdentity.pdfjsAssetDigest !== null) {
+            identity.pdfjsAssets = `sha256:${rasterIdentity.pdfjsAssetDigest}`;
+        }
+        if (rasterIdentity.rasterHostBundleDigest !== null) {
+            identity.rasterHostBundle = `sha256:${rasterIdentity.rasterHostBundleDigest}`;
+        }
+        if (rasterIdentity.pageOpsWasmSha256 !== null) {
+            identity.pageOpsWasm = `wasm-sha256:${rasterIdentity.pageOpsWasmSha256}`;
+        }
+    }
+    const entries: Array<[string, string | undefined, boolean]> = [
+        ['scanCleanup', paths.scanCleanupBinary, false],
+        ['pdfImageCombine', paths.pdfImageCombineBinary, true],
+        ['pdfPageOps', paths.pdfPageOpsBinary, true],
+        ['qpdf', paths.qpdfBinary, false],
+        ...(usesHostRaster
+            ? ([] as Array<[string, string | undefined, boolean]>)
+            : ([['pdftoppm', paths.pdftoppmBinary, false]] as Array<[string, string | undefined, boolean]>)),
+    ];
+    for (const [role, toolPath, allowsFallbackSentinel] of entries) {
+        if (toolPath === undefined) {
+            continue;
+        }
+        if (allowsFallbackSentinel && isScanCleanupCliFallbackSentinel(toolPath)) {
+            const backend =
+                paths.assemblyBackend ?? (role === 'pdfPageOps' ? 'cli-fallback-qpdf-page-ops' : 'cli-fallback-wasm-or-img2pdf-qpdf');
+            identity[role] = `marker:${hashScanCleanupBackendMarker(role, backend)}`;
+            continue;
+        }
+        try {
+            const digest = hashNativeBinary !== undefined ? await hashNativeBinary(toolPath) : await sha256ScanCleanupFile(toolPath);
+            if (!SHA256_HEX_RE.test(digest)) {
+                return null;
+            }
+            identity[role] =
+                role === 'pdfImageCombine' && isHostWasmPdfImageCombinePath(toolPath)
+                    ? `host-wasm-sha256:${digest}`
+                    : role === 'scanCleanup' && isWasmScanCleanupPath(toolPath)
+                      ? `wasm-sha256:${digest}`
+                      : `sha256:${digest}`;
+        } catch {
+            // Never fall back to matching a native binary by file path alone:
+            // if a required tool's bytes cannot be verified, disable checkpoint
+            // reuse cleanly.
+            return null;
+        }
+    }
+    if (
+        isWasmScanCleanupPath(paths.scanCleanupBinary) &&
+        paths.scanCleanupThreadsBinary !== undefined &&
+        isWasmScanCleanupPath(paths.scanCleanupThreadsBinary)
+    ) {
+        try {
+            const threadsDigest =
+                hashNativeBinary !== undefined
+                    ? await hashNativeBinary(paths.scanCleanupThreadsBinary)
+                    : await sha256ScanCleanupFile(paths.scanCleanupThreadsBinary);
+            if (!SHA256_HEX_RE.test(threadsDigest)) {
+                return null;
+            }
+            identity.scanCleanup = `${identity.scanCleanup}+threads:${threadsDigest}`;
+        } catch {
+            return null;
+        }
+    }
+    return identity;
+}
+
+export interface IBuildScanCleanupCheckpointWitnessInput {
     sourceSha256: string;
+    sourceRevision?: string | null | undefined;
     request: IRunScanCleanupPipelineRequest;
     resolvedOptions: IRunScanCleanupPipelineRequest['options'];
     pageScope: TScanCleanupPageScope;
@@ -1117,12 +1275,23 @@ export function computeScanCleanupCheckpointWitness(input: {
     losslessRun: boolean;
     rasterMaxPixels?: number | undefined;
     nativeToolIdentity?: Readonly<Record<string, string>> | undefined;
+    rasterIdentity?: IScanCleanupRasterProducerIdentity | null | undefined;
+    rasterPages?: readonly IScanCleanupCheckpointPageRasterIdentity[] | undefined;
     assemblyBackend?: string | null | undefined;
     transportMode?: string | null | undefined;
     provenanceStampSupport?: boolean | null | undefined;
-}): IScanCleanupCheckpointWitness {
+}
+
+/**
+ * Compute the cryptographic witness binding resumable conversion checkpoints
+ * to the verified on-disk source PDF bytes, source revision, raster/native
+ * tool identities, paint policy, and effective conversion options/scope.
+ */
+export function computeScanCleanupCheckpointWitness(input: IBuildScanCleanupCheckpointWitnessInput): IScanCleanupCheckpointWitness {
     const signaturePayload = stripUndefined({
         schemaVersion: CHECKPOINT_SCHEMA_VERSION,
+        rasterRecipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
+        sourceRevision: input.sourceRevision ?? input.request.sourceRevision ?? null,
         options: input.resolvedOptions,
         pageScope: serializePageScope(input.pageScope),
         documentPageCount: input.documentPageCount,
@@ -1130,6 +1299,8 @@ export function computeScanCleanupCheckpointWitness(input: {
         losslessRun: input.losslessRun,
         rasterMaxPixels: input.rasterMaxPixels ?? null,
         nativeToolIdentity: input.nativeToolIdentity ?? null,
+        rasterIdentity: input.rasterIdentity ?? null,
+        rasterPages: input.rasterPages ?? null,
         assemblyBackend: input.assemblyBackend ?? null,
         transportMode: input.transportMode ?? null,
         provenanceStampSupport: input.provenanceStampSupport ?? null,
@@ -1146,6 +1317,7 @@ export function computeScanCleanupCheckpointWitness(input: {
     const witnessId = sha256Utf8Hex(
         canonicalScanCleanupJson({
             schemaVersion: CHECKPOINT_SCHEMA_VERSION,
+            rasterRecipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
             sourceSha256: input.sourceSha256,
             optionsSignature,
         }),
@@ -1157,11 +1329,14 @@ export function computeScanCleanupCheckpointWitness(input: {
     };
 }
 
+export const buildScanCleanupCheckpointWitness = computeScanCleanupCheckpointWitness;
+
 export function computeScanCleanupBatchCheckpointSignature(input: {
     batchIndex: number;
     pageNumbers: readonly number[];
     boundedDetectionFields: unknown;
     nativeToolIdentity?: Readonly<Record<string, string>> | undefined;
+    rasterIdentity?: IScanCleanupRasterProducerIdentity | null | undefined;
     batchGeometry?: unknown;
     batchRasterFacts?: unknown;
 }) {
@@ -1169,10 +1344,12 @@ export function computeScanCleanupBatchCheckpointSignature(input: {
         canonicalScanCleanupJson(
             stripUndefined({
                 schemaVersion: CHECKPOINT_SCHEMA_VERSION,
+                rasterRecipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
                 batchIndex: input.batchIndex,
                 pageNumbers: [...input.pageNumbers],
                 boundedDetectionFields: input.boundedDetectionFields,
                 nativeToolIdentity: input.nativeToolIdentity ?? null,
+                rasterIdentity: input.rasterIdentity ?? null,
                 batchGeometry: input.batchGeometry ?? null,
                 batchRasterFacts: input.batchRasterFacts ?? null,
             }),
@@ -1184,6 +1361,8 @@ export function computeScanCleanupRenderPlanSignature(input: {
     documentCanvas: unknown;
     rasterFormat: string;
     nativeToolIdentity?: Readonly<Record<string, string>> | undefined;
+    rasterIdentity?: IScanCleanupRasterProducerIdentity | null | undefined;
+    sourceRevision?: string | null | undefined;
     pages: ReadonlyArray<{
         sourcePageIndex: number;
         analysisDpi?: number | null | undefined;
@@ -1191,15 +1370,25 @@ export function computeScanCleanupRenderPlanSignature(input: {
         documentPrior?: unknown;
         pdfPage?: unknown;
         hasTrustedMrc: boolean;
+        rasterBackend?: TScanCleanupRasterBackend | null | undefined;
+        analysisRasterBackend?: TScanCleanupRasterBackend | null | undefined;
+        rasterGrid?: TScanCleanupRasterGrid | null | undefined;
+        rasterBox?: IScanCleanupRasterBox | null | undefined;
+        rasterRoi?: IScanCleanupRasterRoi | null | undefined;
+        rasterDpi?: number | null | undefined;
+        rasterRotation?: TScanCleanupQuarterRotation | null | undefined;
     }>;
 }) {
     return sha256Utf8Hex(
         canonicalScanCleanupJson(
             stripUndefined({
                 schemaVersion: CHECKPOINT_SCHEMA_VERSION,
+                rasterRecipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
+                sourceRevision: input.sourceRevision ?? null,
                 documentCanvas: input.documentCanvas,
                 rasterFormat: input.rasterFormat,
                 nativeToolIdentity: input.nativeToolIdentity ?? null,
+                rasterIdentity: input.rasterIdentity ?? null,
                 pages: input.pages,
             }),
         ),
@@ -1285,9 +1474,42 @@ function parseCheckpointManifest(value: unknown): IScanCleanupCheckpointManifest
             }
             artifacts.push(parsed);
         }
+        if (rawPage.rasterBackend !== undefined && rawPage.rasterBackend !== 'exact-scan' && rawPage.rasterBackend !== 'host') {
+            return null;
+        }
+        if (
+            rawPage.analysisRasterBackend !== undefined &&
+            rawPage.analysisRasterBackend !== 'exact-scan' &&
+            rawPage.analysisRasterBackend !== 'host'
+        ) {
+            return null;
+        }
+        let executedEngineModules: IScanCleanupExecutedEngineModule[] | undefined;
+        if (rawPage.executedEngineModules !== undefined) {
+            if (!Array.isArray(rawPage.executedEngineModules)) {
+                return null;
+            }
+            executedEngineModules = [];
+            for (const rawModule of rawPage.executedEngineModules) {
+                if (
+                    !isRecord(rawModule) ||
+                    (rawModule.variant !== 'single' && rawModule.variant !== 'threads') ||
+                    !isSha256Hex(rawModule.moduleSha256)
+                ) {
+                    return null;
+                }
+                executedEngineModules.push({
+                    variant: rawModule.variant,
+                    moduleSha256: rawModule.moduleSha256,
+                });
+            }
+        }
         completedPages[key] = {
             pageNumber: rawPage.pageNumber,
             planSignature: rawPage.planSignature,
+            ...(rawPage.rasterBackend === undefined ? {} : {rasterBackend: rawPage.rasterBackend}),
+            ...(rawPage.analysisRasterBackend === undefined ? {} : {analysisRasterBackend: rawPage.analysisRasterBackend}),
+            ...(executedEngineModules === undefined || executedEngineModules.length === 0 ? {} : {executedEngineModules}),
             artifacts,
         };
     }
@@ -2331,7 +2553,32 @@ export async function openScanCleanupConversionCheckpoint(input: {
                 lockOptions,
             );
         },
-        restoreCompletedPages(scratchDir, expectedPageNumbers, expectedPlanSignature, scopeKey) {
+        listRestorableCompletedPages(expectedPageNumbers, expectedPlanSignature, scopeKey) {
+            return withCheckpointDirLock(
+                rootRealPath,
+                async () => {
+                    const current = await readCurrentManifestLocked();
+                    const candidates = new Set<number>();
+                    for (const pageNumber of expectedPageNumbers) {
+                        const key = pageRecordKey(pageNumber, scopeKey);
+                        const record = current.completedPages[key];
+                        if (record !== undefined && record.pageNumber === pageNumber && record.planSignature === expectedPlanSignature) {
+                            candidates.add(pageNumber);
+                        }
+                    }
+                    return candidates;
+                },
+                lockOptions,
+            );
+        },
+        restoreCompletedPages(
+            scratchDir,
+            expectedPageNumbers,
+            expectedPlanSignature,
+            scopeKey,
+            expectedRasterBackendsByPage,
+            onRestoredPage,
+        ) {
             return withCheckpointDirLock(
                 rootRealPath,
                 async () => {
@@ -2343,6 +2590,27 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         const record = current.completedPages[key];
                         if (record === undefined || record.pageNumber !== pageNumber || record.planSignature !== expectedPlanSignature) {
                             continue;
+                        }
+                        const hasRecordedBackend = record.rasterBackend !== undefined || record.analysisRasterBackend !== undefined;
+                        if (expectedRasterBackendsByPage !== undefined || hasRecordedBackend) {
+                            const expectedBackends = expectedRasterBackendsByPage?.get(pageNumber);
+                            if (
+                                expectedBackends === undefined ||
+                                expectedBackends.rasterBackend === null ||
+                                record.rasterBackend !== expectedBackends.rasterBackend
+                            ) {
+                                continue;
+                            }
+                            if (expectedBackends.analysisRasterBackend !== undefined) {
+                                if (
+                                    expectedBackends.analysisRasterBackend === null ||
+                                    record.analysisRasterBackend !== expectedBackends.analysisRasterBackend
+                                ) {
+                                    continue;
+                                }
+                            } else if (record.analysisRasterBackend !== undefined) {
+                                continue;
+                            }
                         }
                         const relativeSegs = pageRelativeSegments(pageNumber, scopeKey);
                         const pageRealDir = await tryResolveContainedRealDirectory(rootRealPath, [expectedEntryName, ...relativeSegs]);
@@ -2380,6 +2648,12 @@ export async function openScanCleanupConversionCheckpoint(input: {
                                 restoredScratchPaths.push(destinationPath);
                             }
                             restored.add(pageNumber);
+                            onRestoredPage?.({
+                                pageNumber,
+                                ...(record.executedEngineModules === undefined
+                                    ? {}
+                                    : {executedEngineModules: record.executedEngineModules.map((entry) => ({...entry}))}),
+                            });
                         } catch (error) {
                             await Promise.all(restoredScratchPaths.map((path) => rm(path, {force: true}).catch(() => undefined)));
                             input.log(
@@ -2441,9 +2715,26 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             if (records.length > 0) {
                                 const key = pageRecordKey(page.pageNumber, scopeKey);
                                 pageDirByKey.set(key, pageRealDir);
+                                const normalizedExecutedModules =
+                                    page.executedEngineModules === undefined
+                                        ? undefined
+                                        : Array.from(
+                                              new Map(
+                                                  page.executedEngineModules
+                                                      .filter((entry) => isSha256Hex(entry.moduleSha256))
+                                                      .map((entry) => [`${entry.variant}:${entry.moduleSha256}`, {...entry}] as const),
+                                              ).values(),
+                                          );
                                 stagedRecords.set(key, {
                                     pageNumber: page.pageNumber,
                                     planSignature,
+                                    ...(page.rasterBackend === undefined ? {} : {rasterBackend: page.rasterBackend}),
+                                    ...(page.analysisRasterBackend === undefined
+                                        ? {}
+                                        : {analysisRasterBackend: page.analysisRasterBackend}),
+                                    ...(normalizedExecutedModules === undefined || normalizedExecutedModules.length === 0
+                                        ? {}
+                                        : {executedEngineModules: normalizedExecutedModules}),
                                     artifacts: records,
                                 });
                             }

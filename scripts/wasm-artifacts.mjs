@@ -1,15 +1,18 @@
 /** The browser target every browser WASM tool is built for. */
 const WASM_TARGET = 'wasm32-unknown-unknown';
-/** The target of browser engines that run on threads over a shared memory. */
+/** The target of WASM engines that run on threads over a shared memory (browser and desktop Rayon host B). */
 const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
 
 /** @typedef {{relativePath: string, requiredExports: string[]}} IRequiredWebWasmAsset */
 /**
- * One browser WASM file built by cargo. `id` keys its recorded build identity;
- * a crate can have several artifacts, one per Rust target. `lowerBulkMemory`
- * replaces its `memory.copy` and `memory.fill` after the link (see
- * scripts/lib/lower-wasm-bulk-memory.mjs).
- * @typedef {{builtFileName: string, crateName: string, id: string, label: string, lowerBulkMemory?: boolean, manifestPath: string, packageName: string, publicRelativePath: string, requiredExports: string[], rustTarget: string, rustflags: string[]}} IWasmArtifact
+ * One WASM file built by cargo. `id` keys its recorded build identity; a crate
+ * can have several artifacts, one per Rust target or feature set.
+ * `cargoTargetDir` isolates a feature-gated build's Cargo cache from default
+ * artifacts of the same crate. `desktopOnly` marks host-I/O desktop modules
+ * that are packaged in Electron and omitted from browser/web deploys.
+ * `lowerBulkMemory` replaces `memory.copy` and `memory.fill` after the link
+ * (see scripts/lib/lower-wasm-bulk-memory.mjs).
+ * @typedef {{builtFileName: string, cargoFeatures?: string[], cargoTargetDir?: string, crateName: string, desktopOnly?: boolean, id: string, label: string, lowerBulkMemory?: boolean, manifestPath: string, packageName: string, publicRelativePath: string, requiredExports: string[], rustTarget: string, rustflags: string[]}} IWasmArtifact
  */
 /**
  * A prebuilt file and its pin. `revisionedPublicRelativePath` is an immutable
@@ -71,6 +74,20 @@ export const REQUIRED_WEB_WASM_ASSETS = [
         ],
     },
     {
+        relativePath: 'wasm/evb-raster-io.wasm',
+        requiredExports: [
+            'memory',
+            'evb_wasm_request_allocation_abi_version',
+            'evb_raster_io_alloc',
+            'evb_raster_io_free',
+            'evb_raster_io_run',
+            'evb_raster_io_output_ptr',
+            'evb_raster_io_output_len',
+            'evb_raster_io_error_ptr',
+            'evb_raster_io_error_len',
+        ],
+    },
+    {
         relativePath: 'wasm/evb-scan-cleanup.wasm',
         requiredExports: [
             'memory',
@@ -124,7 +141,32 @@ export const REQUIRED_WEB_WASM_ASSETS = [
     },
 ];
 
-const requiredExportsByRelativePath = new Map(REQUIRED_WEB_WASM_ASSETS.map((asset) => [asset.relativePath, asset.requiredExports]));
+/**
+ * Desktop-only host-I/O WASM modules packaged into Electron and excluded from
+ * zero-import browser/extension bundles.
+ * @type {IRequiredWebWasmAsset[]}
+ */
+export const REQUIRED_DESKTOP_HOST_WASM_ASSETS = [
+    {
+        relativePath: 'resources/wasm/evb-pdf-image-combine-host.wasm',
+        requiredExports: [
+            'memory',
+            'evb_wasm_request_allocation_abi_version',
+            'evb_pdf_image_combine_host_abi_version',
+            'evb_pdf_image_combine_alloc',
+            'evb_pdf_image_combine_free',
+            'evb_pdf_image_combine_build_pdf_host',
+            'evb_pdf_image_combine_output_ptr',
+            'evb_pdf_image_combine_output_len',
+            'evb_pdf_image_combine_error_ptr',
+            'evb_pdf_image_combine_error_len',
+        ],
+    },
+];
+
+const requiredExportsByRelativePath = new Map(
+    [...REQUIRED_WEB_WASM_ASSETS, ...REQUIRED_DESKTOP_HOST_WASM_ASSETS].map((asset) => [asset.relativePath, asset.requiredExports]),
+);
 
 /** @param {string} relativePath @returns {string[]} */
 function getRequiredExports(relativePath) {
@@ -156,6 +198,21 @@ export const WASM_ARTIFACTS = [
         rustflags: WASM_TARGET_RUSTFLAGS,
     },
     {
+        builtFileName: 'evb_pdf_image_combine.wasm',
+        cargoFeatures: ['wasm-host-io'],
+        cargoTargetDir: 'native/target/wasm-host',
+        crateName: 'pdf-image-combine',
+        desktopOnly: true,
+        id: 'pdf-image-combine-host',
+        label: 'PDF image combine host-I/O WASM',
+        manifestPath: 'native/pdf-image-combine/Cargo.toml',
+        packageName: 'evb-pdf-image-combine',
+        publicRelativePath: 'resources/wasm/evb-pdf-image-combine-host.wasm',
+        requiredExports: getRequiredExports('resources/wasm/evb-pdf-image-combine-host.wasm'),
+        rustTarget: WASM_TARGET,
+        rustflags: WASM_TARGET_RUSTFLAGS,
+    },
+    {
         builtFileName: 'evb_pdf_page_ops.wasm',
         crateName: 'pdf-page-ops',
         id: 'pdf-page-ops',
@@ -176,6 +233,19 @@ export const WASM_ARTIFACTS = [
         packageName: 'evb-pdf-search',
         publicRelativePath: 'public/wasm/evb-pdf-search.wasm',
         requiredExports: getRequiredExports('wasm/evb-pdf-search.wasm'),
+        rustTarget: WASM_TARGET,
+        rustflags: WASM_TARGET_RUSTFLAGS,
+    },
+    {
+        builtFileName: 'evb_raster_io.wasm',
+        cargoFeatures: ['wasm'],
+        crateName: 'evb-raster-io',
+        id: 'evb-raster-io',
+        label: 'Raster I/O WASM',
+        manifestPath: 'native/evb-raster-io/Cargo.toml',
+        packageName: 'evb-raster-io',
+        publicRelativePath: 'public/wasm/evb-raster-io.wasm',
+        requiredExports: getRequiredExports('wasm/evb-raster-io.wasm'),
         rustTarget: WASM_TARGET,
         rustflags: WASM_TARGET_RUSTFLAGS,
     },
@@ -286,7 +356,7 @@ export function getPrebuiltWasmPublicPaths(file) {
 
 /** Every browser WASM file under public/, built or fetched. */
 export const BROWSER_WASM_PUBLIC_PATHS = [
-    ...WASM_ARTIFACTS.map((artifact) => artifact.publicRelativePath),
+    ...WASM_ARTIFACTS.filter((artifact) => !artifact.desktopOnly).map((artifact) => artifact.publicRelativePath),
     ...PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths),
 ];
 

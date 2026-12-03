@@ -4,7 +4,7 @@ import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {decode} from 'fast-png';
 import {afterAll, describe, expect, it, onTestFinished} from 'vitest';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
 import {
@@ -190,7 +190,7 @@ async function completeMacOsPrintDialog(targetPath: string, electronPid: number)
 async function renderPdfPage(pdfPath: string, pageNumber: number, outputPrefix = renderedFirstPagePrefix) {
     mkdirSync(dirname(outputPrefix), {recursive: true});
     await execFileAsync(
-        getPdfNativeToolPaths().pdftoppm,
+        resolveExternalPdfOracle('pdftoppm'),
         [
             '-png',
             '-singlefile',

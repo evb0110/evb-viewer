@@ -1,5 +1,5 @@
 import {getErrorMessage} from '@app/utils/error';
-import type {IPdfSearchProgress, IPdfSearchResponse, IPdfSearchResult, TSearchResultOffset} from '@contracts/search';
+import type {IPdfSearchProgress, IPdfSearchResponse, IPdfSearchResult, ISearchIndexCoverage, TSearchResultOffset} from '@contracts/search';
 import {SEARCH_EXCERPT_CONTEXT_CHARS, SEARCH_REGEX_MAX_EXECUTION_MS, SEARCH_RESULT_LIMIT} from '@contracts/search';
 import {concatUint8Arrays, encodePdfSearchPageRecord, isStaleSearchIndexAnswer, SEARCH_INDEX_TEXT_BUDGET} from '@contracts/searchIndexWire';
 import {isRecord} from '@contracts/runtimeGuards';
@@ -28,6 +28,7 @@ import {resolveBrowserCapabilityTier} from '@app/platform/browser/browserCapabil
 import {SearchRegexLimitError} from '@pdf-core';
 
 interface ISearchPageGeometry {
+    text: string;
     words: readonly IOcrWord[];
     pageWidth: number;
     pageHeight: number;
@@ -77,13 +78,16 @@ const SEARCH_PERSISTED_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 const COLD_BATCH_MAX_PAGES = 16;
 const COLD_BATCH_MAX_BYTES = 256 * 1024;
 const COLD_BATCH_MAX_ELAPSED_MS = 16;
+const MISSING_TEXT_PAGE_SAMPLE_LIMIT = 80;
 // Separate database name for the split payload/metadata schema so already-open
 // tabs running on the legacy `evb-browser-search-cache` v2 database never hit
 // IndexedDB `VersionError` during rollout.
 const SEARCH_CACHE_DB_NAME = 'evb-browser-search-cache-v2';
 const SEARCH_CACHE_DB_VERSION = 2;
-// Version 12 stores unified EVBSIDX4 binary indexes built by evb-pdf-search.wasm.
-const SEARCH_CACHE_RECORD_VERSION = 12;
+// Version 14 stores unified EVBSIDX4 binary indexes built from the P2-03/P2-08
+// canonical visible-search projection (D14 canonical positioned text without
+// operator-list replacement and D15 exact CropBox EVB admission).
+const SEARCH_CACHE_RECORD_VERSION = 14;
 const SEARCH_CACHE_STORE = 'document-text';
 const SEARCH_CACHE_META_STORE = 'document-meta';
 const SEARCH_CACHE_LAST_ACCESSED_INDEX = 'last-accessed-at';
@@ -308,6 +312,7 @@ function rememberPageGeometry(geometries: Map<number, ISearchPageGeometry>, boxl
     boxlessPages.delete(page.pageNumber);
     geometries.delete(page.pageNumber);
     geometries.set(page.pageNumber, {
+        text: page.text,
         words: page.words,
         pageWidth: page.pageWidth,
         pageHeight: page.pageHeight,
@@ -653,6 +658,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         boxlessPages: Set<number>,
         cacheEpoch: {resetGeneration: number; pathGeneration: number},
         signal: AbortSignal | undefined,
+        allowTruncatedCoverage = false,
     ) {
         if (!canUseBrowserSearchWorker() || !isCacheEpochCurrent(pdfPath, cacheEpoch)) {
             return null;
@@ -684,7 +690,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             evictWorkerCacheSafe(pdfPath);
             return null;
         }
-        if (built.coverage.truncated || built.indexBytes.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
+        if ((!allowTruncatedCoverage && built.coverage.truncated) || built.indexBytes.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
             return null;
         }
         const entry: ICachedWasmSearchIndex = {
@@ -796,7 +802,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         }
         if (missingPages.size > 0) {
             const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
-            const doc = await loadBrowserSearchDocument(pdfPath);
+            const doc = await loadBrowserSearchDocument(pdfPath, signal === undefined ? {} : {signal});
             try {
                 for (const pageNumber of missingPages) {
                     if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
@@ -805,6 +811,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     const page = await doc.extractPage(pageNumber, {
                         shouldContinue: () => !isCanceled(requestId, requestGeneration),
                         ...(signal === undefined ? {} : {signal}),
+                        includeWordBoxes: true,
                     });
                     if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
                         return [];
@@ -814,6 +821,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     }
                     if (hasPageGeometry(page)) {
                         resolvedGeometries.set(pageNumber, {
+                            text: page.text,
                             words: page.words,
                             pageWidth: page.pageWidth,
                             pageHeight: page.pageHeight,
@@ -958,10 +966,12 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 truncated: false,
             };
         }
+        const incompleteCoverage = rawResponse.coverage.truncated ? rawResponse.coverage : undefined;
         emitSearchProgress({
             requestId,
-            processed: cached.pageCount,
-            total: cached.pageCount,
+            processed: incompleteCoverage?.pagesScanned ?? cached.pageCount,
+            total: incompleteCoverage?.pageCount ?? cached.pageCount,
+            ...(incompleteCoverage === undefined ? {} : {coverage: incompleteCoverage}),
             ...(matchOptions.useRegex || resultOffset === 'last'
                 ? {}
                 : {
@@ -973,6 +983,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         return {
             results,
             truncated: rawResponse.truncated,
+            ...(incompleteCoverage === undefined ? {} : {coverage: incompleteCoverage}),
         };
     }
 
@@ -1025,10 +1036,11 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     }
                 }
 
-                // Cold search: stream pages through evb-pdf-search.wasm in bounded
-                // batches (bytes, elapsed work, and page count) for live progress and
-                // early truncation, then build the EVBSIDX4 index and persist to IDB asynchronously.
-                const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+                // Cold search: stream pages text-only through evb-pdf-search.wasm in bounded
+                // batches (bytes, elapsed work, and page count) for live progress and early
+                // truncation, requesting operator-list word boxes only for pages with hits,
+                // then build the EVBSIDX4 index and persist to IDB asynchronously.
+                const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
                 const results: IPdfSearchResult[] = [];
                 const pageChunks: Uint8Array[] = [];
                 const pageGeometries = new Map<number, ISearchPageGeometry>();
@@ -1039,6 +1051,10 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 let truncated = false;
                 let matchedCount = 0;
                 let totalPages = 0;
+                let pagesScanned = 0;
+                let pagesWritten = 0;
+                const missingTextPageSample: number[] = [];
+                let incompleteCoverage: ISearchIndexCoverage | undefined;
                 let completedAllPages = true;
 
                 const applyPageMatchResult = (
@@ -1089,181 +1105,284 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     matchedCount += matchResult.matchCount;
                 };
 
-                const matchPendingBatch = async (batch: readonly IBrowserSearchDocumentPageRecord[]) => {
-                    if (batch.length === 0) {
-                        return;
-                    }
-                    const effectiveSignal = signal ?? new AbortController().signal;
-                    const maxMatches = resultOffset === 'last' ? SEARCH_RESULT_LIMIT : SEARCH_RESULT_LIMIT - results.length + 1;
-                    const batchOffset = resultOffset === 'last' ? 'last' : Math.max(0, resultOffset - matchedCount);
-                    if (batch.length === 1 || matchOptions.useRegex) {
-                        const page = batch[0]!;
-                        const matchResult = await matchBrowserSearchPageWindowInWorker(
-                            page.text,
-                            query,
-                            matchOptions,
-                            maxMatches,
-                            batchOffset,
-                            {remainingMs: SEARCH_REGEX_MAX_EXECUTION_MS},
-                            effectiveSignal,
-                        );
-                        if (isCanceled(requestId, requestGeneration)) {
-                            completedAllPages = false;
-                            return;
-                        }
-                        applyPageMatchResult(page, matchResult);
-                        if (truncated) {
-                            return;
-                        }
-                    } else {
-                        const workerReq = createBrowserSearchWorkerRequest(
-                            'matchPageBatch',
-                            {
-                                pages: batch.map((page) => ({
-                                    pageNumber: page.pageNumber,
-                                    text: page.text,
-                                })),
-                                query,
-                                options: matchOptions,
-                                maxMatches,
-                                resultOffset: batchOffset,
-                            },
-                            {
-                                affinityKey: pdfPath,
-                                isCacheable: () => isCacheEpochCurrent(pdfPath, cacheEpoch),
-                            },
-                        );
-                        const cancel = () => cancelBrowserSearchWorkerRequest(workerReq.requestId);
-                        effectiveSignal.addEventListener('abort', cancel, {once: true});
-                        let batchResponse;
-                        try {
-                            batchResponse = await workerReq.promise;
-                        } finally {
-                            effectiveSignal.removeEventListener('abort', cancel);
-                        }
-                        if (isCanceled(requestId, requestGeneration)) {
-                            completedAllPages = false;
-                            return;
-                        }
-                        const pageByNumber = new Map(batch.map((page) => [page.pageNumber, page]));
-                        for (const pageMatch of batchResponse.pages) {
-                            const page = pageByNumber.get(pageMatch.pageNumber);
-                            if (!page) {
-                                continue;
+                try {
+                    const searchDocument = await loadBrowserSearchDocument(pdfPath, signal === undefined ? {} : {signal});
+                    try {
+                        totalPages = searchDocument.pageCount;
+
+                        const attachColdPageWordBoxes = async (
+                            page: IBrowserSearchDocumentPageRecord,
+                            matchCount: number,
+                        ): Promise<IBrowserSearchDocumentPageRecord> => {
+                            if (matchCount === 0 || (resultOffset !== 'last' && results.length >= SEARCH_RESULT_LIMIT)) {
+                                return page;
                             }
-                            applyPageMatchResult(page, pageMatch);
-                            if (truncated) {
+                            if (!searchDocument.canExtractWordBoxes(page.pageNumber)) {
+                                rememberPageGeometry(pageGeometries, boxlessPages, page);
+                                return page;
+                            }
+                            const withGeometry = await searchDocument.extractPage(page.pageNumber, {
+                                shouldContinue: () => !isCanceled(requestId, requestGeneration),
+                                ...(signal === undefined ? {} : {signal}),
+                                includeWordBoxes: true,
+                            });
+                            rememberPageGeometry(pageGeometries, boxlessPages, withGeometry);
+                            return {
+                                ...page,
+                                ...(withGeometry.words === undefined ? {} : {words: withGeometry.words}),
+                                ...(withGeometry.pageWidth === undefined ? {} : {pageWidth: withGeometry.pageWidth}),
+                                ...(withGeometry.pageHeight === undefined ? {} : {pageHeight: withGeometry.pageHeight}),
+                            };
+                        };
+
+                        const matchPendingBatch = async (batch: readonly IBrowserSearchDocumentPageRecord[]) => {
+                            if (batch.length === 0) {
                                 return;
                             }
-                        }
-                    }
-                    const lastPage = batch.at(-1)!;
-                    const delta = results.slice(emittedResultCount);
-                    emitSearchProgress({
-                        requestId,
-                        processed: lastPage.pageNumber,
-                        total: lastPage.pageCount,
-                        ...(matchOptions.useRegex || resultOffset === 'last'
-                            ? {}
-                            : {
-                                  results: delta,
-                                  resultsStartIndex: emittedResultCount,
-                                  truncated: false,
-                              }),
-                    });
-                    emittedResultCount = results.length;
-                    await yieldToBrowser();
-                };
-
-                try {
-                    const estimateLiteralMatchUpperBound =
-                        !matchOptions.useRegex && resultOffset !== 'last' ? createLiteralMatchUpperBoundEstimator(query) : null;
-                    let pendingBatch: IBrowserSearchDocumentPageRecord[] = [];
-                    let pendingBatchBytes = 0;
-                    let pendingBatchPossibleMatches = 0;
-                    let batchStartedAtMs = 0;
-                    let batchRampLimit = 1;
-
-                    const flushPendingBatch = async () => {
-                        if (pendingBatch.length === 0) {
-                            return;
-                        }
-                        const batchToRun = pendingBatch;
-                        pendingBatch = [];
-                        pendingBatchBytes = 0;
-                        pendingBatchPossibleMatches = 0;
-                        batchStartedAtMs = 0;
-                        await matchPendingBatch(batchToRun);
-                        batchRampLimit = Math.min(COLD_BATCH_MAX_PAGES, batchRampLimit * 2);
-                    };
-
-                    for await (const page of streamBrowserSearchDocumentPages(pdfPath, {
-                        shouldContinue: () => !isCanceled(requestId, requestGeneration),
-                        ...(signal === undefined ? {} : {signal}),
-                    })) {
-                        if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
-                            completedAllPages = false;
-                            break;
-                        }
-                        totalPages = page.pageCount;
-                        rememberPageGeometry(pageGeometries, boxlessPages, page);
-                        let pageByteEstimate = page.text.length * 2;
-                        if (canCacheIndex) {
-                            const encoded = encodePdfSearchPageRecord({
-                                pageNumber: page.pageNumber,
-                                text: page.text,
-                            });
-                            pageByteEstimate = encoded.byteLength;
-                            if (bufferedBytes + encoded.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
-                                canCacheIndex = false;
-                                pageChunks.length = 0;
-                            } else {
-                                pageChunks.push(encoded);
-                                bufferedBytes += encoded.byteLength;
-                            }
-                        }
-
-                        if (pendingBatch.length === 0) {
-                            batchStartedAtMs = performance.now();
-                        }
-                        pendingBatch.push(page);
-                        pendingBatchBytes += pageByteEstimate;
-
-                        const matchesToOverflow =
-                            resultOffset === 'last'
-                                ? Number.POSITIVE_INFINITY
-                                : Math.max(0, resultOffset - matchedCount) + Math.max(1, SEARCH_RESULT_LIMIT - results.length + 1);
-                        if (estimateLiteralMatchUpperBound !== null && pendingBatchPossibleMatches < matchesToOverflow) {
-                            pendingBatchPossibleMatches += estimateLiteralMatchUpperBound(
-                                page.text,
-                                matchesToOverflow - pendingBatchPossibleMatches,
-                            );
-                        }
-
-                        const effectiveMaxPages = matchOptions.useRegex
-                            ? 1
-                            : resultOffset === 'last'
-                              ? Math.min(batchRampLimit, COLD_BATCH_MAX_PAGES)
-                              : Math.min(batchRampLimit, COLD_BATCH_MAX_PAGES, Math.max(1, SEARCH_RESULT_LIMIT - results.length));
-
-                        if (
-                            pendingBatch.length >= effectiveMaxPages ||
-                            pendingBatchBytes >= COLD_BATCH_MAX_BYTES ||
-                            pendingBatchPossibleMatches >= matchesToOverflow ||
-                            performance.now() - batchStartedAtMs >= COLD_BATCH_MAX_ELAPSED_MS
-                        ) {
-                            await flushPendingBatch();
-                            if (truncated || isCanceled(requestId, requestGeneration)) {
+                            const effectiveSignal = signal ?? new AbortController().signal;
+                            const maxMatches = resultOffset === 'last' ? SEARCH_RESULT_LIMIT : SEARCH_RESULT_LIMIT - results.length + 1;
+                            const batchOffset = resultOffset === 'last' ? 'last' : Math.max(0, resultOffset - matchedCount);
+                            if (batch.length === 1 || matchOptions.useRegex) {
+                                const page = batch[0]!;
+                                const matchResult = await matchBrowserSearchPageWindowInWorker(
+                                    page.text,
+                                    query,
+                                    matchOptions,
+                                    maxMatches,
+                                    batchOffset,
+                                    {remainingMs: SEARCH_REGEX_MAX_EXECUTION_MS},
+                                    effectiveSignal,
+                                );
                                 if (isCanceled(requestId, requestGeneration)) {
                                     completedAllPages = false;
+                                    return;
                                 }
+                                const pageWithGeometry = await attachColdPageWordBoxes(page, matchResult.matches.length);
+                                if (isCanceled(requestId, requestGeneration)) {
+                                    completedAllPages = false;
+                                    return;
+                                }
+                                applyPageMatchResult(pageWithGeometry, matchResult);
+                                if (truncated) {
+                                    return;
+                                }
+                            } else {
+                                const workerReq = createBrowserSearchWorkerRequest(
+                                    'matchPageBatch',
+                                    {
+                                        pages: batch.map((page) => ({
+                                            pageNumber: page.pageNumber,
+                                            text: page.text,
+                                        })),
+                                        query,
+                                        options: matchOptions,
+                                        maxMatches,
+                                        resultOffset: batchOffset,
+                                    },
+                                    {
+                                        affinityKey: pdfPath,
+                                        isCacheable: () => isCacheEpochCurrent(pdfPath, cacheEpoch),
+                                    },
+                                );
+                                const cancel = () => cancelBrowserSearchWorkerRequest(workerReq.requestId);
+                                effectiveSignal.addEventListener('abort', cancel, {once: true});
+                                let batchResponse;
+                                try {
+                                    batchResponse = await workerReq.promise;
+                                } finally {
+                                    effectiveSignal.removeEventListener('abort', cancel);
+                                }
+                                if (isCanceled(requestId, requestGeneration)) {
+                                    completedAllPages = false;
+                                    return;
+                                }
+                                const pageByNumber = new Map(batch.map((page) => [page.pageNumber, page]));
+                                for (const pageMatch of batchResponse.pages) {
+                                    const page = pageByNumber.get(pageMatch.pageNumber);
+                                    if (!page) {
+                                        continue;
+                                    }
+                                    const pageWithGeometry = await attachColdPageWordBoxes(page, pageMatch.matches.length);
+                                    if (isCanceled(requestId, requestGeneration)) {
+                                        completedAllPages = false;
+                                        return;
+                                    }
+                                    applyPageMatchResult(pageWithGeometry, pageMatch);
+                                    if (truncated) {
+                                        return;
+                                    }
+                                }
+                            }
+                            const lastPage = batch.at(-1)!;
+                            const delta = results.slice(emittedResultCount);
+                            emitSearchProgress({
+                                requestId,
+                                processed: lastPage.pageNumber,
+                                total: lastPage.pageCount,
+                                ...(matchOptions.useRegex || resultOffset === 'last'
+                                    ? {}
+                                    : {
+                                          results: delta,
+                                          resultsStartIndex: emittedResultCount,
+                                          truncated: false,
+                                      }),
+                            });
+                            emittedResultCount = results.length;
+                            await yieldToBrowser();
+                        };
+
+                        const estimateLiteralMatchUpperBound =
+                            !matchOptions.useRegex && resultOffset !== 'last' ? createLiteralMatchUpperBoundEstimator(query) : null;
+                        let pendingBatch: IBrowserSearchDocumentPageRecord[] = [];
+                        let pendingBatchBytes = 0;
+                        let pendingBatchPossibleMatches = 0;
+                        let batchStartedAtMs = 0;
+                        let batchRampLimit = 1;
+
+                        const flushPendingBatch = async () => {
+                            if (pendingBatch.length === 0) {
+                                return;
+                            }
+                            const batchToRun = pendingBatch;
+                            pendingBatch = [];
+                            pendingBatchBytes = 0;
+                            pendingBatchPossibleMatches = 0;
+                            batchStartedAtMs = 0;
+                            await matchPendingBatch(batchToRun);
+                            batchRampLimit = Math.min(COLD_BATCH_MAX_PAGES, batchRampLimit * 2);
+                        };
+
+                        for (let pageNumber = 1; pageNumber <= searchDocument.pageCount; pageNumber += 1) {
+                            if (isCanceled(requestId, requestGeneration)) {
+                                completedAllPages = false;
+                                break;
+                            }
+                            const extractedPage = await searchDocument.extractPage(pageNumber, {
+                                shouldContinue: () => !isCanceled(requestId, requestGeneration),
+                                ...(signal === undefined ? {} : {signal}),
+                            });
+                            if (isCanceled(requestId, requestGeneration)) {
+                                completedAllPages = false;
+                                break;
+                            }
+                            if (extractedPage.overBudget === true) {
+                                await flushPendingBatch();
+                                if (isCanceled(requestId, requestGeneration)) {
+                                    completedAllPages = false;
+                                    break;
+                                }
+                                incompleteCoverage = {
+                                    pageCount: searchDocument.pageCount,
+                                    pagesScanned,
+                                    pagesWritten,
+                                    truncated: true,
+                                    missingTextPageSample,
+                                };
+                                if (!truncated && canCacheIndex) {
+                                    const encodedOverBudget = encodePdfSearchPageRecord({
+                                        pageNumber: extractedPage.pageNumber,
+                                        overBudget: true,
+                                    });
+                                    if (bufferedBytes + encodedOverBudget.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
+                                        canCacheIndex = false;
+                                        pageChunks.length = 0;
+                                    } else {
+                                        pageChunks.push(encodedOverBudget);
+                                        bufferedBytes += encodedOverBudget.byteLength;
+                                    }
+                                }
+                                const delta = results.slice(emittedResultCount);
+                                emitSearchProgress({
+                                    requestId,
+                                    processed: incompleteCoverage.pagesScanned,
+                                    total: incompleteCoverage.pageCount,
+                                    coverage: incompleteCoverage,
+                                    ...(matchOptions.useRegex || resultOffset === 'last'
+                                        ? {}
+                                        : {
+                                              results: delta,
+                                              resultsStartIndex: emittedResultCount,
+                                              truncated,
+                                          }),
+                                });
+                                emittedResultCount = results.length;
+                                break;
+                            }
+                            pagesScanned = extractedPage.pageNumber;
+                            if (extractedPage.text.length > 0) {
+                                pagesWritten += 1;
+                            } else if (missingTextPageSample.length < MISSING_TEXT_PAGE_SAMPLE_LIMIT) {
+                                missingTextPageSample.push(extractedPage.pageNumber);
+                            }
+                            const page: IBrowserSearchDocumentPageRecord = {
+                                ...extractedPage,
+                                pageCount: searchDocument.pageCount,
+                            };
+                            let pageByteEstimate = page.text.length * 2;
+                            if (canCacheIndex) {
+                                const encoded = encodePdfSearchPageRecord({
+                                    pageNumber: page.pageNumber,
+                                    text: page.text,
+                                });
+                                pageByteEstimate = encoded.byteLength;
+                                if (bufferedBytes + encoded.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
+                                    canCacheIndex = false;
+                                    pageChunks.length = 0;
+                                } else {
+                                    pageChunks.push(encoded);
+                                    bufferedBytes += encoded.byteLength;
+                                }
+                            }
+
+                            if (pendingBatch.length === 0) {
+                                batchStartedAtMs = performance.now();
+                            }
+                            pendingBatch.push(page);
+                            pendingBatchBytes += pageByteEstimate;
+
+                            const matchesToOverflow =
+                                resultOffset === 'last'
+                                    ? Number.POSITIVE_INFINITY
+                                    : Math.max(0, resultOffset - matchedCount) + Math.max(1, SEARCH_RESULT_LIMIT - results.length + 1);
+                            if (estimateLiteralMatchUpperBound !== null && pendingBatchPossibleMatches < matchesToOverflow) {
+                                pendingBatchPossibleMatches += estimateLiteralMatchUpperBound(
+                                    page.text,
+                                    matchesToOverflow - pendingBatchPossibleMatches,
+                                );
+                            }
+
+                            const effectiveMaxPages = matchOptions.useRegex
+                                ? 1
+                                : resultOffset === 'last'
+                                  ? Math.min(batchRampLimit, COLD_BATCH_MAX_PAGES)
+                                  : Math.min(batchRampLimit, COLD_BATCH_MAX_PAGES, Math.max(1, SEARCH_RESULT_LIMIT - results.length));
+
+                            if (
+                                pendingBatch.length >= effectiveMaxPages ||
+                                pendingBatchBytes >= COLD_BATCH_MAX_BYTES ||
+                                pendingBatchPossibleMatches >= matchesToOverflow ||
+                                performance.now() - batchStartedAtMs >= COLD_BATCH_MAX_ELAPSED_MS
+                            ) {
+                                await flushPendingBatch();
+                                if (truncated || isCanceled(requestId, requestGeneration)) {
+                                    if (isCanceled(requestId, requestGeneration)) {
+                                        completedAllPages = false;
+                                    }
+                                    break;
+                                }
+                            }
+                            await yieldToBrowser();
+                            if (isCanceled(requestId, requestGeneration)) {
+                                completedAllPages = false;
                                 break;
                             }
                         }
-                    }
 
-                    if (!truncated && !isCanceled(requestId, requestGeneration) && pendingBatch.length > 0) {
-                        await flushPendingBatch();
+                        if (!truncated && !isCanceled(requestId, requestGeneration) && pendingBatch.length > 0) {
+                            await flushPendingBatch();
+                        }
+                    } finally {
+                        await searchDocument.destroy();
                     }
                 } catch (error) {
                     if (isBrowserSearchCanceledError(error) || isCanceled(requestId, requestGeneration)) {
@@ -1294,6 +1413,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                             boxlessPages,
                             cacheEpoch,
                             signal,
+                            incompleteCoverage !== undefined,
                         ),
                     );
                     if (builtEntry && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
@@ -1308,6 +1428,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 return {
                     results,
                     truncated,
+                    ...(incompleteCoverage === undefined ? {} : {coverage: incompleteCoverage}),
                 } satisfies IPdfSearchResponse;
             } finally {
                 finishSearchRequest(requestId, requestGeneration);
@@ -1341,6 +1462,10 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 let bufferedBytes = 0;
                 let canCacheIndex = true;
                 let totalPages = 0;
+                let pagesScanned = 0;
+                let pagesWritten = 0;
+                const missingTextPageSample: number[] = [];
+                let stoppedOverBudget = false;
 
                 try {
                     for await (const page of streamBrowserSearchDocumentPages(pdfPath, {
@@ -1351,7 +1476,47 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                             return false;
                         }
                         totalPages = page.pageCount;
-                        rememberPageGeometry(pageGeometries, boxlessPages, page);
+                        if (page.overBudget === true) {
+                            stoppedOverBudget = true;
+                            const incompleteCoverage: ISearchIndexCoverage = {
+                                pageCount: page.pageCount,
+                                pagesScanned,
+                                pagesWritten,
+                                truncated: true,
+                                missingTextPageSample,
+                            };
+                            if (canCacheIndex) {
+                                const encodedOverBudget = encodePdfSearchPageRecord({
+                                    pageNumber: page.pageNumber,
+                                    overBudget: true,
+                                });
+                                if (bufferedBytes + encodedOverBudget.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
+                                    canCacheIndex = false;
+                                    pageChunks.length = 0;
+                                } else {
+                                    pageChunks.push(encodedOverBudget);
+                                    bufferedBytes += encodedOverBudget.byteLength;
+                                }
+                            }
+                            if (requestId) {
+                                emitSearchProgress({
+                                    requestId,
+                                    processed: incompleteCoverage.pagesScanned,
+                                    total: incompleteCoverage.pageCount,
+                                    coverage: incompleteCoverage,
+                                });
+                            }
+                            break;
+                        }
+                        pagesScanned = page.pageNumber;
+                        if (page.text.length > 0) {
+                            pagesWritten += 1;
+                        } else if (missingTextPageSample.length < MISSING_TEXT_PAGE_SAMPLE_LIMIT) {
+                            missingTextPageSample.push(page.pageNumber);
+                        }
+                        if (hasPageGeometry(page)) {
+                            rememberPageGeometry(pageGeometries, boxlessPages, page);
+                        }
                         if (canCacheIndex) {
                             const encoded = encodePdfSearchPageRecord({
                                 pageNumber: page.pageNumber,
@@ -1397,6 +1562,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                             boxlessPages,
                             cacheEpoch,
                             signal,
+                            stoppedOverBudget,
                         ),
                     );
                     if (builtEntry && isCacheEpochCurrent(pdfPath, cacheEpoch)) {

@@ -603,6 +603,61 @@ impl<S: ByteSource> SourcePdf<S> {
             .map(|(offset, len)| (&self.bytes, *offset, *len))
     }
 
+    /// Copies the verified raw byte range of stream `id` into `output` in
+    /// bounded chunks without buffering the whole stream in memory.
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    pub(crate) fn copy_stream_range(&self, id: ObjectId, output: &mut impl Write) -> Result<u64> {
+        let (offset, len) = self.streams.get(&id).copied().ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::InvalidRequest,
+                "Selected PDF stream is not backed by an immutable byte range",
+            )
+        })?;
+        let end = offset
+            .checked_add(len)
+            .filter(|&end| end <= self.len)
+            .ok_or_else(|| {
+                domain_error(
+                    NativeErrorCode::CorruptXref,
+                    "Selected PDF stream byte range exceeds the source length",
+                )
+            })?;
+        let _ = end;
+        self.bytes
+            .copy_range(offset, len, output)
+            .map_err(io_domain_error)?;
+        Ok(len)
+    }
+
+    /// Reads at most `max_bytes` from the start of stream `id` directly from
+    /// the backing source without buffering the full stream.
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    pub(crate) fn raw_stream_prefix(&self, id: ObjectId, max_bytes: usize) -> Result<Vec<u8>> {
+        let (offset, len) = self.streams.get(&id).copied().ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::InvalidRequest,
+                "Selected PDF stream is not backed by an immutable byte range",
+            )
+        })?;
+        offset
+            .checked_add(len)
+            .filter(|&end| end <= self.len)
+            .ok_or_else(|| {
+                domain_error(
+                    NativeErrorCode::CorruptXref,
+                    "Selected PDF stream byte range exceeds the source length",
+                )
+            })?;
+        let take = usize::try_from(len.min(max_bytes as u64)).unwrap_or(max_bytes);
+        let mut buf = vec![0u8; take];
+        if take > 0 {
+            self.bytes
+                .read_at(offset, &mut buf)
+                .map_err(io_domain_error)?;
+        }
+        Ok(buf)
+    }
+
     pub(crate) fn reals(&self) -> &HashMap<ObjectId, RealSpellings> {
         &self.reals
     }
@@ -763,6 +818,186 @@ impl<S> PdfObjectSource for SourcePdf<S> {
 
     fn root_id(&self) -> Result<ObjectId> {
         self.document.root_id()
+    }
+}
+
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+pub(crate) type ResolvedScanCleanupPage = (u32, ObjectId, Option<Vec<ObjectId>>);
+
+/// Reusable range-backed session for I1 scan-cleanup image inventory and I2
+/// raw MRC layer verification/extraction. Opens the xref index, catalog
+/// `OCProperties`, and page tree once, then lazily loads only the requested
+/// pages' `/Contents`, `/Resources`, and visible `/Annots` appearances without
+/// ever reading image sample streams.
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+pub(crate) struct ScanCleanupSourceSession<S> {
+    source: SourcePdf<S>,
+    base: u64,
+    version: String,
+    index: XrefIndex,
+    object_streams: ObjectStreamCache,
+    deep_loaded: HashSet<ObjectId>,
+    loaded_pages: HashSet<ObjectId>,
+    values: usize,
+    resolver: PageTreeResolver,
+}
+
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+impl<S: ByteSource> ScanCleanupSourceSession<S> {
+    pub(crate) fn open(bytes: S, len: u64) -> Result<Self> {
+        #[cfg(test)]
+        SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        let (base, version, index) = {
+            let reader = Reader::new(&bytes, len)?;
+            let index = reader.index()?;
+            (reader.base, reader.version, index)
+        };
+        let trailer_encrypted = index
+            .trailer
+            .get(b"Encrypt")
+            .is_ok_and(|value| !matches!(value, Object::Null));
+        if trailer_encrypted {
+            return Err(domain_error(
+                NativeErrorCode::Encrypted,
+                "Range-backed scan cleanup inspection is not supported on encrypted PDFs",
+            ));
+        }
+
+        let (parts, deep_loaded, object_streams, values, resolver) = {
+            let reader = Reader {
+                bytes: &bytes,
+                len,
+                base,
+                version: version.clone(),
+                strict: false,
+                conformance: false,
+            };
+            let mut target = TargetedLoader::new(&reader, &index);
+            target.load_page_tree_all(true)?;
+            target.load_oc_properties()?;
+            target.load_output_intents()?;
+            let resolver = PageTreeResolver::new(&target.document)?;
+            check_page_count_ceiling(resolver.page_count() as usize)?;
+            let deep_loaded = std::mem::take(&mut target.deep_loaded);
+            let object_streams = std::mem::take(&mut target.loader.object_streams);
+            let values = target.loader.values;
+            (
+                target.into_parts(),
+                deep_loaded,
+                object_streams,
+                values,
+                resolver,
+            )
+        };
+        let source = SourcePdf::from_targeted_parts(parts, bytes, len);
+        Ok(Self {
+            source,
+            base,
+            version,
+            index,
+            object_streams,
+            deep_loaded,
+            loaded_pages: HashSet::new(),
+            values,
+            resolver,
+        })
+    }
+
+    pub(crate) fn source_len(&self) -> u64 {
+        self.source.len
+    }
+
+    pub(crate) fn page_count(&self) -> u32 {
+        self.resolver.page_count()
+    }
+
+    pub(crate) fn source(&self) -> &SourcePdf<S> {
+        &self.source
+    }
+
+    /// Resolves the requested 1-based `page_numbers` (or every page when
+    /// `page_numbers` is empty) and lazily loads any unloaded pages' targeted
+    /// `/Contents`, `/Resources`, and visible `/Annots` appearances.
+    pub(crate) fn ensure_pages_loaded(
+        &mut self,
+        page_numbers: &[u32],
+    ) -> Result<Vec<ResolvedScanCleanupPage>> {
+        let mut resolved = Vec::new();
+        if page_numbers.is_empty() {
+            self.resolver.for_each_page_id_with_ancestors_and_count(
+                &self.source.document,
+                |page_id, ancestors| {
+                    let page_number = u32::try_from(resolved.len() + 1)
+                        .map_err(|_| "Page-size page number overflow")?;
+                    resolved.push((page_number, page_id, Some(ancestors.to_vec())));
+                    Ok(())
+                },
+            )?;
+        } else {
+            resolved.reserve(page_numbers.len());
+            for &page_number in page_numbers {
+                let (page_id, ancestors) = self
+                    .resolver
+                    .page_id_with_ancestors(&self.source.document, page_number)?;
+                resolved.push((page_number, page_id, ancestors));
+            }
+        }
+
+        let index = &self.index;
+        let mut to_load = Vec::new();
+        let mut planned = HashSet::new();
+        for &(_, page_id, _) in &resolved {
+            if !self.loaded_pages.contains(&page_id) && planned.insert(page_id) {
+                to_load.push(page_id);
+            }
+        }
+        if to_load.is_empty() {
+            return Ok(resolved);
+        }
+
+        let reader = Reader {
+            bytes: &self.source.bytes,
+            len: self.source.len,
+            base: self.base,
+            version: self.version.clone(),
+            strict: false,
+            conformance: false,
+        };
+        let mut loader = Loader::new(&reader, index);
+        loader.object_streams = std::mem::take(&mut self.object_streams);
+        loader.streams = std::mem::take(&mut self.source.streams);
+        loader.reals = std::mem::take(&mut self.source.reals);
+        loader.values = self.values;
+
+        let mut target = TargetedLoader {
+            loader,
+            index,
+            document: std::mem::take(&mut self.source.document),
+            deep_loaded: std::mem::take(&mut self.deep_loaded),
+        };
+        let mut loaded_now = Vec::new();
+        let mut load_result = Ok(());
+        for page_id in to_load {
+            match target.load_page_for_scan_cleanup(page_id) {
+                Ok(()) => loaded_now.push(page_id),
+                Err(error) => {
+                    load_result = Err(error);
+                    break;
+                }
+            }
+        }
+        self.source.document = target.document;
+        self.deep_loaded = target.deep_loaded;
+        self.object_streams = target.loader.object_streams;
+        self.source.streams = target.loader.streams;
+        self.source.reals = target.loader.reals;
+        self.values = target.loader.values;
+        self.source.xref_budget.values = self.values;
+        for page_id in loaded_now {
+            self.loaded_pages.insert(page_id);
+        }
+        load_result?;
+        Ok(resolved)
     }
 }
 
@@ -1355,6 +1590,489 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             }
         }
         self.load_subgraph_stopping_at_pages(seeds)
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_value_shallow_refs(&mut self, value: &Object) -> Result<()> {
+        let mut pending = Vec::new();
+        collect_object_references(value, &mut pending);
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            self.ensure_object(id)?;
+            if let Some(object) = self.document.objects.get(&id) {
+                if matches!(object, Object::Array(_) | Object::Reference(_)) {
+                    collect_object_references(object, &mut pending);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_dict_keys_shallow(&mut self, dict: &Dictionary, keys: &[&[u8]]) -> Result<()> {
+        for &key in keys {
+            if let Ok(value) = dict.get(key) {
+                self.load_value_shallow_refs(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_oc_entry(&mut self, value: Object) -> Result<()> {
+        let resolved = match self.ensure_resolved_object(value) {
+            Ok(object) => object,
+            Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
+            Err(_) => return Ok(()),
+        };
+        if let Object::Dictionary(dict) = resolved {
+            self.load_dict_keys_shallow(&dict, &[b"Type", b"P", b"OCGs"])?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_oc_properties(&mut self) -> Result<()> {
+        let Some(oc_properties) = self
+            .document
+            .catalog()
+            .ok()
+            .and_then(|catalog| catalog.get(b"OCProperties").ok())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let Ok(Object::Dictionary(props)) = self.ensure_resolved_object(oc_properties) else {
+            return Ok(());
+        };
+        if let Ok(default_cfg) = props.get(b"D").cloned() {
+            if let Ok(Object::Dictionary(cfg)) = self.ensure_resolved_object(default_cfg) {
+                self.load_dict_keys_shallow(&cfg, &[b"BaseState", b"ON", b"OFF"])?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_output_intents(&mut self) -> Result<()> {
+        let Some(intents_obj) = self
+            .document
+            .catalog()
+            .ok()
+            .and_then(|catalog| catalog.get(b"OutputIntents").ok())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let resolved = match self.ensure_resolved_object(intents_obj) {
+            Ok(object) => object,
+            Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
+            Err(_) => return Ok(()),
+        };
+        if let Object::Array(items) = resolved {
+            for item in items {
+                let Ok(Object::Dictionary(dict)) = self.ensure_resolved_object(item) else {
+                    continue;
+                };
+                self.load_dict_keys_shallow(
+                    &dict,
+                    &[
+                        b"DestOutputProfile",
+                        b"DestOutputProfileRef",
+                        b"S",
+                        b"OutputConditionIdentifier",
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_stream_filters_for_scan_cleanup(&mut self, dict: &Dictionary) -> Result<()> {
+        self.load_dict_keys_shallow(dict, &[b"Filter", b"F"])?;
+        for key in [b"DecodeParms".as_slice(), b"DP"] {
+            if let Ok(parms) = dict.get(key).cloned() {
+                if let Ok(resolved) = self.ensure_resolved_object(parms) {
+                    match resolved {
+                        Object::Dictionary(parms_dict) => {
+                            for (_, value) in parms_dict {
+                                let _ = self.load_value_shallow_refs(&value);
+                            }
+                        }
+                        Object::Array(items) => {
+                            for item in items {
+                                if let Ok(Object::Dictionary(parms_dict)) =
+                                    self.ensure_resolved_object(item)
+                                {
+                                    for (_, value) in parms_dict {
+                                        let _ = self.load_value_shallow_refs(&value);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_image_dict_for_scan_cleanup(
+        &mut self,
+        dict: &Dictionary,
+        follow_masks: bool,
+    ) -> Result<()> {
+        const IMAGE_KEYS: &[&[u8]] = &[
+            b"Subtype",
+            b"Width",
+            b"W",
+            b"Height",
+            b"H",
+            b"BitsPerComponent",
+            b"BPC",
+            b"ImageMask",
+            b"IM",
+            b"ColorSpace",
+            b"CS",
+            b"Decode",
+            b"D",
+            b"Interpolate",
+            b"I",
+            b"Matte",
+            b"SMaskInData",
+        ];
+        self.load_dict_keys_shallow(dict, IMAGE_KEYS)?;
+        self.load_stream_filters_for_scan_cleanup(dict)?;
+        if let Ok(oc) = dict.get(b"OC").cloned() {
+            self.load_oc_entry(oc)?;
+        }
+        if follow_masks {
+            for mask_key in [b"SMask".as_slice(), b"Mask"] {
+                if let Ok(mask_obj) = dict.get(mask_key).cloned() {
+                    if let Ok(Object::Stream(mask_stream)) = self.ensure_resolved_object(mask_obj) {
+                        self.load_image_dict_for_scan_cleanup(&mask_stream.dict, false)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_resources_for_scan_cleanup(
+        &mut self,
+        resources_obj: Object,
+        visited_forms: &mut HashSet<ObjectId>,
+        depth: usize,
+    ) -> Result<()> {
+        const MAX_RESOURCE_FORM_DEPTH: usize = 16;
+        if depth > MAX_RESOURCE_FORM_DEPTH {
+            return Ok(());
+        }
+        let resolved = match self.ensure_resolved_object(resources_obj) {
+            Ok(object) => object,
+            Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
+            Err(_) => return Ok(()),
+        };
+        let Object::Dictionary(resources) = resolved else {
+            return Ok(());
+        };
+        if let Ok(props_obj) = resources.get(b"Properties").cloned() {
+            if let Ok(Object::Dictionary(props)) = self.ensure_resolved_object(props_obj) {
+                for (_, entry) in props {
+                    self.load_oc_entry(entry)?;
+                }
+            }
+        }
+        if let Ok(color_spaces_obj) = resources.get(b"ColorSpace").cloned() {
+            let resolved_cs = match self.ensure_resolved_object(color_spaces_obj) {
+                Ok(object) => Some(object),
+                Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
+                Err(_) => None,
+            };
+            if let Some(Object::Dictionary(color_spaces)) = resolved_cs {
+                for (_, entry) in color_spaces {
+                    let _ = self.load_value_shallow_refs(&entry);
+                }
+            }
+        }
+        if let Ok(ext_g_state_obj) = resources.get(b"ExtGState").cloned() {
+            let resolved_states = match self.ensure_resolved_object(ext_g_state_obj) {
+                Ok(object) => Some(object),
+                Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
+                Err(_) => None,
+            };
+            if let Some(Object::Dictionary(states)) = resolved_states {
+                for (_, entry) in states {
+                    let resolved_state = match self.ensure_resolved_object(entry) {
+                        Ok(object) => Some(object),
+                        Err(error) if error.downcast_ref::<NativeError>().is_some() => {
+                            return Err(error);
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(Object::Dictionary(state_dict)) = resolved_state {
+                        self.load_dict_keys_shallow(
+                            &state_dict,
+                            &[b"CA", b"ca", b"BM", b"TR", b"TR2", b"OP", b"op", b"AIS"],
+                        )?;
+                        if let Ok(smask) = state_dict.get(b"SMask").cloned() {
+                            let resolved_smask = match self.ensure_resolved_object(smask) {
+                                Ok(object) => Some(object),
+                                Err(error) if error.downcast_ref::<NativeError>().is_some() => {
+                                    return Err(error);
+                                }
+                                Err(_) => None,
+                            };
+                            if let Some(Object::Dictionary(smask_dict)) = resolved_smask {
+                                self.load_dict_keys_shallow(&smask_dict, &[b"S"])?;
+                                if let Ok(g_obj) = smask_dict.get(b"G").cloned() {
+                                    let form_id = match g_obj.as_reference().ok() {
+                                        Some(id) => match self.resolve_object_id(id) {
+                                            Ok(resolved_id) => Some(resolved_id),
+                                            Err(error)
+                                                if error
+                                                    .downcast_ref::<NativeError>()
+                                                    .is_some() =>
+                                            {
+                                                return Err(error);
+                                            }
+                                            Err(_) => Some(id),
+                                        },
+                                        None => None,
+                                    };
+                                    let resolved_g = match self.ensure_resolved_object(g_obj) {
+                                        Ok(object) => Some(object),
+                                        Err(error)
+                                            if error.downcast_ref::<NativeError>().is_some() =>
+                                        {
+                                            return Err(error);
+                                        }
+                                        Err(_) => None,
+                                    };
+                                    if let Some(Object::Stream(stream)) = resolved_g {
+                                        if let Ok(oc) = stream.dict.get(b"OC").cloned() {
+                                            self.load_oc_entry(oc)?;
+                                        }
+                                        self.load_dict_keys_shallow(
+                                            &stream.dict,
+                                            &[b"Subtype", b"Matrix", b"BBox", b"Group"],
+                                        )?;
+                                        self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                                        let should_recurse = match form_id {
+                                            Some(id) => visited_forms.insert(id),
+                                            None => true,
+                                        };
+                                        if should_recurse {
+                                            if let Ok(child_res) =
+                                                stream.dict.get(b"Resources").cloned()
+                                            {
+                                                self.load_resources_for_scan_cleanup(
+                                                    child_res,
+                                                    visited_forms,
+                                                    depth + 1,
+                                                )?;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(xobjects_obj) = resources.get(b"XObject").cloned() {
+            if let Ok(Object::Dictionary(xobjects)) = self.ensure_resolved_object(xobjects_obj) {
+                for (_, entry) in xobjects {
+                    let form_id = match entry.as_reference().ok() {
+                        Some(id) => match self.resolve_object_id(id) {
+                            Ok(resolved_id) => Some(resolved_id),
+                            Err(error) if error.downcast_ref::<NativeError>().is_some() => {
+                                return Err(error);
+                            }
+                            Err(_) => Some(id),
+                        },
+                        None => None,
+                    };
+                    let resolved_entry = match self.ensure_resolved_object(entry) {
+                        Ok(object) => object,
+                        Err(error) if error.downcast_ref::<NativeError>().is_some() => {
+                            return Err(error);
+                        }
+                        Err(_) => continue,
+                    };
+                    let Object::Stream(stream) = resolved_entry else {
+                        continue;
+                    };
+                    if let Ok(oc) = stream.dict.get(b"OC").cloned() {
+                        self.load_oc_entry(oc)?;
+                    }
+                    let subtype = match stream.dict.get(b"Subtype").cloned() {
+                        Ok(raw) => match self.ensure_resolved_object(raw) {
+                            Ok(Object::Name(name)) => Some(name),
+                            Err(error) if error.downcast_ref::<NativeError>().is_some() => {
+                                return Err(error);
+                            }
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
+                    match subtype.as_deref() {
+                        Some(b"Image") => {
+                            self.load_image_dict_for_scan_cleanup(&stream.dict, true)?;
+                        }
+                        Some(b"Form") => {
+                            if let Some(id) = form_id {
+                                if !visited_forms.insert(id) {
+                                    continue;
+                                }
+                            }
+                            self.load_dict_keys_shallow(&stream.dict, &[b"Matrix", b"BBox"])?;
+                            self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                            if let Ok(child_res) = stream.dict.get(b"Resources").cloned() {
+                                self.load_resources_for_scan_cleanup(
+                                    child_res,
+                                    visited_forms,
+                                    depth + 1,
+                                )?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Loads only the targeted objects needed for I1 scan-cleanup image
+    /// inventory on `page_id`: `/Contents` stream dicts, direct and inherited
+    /// `/Resources` (`/XObject` + `/Properties`, recursively into Forms), and
+    /// visible `/Annots` normal appearances. Image sample streams stay unread.
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+    fn load_page_for_scan_cleanup(&mut self, page_id: ObjectId) -> Result<()> {
+        const MAX_LOADED_ANNOTS_PER_PAGE: usize = 4_097;
+        const HIDDEN: i64 = 2;
+        const NO_VIEW: i64 = 32;
+
+        let resolved_page_id = self.resolve_object_id(page_id)?;
+        let (contents_obj, annots_obj) = match self.document.objects.get(&resolved_page_id) {
+            Some(Object::Dictionary(page)) => (
+                page.get(b"Contents").ok().cloned(),
+                page.get(b"Annots").ok().cloned(),
+            ),
+            _ => return Ok(()),
+        };
+        if let Some(contents) = contents_obj {
+            self.load_value_shallow_refs(&contents)?;
+            if let Ok(resolved) = self.ensure_resolved_object(contents) {
+                match resolved {
+                    Object::Stream(stream) => {
+                        self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                    }
+                    Object::Array(items) => {
+                        for item in items {
+                            if let Ok(Object::Stream(stream)) = self.ensure_resolved_object(item) {
+                                self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut resource_objs = Vec::new();
+        let mut current = Some(resolved_page_id);
+        let mut seen = HashSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id) {
+                break;
+            }
+            let resolved_id = self.resolve_object_id(id)?;
+            if resolved_id != id && !seen.insert(resolved_id) {
+                break;
+            }
+            if let Some(Object::Dictionary(dict)) = self.document.objects.get(&resolved_id) {
+                if let Ok(resources) = dict.get(b"Resources").cloned() {
+                    resource_objs.push(resources);
+                }
+                current = dict
+                    .get(b"Parent")
+                    .ok()
+                    .and_then(|value| value.as_reference().ok());
+            } else {
+                break;
+            }
+        }
+        let mut visited_forms = HashSet::new();
+        for resources in resource_objs {
+            self.load_resources_for_scan_cleanup(resources, &mut visited_forms, 0)?;
+        }
+        if let Some(annots) = annots_obj {
+            if let Ok(Object::Array(items)) = self.ensure_resolved_object(annots) {
+                for item in items.into_iter().take(MAX_LOADED_ANNOTS_PER_PAGE) {
+                    let Ok(Object::Dictionary(annot)) = self.ensure_resolved_object(item) else {
+                        continue;
+                    };
+                    let flags = annot.get(b"F").and_then(Object::as_i64).unwrap_or(0);
+                    if flags & (HIDDEN | NO_VIEW) != 0 {
+                        continue;
+                    }
+                    if let Ok(oc) = annot.get(b"OC").cloned() {
+                        self.load_oc_entry(oc)?;
+                    }
+                    self.load_dict_keys_shallow(&annot, &[b"Rect", b"AS"])?;
+                    let Some(ap_obj) = annot.get(b"AP").cloned().ok() else {
+                        continue;
+                    };
+                    let Ok(Object::Dictionary(ap)) = self.ensure_resolved_object(ap_obj) else {
+                        continue;
+                    };
+                    let Some(normal_obj) = ap.get(b"N").cloned().ok() else {
+                        continue;
+                    };
+                    let normal = match self.ensure_resolved_object(normal_obj) {
+                        Ok(object) => object,
+                        Err(error) if error.downcast_ref::<NativeError>().is_some() => {
+                            return Err(error);
+                        }
+                        Err(_) => continue,
+                    };
+                    let stream = match normal {
+                        Object::Stream(stream) => Some(stream),
+                        Object::Dictionary(states) => {
+                            let state =
+                                annot.get(b"AS").and_then(Object::as_name).unwrap_or(b"Off");
+                            states
+                                .get(state)
+                                .cloned()
+                                .ok()
+                                .and_then(|entry| self.ensure_resolved_object(entry).ok())
+                                .and_then(|object| object.as_stream().ok().cloned())
+                        }
+                        _ => None,
+                    };
+                    if let Some(stream) = stream {
+                        self.load_dict_keys_shallow(&stream.dict, &[b"BBox", b"Matrix"])?;
+                        self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                        if let Ok(oc) = stream.dict.get(b"OC").cloned() {
+                            self.load_oc_entry(oc)?;
+                        }
+                        if let Ok(res) = stream.dict.get(b"Resources").cloned() {
+                            self.load_resources_for_scan_cleanup(res, &mut visited_forms, 0)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns `true` when `page_id` carries an `/Annots` entry whose resolved

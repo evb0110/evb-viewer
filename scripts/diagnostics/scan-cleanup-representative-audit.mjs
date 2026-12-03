@@ -14,7 +14,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {tsImport} from 'tsx/esm/api';
+import {isExternalPdfOracleTool, resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
 import {
     buildExpectationInfos as buildExpectationInfosImpl,
     buildSpreadLeafAlignment,
@@ -28,19 +28,15 @@ export {buildExpectationInfosImpl as buildExpectationInfos};
 
 const execFileAsync = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const {resolveCliNativeToolPath} = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
 
-// Both pdfinfo and pdftoppm ship in the poppler native resource bundle; see
-// scan-cleanup-word-loss-audit.mjs for the same resolution pattern.
-const AUDIT_TOOL_CRATES = {
-    pdfinfo: 'poppler',
-    pdftoppm: 'poppler',
-};
 const auditToolPaths = new Map();
 function resolveAuditTool(command) {
+    if (!isExternalPdfOracleTool(command)) {
+        return command;
+    }
     let resolved = auditToolPaths.get(command);
     if (resolved === undefined) {
-        resolved = resolveCliNativeToolPath(command, AUDIT_TOOL_CRATES[command], projectRoot) ?? command;
+        resolved = resolveExternalPdfOracle(command);
         auditToolPaths.set(command, resolved);
     }
     return resolved;

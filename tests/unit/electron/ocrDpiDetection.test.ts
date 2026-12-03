@@ -1,6 +1,14 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {detectSourceDpi, detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
-import {detectSourceDpiFromPageSizes} from '@electron/pdf/sourceDpiDetection';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {
+    clearPdfPageOpsRasterCapabilityCacheForTests,
+    detectSourceDpi,
+    detectSourceDpiDetails,
+    detectSourceDpiFromPageSizes,
+    verifyPdfPageOpsRasterCapabilities,
+} from '@electron/pdf/sourceDpiDetection';
 import {detectSourceDpiDetails as detectCoreSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import type {IScanCleanupRunCommandOptions} from '@evb/scan-cleanup/core/types';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
@@ -9,12 +17,86 @@ const mocks = vi.hoisted(() => ({runOcrCommand: vi.fn()}));
 
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runOcrCommand}));
 
-describe('ocr dpi detection', () => {
+const tempDirs: string[] = [];
+
+async function makeTempDir() {
+    const dir = await mkdtemp(join(tmpdir(), 'evb-dpi-detect-test-'));
+    tempDirs.push(dir);
+    return dir;
+}
+
+function makeUse(overrides: {
+    kind?: 'image' | 'stencil' | 'mask' | 'smask';
+    widthPx: number;
+    heightPx: number;
+    bitsPerComponent?: number;
+    objectNumber?: number;
+    xPpi: number;
+    yPpi: number;
+}) {
+    return {
+        kind: overrides.kind ?? 'image',
+        widthPx: overrides.widthPx,
+        heightPx: overrides.heightPx,
+        bitsPerComponent: overrides.bitsPerComponent ?? 8,
+        objectNumber: overrides.objectNumber ?? 10,
+        generationNumber: 0,
+        actualObjectNumber: overrides.objectNumber ?? 10,
+        actualGenerationNumber: 0,
+        imageOrdinal: 0,
+        xPpi: overrides.xPpi,
+        yPpi: overrides.yPpi,
+        filters: ['DCTDecode'],
+        encoding: 'jpeg',
+        hasJbig2Globals: false,
+        hasDecodeParms: false,
+        placement: [1, 0, 0, 1, 0, 0],
+    };
+}
+
+function mockI1SingleResponse(
+    pages: Array<{
+        pageNumber: number;
+        rasterUses: ReturnType<typeof makeUse>[];
+        rasterInventoryComplete?: boolean;
+        rasterInventoryIncompleteReason?: string;
+    }>,
+    pageCount = Math.max(1, ...pages.map((page) => page.pageNumber)),
+) {
+    mocks.runOcrCommand.mockImplementation(async (_command: string, args: string[]) => {
+        if (args.includes('--close-session')) {
+            return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
+        }
+        return {
+            stdout: JSON.stringify({
+                pageCount,
+                pages: pages.map((page) => ({
+                    pageNumber: page.pageNumber,
+                    rasterUses: page.rasterUses,
+                    rasterInventoryComplete: page.rasterInventoryComplete ?? true,
+                    ...(page.rasterInventoryIncompleteReason === undefined
+                        ? {}
+                        : {rasterInventoryIncompleteReason: page.rasterInventoryIncompleteReason}),
+                    hasAnnotations: false,
+                })),
+            }),
+            stderr: '',
+            exitCode: 0,
+        };
+    });
+}
+
+describe('ocr dpi detection (I1 page-ops Wasm)', () => {
     beforeEach(() => {
         mocks.runOcrCommand.mockReset();
+        clearPdfPageOpsRasterCapabilityCacheForTests();
     });
 
-    it('derives every page raster from verified full-page image metadata', async () => {
+    afterEach(async () => {
+        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+    });
+
+    it('derives every page raster from verified full-page image metadata without claiming complete compact coverage', async () => {
         const result = detectSourceDpiFromPageSizes([
             {
                 pageNumber: 1,
@@ -43,6 +125,7 @@ describe('ocr dpi detection', () => {
         ]);
 
         expect(result?.documentDpi).toBe(360);
+        expect(result?.compactLayeredPageCountComplete).toBe(false);
         const [firstRaster, secondRaster] = await Promise.all([result?.getPageRaster(1), result?.getPageRaster(2)]);
         expect(firstRaster).toEqual({
             dpi: 360,
@@ -72,19 +155,27 @@ describe('ocr dpi detection', () => {
     });
 
     it('uses each page dominant raster instead of a tiny high-DPI object', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio',
-                '--------------------------------------------------------------------------------------------',
-                '   4     3 image    2630  2159  rgb     3   8  image  no      3721  0    72    72 4986K  30%',
-                '   5     4 image    1617  2800  sep     1   8  image  no      4330  0   239   239 90.9K 2.1%',
-                '   5     5 image     100   100  sep     1   8  image  no      4331  0   300   300  1.0K 1.0%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+        mockI1SingleResponse(
+            [
+                {pageNumber: 1, rasterUses: []},
+                {pageNumber: 2, rasterUses: []},
+                {pageNumber: 3, rasterUses: []},
+                {
+                    pageNumber: 4,
+                    rasterUses: [makeUse({widthPx: 2630, heightPx: 2159, objectNumber: 3721, xPpi: 72, yPpi: 72})],
+                },
+                {
+                    pageNumber: 5,
+                    rasterUses: [
+                        makeUse({widthPx: 1617, heightPx: 2800, objectNumber: 4330, xPpi: 239, yPpi: 239}),
+                        makeUse({widthPx: 100, heightPx: 100, objectNumber: 4331, xPpi: 300, yPpi: 300}),
+                    ],
+                },
+            ],
+            5,
+        );
 
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn());
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
 
         expect(result.documentDpi).toBe(239);
         expect((await result.getPageRaster(4))?.dpi).toBe(72);
@@ -99,23 +190,51 @@ describe('ocr dpi detection', () => {
             width: 1617,
             height: 2800,
         });
+        expect(result.compactLayeredPageCountComplete).toBe(true);
     });
 
     it('keeps a compact layered source background separate from its text-mask grid', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio',
-                '33 0 image 706 1067 rgb 3 8 jpx no 253 0 120 120 1347B 0.1%',
-                '33 1 image 2119 3204 rgb 3 8 jpx no 255 0 360 360 8418B 0.0%',
-                '33 2 smask 2119 3204 gray 1 1 jbig2 no 255 0 360 360 81.2K 9.8%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 706,
+                            heightPx: 1067,
+                            bitsPerComponent: 8,
+                            objectNumber: 253,
+                            xPpi: 120,
+                            yPpi: 120,
+                        }),
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 2119,
+                            heightPx: 3204,
+                            bitsPerComponent: 8,
+                            objectNumber: 255,
+                            xPpi: 360,
+                            yPpi: 360,
+                        }),
+                        makeUse({
+                            kind: 'smask',
+                            widthPx: 2119,
+                            heightPx: 3204,
+                            bitsPerComponent: 1,
+                            objectNumber: 255,
+                            xPpi: 360,
+                            yPpi: 360,
+                        }),
+                    ],
+                },
+            ],
+            1,
+        );
 
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn());
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
 
-        expect(await result.getPageRaster(33)).toEqual({
+        expect(await result.getPageRaster(1)).toEqual({
             dpi: 360,
             width: 2119,
             height: 3204,
@@ -127,17 +246,18 @@ describe('ocr dpi detection', () => {
         expect(result.compactLayeredPageCountComplete).toBe(true);
     });
 
-    it('reads an inline image row, whose object columns print as one', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio',
-                '1 0 image 300 300 gray 1 8 image no [inline] 150 150 88K 100%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+    it('reads an inline image occurrence with objectNumber 0', async () => {
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [makeUse({widthPx: 300, heightPx: 300, objectNumber: 0, xPpi: 150, yPpi: 150})],
+                },
+            ],
+            1,
+        );
 
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn());
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
 
         expect(await result.getPageRaster(1)).toEqual({
             dpi: 150,
@@ -147,17 +267,28 @@ describe('ocr dpi detection', () => {
     });
 
     it('does not treat an incidental small one-bit image as the dominant source grid', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio',
-                '1 0 image 2400 3600 rgb 3 8 jpeg no 10 0 300 300 1M 10%',
-                '1 1 mask 200 200 gray 1 1 jbig2 no 11 0 300 300 1K 1%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 2400,
+                            heightPx: 3600,
+                            bitsPerComponent: 8,
+                            objectNumber: 10,
+                            xPpi: 300,
+                            yPpi: 300,
+                        }),
+                        makeUse({kind: 'mask', widthPx: 200, heightPx: 200, bitsPerComponent: 1, objectNumber: 11, xPpi: 300, yPpi: 300}),
+                    ],
+                },
+            ],
+            1,
+        );
 
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn());
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
 
         expect(await result.getPageRaster(1)).toEqual({
             dpi: 300,
@@ -169,17 +300,28 @@ describe('ocr dpi detection', () => {
     });
 
     it('retains the finer selection-mask grid over a lower-resolution tonal image', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio',
-                '1 0 image 800 1200 rgb 3 8 jpx no 10 0 100 100 1M 10%',
-                '1 1 smask 4800 7200 gray 1 1 jbig2 no 11 0 600 600 1M 1%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [
+                        makeUse({kind: 'image', widthPx: 800, heightPx: 1200, bitsPerComponent: 8, objectNumber: 10, xPpi: 100, yPpi: 100}),
+                        makeUse({
+                            kind: 'smask',
+                            widthPx: 4800,
+                            heightPx: 7200,
+                            bitsPerComponent: 1,
+                            objectNumber: 11,
+                            xPpi: 600,
+                            yPpi: 600,
+                        }),
+                    ],
+                },
+            ],
+            1,
+        );
 
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn());
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
 
         expect(await result.getPageRaster(1)).toEqual({
             dpi: 600,
@@ -192,17 +334,28 @@ describe('ocr dpi detection', () => {
     });
 
     it('keeps the finer continuous grid when a nearly full-page mask is coarser', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio',
-                '1 0 image 3000 4000 rgb 3 8 jpx no 10 0 600 600 1M 10%',
-                '1 1 mask 2950 3900 gray 1 1 jbig2 no 11 0 590 590 1M 1%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 3000,
+                            heightPx: 4000,
+                            bitsPerComponent: 8,
+                            objectNumber: 10,
+                            xPpi: 600,
+                            yPpi: 600,
+                        }),
+                        makeUse({kind: 'mask', widthPx: 2950, heightPx: 3900, bitsPerComponent: 1, objectNumber: 11, xPpi: 590, yPpi: 590}),
+                    ],
+                },
+            ],
+            1,
+        );
 
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn());
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
 
         expect(await result.getPageRaster(1)).toEqual({
             dpi: 600,
@@ -214,18 +367,37 @@ describe('ocr dpi detection', () => {
         });
     });
 
-    it('recognizes pdfimages stencil rows as dominant bilevel sources', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio',
-                '1 0 image 1200 1800 rgb 3 8 jpeg no 10 0 300 300 1M 10%',
-                '1 1 stencil 1200 1800 gray 1 1 jbig2 no 11 0 300 300 1M 1%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+    it('recognizes I1 stencil occurrences as dominant bilevel sources', async () => {
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 1200,
+                            heightPx: 1800,
+                            bitsPerComponent: 8,
+                            objectNumber: 10,
+                            xPpi: 300,
+                            yPpi: 300,
+                        }),
+                        makeUse({
+                            kind: 'stencil',
+                            widthPx: 1200,
+                            heightPx: 1800,
+                            bitsPerComponent: 1,
+                            objectNumber: 11,
+                            xPpi: 300,
+                            yPpi: 300,
+                        }),
+                    ],
+                },
+            ],
+            1,
+        );
 
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn());
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
 
         expect(await result.getPageRaster(1)).toEqual({
             dpi: 300,
@@ -237,209 +409,207 @@ describe('ocr dpi detection', () => {
         });
     });
 
-    it('returns the document dpi for the legacy detector', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio',
-                '   1     0 image    1262  1036  gray    1   8  jpeg   no      3421  0   200   200 62.8K 4.9%',
-            ].join('\n'),
-            stderr: '',
-            exitCode: 0,
-        });
+    it('returns the document dpi via detectSourceDpi', async () => {
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [makeUse({widthPx: 1262, heightPx: 1036, objectNumber: 3421, xPpi: 200, yPpi: 200})],
+                },
+            ],
+            1,
+        );
 
-        await expect(detectSourceDpi('/tmp/input.pdf', '/bin/pdfimages', vi.fn())).resolves.toBe(200);
+        await expect(detectSourceDpi('/tmp/input.pdf', vi.fn())).resolves.toBe(200);
     });
 
-    it('probes selected OCR pages without scanning unselected gaps', async () => {
-        mocks.runOcrCommand.mockResolvedValue({
-            stdout: '',
-            stderr: '',
-            exitCode: 0,
-        });
+    it('probes selected OCR pages in one deduplicated sorted I1 request and never sets compactLayeredPageCountComplete on partial ranges', async () => {
+        mockI1SingleResponse(
+            [
+                {pageNumber: 4, rasterUses: []},
+                {pageNumber: 9, rasterUses: []},
+            ],
+            20,
+        );
 
-        await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn(), undefined, undefined, [9, 4, 4]);
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn(), undefined, [9, 4, 4]);
 
-        expect(mocks.runOcrCommand.mock.calls.map(([, args]) => args)).toEqual([
-            ['-f', '4', '-l', '4', '-list', '/tmp/input.pdf'],
-            ['-f', '9', '-l', '9', '-list', '/tmp/input.pdf'],
-        ]);
+        expect(result.compactLayeredPageCountComplete).toBe(false);
+        const inspectCalls = mocks.runOcrCommand.mock.calls.filter(([, args]) => !(args as string[]).includes('--close-session'));
+        expect(inspectCalls).toHaveLength(1);
+        expect(inspectCalls[0]?.[1]).toEqual(
+            expect.arrayContaining(['inspect-scan-cleanup-pdf', '--input', '/tmp/input.pdf', '--pages', '4,9', '--session-id']),
+        );
+        const closeCalls = mocks.runOcrCommand.mock.calls.filter(([, args]) => (args as string[]).includes('--close-session'));
+        expect(closeCalls).toHaveLength(1);
     });
 
-    it('keeps sparse selected OCR pages in separate pdfimages probes', async () => {
-        mocks.runOcrCommand.mockResolvedValue({
-            stdout: '',
-            stderr: '',
-            exitCode: 0,
-        });
-
-        await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn(), undefined, undefined, [1, 1_024]);
-
-        expect(mocks.runOcrCommand).toHaveBeenCalledTimes(2);
-        expect(mocks.runOcrCommand.mock.calls.map(([, args]) => args)).toEqual([
-            ['-f', '1', '-l', '1', '-list', '/tmp/input.pdf'],
-            ['-f', '1024', '-l', '1024', '-list', '/tmp/input.pdf'],
-        ]);
-        // A one-page probe still starts pdfimages and opens the whole PDF.
-        expect(mocks.runOcrCommand.mock.calls.map(([, , options]) => options?.timeoutMs)).toEqual([5_625, 5_625]);
-    });
-
-    it('probes every page in bounded chunks for long documents', async () => {
-        const firstBatchEntered = Promise.withResolvers<undefined>();
-        let activeProbes = 0;
-        let peakProbes = 0;
-        let enteredProbes = 0;
-        const probeTimeouts: number[] = [];
-        mocks.runOcrCommand.mockImplementation(async (_binary, args: string[], options: {timeoutMs?: number}) => {
-            probeTimeouts.push(options.timeoutMs ?? 0);
-            activeProbes += 1;
-            peakProbes = Math.max(peakProbes, activeProbes);
-            enteredProbes += 1;
-            if (enteredProbes === 4) {
-                firstBatchEntered.resolve(undefined);
+    it('probes whole long documents in bounded 256-page I1 windows over one cached session', async () => {
+        const seenRanges: string[] = [];
+        const sessionIds = new Set<string>();
+        mocks.runOcrCommand.mockImplementation(async (_command: string, args: string[]) => {
+            if (args.includes('--close-session')) {
+                return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
             }
-            await firstBatchEntered.promise;
-            try {
-                const firstPage = Number(args[args.indexOf('-f') + 1]);
-                const lastPage = Number(args[args.indexOf('-l') + 1]);
-                return {
-                    stdout: [
-                        'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio',
-                        ...Array.from({length: lastPage - firstPage + 1}, (_value, index) => {
-                            const page = firstPage + index;
-                            return `   ${page}     0 image    1800  2700  gray    1   8  image  no      3421  0   360   360 1.0K 1.0%`;
-                        }),
-                    ].join('\n'),
-                    stderr: '',
-                    exitCode: 0,
-                };
-            } finally {
-                activeProbes -= 1;
-            }
+            const rangeArg = args[args.indexOf('--pages-range') + 1]!;
+            seenRanges.push(rangeArg);
+            sessionIds.add(args[args.indexOf('--session-id') + 1]!);
+            const [firstStr, lastStr] = rangeArg.split(':');
+            const firstPage = Number(firstStr);
+            const lastPage = Math.min(4096, Number(lastStr));
+            return {
+                stdout: JSON.stringify({
+                    pageCount: 4096,
+                    pages: Array.from({length: lastPage - firstPage + 1}, (_unused, idx) => ({
+                        pageNumber: firstPage + idx,
+                        rasterInventoryComplete: true,
+                        hasAnnotations: false,
+                        rasterUses: [makeUse({widthPx: 1800, heightPx: 2700, objectNumber: 3421, xPpi: 360, yPpi: 360})],
+                    })),
+                }),
+                stderr: '',
+                exitCode: 0,
+            };
         });
         const progress: Array<[number, number]> = [];
 
-        const result = await detectSourceDpiDetails(
-            '/tmp/input.pdf',
-            '/bin/pdfimages',
-            vi.fn(),
-            undefined,
-            undefined,
-            Array.from({length: 4096}, (_value, index) => index + 1),
-            (completed, total) => progress.push([completed, total]),
+        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn(), undefined, undefined, (completed, total) =>
+            progress.push([completed, total]),
         );
 
-        expect(mocks.runOcrCommand).toHaveBeenCalledTimes(4);
-        expect(peakProbes).toBe(4);
-        expect(probeTimeouts).toEqual([30_000, 30_000, 30_000, 30_000]);
+        expect(seenRanges).toHaveLength(16);
+        expect(seenRanges[0]).toBe('1:256');
+        expect(seenRanges.at(-1)).toBe('3841:4096');
+        expect(sessionIds.size).toBe(1);
         expect(progress.at(-1)).toEqual([4096, 4096]);
-        expect(mocks.runOcrCommand.mock.calls[0]?.[1]).toEqual(['-f', '1', '-l', '1024', '-list', '/tmp/input.pdf']);
-        expect(mocks.runOcrCommand.mock.calls.at(-1)?.[1]).toEqual(['-f', '3073', '-l', '4096', '-list', '/tmp/input.pdf']);
-        expect(mocks.runOcrCommand).not.toHaveBeenCalledWith(
-            '/bin/pdfimages',
-            ['-f', '1', '-l', '392', '-list', '/tmp/input.pdf'],
-            expect.anything(),
-        );
         expect(result.documentDpi).toBe(360);
-        let detectedPageCount = 0;
-        for (let pageNumber = 1; pageNumber <= 4_096; pageNumber += 1) {
-            if ((await result.getPageRaster(pageNumber)) !== undefined) {
-                detectedPageCount += 1;
-            }
-        }
-        expect(detectedPageCount).toBe(4096);
+        expect(result.compactLayeredPageCountComplete).toBe(true);
         expect((await result.getPageRaster(1))?.dpi).toBe(360);
-        expect((await result.getPageRaster(196))?.dpi).toBe(360);
-        expect((await result.getPageRaster(392))?.dpi).toBe(360);
+        expect((await result.getPageRaster(4096))?.dpi).toBe(360);
     });
 
-    it('propagates failed probes instead of inventing source raster facts', async () => {
-        mocks.runOcrCommand.mockRejectedValueOnce(new Error('pdfimages(-list) timed out'));
-        await expect(detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn())).rejects.toThrow('pdfimages(-list) timed out');
-    });
-
-    it('reports a probe whose process may still run when another probe failed first', async () => {
-        mocks.runOcrCommand
-            .mockRejectedValueOnce(new Error('pdfimages(-list) exited with code 1'))
-            .mockRejectedValueOnce(
-                markUnprovenNativeTermination(new Error('pdfimages(-list) timed out'), 'pdfimages process tree was not proven dead'),
-            );
-
-        const failure = await detectSourceDpiDetails('/tmp/input.pdf', '/bin/pdfimages', vi.fn(), undefined, undefined, [1, 9]).catch(
-            (error: unknown) => error,
+    it('never sets compactLayeredPageCountComplete when a late page is incomplete or unexamined', async () => {
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [
+                        makeUse({kind: 'image', widthPx: 706, heightPx: 1067, bitsPerComponent: 8, objectNumber: 10, xPpi: 120, yPpi: 120}),
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 2119,
+                            heightPx: 3204,
+                            bitsPerComponent: 8,
+                            objectNumber: 11,
+                            xPpi: 360,
+                            yPpi: 360,
+                        }),
+                        makeUse({
+                            kind: 'smask',
+                            widthPx: 2119,
+                            heightPx: 3204,
+                            bitsPerComponent: 1,
+                            objectNumber: 11,
+                            xPpi: 360,
+                            yPpi: 360,
+                        }),
+                    ],
+                },
+                {
+                    pageNumber: 2,
+                    rasterUses: [],
+                    rasterInventoryComplete: false,
+                    rasterInventoryIncompleteReason: 'extgstate-smask-group',
+                },
+            ],
+            2,
         );
 
-        expect(getUnprovenNativeTerminationDetail(failure)).toBe('pdfimages process tree was not proven dead');
-        expect(failure).toMatchObject({message: expect.stringContaining('exited with code 1')});
-        expect(failure).toMatchObject({message: expect.stringContaining('timed out')});
+        const incompleteResult = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
+        expect(incompleteResult.compactLayeredPageCountComplete).toBe(false);
+
+        // Unexamined page (pageCount = 3, only pages 1 and 2 returned) must also remain incomplete.
+        mockI1SingleResponse(
+            [
+                {
+                    pageNumber: 1,
+                    rasterUses: [makeUse({widthPx: 1200, heightPx: 1800, xPpi: 300, yPpi: 300})],
+                },
+                {
+                    pageNumber: 2,
+                    rasterUses: [makeUse({widthPx: 1200, heightPx: 1800, xPpi: 300, yPpi: 300})],
+                },
+            ],
+            3,
+        );
+        const missingPageResult = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
+        expect(missingPageResult.compactLayeredPageCountComplete).toBe(false);
     });
 
-    it('passes a 32 MiB stdout ceiling on direct scan-cleanup worker pdfimages(-list) probes', async () => {
-        const seenOptions: IScanCleanupRunCommandOptions[] = [];
-        const listing = [
-            'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio',
-            '--------------------------------------------------------------------------------------------',
-            ...Array.from({length: 286}, (_unused, pageIndex) =>
-                Array.from(
-                    {length: 14},
-                    (_img, imageIndex) =>
-                        `${String(pageIndex + 1).padStart(4)} ${String(imageIndex).padStart(5)} image    2400  3600  rgb     3   8  jpeg   no    ${String(pageIndex * 14 + imageIndex + 10).padStart(6)}  0   300   300 120K 10%`,
-                ).join('\n'),
-            ),
-        ].join('\n');
-        expect(Buffer.byteLength(listing, 'utf8')).toBeGreaterThan(262_144);
+    it('propagates failed I1 probes instead of inventing source raster facts', async () => {
+        mocks.runOcrCommand.mockRejectedValueOnce(new Error('evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out'));
+        await expect(detectSourceDpiDetails('/tmp/input.pdf', vi.fn())).rejects.toThrow(
+            'evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out',
+        );
+    });
 
-        const runCommand = vi.fn(async (_command: string, _args: string[], options?: IScanCleanupRunCommandOptions) => {
+    it('preserves K1 unproven termination and skips session close when termination was not proven', async () => {
+        const unproven = markUnprovenNativeTermination(
+            new Error('evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out'),
+            'page-ops worker exit not proven',
+        );
+        mocks.runOcrCommand.mockRejectedValueOnce(unproven);
+
+        const failure = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn(), undefined, [1, 9]).catch((error: unknown) => error);
+
+        expect(getUnprovenNativeTerminationDetail(failure)).toBe('page-ops worker exit not proven');
+        expect(mocks.runOcrCommand).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes a 32 MiB stdout ceiling with rejectOnStdoutTruncation on I1 probes', async () => {
+        const seenOptions: IScanCleanupRunCommandOptions[] = [];
+        const runCommand = vi.fn(async (_command: string, args: string[], options?: IScanCleanupRunCommandOptions) => {
+            if (args.includes('--close-session')) {
+                return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
+            }
             if (options !== undefined) {
                 seenOptions.push(options);
             }
-            const limit = options?.maxStdoutBytes ?? 262_144;
-            if (Buffer.byteLength(listing, 'utf8') > limit && options?.rejectOnStdoutTruncation !== false) {
-                throw new Error(`pdfimages(-list) stdout exceeded ${limit} bytes`);
-            }
             return {
-                stdout: listing,
+                stdout: JSON.stringify({
+                    pageCount: 1,
+                    pages: [
+                        {
+                            pageNumber: 1,
+                            rasterInventoryComplete: true,
+                            hasAnnotations: false,
+                            rasterUses: [makeUse({widthPx: 2400, heightPx: 3600, xPpi: 300, yPpi: 300})],
+                        },
+                    ],
+                }),
                 stderr: '',
                 exitCode: 0,
             };
         });
 
-        const result = await detectCoreSourceDpiDetails(
-            '/tmp/book.pdf',
-            '/bin/pdfimages',
-            vi.fn(),
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            runCommand,
-        );
+        const result = await detectCoreSourceDpiDetails('/tmp/book.pdf', vi.fn(), undefined, undefined, undefined, runCommand, {
+            pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
+        });
 
         expect(seenOptions).toHaveLength(1);
         expect(seenOptions[0]?.maxStdoutBytes).toBe(32 * 1024 * 1024);
-        expect(seenOptions[0]?.rejectOnStdoutTruncation).not.toBe(false);
+        expect(seenOptions[0]?.rejectOnStdoutTruncation).toBe(true);
         expect(result.documentDpi).toBe(300);
-        expect((await result.getPageRaster(286))?.dpi).toBe(300);
     });
 
-    it('raises maxStdoutBytes above 256 KiB so multi-hundred-page tiled listings do not truncate', async () => {
-        mocks.runOcrCommand.mockResolvedValueOnce({
-            stdout: [
-                'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio',
-                '--------------------------------------------------------------------------------------------',
-                '   1     0 image    1200  1800  gray    1   8  jpeg   no         3  0   300   300  120K  10%',
-            ].join('\n'),
-            stderr: '',
-        });
+    it('verifies I1, I2, and I3 Wasm capabilities directly without requiring Poppler or pdfimages', async () => {
+        expect(verifyPdfPageOpsRasterCapabilities()).toBe(true);
+        expect(verifyPdfPageOpsRasterCapabilities(null)).toBe(false);
 
-        await detectSourceDpiDetails('/tmp/tiled-286p.pdf', '/bin/pdfimages', vi.fn(), undefined, undefined, [1, 2, 3]);
-
-        expect(mocks.runOcrCommand).toHaveBeenCalledWith(
-            '/bin/pdfimages',
-            ['-f', '1', '-l', '3', '-list', '/tmp/tiled-286p.pdf'],
-            expect.objectContaining({
-                commandLabel: 'pdfimages(-list)',
-                maxStdoutBytes: 32 * 1024 * 1024,
-            }),
-        );
+        const dir = await makeTempDir();
+        const bogusWasm = join(dir, 'corrupt.wasm');
+        await writeFile(bogusWasm, 'not-a-wasm-module');
+        expect(verifyPdfPageOpsRasterCapabilities(bogusWasm)).toBe(false);
+        expect(verifyPdfPageOpsRasterCapabilities(join(dir, 'missing.wasm'))).toBe(false);
     });
 });

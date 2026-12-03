@@ -17,7 +17,14 @@ resolve_release_target_platform_arch "$platform" "$arch"
 platform_arch="$RELEASE_PLATFORM_ARCH"
 
 release_entries_file="$(mktemp)"
-trap 'rm -f "$release_entries_file"' EXIT
+windows_pe_files=""
+cleanup_temp_files() {
+  rm -f "$release_entries_file"
+  if [ -n "$windows_pe_files" ]; then
+    rm -f "$windows_pe_files"
+  fi
+}
+trap cleanup_temp_files EXIT
 if ! node --import tsx scripts/runNativeResourceManifestCli.ts packaged-entries "$platform_arch" > "$release_entries_file"; then
   echo "Error: Unable to load packaged release targets"
   exit 1
@@ -33,7 +40,7 @@ while IFS=$'\037' read -r entry_scope staged_root _relative_path _entry_type _en
     break
   fi
 done < "$release_entries_file"
-if [ -z "$sentinel_family_root" ]; then
+if [ -z "$sentinel_family_root" ] && [ "$platform" != "linux" ]; then
   echo "Error: Release target manifest has no native tool families"
   exit 1
 fi
@@ -53,7 +60,13 @@ if [ "$platform" = "mac" ]; then
   done < <(find "$release_dir" -path "*/Contents/MacOS/native-tools" -type d -print0)
 else
   while IFS= read -r -d '' candidate; do
-    if [ -d "$candidate/$sentinel_family_root/$platform_arch" ]; then
+    if [ -n "$sentinel_family_root" ]; then
+      if [ -d "$candidate/$sentinel_family_root/$platform_arch" ]; then
+        resource_root="$candidate"
+        native_tool_root="$candidate"
+        break
+      fi
+    elif [ -d "$candidate/tesseract/tessdata" ]; then
       resource_root="$candidate"
       native_tool_root="$candidate"
       break
@@ -62,7 +75,7 @@ else
 fi
 
 if [ -z "$resource_root" ] || [ -z "$native_tool_root" ]; then
-  echo "Error: Could not locate packaged native tools for $platform_arch in $release_dir/"
+  echo "Error: Could not locate packaged resources for $platform_arch in $release_dir/"
   exit 1
 fi
 
@@ -254,6 +267,38 @@ if ! find "$tessdata_dir" -maxdepth 1 -type f -name '*.traineddata' -print -quit
 fi
 verify_tessdata_bundle_complete "$tessdata_dir"
 
+assert_retired_native_family_absent() {
+  local family="$1"
+  if [ -e "$native_tool_root/$family" ]; then
+    echo "Error: Retired $family native tool directory must not be packaged: $native_tool_root/$family"
+    exit 1
+  fi
+  if [ "$resource_root" != "$native_tool_root" ] && [ -e "$resource_root/$family" ]; then
+    echo "Error: Retired $family native tool directory must not be packaged in resources: $resource_root/$family"
+    exit 1
+  fi
+}
+
+for retired_family in poppler scan-cleanup pdf-image-combine; do
+  assert_retired_native_family_absent "$retired_family"
+done
+
+retired_exe_suffix=""
+if [ "$platform" = "win" ]; then
+  retired_exe_suffix=".exe"
+fi
+for retired_bin in pdftoppm pdftotext pdfinfo pdfimages pdftocairo evb-scan-cleanup evb-pdf-image-combine; do
+  retired_name="${retired_bin}${retired_exe_suffix}"
+  if find "$native_tool_root" -name "$retired_name" -print -quit 2>/dev/null | grep -q .; then
+    echo "Error: Retired $retired_name executable must not be packaged under $native_tool_root"
+    exit 1
+  fi
+  if [ "$resource_root" != "$native_tool_root" ] && find "$resource_root" -name "$retired_name" -print -quit 2>/dev/null | grep -q .; then
+    echo "Error: Retired $retired_name executable must not be packaged under $resource_root"
+    exit 1
+  fi
+done
+
 packaged_entry_path() {
   local requested_id="$1"
   local entry_scope
@@ -277,7 +322,7 @@ find_tool_files() {
   local kind="$2"
   local staged_root
 
-  for staged_root in "${packaged_family_roots[@]}"; do
+  for staged_root in ${packaged_family_roots[@]+"${packaged_family_roots[@]}"}; do
     local dir="$native_tool_root/$staged_root/$tag/$kind"
     if [ -d "$dir" ]; then
       find "$dir" -type f
@@ -406,45 +451,6 @@ run_macos_packaged_tool_smoke() {
   rm -f "$output_file"
 }
 
-host_release_arch() {
-  case "$(uname -m)" in
-    x86_64|amd64)
-      echo "x64"
-      ;;
-    arm64|aarch64)
-      echo "arm64"
-      ;;
-    *)
-      echo "unknown"
-      ;;
-  esac
-}
-
-host_can_execute_target() {
-  local target_platform="$1"
-  local target_arch="$2"
-  local host_os
-  host_os="$(uname -s)"
-  local host_arch
-  host_arch="$(host_release_arch)"
-
-  if [ "$host_arch" != "$target_arch" ]; then
-    return 1
-  fi
-
-  case "$target_platform:$host_os" in
-    linux:Linux)
-      return 0
-      ;;
-    win:MINGW*|win:MSYS*|win:CYGWIN*)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
 windows_pe_allowed_machines_for_release_arch() {
   case "$1" in
     arm64)
@@ -460,51 +466,25 @@ windows_pe_allowed_machines_for_release_arch() {
   esac
 }
 
-# Shares the one exit-code and output-signature policy with the macOS helper
-# (scripts/release/native-tool-smoke-policy.mjs) instead of carrying a second,
-# looser expectation per call site.
-run_host_packaged_tool_smoke() {
-  local tool_name="$1"
-  shift
-  local tool_path="$1"
-  shift
-  local output_file
-  output_file="$(mktemp)"
-
-  if [ ! -f "$tool_path" ]; then
-    echo "Error: Missing packaged tool for smoke test ($tool_path)"
-    exit 1
-  fi
-
-  echo "Smoke testing packaged tool: $tool_path $*"
-  local exit_code=0
-  "$tool_path" "$@" >"$output_file" 2>&1 || exit_code=$?
-
-  if ! node scripts/release/assert-packaged-tool-smoke.mjs "$tool_name" "$exit_code" "$output_file"; then
-    cat "$output_file"
-    rm -f "$output_file"
-    if [ "$exit_code" -eq 0 ]; then
-      exit 1
-    fi
-    exit "$exit_code"
-  fi
-
-  rm -f "$output_file"
-}
-
-# A version number cannot tell a current sidecar from one built before the
-# fields its consumers now read. This runs the packaged binary over a synthesized spread and asserts the fold-clip
-# terms come back in the metadata it writes.
+# A version number cannot tell a current cleanup module from one built before the
+# fields its consumers now read. This runs the unpacked scan-cleanup worker and
+# WASM module over a synthesized spread and asserts the fold-clip terms come back
+# in both leaves' metadata.
 run_packaged_scan_cleanup_fold_clip_smoke() {
-  local tool_path="$1"
+  local worker_path="$resource_root/app.asar.unpacked/dist-electron/scan-cleanup-engine-worker.js"
+  local wasm_path="$resource_root/app.asar.unpacked/nuxt-output/public/wasm/evb-scan-cleanup.wasm"
 
-  if [ ! -f "$tool_path" ]; then
-    echo "Error: Missing packaged tool for fold-clip smoke test ($tool_path)"
+  if [ ! -f "$worker_path" ]; then
+    echo "Error: Missing packaged scan-cleanup worker for fold-clip smoke test ($worker_path)"
+    exit 1
+  fi
+  if [ ! -f "$wasm_path" ]; then
+    echo "Error: Missing packaged scan-cleanup WASM module for fold-clip smoke test ($wasm_path)"
     exit 1
   fi
 
-  echo "Functionally smoke testing packaged sidecar metadata: $tool_path"
-  if ! node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs "$tool_path"; then
+  echo "Functionally smoke testing packaged scan-cleanup WASM metadata: $worker_path ($wasm_path)"
+  if ! node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs "$worker_path" "$wasm_path"; then
     exit 1
   fi
 }
@@ -564,59 +544,45 @@ if [ "$platform" = "mac" ]; then
     exit 1
   fi
 
-  run_macos_packaged_tool_smoke "pdfinfo" "$(packaged_entry_path pdfinfo)" -v
-  run_macos_packaged_tool_smoke "pdftoppm" "$(packaged_entry_path pdftoppm)" -v
-  run_macos_packaged_tool_smoke "pdftotext" "$(packaged_entry_path pdftotext)" -v
   run_macos_packaged_tool_smoke "pdf-print-dialog" "$(packaged_entry_path pdf-print-dialog)" --version
-  run_macos_packaged_tool_smoke "evb-pdf-image-combine" "$(packaged_entry_path evb-pdf-image-combine)" --version
-  run_macos_packaged_tool_smoke "evb-pdf-image-combine-compact-manifest" "$(packaged_entry_path evb-pdf-image-combine)" --compact-manifest
-  run_macos_packaged_tool_smoke "evb-scan-cleanup" "$(packaged_entry_path evb-scan-cleanup)" --version
-  if is_macos_app_adhoc_signed "$mac_app_path"; then
-    echo "Named gap: skipping the packaged sidecar fold-clip smoke for $platform_arch; an ad-hoc signed app is killed by provenance policy when run in place, and this smoke needs the packaged binary to write its own outputs."
-  else
-    run_packaged_scan_cleanup_fold_clip_smoke "$(packaged_entry_path evb-scan-cleanup)"
-  fi
+  run_packaged_scan_cleanup_fold_clip_smoke
 fi
 
 if [ "$platform" = "linux" ]; then
-  if ! command -v ldd >/dev/null 2>&1; then
-    echo "Error: ldd is required for linux dependency verification"
-    exit 1
-  fi
-
-  unresolved=0
-  while IFS= read -r file; do
-    if ! file "$file" 2>/dev/null | grep -q 'ELF'; then
-      continue
+  if [ "${#packaged_family_roots[@]}" -gt 0 ]; then
+    if ! command -v ldd >/dev/null 2>&1; then
+      echo "Error: ldd is required for linux dependency verification"
+      exit 1
     fi
 
-    refs="$(ldd "$file" 2>/dev/null || true)"
-    if echo "$refs" | grep -q 'not found'; then
-      echo "Error: Missing shared library dependency in $file"
-      echo "$refs" | sed 's/^/  /'
-      unresolved=1
+    unresolved=0
+    while IFS= read -r file; do
+      if ! file "$file" 2>/dev/null | grep -q 'ELF'; then
+        continue
+      fi
+
+      refs="$(ldd "$file" 2>/dev/null || true)"
+      if echo "$refs" | grep -q 'not found'; then
+        echo "Error: Missing shared library dependency in $file"
+        echo "$refs" | sed 's/^/  /'
+        unresolved=1
+      fi
+    done < <(
+      find_tool_files "$platform_arch" "bin"
+      find_tool_files "$platform_arch" "lib"
+    )
+
+    if [ "$unresolved" -ne 0 ]; then
+      exit 1
     fi
-  done < <(
-    find_tool_files "$platform_arch" "bin"
-    find_tool_files "$platform_arch" "lib"
-  )
-
-  if [ "$unresolved" -ne 0 ]; then
-    exit 1
   fi
 
-  if host_can_execute_target "$platform" "$arch"; then
-    run_host_packaged_tool_smoke "evb-scan-cleanup" "$(packaged_entry_path evb-scan-cleanup)" --version
-    run_packaged_scan_cleanup_fold_clip_smoke "$(packaged_entry_path evb-scan-cleanup)"
-  else
-    echo "Named gap: no packaged-binary execution evidence for $platform_arch; host $(uname -s)/$(uname -m) cannot execute the target. Evidence for this leg is limited to the static ELF dependency checks above."
-  fi
+  run_packaged_scan_cleanup_fold_clip_smoke
 fi
 
 if [ "$platform" = "win" ]; then
   script_dir="$(cd "$(dirname "$0")" && pwd)"
   windows_pe_files="$(mktemp)"
-  trap 'rm -f "$windows_pe_files"' EXIT
   find_tool_files "$platform_arch" "bin" | grep -Ei '\.(exe|dll)$' > "$windows_pe_files" || true
 
   if ! node "$script_dir/release/windows-pe-dependencies.mjs" verify \
@@ -628,14 +594,9 @@ if [ "$platform" = "win" ]; then
   fi
 
   rm -f "$windows_pe_files"
-  trap - EXIT
+  windows_pe_files=""
 
-  if host_can_execute_target "$platform" "$arch"; then
-    run_host_packaged_tool_smoke "evb-scan-cleanup" "$(packaged_entry_path evb-scan-cleanup)" --version
-    run_packaged_scan_cleanup_fold_clip_smoke "$(packaged_entry_path evb-scan-cleanup)"
-  else
-    echo "Named gap: no packaged-binary execution evidence for $platform_arch; host $(uname -s)/$(uname -m) cannot execute the target. The release workflow uses windows-11-arm for this lane; this fallback is retained for cross-host invocations. Evidence for this invocation is limited to the static PE machine and dependency checks above."
-  fi
+  run_packaged_scan_cleanup_fold_clip_smoke
 fi
 
 echo "Native tool packaging verification passed for $platform_arch"

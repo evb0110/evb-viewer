@@ -984,7 +984,7 @@ describe('registerDjvuIpcAdapter', () => {
                 queued: 1,
                 used: {
                     cpuTokens: 2,
-                    nativeProcesses: 2,
+                    nativeProcesses: 0,
                     ioWeight: 2,
                 },
             });
@@ -1113,7 +1113,7 @@ describe('registerDjvuIpcAdapter', () => {
                 queued: 1,
                 used: {
                     cpuTokens: 1,
-                    nativeProcesses: 1,
+                    nativeProcesses: 0,
                     ioWeight: 1,
                 },
             });

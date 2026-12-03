@@ -2,7 +2,8 @@ import {execFile, spawn} from 'node:child_process';
 import {APP_LOG_FILE_NAME, decodeLogRecord, formatLogData} from '@contracts/logRecord';
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {copyFile, readFile, writeFile} from 'node:fs/promises';
+import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
@@ -10,6 +11,7 @@ import puppeteer from 'puppeteer-core';
 import type {Browser, Page} from 'puppeteer-core';
 import {collectDescendantPidsUnix, findFreePort} from '@scripts/electron-run/electronRunProcessTree';
 import {emulateAutomationFocus} from '@scripts/electron-run/emulateAutomationFocus';
+import {assertNoRetiredNativeToolRequests, stripRetiredNativeToolEnv} from '@scripts/release/assertNoPackagedRendererFailures';
 import {startOwnedPackagedProcess, type TOwnedHelperCleanup} from '@scripts/release/runPackagedAutomation';
 import {establishUserEnvironment} from '@tests/e2e/electron/helpers/userEnvironment';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
@@ -46,6 +48,7 @@ export interface IArguments {
 interface IDetectionSample {
     completed: number;
     pendingThumbnails: number;
+    step: string | null;
     text: string;
     total: number;
 }
@@ -183,6 +186,7 @@ async function detectionSample(page: Page): Promise<IDetectionSample | null> {
             return {
                 completed: Number(match[1]),
                 pendingThumbnails: document.querySelectorAll('.scan-thumbnail-detection-pending').length,
+                step: status?.closest<HTMLElement>('.scan-cleanup-activity')?.getAttribute('data-step') ?? null,
                 text: text.trim(),
                 total: Number(match[2]),
             };
@@ -194,18 +198,32 @@ async function detectionSample(page: Page): Promise<IDetectionSample | null> {
 async function waitForCompleteDetection(page: Page, expectedPageCount: number) {
     const samples: IDetectionSample[] = [];
     let lastCompleted = -1;
+    let lastStep: string | null = null;
+    const seenSteps = new Set<string>();
     const deadline = Date.now() + DETECTION_TIMEOUT_MS;
     while (Date.now() < deadline) {
         const sample = await detectionSample(page);
-        if (sample && sample.completed !== lastCompleted) {
-            if (sample.completed < lastCompleted) {
-                throw new Error(`Detection counter moved backward: ${lastCompleted} -> ${sample.completed}`);
+        if (sample) {
+            if (sample.step !== lastStep) {
+                if (sample.step !== null && seenSteps.has(sample.step)) {
+                    throw new Error(`Detection step regressed: ${String(lastStep)} -> ${sample.step}`);
+                }
+                if (lastStep !== null) {
+                    seenSteps.add(lastStep);
+                }
+                lastStep = sample.step;
+                lastCompleted = -1;
             }
-            if (sample.total !== expectedPageCount) {
-                throw new Error(`Detection counter total is ${sample.total}; expected ${expectedPageCount}`);
+            if (sample.completed !== lastCompleted) {
+                if (sample.completed < lastCompleted) {
+                    throw new Error(`Detection counter moved backward: ${lastCompleted} -> ${sample.completed}`);
+                }
+                if (sample.total !== expectedPageCount) {
+                    throw new Error(`Detection counter total is ${sample.total}; expected ${expectedPageCount}`);
+                }
+                samples.push(sample);
+                lastCompleted = sample.completed;
             }
-            samples.push(sample);
-            lastCompleted = sample.completed;
         }
         const state = await evaluateInPage(
             page,
@@ -583,27 +601,36 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
         sha256: await sha256(args.executablePath),
     };
     const cdpPort = await findFreePort();
-    // The artifact directory is the owned run root. The shared owner claims
-    // it empty and unused before anything is written, so a rerun or a
-    // concurrent run is refused without touching another run's evidence.
-    const owned = await startOwnedPackagedProcess({
-        executablePath: args.executablePath,
-        workDirectory: args.artifactDir,
-        sessionName: 'packaged-scan-cleanup-verification',
-        args: [
-            '--no-sandbox',
-            '--disable-setuid-sandbox',
-            `--force-device-scale-factor=${String(DEVICE_SCALE_FACTOR)}`,
-            `--remote-debugging-port=${cdpPort}`,
-        ],
-        env: {
-            ...process.env,
-            EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
-            EVB_SCAN_CLEANUP_EVIDENCE_DIR: nativeMetadataPath,
-            ELECTRON_FILE_LOG_LEVEL: 'debug',
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    // Keep the isolated PATH shadow root outside args.artifactDir so the shared
+    // packaged-process owner still sees an empty run root before launch.
+    const isolatedPathDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-scan-cleanup-path-'));
+    let owned: Awaited<ReturnType<typeof startOwnedPackagedProcess>>;
+    try {
+        // The artifact directory is the owned run root. The shared owner claims
+        // it empty and unused before anything is written, so a rerun or a
+        // concurrent run is refused without touching another run's evidence.
+        owned = await startOwnedPackagedProcess({
+            executablePath: args.executablePath,
+            workDirectory: args.artifactDir,
+            sessionName: 'packaged-scan-cleanup-verification',
+            args: [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                `--force-device-scale-factor=${String(DEVICE_SCALE_FACTOR)}`,
+                `--remote-debugging-port=${cdpPort}`,
+            ],
+            env: {
+                ...stripRetiredNativeToolEnv(process.env, {shadowDirRoot: isolatedPathDirectory}),
+                EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
+                EVB_SCAN_CLEANUP_EVIDENCE_DIR: nativeMetadataPath,
+                ELECTRON_FILE_LOG_LEVEL: 'debug',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+    } catch (error) {
+        await rm(isolatedPathDirectory, {recursive: true, force: true}).catch(() => {});
+        throw error;
+    }
     const {child} = owned;
     const appLogPath = path.join(owned.logDirectory, APP_LOG_FILE_NAME);
     const failures: unknown[] = [];
@@ -748,6 +775,8 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
             if (resourceSummary.status === 'failed') {
                 throw new Error(`Packaged scan-cleanup resource sampling failed: ${resourceSummary.reason}`);
             }
+            const appLogContents = await readFile(appLogPath, 'utf8').catch(() => '');
+            assertNoRetiredNativeToolRequests([appLogContents, stderr]);
             console.log(
                 'Packaged scan-cleanup scale verification passed: ' +
                     `${String(args.expectedPageCount)} pages analyzed, ` +
@@ -768,6 +797,8 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
             if (!logEvidence) {
                 throw new Error('Packaged cleanup logs lack exact pinned/absent/mismatched evidence');
             }
+            const appLogContents = await readFile(appLogPath, 'utf8').catch(() => '');
+            assertNoRetiredNativeToolRequests([appLogContents, stderr]);
             console.log('Packaged verification stage: rasterized final-PDF audit started');
             await runArtifactAudit(args, sourceCopyPath, outputCopyPath);
             console.log('Packaged verification stage: rasterized final-PDF audit passed');
@@ -819,6 +850,7 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
     } finally {
         process.off('SIGINT', stopOnSignal);
         process.off('SIGTERM', stopOnSignal);
+        await rm(isolatedPathDirectory, {recursive: true, force: true}).catch(() => {});
     }
     if (failures.length > 1) {
         throw new AggregateError(failures, 'Packaged scan-cleanup verification and its teardown failed');

@@ -30,7 +30,7 @@ import {
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
 import {readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
 
@@ -247,7 +247,7 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
             function appearanceHash(label: string) {
                 const prefix = join(artifactDirectory, label);
                 execFileSync(
-                    getPdfNativeToolPaths().pdftoppm,
+                    resolveExternalPdfOracle('pdftoppm'),
                     [
                         '-r',
                         '72',
@@ -940,7 +940,7 @@ describe('Electron E2E - pending external page drop', () => {
         await clickToolbarButtonWhenEnabled(page, 'Redo');
         await page.waitForFunction(() => window.__evbTestApi?.readActiveWorkspaceStateValues(['totalPages']).totalPages === 3);
         await saveViaVisibleToolbar(page, SAVE_TIMEOUT_MS, fixture);
-        const savedText = execFileSync(getPdfNativeToolPaths().pdftotext, [fixture, '-'], {encoding: 'utf8'});
+        const savedText = execFileSync(resolveExternalPdfOracle('pdftotext'), [fixture, '-'], {encoding: 'utf8'});
         expect(Array.from(savedText.matchAll(/Page (\d+) sample text for annotations/g), (match) => match[1])).toEqual(['2', '3', '4']);
         const reopen = copyFreshFixture(fixture, 'pending-drop-reopen');
         await openPdfInApp(page, reopen);

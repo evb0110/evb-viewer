@@ -1,6 +1,5 @@
 import path from 'node:path';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {resolvePdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {getNativeToolBinaryPath} from '@electron/native-tools/getNativeToolBinaryPath';
 import {getNativeResourcesBaseCandidates, resolveNativeResourcesBase} from '@electron/native-tools/resolveNativeResourcesBase';
 import {getNativeToolPathCandidates, resolveNativeToolPath} from '@electron/native-tools/resolveNativeToolPath';
@@ -45,7 +44,7 @@ describe('native resource base resolution', () => {
         expect(
             resolveNativeResourcesBase('/repo/dist-electron', false, {
                 cwd: '/worktree',
-                exists: (candidate) => candidate === path.join('/repo', 'resources', 'poppler'),
+                exists: (candidate) => candidate === path.join('/repo', 'resources', 'pdf-page-ops'),
             }),
         ).toBe(path.join('/repo', 'resources'));
     });
@@ -54,67 +53,6 @@ describe('native resource base resolution', () => {
         expect(
             resolveNativeResourcesBase('/app/Contents/Resources/app.asar/dist-electron', true, {resourcesPath: '/app/Contents/Resources'}),
         ).toBe('/app/Contents/Resources');
-    });
-});
-
-describe('PDF native tool path boundary', () => {
-    it('resolves Poppler paths from the native tools base', () => {
-        const popplerBase = path.join('/repo/resources/poppler/darwin-arm64');
-        const existingPaths = new Set([
-            path.join(popplerBase, 'bin', 'pdfinfo'),
-            path.join(popplerBase, 'bin', 'pdftoppm'),
-            path.join(popplerBase, 'bin', 'pdftotext'),
-            path.join(popplerBase, 'bin', 'pdfimages'),
-            path.join(popplerBase, 'share', 'poppler'),
-            path.join(popplerBase, 'etc', 'fonts'),
-        ]);
-
-        expect(
-            resolvePdfNativeToolPaths({
-                exists: (candidate) => existingPaths.has(candidate),
-                isPackaged: false,
-                nativeToolsBase: '/repo/resources',
-                platform: 'darwin',
-                platformArch: 'darwin-arm64',
-            }),
-        ).toEqual({
-            pdfinfo: path.join(popplerBase, 'bin', 'pdfinfo'),
-            pdftoppm: path.join(popplerBase, 'bin', 'pdftoppm'),
-            pdftotext: path.join(popplerBase, 'bin', 'pdftotext'),
-            pdfimages: path.join(popplerBase, 'bin', 'pdfimages'),
-            popplerDataDir: path.join(popplerBase, 'share', 'poppler'),
-            popplerFontConfigDir: path.join(popplerBase, 'etc', 'fonts'),
-        });
-    });
-
-    it('resolves packaged macOS Poppler data from Resources beside the executable payload', () => {
-        const paths = resolvePdfNativeToolPaths({
-            exists: () => true,
-            isPackaged: true,
-            nativeToolsBase: '/app/Contents/MacOS/native-tools',
-            resourcesBase: '/app/Contents/Resources',
-            platform: 'darwin',
-            platformArch: 'darwin-arm64',
-        });
-        expect(paths.pdftoppm).toBe(path.join('/app/Contents/MacOS/native-tools/poppler/darwin-arm64/bin/pdftoppm'));
-        expect(paths.popplerDataDir).toBe(path.join('/app/Contents/Resources/poppler/darwin-arm64/share/poppler'));
-        expect(paths.popplerFontConfigDir).toBe(path.join('/app/Contents/Resources/poppler/darwin-arm64/etc/fonts'));
-    });
-
-    it('keeps pdfimages and Poppler runtime directories optional', () => {
-        expect(
-            resolvePdfNativeToolPaths({
-                exists: () => false,
-                isPackaged: false,
-                nativeToolsBase: '/repo/resources',
-                platform: 'linux',
-                platformArch: 'linux-x64',
-            }),
-        ).toEqual({
-            pdfinfo: 'pdfinfo',
-            pdftoppm: 'pdftoppm',
-            pdftotext: 'pdftotext',
-        });
     });
 });
 

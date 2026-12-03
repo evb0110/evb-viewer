@@ -27,6 +27,7 @@ import {
     selectFixtureDescribe,
 } from '@tests/e2e/electron/helpers/fixtures';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {buildSearchMarkerDjvu, MEASURED_SEARCH_MARKER_ORIENTATIONS} from '@tests/helpers/djvuSearchFixture';
 import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
@@ -57,7 +58,6 @@ import {
 import {startTrustedWheelFling} from '@tests/e2e/electron/helpers/startTrustedWheelFling';
 import {delay} from 'es-toolkit/promise';
 import {readElectronWindowMetrics} from '@scripts/electron-run/resizeElectronWindow';
-import {resolvePlatformArchTag} from '@electron/utils/platformArch';
 import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
 import {
@@ -6407,16 +6407,8 @@ describe('Electron E2E - Viewer Smoke', () => {
 describe('Electron E2E - Document Output', () => {
     const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-document-output-${Date.now()}`});
 
-    const rasterizer = resolve(
-        process.cwd(),
-        'resources',
-        'poppler',
-        resolvePlatformArchTag(),
-        'bin',
-        process.platform === 'win32' ? 'pdftoppm.exe' : 'pdftoppm',
-    );
     function rasterizePrint(pdfPath: string, prefix: string) {
-        return execFileAsync(rasterizer, ['-r', '72', '-png', pdfPath, prefix]);
+        return execFileAsync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-png', pdfPath, prefix]);
     }
 
     async function printFixture(fixturePath: string, printedPath: string, orientation: 'auto' | 'portrait') {
@@ -7116,18 +7108,7 @@ describe('Electron E2E - Document Output', () => {
         }
         // The printed page must show the saved text box, whichever route printed it.
         const printedText = async () => {
-            const {stdout} = await execFileAsync(
-                resolve(
-                    process.cwd(),
-                    'resources',
-                    'poppler',
-                    resolvePlatformArchTag(),
-                    'bin',
-                    process.platform === 'win32' ? 'pdftotext.exe' : 'pdftotext',
-                ),
-                [printedPath, '-'],
-                {timeout: 30_000},
-            );
+            const {stdout} = await execFileAsync(resolveExternalPdfOracle('pdftotext'), [printedPath, '-'], {timeout: 30_000});
             return stdout.replace(/\s+/gu, ' ');
         };
         await expect.poll(printedText, {timeout: 30_000}).toContain(marker);
@@ -7213,16 +7194,7 @@ describe('Electron E2E - Document Output', () => {
                     {timeout: 30_000},
                 )
                 .toBe(1);
-            const {stdout} = await execFileAsync(
-                resolve(
-                    'resources',
-                    'poppler',
-                    resolvePlatformArchTag(),
-                    'bin',
-                    process.platform === 'win32' ? 'pdftotext.exe' : 'pdftotext',
-                ),
-                [printedPath, '-'],
-            );
+            const {stdout} = await execFileAsync(resolveExternalPdfOracle('pdftotext'), [printedPath, '-']);
             expect(stdout).toContain('Page 1 sample text');
         } finally {
             for (const path of moved) {
@@ -7300,18 +7272,7 @@ describe('Electron E2E - Document Output', () => {
                 {timeout: 60_000},
             )
             .toBe(2);
-        const {stdout: printedText} = await execFileAsync(
-            resolve(
-                process.cwd(),
-                'resources',
-                'poppler',
-                resolvePlatformArchTag(),
-                'bin',
-                process.platform === 'win32' ? 'pdftotext.exe' : 'pdftotext',
-            ),
-            [printedPath, '-'],
-            {timeout: 30_000},
-        );
+        const {stdout: printedText} = await execFileAsync(resolveExternalPdfOracle('pdftotext'), [printedPath, '-'], {timeout: 30_000});
         const printedPages = printedText.split('\f').filter((pageText) => pageText.trim().length > 0);
         expect(printedPages).toHaveLength(2);
         expect(printedPages[0]).toContain('Page 1 sample text');
@@ -7416,18 +7377,7 @@ describe('Electron E2E - Document Output', () => {
             .poll(async () => (await readToolbarPageIndicator(session.page)).totalPagesText?.replace(/\D+/gu, ''), {timeout: 60_000})
             .toBe('1');
         expect((await PDFDocument.load(await readFile(extractedPath), {updateMetadata: false})).getPageCount()).toBe(1);
-        const {stdout: extractedText} = await execFileAsync(
-            resolve(
-                process.cwd(),
-                'resources',
-                'poppler',
-                resolvePlatformArchTag(),
-                'bin',
-                process.platform === 'win32' ? 'pdftotext.exe' : 'pdftotext',
-            ),
-            [extractedPath, '-'],
-            {timeout: 30_000},
-        );
+        const {stdout: extractedText} = await execFileAsync(resolveExternalPdfOracle('pdftotext'), [extractedPath, '-'], {timeout: 30_000});
         expect(extractedText).toContain('Page 2 sample text');
         await expect(readFile(fixturePath)).resolves.toEqual(sourceBytes);
     }, 120_000);

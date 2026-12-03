@@ -1,6 +1,6 @@
 import {EventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
 import {join} from 'node:path';
@@ -112,109 +112,6 @@ describe('runNativeCommand', () => {
         await expect(rejection).resolves.toMatchObject({message: '/bin/tool timed out after 900000ms'});
         expect(mocks.terminateDetachedChildProcess).toHaveBeenCalledWith(proc, 1_000);
     });
-
-    it('passes the 4 GiB supervisor memory limit for Poppler on every platform without wrapping in /bin/sh', async () => {
-        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-        onTestFinished(() => {
-            Object.defineProperty(process, 'platform', platform);
-        });
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
-        const spawnedAs = async (platformName: NodeJS.Platform, command: string) => {
-            Object.defineProperty(process, 'platform', {
-                value: platformName,
-                configurable: true,
-            });
-            const proc = new MockNativeProcess();
-            mocks.spawn.mockReturnValueOnce(proc);
-            const result = runNativeCommand(command, ['-f', '1', 'in.pdf', '-']);
-            await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
-            const [file, args, spawnOptions] = mocks.spawn.mock.calls[0]! as [
-                string,
-                string[],
-                {
-                    memoryLimitBytes?: number;
-                    onMemoryLimitExceeded?: (bytes: number) => void;
-                },
-            ];
-            proc.emit('close', 0, null);
-            await result;
-            mocks.spawn.mockClear();
-            return {
-                file,
-                args,
-                memoryLimitBytes: spawnOptions.memoryLimitBytes,
-                hasMemoryCallback: typeof spawnOptions.onMemoryLimitExceeded === 'function',
-            };
-        };
-
-        for (const [platformName, command] of [
-            ['linux', '/opt/poppler/bin/pdftotext'],
-            ['darwin', '/opt/poppler/bin/pdftoppm'],
-            ['win32', '/opt/poppler/bin/pdftoppm.exe'],
-        ] as const) {
-            expect(await spawnedAs(platformName, command)).toEqual({
-                file: command,
-                args: ['-f', '1', 'in.pdf', '-'],
-                memoryLimitBytes: 4 * 1024 ** 3,
-                hasMemoryCallback: true,
-            });
-        }
-        expect(await spawnedAs('linux', '/opt/tools/evb-pdf-page-ops')).toEqual({
-            file: '/opt/tools/evb-pdf-page-ops',
-            args: ['-f', '1', 'in.pdf', '-'],
-            memoryLimitBytes: undefined,
-            hasMemoryCallback: false,
-        });
-    });
-
-    it.each([
-        ['darwin', '/opt/poppler/bin/pdftoppm'],
-        ['linux', '/opt/poppler/bin/pdftoppm'],
-        ['win32', '/opt/poppler/bin/pdftoppm.exe'],
-    ] as const)(
-        'stops Poppler on %s when the native supervisor reports a memory-limit breach and leaves other tools alone',
-        async (platformName, popplerPath) => {
-            const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-            onTestFinished(() => {
-                Object.defineProperty(process, 'platform', platform);
-            });
-            Object.defineProperty(process, 'platform', {
-                value: platformName,
-                configurable: true,
-            });
-            const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
-            const poppler = new MockNativeProcess(7_001);
-            const otherTool = new MockNativeProcess(7_002);
-            mocks.spawn.mockReturnValueOnce(poppler).mockReturnValueOnce(otherTool);
-            mocks.terminateDetachedChildProcess.mockResolvedValueOnce(true);
-
-            const popplerRejection = runNativeCommand(popplerPath, ['in.pdf']).then(
-                () => null,
-                (error: Error) => error,
-            );
-            const otherResult = runNativeCommand('/opt/tools/evb-pdf-page-ops', ['in.pdf']);
-            await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(2));
-
-            const popplerOptions = mocks.spawn.mock.calls[0]![2] as {
-                memoryLimitBytes?: number;
-                onMemoryLimitExceeded?: (bytes: number) => void;
-            };
-            const otherOptions = mocks.spawn.mock.calls[1]![2] as {
-                memoryLimitBytes?: number;
-                onMemoryLimitExceeded?: (bytes: number) => void;
-            };
-            expect(popplerOptions.memoryLimitBytes).toBe(4 * 1024 ** 3);
-            expect(otherOptions.memoryLimitBytes).toBeUndefined();
-
-            popplerOptions.onMemoryLimitExceeded?.(5 * 1024 ** 3);
-
-            expect((await popplerRejection)?.message).toBe(`${popplerPath} stopped after using more than 4 GiB of memory`);
-            expect(mocks.terminateDetachedChildProcess).toHaveBeenCalledExactlyOnceWith(poppler, 1_000);
-
-            otherTool.emit('close', 0, null);
-            await expect(otherResult).resolves.toMatchObject({exitCode: 0});
-        },
-    );
 
     it('routes managed native temp files to per-invocation scratch and removes it after success', async () => {
         vi.stubEnv('EVB_APP_TEMP_NAMESPACE', 'profile-one');
@@ -1393,151 +1290,6 @@ describe('runNativeCommand broker admission', () => {
         await vi.waitFor(() => expect(mainJobBroker.getSnapshot().active).toBe(0));
     });
 
-    it('lets scan-cleanup sidecar and Poppler batch stage concurrently under one broker run when bulk capacity is full', async () => {
-        const sidecarProc = new MockNativeProcess();
-        const batchProc = new MockNativeProcess();
-        const spawnedArgs: string[][] = [];
-        const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-broker-concurrent-'));
-        const manifestPath = join(scratch, 'classify-manifest.json');
-        const pageOutputPath = join(scratch, 'page-2.ppm');
-        const ppmBytes = Buffer.concat([Buffer.from('P6\n1 1\n255\n', 'ascii'), Buffer.from([255, 255, 255])]);
-        const batchWritten = Promise.withResolvers<void>();
-        const releaseBatch = Promise.withResolvers<void>();
-        mocks.spawn.mockImplementation((_command: string, args: string[]) => {
-            spawnedArgs.push(args);
-            if (args.includes('--manifest')) {
-                return sidecarProc;
-            }
-            const prefix = args.at(-1)!;
-            void writeFile(`${prefix}-2.ppm`, ppmBytes).then(async () => {
-                batchWritten.resolve();
-                await releaseBatch.promise;
-                batchProc.emit('close', 0, null);
-            });
-            return batchProc;
-        });
-        const {mainJobBroker, runNativeCommand} = await loadConfigured();
-        const {runScanCleanupSidecar} = await import('@electron/features/scan-cleanup/worker/runScanCleanupSidecar');
-        const {createScanCleanupRasterBatchRenderer} =
-            await import('@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer');
-        const {mkdtemp: fsMkdtemp, open: fsOpen, readdir: fsReaddir, rename: fsRename, rm: fsRm} = await import('node:fs/promises');
-        const capacity = {
-            cpuTokens: 2,
-            estimatedResidentBytes: 2 * GIB,
-            nativeProcesses: 2,
-            ioWeight: 4,
-        };
-        mainJobBroker.reconfigureCapacity(capacity);
-        // Saturate the remaining bulk slot just like a concurrent scan-cleanup preview does.
-        const previewLease = await mainJobBroker.acquire({
-            ownerId: 'scan-cleanup:1:owner',
-            kind: 'scan-cleanup-preview',
-            priority: 'visible',
-            resources: {
-                cpuTokens: 1,
-                estimatedResidentBytes: 512 * 1024 * 1024,
-                nativeProcesses: 1,
-                ioWeight: 1,
-            },
-        });
-        try {
-            const renderBatch = createScanCleanupRasterBatchRenderer(runNativeCommand, {
-                mkdtemp: fsMkdtemp,
-                open: fsOpen,
-                readdir: (dirPath, options) => fsReaddir(dirPath, options),
-                rename: fsRename,
-                rm: fsRm,
-            });
-            await mainJobBroker.run(
-                {
-                    ownerId: 'scan-cleanup:1:owner',
-                    kind: 'scan-cleanup-detect-all',
-                    priority: 'user',
-                    resources: {
-                        cpuTokens: 1,
-                        estimatedResidentBytes: 512 * 1024 * 1024,
-                        nativeProcesses: 1,
-                        ioWeight: 2,
-                    },
-                },
-                async (brokerRun) => {
-                    const controller = new AbortController();
-                    const sidecarPromise = runScanCleanupSidecar(
-                        '/bin/evb-scan-cleanup',
-                        manifestPath,
-                        controller.signal,
-                        () => undefined,
-                        () => undefined,
-                        {
-                            allowedPathRoot: scratch,
-                            brokerRun,
-                        },
-                    );
-                    await vi.waitFor(() => expect(spawnedArgs).toHaveLength(1));
-                    // While the sidecar is still running, staging page 2 must be admitted under the
-                    // same detection lease rather than blocking on the broker's single leaf slot.
-                    const stagedPromise = renderBatch({
-                        dpi: 150,
-                        log: () => undefined,
-                        pdftoppmBinary: '/bin/pdftoppm',
-                        signal: controller.signal,
-                        sourcePdfPath: join(scratch, 'source.pdf'),
-                        targets: [
-                            {
-                                limits: {
-                                    expectedWidthPx: 1,
-                                    expectedHeightPx: 1,
-                                    maxDimensionPx: 100,
-                                    maxPixels: 10_000,
-                                },
-                                outputPath: pageOutputPath,
-                                pageNumber: 2,
-                            },
-                        ],
-                        brokerRun,
-                    });
-                    await batchWritten.promise;
-                    expect(spawnedArgs).toHaveLength(2);
-                    // Both sidecarProc and batchProc are simultaneously active under the same
-                    // detection lease; no extra transient leaf lease was allocated.
-                    expect(mainJobBroker.getSnapshot()).toMatchObject({
-                        active: 2,
-                        queued: 0,
-                    });
-                    releaseBatch.resolve();
-                    const staged = await stagedPromise;
-                    expect(staged).toEqual([
-                        {
-                            pageNumber: 2,
-                            width: 1,
-                            height: 1,
-                        },
-                    ]);
-                    expect(mainJobBroker.getSnapshot()).toMatchObject({
-                        active: 2,
-                        queued: 0,
-                    });
-                    sidecarProc.stdout.emit(
-                        'data',
-                        Buffer.from('{"version":3,"type":"result","result":{"status":"success","completedPages":2,"totalPages":2}}\n'),
-                    );
-                    sidecarProc.emit('close', 0, null);
-                    await sidecarPromise;
-                },
-            );
-        } finally {
-            previewLease.release();
-            await rm(scratch, {
-                recursive: true,
-                force: true,
-            });
-        }
-        expect(mainJobBroker.getSnapshot()).toMatchObject({
-            active: 0,
-            queued: 0,
-        });
-    });
-
     it('keeps its own lease charged until a late termination proof arrives', async () => {
         vi.useFakeTimers();
         const proc = new MockNativeProcess();
@@ -1575,13 +1327,13 @@ describe('runNativeCommand broker admission', () => {
 
     it.each([
         {
-            name: 'the granted cores',
+            name: 'the granted cores capped at the host-Wasm 4-worker ceiling',
             lease: {
                 cpuTokens: 6,
                 estimatedResidentBytes: 8 * GIB,
             },
             env: undefined,
-            expected: '6',
+            expected: '4',
         },
         {
             name: 'one prepared image per thread of the granted memory',

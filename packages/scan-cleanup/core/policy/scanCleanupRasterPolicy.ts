@@ -7,7 +7,11 @@ import {
     scaleScanCleanupSourceDpiForUserUnit,
     type IPdfPageSize,
     type IScanCleanupPageRasterSource,
+    type IScanCleanupRasterBox,
     type IScanCleanupRasterRenderLimits,
+    type IScanCleanupRasterRoi,
+    type TScanCleanupQuarterRotation,
+    type TScanCleanupRasterGrid,
 } from '@evb/scan-cleanup/core/types';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import type {IScanCleanupAlternateViewInput} from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
@@ -449,6 +453,22 @@ export function decodePdfPageSizeRecord(page: unknown, pageCount: number, record
     if (widthPoints === null || heightPoints === null || widthPoints <= 0 || heightPoints <= 0) {
         throw new Error(`evb-pdf-page-ops returned invalid geometry for page ${String(pageNumber)}`);
     }
+    const rawPopplerRotation = page.popplerRotation;
+    let popplerRotation: 0 | 90 | 180 | 270 | null | undefined;
+    if (rawPopplerRotation === null) {
+        popplerRotation = null;
+    } else if (rawPopplerRotation !== undefined) {
+        const decodedPopplerRotation = decodePdfPageSizeFinite(rawPopplerRotation);
+        if (
+            decodedPopplerRotation !== 0 &&
+            decodedPopplerRotation !== 90 &&
+            decodedPopplerRotation !== 180 &&
+            decodedPopplerRotation !== 270
+        ) {
+            throw new Error(`evb-pdf-page-ops returned invalid popplerRotation for page ${String(pageNumber)}`);
+        }
+        popplerRotation = decodedPopplerRotation;
+    }
     const rawUserUnit = page.userUnit;
     let userUnit: number | undefined;
     if (rawUserUnit !== undefined) {
@@ -483,6 +503,7 @@ export function decodePdfPageSizeRecord(page: unknown, pageCount: number, record
         widthPoints,
         heightPoints,
         rotation: decodePdfPageSizeFinite(page.rotation) ?? 0,
+        ...(popplerRotation === undefined ? {} : {popplerRotation}),
         ...(userUnit === undefined ? {} : {userUnit}),
         ...(media ?? {}),
         ...(crop ?? {}),
@@ -497,4 +518,393 @@ export function decodePdfPageSizeRecord(page: unknown, pageCount: number, record
               }
             : {}),
     } satisfies IPdfPageSize;
+}
+
+const HOST_BOX_EQUALITY_EPSILON = 1e-4;
+const HOST_INTEGER_PIXEL_OFFSET_EPSILON = 1e-3;
+
+function normalizeHostQuarterRotation(rotation: number): TScanCleanupQuarterRotation {
+    if (!Number.isFinite(rotation)) {
+        return 0;
+    }
+    return ((((Math.round(rotation / 90) % 4) + 4) % 4) * 90) as TScanCleanupQuarterRotation;
+}
+
+function hostBoxesEqual(ax0: number, ay0: number, ax1: number, ay1: number, bx0: number, by0: number, bx1: number, by1: number): boolean {
+    return (
+        Math.abs(ax0 - bx0) <= HOST_BOX_EQUALITY_EPSILON &&
+        Math.abs(ay0 - by0) <= HOST_BOX_EQUALITY_EPSILON &&
+        Math.abs(ax1 - bx1) <= HOST_BOX_EQUALITY_EPSILON &&
+        Math.abs(ay1 - by1) <= HOST_BOX_EQUALITY_EPSILON
+    );
+}
+
+function hasHostMediaBox(page: IPdfPageSize): page is IPdfPageSize & {
+    mediaXPoints: number;
+    mediaYPoints: number;
+    mediaWidthPoints: number;
+    mediaHeightPoints: number;
+} {
+    return (
+        typeof page.mediaXPoints === 'number' &&
+        typeof page.mediaYPoints === 'number' &&
+        typeof page.mediaWidthPoints === 'number' &&
+        typeof page.mediaHeightPoints === 'number' &&
+        Number.isFinite(page.mediaXPoints) &&
+        Number.isFinite(page.mediaYPoints) &&
+        Number.isFinite(page.mediaWidthPoints) &&
+        Number.isFinite(page.mediaHeightPoints) &&
+        page.mediaWidthPoints > 0 &&
+        page.mediaHeightPoints > 0
+    );
+}
+
+function hasHostCropBox(page: IPdfPageSize): page is IPdfPageSize & {
+    cropXPoints: number;
+    cropYPoints: number;
+    cropWidthPoints: number;
+    cropHeightPoints: number;
+} {
+    return (
+        typeof page.cropXPoints === 'number' &&
+        typeof page.cropYPoints === 'number' &&
+        typeof page.cropWidthPoints === 'number' &&
+        typeof page.cropHeightPoints === 'number' &&
+        Number.isFinite(page.cropXPoints) &&
+        Number.isFinite(page.cropYPoints) &&
+        Number.isFinite(page.cropWidthPoints) &&
+        Number.isFinite(page.cropHeightPoints) &&
+        page.cropWidthPoints > 0 &&
+        page.cropHeightPoints > 0
+    );
+}
+
+export interface IScanCleanupHostPageGeometryPlan {
+    readonly grid: TScanCleanupRasterGrid;
+    readonly renderBox: 'cropbox' | 'mediabox';
+    readonly box: IScanCleanupRasterBox;
+    readonly fullGridWidthPx: number;
+    readonly fullGridHeightPx: number;
+    readonly expectedWidthPx: number;
+    readonly expectedHeightPx: number;
+    readonly rotation: TScanCleanupQuarterRotation;
+    readonly userUnit: number;
+    readonly physicalDpi: number;
+    /**
+     * True when the requested box extends outside `CropBox ∩ MediaBox`, so
+     * PDF.js requires a private `createPdfDerivedView({kind: 'remove-crop'})`
+     * view to expose off-crop MediaBox pixels.
+     */
+    readonly offCropMediaBox: boolean;
+    /** Derived integer top-left region on the MediaBox grid when `grid === 'mediabox-slice'`. */
+    readonly slice?: IScanCleanupRasterRoi | undefined;
+}
+
+/**
+ * Resolves explicit host-raster geometry from page-ops page geometry and
+ * canonical physical DPI (never multiplying DPI by UserUnit).
+ */
+export function resolveScanCleanupHostPageGeometry(
+    page: IPdfPageSize,
+    physicalDpi: number,
+    requestedRenderBox?: 'cropbox' | 'mediabox',
+): IScanCleanupHostPageGeometryPlan {
+    if (!Number.isFinite(physicalDpi) || physicalDpi <= 0) {
+        throw new RangeError(`Scan cleanup physical DPI must be finite and positive (got ${String(physicalDpi)})`);
+    }
+    const rotation = normalizeHostQuarterRotation(page.rotation);
+    const physical = resolveScanCleanupPhysicalPageSize({
+        widthPoints: page.widthPoints,
+        heightPoints: page.heightPoints,
+        rotation,
+        ...(page.userUnit !== undefined ? {userUnit: page.userUnit} : {}),
+    });
+    const userUnit = physical.userUnit;
+    const effectiveRenderBox = requestedRenderBox ?? (page.renderBox === 'mediabox' ? 'mediabox' : 'cropbox');
+
+    const toDimensions = (widthPoints: number, heightPoints: number) => {
+        const size = resolveScanCleanupPhysicalPageSize({widthPoints, heightPoints, rotation, userUnit});
+        return {
+            widthPx: Math.max(1, Math.ceil((size.widthPoints * physicalDpi) / 72)),
+            heightPx: Math.max(1, Math.ceil((size.heightPoints * physicalDpi) / 72)),
+        };
+    };
+
+    if (effectiveRenderBox === 'mediabox') {
+        const mediaBox: IScanCleanupRasterBox = hasHostMediaBox(page)
+            ? {
+                  xPoints: page.mediaXPoints,
+                  yPoints: page.mediaYPoints,
+                  widthPoints: page.mediaWidthPoints,
+                  heightPoints: page.mediaHeightPoints,
+              }
+            : {
+                  xPoints: page.xPoints,
+                  yPoints: page.yPoints,
+                  widthPoints: page.widthPoints,
+                  heightPoints: page.heightPoints,
+              };
+        const mx0 = mediaBox.xPoints;
+        const my0 = mediaBox.yPoints;
+        const mx1 = mx0 + mediaBox.widthPoints;
+        const my1 = my0 + mediaBox.heightPoints;
+        const declaredCrop = hasHostCropBox(page)
+            ? {
+                  x0: page.cropXPoints,
+                  y0: page.cropYPoints,
+                  x1: page.cropXPoints + page.cropWidthPoints,
+                  y1: page.cropYPoints + page.cropHeightPoints,
+              }
+            : {
+                  x0: page.xPoints,
+                  y0: page.yPoints,
+                  x1: page.xPoints + page.widthPoints,
+                  y1: page.yPoints + page.heightPoints,
+              };
+        const cropInterX0 = Math.max(mx0, declaredCrop.x0);
+        const cropInterY0 = Math.max(my0, declaredCrop.y0);
+        const cropInterX1 = Math.min(mx1, declaredCrop.x1);
+        const cropInterY1 = Math.min(my1, declaredCrop.y1);
+        const hasValidSmallerCrop =
+            cropInterX1 > cropInterX0 + HOST_BOX_EQUALITY_EPSILON &&
+            cropInterY1 > cropInterY0 + HOST_BOX_EQUALITY_EPSILON &&
+            !hostBoxesEqual(cropInterX0, cropInterY0, cropInterX1, cropInterY1, mx0, my0, mx1, my1);
+        const dims = toDimensions(mediaBox.widthPoints, mediaBox.heightPoints);
+        return {
+            grid: 'mediabox',
+            renderBox: 'mediabox',
+            box: mediaBox,
+            fullGridWidthPx: dims.widthPx,
+            fullGridHeightPx: dims.heightPx,
+            expectedWidthPx: dims.widthPx,
+            expectedHeightPx: dims.heightPx,
+            rotation,
+            userUnit,
+            physicalDpi,
+            offCropMediaBox: hasValidSmallerCrop,
+        };
+    }
+
+    if (!hasHostMediaBox(page)) {
+        const cropBox: IScanCleanupRasterBox = {
+            xPoints: page.xPoints,
+            yPoints: page.yPoints,
+            widthPoints: page.widthPoints,
+            heightPoints: page.heightPoints,
+        };
+        const dims = toDimensions(cropBox.widthPoints, cropBox.heightPoints);
+        return {
+            grid: 'cropbox',
+            renderBox: 'cropbox',
+            box: cropBox,
+            fullGridWidthPx: dims.widthPx,
+            fullGridHeightPx: dims.heightPx,
+            expectedWidthPx: dims.widthPx,
+            expectedHeightPx: dims.heightPx,
+            rotation,
+            userUnit,
+            physicalDpi,
+            offCropMediaBox: false,
+        };
+    }
+
+    const mx0 = page.mediaXPoints;
+    const my0 = page.mediaYPoints;
+    const mx1 = mx0 + page.mediaWidthPoints;
+    const my1 = my0 + page.mediaHeightPoints;
+    const rawCx0 = page.xPoints;
+    const rawCy0 = page.yPoints;
+    const rawCx1 = rawCx0 + page.widthPoints;
+    const rawCy1 = rawCy0 + page.heightPoints;
+    const cx0 = Math.max(mx0, rawCx0);
+    const cy0 = Math.max(my0, rawCy0);
+    const cx1 = Math.min(mx1, rawCx1);
+    const cy1 = Math.min(my1, rawCy1);
+    const mediaBox: IScanCleanupRasterBox = {
+        xPoints: mx0,
+        yPoints: my0,
+        widthPoints: page.mediaWidthPoints,
+        heightPoints: page.mediaHeightPoints,
+    };
+    const mediaDims = toDimensions(mediaBox.widthPoints, mediaBox.heightPoints);
+
+    if (
+        cx1 <= cx0 + HOST_BOX_EQUALITY_EPSILON ||
+        cy1 <= cy0 + HOST_BOX_EQUALITY_EPSILON ||
+        hostBoxesEqual(cx0, cy0, cx1, cy1, mx0, my0, mx1, my1)
+    ) {
+        return {
+            grid: 'mediabox',
+            renderBox: 'mediabox',
+            box: mediaBox,
+            fullGridWidthPx: mediaDims.widthPx,
+            fullGridHeightPx: mediaDims.heightPx,
+            expectedWidthPx: mediaDims.widthPx,
+            expectedHeightPx: mediaDims.heightPx,
+            rotation,
+            userUnit,
+            physicalDpi,
+            offCropMediaBox: false,
+        };
+    }
+
+    let offsetXRaw: number;
+    let offsetYRaw: number;
+    switch (rotation) {
+        case 0:
+            offsetXRaw = cx0 - mx0;
+            offsetYRaw = my1 - cy1;
+            break;
+        case 90:
+            offsetXRaw = cy0 - my0;
+            offsetYRaw = cx0 - mx0;
+            break;
+        case 180:
+            offsetXRaw = mx1 - cx1;
+            offsetYRaw = cy0 - my0;
+            break;
+        case 270:
+            offsetXRaw = my1 - cy1;
+            offsetYRaw = mx1 - cx1;
+            break;
+    }
+
+    const effectiveBox: IScanCleanupRasterBox = {
+        xPoints: cx0,
+        yPoints: cy0,
+        widthPoints: cx1 - cx0,
+        heightPoints: cy1 - cy0,
+    };
+    const effectiveDims = toDimensions(effectiveBox.widthPoints, effectiveBox.heightPoints);
+    const swapsAxes = rotation === 90 || rotation === 270;
+    const effectiveRawWidth = swapsAxes ? cy1 - cy0 : cx1 - cx0;
+    const effectiveRawHeight = swapsAxes ? cx1 - cx0 : cy1 - cy0;
+    const scale = (physicalDpi * userUnit) / 72;
+    const exactX = offsetXRaw * scale;
+    const exactY = offsetYRaw * scale;
+    const exactEndX = (offsetXRaw + effectiveRawWidth) * scale;
+    const exactEndY = (offsetYRaw + effectiveRawHeight) * scale;
+    const roundedX = Math.max(0, Math.round(exactX));
+    const roundedY = Math.max(0, Math.round(exactY));
+    const roundedEndX = Math.max(0, Math.round(exactEndX));
+    const roundedEndY = Math.max(0, Math.round(exactEndY));
+    const isIntegerX = Math.abs(exactX - roundedX) <= HOST_INTEGER_PIXEL_OFFSET_EPSILON;
+    const isIntegerY = Math.abs(exactY - roundedY) <= HOST_INTEGER_PIXEL_OFFSET_EPSILON;
+    const isIntegerEndX = Math.abs(exactEndX - roundedEndX) <= HOST_INTEGER_PIXEL_OFFSET_EPSILON;
+    const isIntegerEndY = Math.abs(exactEndY - roundedEndY) <= HOST_INTEGER_PIXEL_OFFSET_EPSILON;
+    const isExactIntegerSlice = isIntegerX && isIntegerY && isIntegerEndX && isIntegerEndY;
+    const strictlyInsideMediaBox =
+        cx0 > mx0 + HOST_BOX_EQUALITY_EPSILON &&
+        cy0 > my0 + HOST_BOX_EQUALITY_EPSILON &&
+        cx1 < mx1 - HOST_BOX_EQUALITY_EPSILON &&
+        cy1 < my1 - HOST_BOX_EQUALITY_EPSILON;
+
+    if (!isExactIntegerSlice && strictlyInsideMediaBox) {
+        return {
+            grid: 'cropbox',
+            renderBox: 'cropbox',
+            box: effectiveBox,
+            fullGridWidthPx: effectiveDims.widthPx,
+            fullGridHeightPx: effectiveDims.heightPx,
+            expectedWidthPx: effectiveDims.widthPx,
+            expectedHeightPx: effectiveDims.heightPx,
+            rotation,
+            userUnit,
+            physicalDpi,
+            offCropMediaBox: false,
+        };
+    }
+
+    const x = Math.min(
+        Math.max(0, mediaDims.widthPx - 1),
+        isIntegerX ? roundedX : Math.max(0, Math.ceil(exactX - HOST_INTEGER_PIXEL_OFFSET_EPSILON)),
+    );
+    const y = Math.min(
+        Math.max(0, mediaDims.heightPx - 1),
+        isIntegerY ? roundedY : Math.max(0, Math.ceil(exactY - HOST_INTEGER_PIXEL_OFFSET_EPSILON)),
+    );
+    const endX = Math.min(mediaDims.widthPx, isIntegerEndX ? roundedEndX : Math.floor(exactEndX + HOST_INTEGER_PIXEL_OFFSET_EPSILON));
+    const endY = Math.min(mediaDims.heightPx, isIntegerEndY ? roundedEndY : Math.floor(exactEndY + HOST_INTEGER_PIXEL_OFFSET_EPSILON));
+    const slice: IScanCleanupRasterRoi = {
+        x,
+        y,
+        width: Math.max(1, Math.min(effectiveDims.widthPx, endX - x, mediaDims.widthPx - x)),
+        height: Math.max(1, Math.min(effectiveDims.heightPx, endY - y, mediaDims.heightPx - y)),
+    };
+    return {
+        grid: 'mediabox-slice',
+        renderBox: 'cropbox',
+        box: mediaBox,
+        fullGridWidthPx: mediaDims.widthPx,
+        fullGridHeightPx: mediaDims.heightPx,
+        expectedWidthPx: slice.width,
+        expectedHeightPx: slice.height,
+        rotation,
+        userUnit,
+        physicalDpi,
+        offCropMediaBox: false,
+        slice,
+    };
+}
+
+/**
+ * Validates and composes a top-left integer device ROI onto an explicit host
+ * geometry plan, adding a detail offset at most once and verifying all four
+ * edges against the base view and full grid before handing off.
+ */
+export function composeScanCleanupHostRasterRoi(
+    plan: IScanCleanupHostPageGeometryPlan,
+    detailRoi: IScanCleanupRasterRoi | undefined,
+): {
+    region: IScanCleanupRasterRoi | undefined;
+    expectedWidthPx: number;
+    expectedHeightPx: number;
+} {
+    if (detailRoi === undefined) {
+        return {
+            region: plan.slice,
+            expectedWidthPx: plan.expectedWidthPx,
+            expectedHeightPx: plan.expectedHeightPx,
+        };
+    }
+    for (const [field, value, min] of [
+        ['x', detailRoi.x, 0],
+        ['y', detailRoi.y, 0],
+        ['width', detailRoi.width, 1],
+        ['height', detailRoi.height, 1],
+    ] as const) {
+        if (!Number.isSafeInteger(value) || value < min) {
+            throw new RangeError(`Scan cleanup raster ROI ${field} must be a safe integer >= ${String(min)} (got ${String(value)})`);
+        }
+    }
+    const baseOffsetX = plan.slice?.x ?? 0;
+    const baseOffsetY = plan.slice?.y ?? 0;
+    const baseWidthPx = plan.expectedWidthPx;
+    const baseHeightPx = plan.expectedHeightPx;
+    if (detailRoi.x + detailRoi.width > baseWidthPx || detailRoi.y + detailRoi.height > baseHeightPx) {
+        throw new RangeError(
+            `Scan cleanup raster ROI (${String(detailRoi.x)},${String(detailRoi.y)} ${String(detailRoi.width)}x${String(detailRoi.height)}) exceeds page extent ${String(baseWidthPx)}x${String(baseHeightPx)}`,
+        );
+    }
+    const region: IScanCleanupRasterRoi = {
+        x: baseOffsetX + detailRoi.x,
+        y: baseOffsetY + detailRoi.y,
+        width: detailRoi.width,
+        height: detailRoi.height,
+    };
+    if (
+        region.x < 0 ||
+        region.y < 0 ||
+        region.x + region.width > plan.fullGridWidthPx ||
+        region.y + region.height > plan.fullGridHeightPx
+    ) {
+        throw new RangeError(
+            `Composed scan cleanup raster ROI (${String(region.x)},${String(region.y)} ${String(region.width)}x${String(region.height)}) exceeds full grid ${String(plan.fullGridWidthPx)}x${String(plan.fullGridHeightPx)}`,
+        );
+    }
+    return {
+        region,
+        expectedWidthPx: region.width,
+        expectedHeightPx: region.height,
+    };
 }

@@ -1,7 +1,5 @@
-// Public because OCR renders its Poppler page batches through it too, with annotations included.
-import {dirname, join} from 'node:path';
-import {createPdftoppmPageProgress} from '@electron/native-tools/createPdftoppmPageProgress';
-import {runNativeCommand} from '@electron/native-tools/runNativeCommand';
+import {dirname} from 'node:path';
+import {rm} from 'node:fs/promises';
 import {
     chainJobBrokerRunContext,
     mergeTerminationProofSinks,
@@ -9,36 +7,29 @@ import {
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
 import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import type {TScanCleanupOpenFile} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
-import {buildPdftoppmRenderArgs, type IPdftoppmRenderOptions} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
-import type {
-    IScanCleanupProcessResult,
-    IScanCleanupRasterRenderLimits,
-    IScanCleanupRunCommandOptions,
-    TScanCleanupLog,
+import {readAvailableScratchBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import {ScanCleanupInsufficientScratchError} from '@evb/scan-cleanup/core/errors';
+import {
+    SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
+    normalizeScanCleanupUserUnit,
+    type IPdfPageSize,
+    type IScanCleanupRasterRenderLimits,
+    type IScanCleanupSourceWitness,
+    type TScanCleanupLog,
+    type TScanCleanupRasterLimitPreset,
 } from '@evb/scan-cleanup/core/types';
+import type {
+    renderScanCleanupHostPage,
+    IScanCleanupHostRasterOptions,
+} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
 
-type TScanCleanupRasterBatchRunCommand = (
-    command: string,
-    args: string[],
-    options?: IScanCleanupRunCommandOptions & {brokerRun?: IJobBrokerRunContext},
-) => Promise<IScanCleanupProcessResult>;
-
-const PDFTOPPM_BATCH_TIMEOUT_MS = 3 * 60 * 1_000;
-// Analyze already owns a bounded 1,024-page manifest. Keeping the Poppler
-// range at that same boundary removes the page-tree seek and process startup
-// from every small staging window without making the detector's manifest or
-// native input window larger.
+const HOST_RASTER_BATCH_TIMEOUT_MS = 3 * 60 * 1_000;
 const MAX_RASTER_BATCH_PAGES = SCAN_CLEANUP_STREAMING_BATCH_PAGES;
 
 export interface IScanCleanupRasterBatchTarget {
-    /**
-     * Each page's own bounds. Pages of unknown geometry carry `scaleToFitPx`,
-     * which Poppler applies to the whole range, so a batch's pages share one.
-     */
     limits: IScanCleanupRasterRenderLimits;
     outputPath: string;
     pageNumber: number;
@@ -50,9 +41,10 @@ interface IScanCleanupRasterBatchResult {
     width: number;
 }
 
-export interface IScanCleanupRasterBatchInput extends Pick<IPdftoppmRenderOptions, 'renderBox'> {
+export interface IScanCleanupRasterBatchInput {
     dpi: number;
-    /** Optional MediaBox pixel slice (`-x -y -W -H`), never combined with `-cropbox`. */
+    renderBox?: 'auto' | 'cropbox' | 'mediabox' | undefined;
+    /** Optional MediaBox pixel slice, never combined with CropBox clipping. */
     crop?: {
         x: number;
         y: number;
@@ -61,16 +53,19 @@ export interface IScanCleanupRasterBatchInput extends Pick<IPdftoppmRenderOption
     };
     /** Scan cleanup reads the page without annotation appearances (the default); OCR reads them. */
     annotations?: 'include' | 'exclude';
-    /** The bundled Poppler's environment (fonts, data), as single-page renders pass it. */
-    popplerEnv?: NodeJS.ProcessEnv;
     log: TScanCleanupLog;
-    pdftoppmBinary: string;
     signal: AbortSignal;
     sourcePdfPath: string;
     targets: readonly IScanCleanupRasterBatchTarget[];
     onPageRendered?: (pageNumber: number) => void;
     brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
+    /** Optional per-page canonical geometry for host raster batches. */
+    pageGeometriesByPage?: ReadonlyMap<number, IPdfPageSize>;
+    sourceRevision?: string;
+    sourceWitness?: IScanCleanupSourceWitness;
+    limitPreset?: TScanCleanupRasterLimitPreset;
+    format?: 'ppm' | 'png';
 }
 
 export interface IScanCleanupRasterBatchFileSystem {
@@ -97,7 +92,7 @@ export interface IScanCleanupRasterBatchFileSystem {
 
 function validateTargets(targets: readonly IScanCleanupRasterBatchTarget[]) {
     if (targets.length < 1 || targets.length > MAX_RASTER_BATCH_PAGES) {
-        throw new RangeError(`Poppler raster batch must contain 1-${String(MAX_RASTER_BATCH_PAGES)} pages`);
+        throw new RangeError(`Raster batch must contain 1-${String(MAX_RASTER_BATCH_PAGES)} pages`);
     }
     for (const [index, target] of targets.entries()) {
         if (
@@ -105,17 +100,17 @@ function validateTargets(targets: readonly IScanCleanupRasterBatchTarget[]) {
             target.pageNumber < 1 ||
             (index > 0 && target.pageNumber !== targets[index - 1]!.pageNumber + 1)
         ) {
-            throw new RangeError('Poppler raster batch pages must be contiguous and ordered');
+            throw new RangeError('Raster batch pages must be contiguous and ordered');
         }
         if (
             target.limits.expectedWidthPx > target.limits.maxDimensionPx ||
             target.limits.expectedHeightPx > target.limits.maxDimensionPx ||
             target.limits.expectedWidthPx * target.limits.expectedHeightPx > target.limits.maxPixels
         ) {
-            throw new RangeError(`Poppler raster batch page ${String(target.pageNumber)} exceeds limits`);
+            throw new RangeError(`Raster batch page ${String(target.pageNumber)} exceeds limits`);
         }
         if (target.limits.scaleToFitPx !== targets[0]!.limits.scaleToFitPx) {
-            throw new RangeError('Poppler raster batch pages must share one scale-to-fit bound');
+            throw new RangeError('Raster batch pages must share one scale-to-fit bound');
         }
     }
 }
@@ -128,22 +123,90 @@ function validateBatchCrop(crop: IScanCleanupRasterBatchInput['crop']) {
         const value = crop[field];
         const minimum = field === 'x' || field === 'y' ? 0 : 1;
         if (!Number.isSafeInteger(value) || value < minimum) {
-            throw new TypeError(`Poppler pixel crop ${field} must be a ${minimum === 0 ? 'non-negative' : 'positive'} safe integer`);
+            throw new TypeError(`Raster pixel crop ${field} must be a ${minimum === 0 ? 'non-negative' : 'positive'} safe integer`);
         }
     }
 }
 
-export function createScanCleanupRasterBatchRenderer(
-    runCommand: TScanCleanupRasterBatchRunCommand = runNativeCommand,
-    fileSystem: IScanCleanupRasterBatchFileSystem,
-) {
+const HOST_BATCH_FREE_DISK_HEADROOM_BYTES = 64 * 1024 * 1024;
+const HOST_BATCH_MAX_SCRATCH_BYTES = SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES;
+
+export interface ICreateScanCleanupHostRasterBatchOptions {
+    fileSystem?: Pick<IScanCleanupRasterBatchFileSystem, 'rm'> | undefined;
+    resolvePageGeometry?: ((sourcePdfPath: string, pageNumber: number, signal?: AbortSignal) => Promise<IPdfPageSize | undefined>) | undefined;
+    legacyDpiIncludesUserUnit?: boolean | undefined;
+    hostOptions?: Omit<IScanCleanupHostRasterOptions, 'brokerRun' | 'onTerminationProof'> | undefined;
+    renderHostPage?: typeof renderScanCleanupHostPage | undefined;
+    getAvailableScratchBytes?: ((directory: string) => Promise<number | null>) | undefined;
+    pageTimeoutMs?: number | undefined;
+    maxRetainedBatchBytes?: number | undefined;
+}
+
+function unscaleBatchDpi(dpi: number, userUnit: number): number {
+    if (userUnit === 1) {
+        return dpi;
+    }
+    const physical = dpi / userUnit;
+    const rounded = Math.round(physical);
+    return Math.abs(physical - rounded) <= 1e-6 ? rounded : physical;
+}
+
+/**
+ * Host-backed Scan Cleanup raster batch renderer (Op 47 exact kernel ->
+ * `pdfRasterHost`). Renders one verified file at a time, reports progress per
+ * verified page, renews a 3-minute per-page/inactivity deadline, checks real
+ * free scratch space (a 1,024-page logical window never retains 1,024 P6 files),
+ * rolls back all published targets on failure, and preserves scratch on K1
+ * unproven termination.
+ */
+export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCleanupHostRasterBatchOptions = {}) {
+    const removeFile =
+        options.fileSystem?.rm ??
+        ((path: string, opts: {force: boolean; recursive: boolean}) =>
+            rm(path, {
+                force: opts.force,
+                recursive: opts.recursive,
+            }));
+    const resolveRenderHostPage = async (): Promise<typeof renderScanCleanupHostPage> => {
+        if (options.renderHostPage !== undefined) {
+            return options.renderHostPage;
+        }
+        const hostRasterModule = await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+        return hostRasterModule.renderScanCleanupHostPage;
+    };
+    const getAvailableScratchBytes = options.getAvailableScratchBytes ?? readAvailableScratchBytes;
+    const pageTimeoutMs = options.pageTimeoutMs ?? HOST_RASTER_BATCH_TIMEOUT_MS;
+    const maxRetainedBatchBytes = options.maxRetainedBatchBytes ?? HOST_BATCH_MAX_SCRATCH_BYTES;
+
     return async (input: IScanCleanupRasterBatchInput): Promise<IScanCleanupRasterBatchResult[]> => {
         validateBatchCrop(input.crop);
         validateTargets(input.targets);
-        const firstPage = input.targets[0]!.pageNumber;
-        const lastPage = input.targets.at(-1)!.pageNumber;
-        const scratch = await fileSystem.mkdtemp(join(dirname(input.targets[0]!.outputPath), 'pdftoppm-batch-'));
-        const prefix = join(scratch, 'page');
+        input.signal.throwIfAborted();
+
+        const outputDir = dirname(input.targets[0]!.outputPath);
+        const targetFormat = input.format ?? 'ppm';
+        let plannedBatchBytes = 0;
+        let largestPageBytes = 0;
+        for (const target of input.targets) {
+            const pageBytes = target.limits.expectedWidthPx * target.limits.expectedHeightPx * 3 + 64;
+            plannedBatchBytes += pageBytes;
+            if (pageBytes > largestPageBytes) {
+                largestPageBytes = pageBytes;
+            }
+        }
+        // Single-file staging keeps at most one active scratch P6 alongside already
+        // published targets; reject unbounded multi-gigabyte retained windows up front.
+        const requiredBytes = plannedBatchBytes + largestPageBytes + HOST_BATCH_FREE_DISK_HEADROOM_BYTES;
+        if (input.targets.length > 1 && plannedBatchBytes > maxRetainedBatchBytes) {
+            throw new ScanCleanupInsufficientScratchError(null, requiredBytes);
+        }
+        const availableBytes = await getAvailableScratchBytes(outputDir);
+        if (availableBytes !== null && availableBytes < requiredBytes) {
+            throw new ScanCleanupInsufficientScratchError(availableBytes, requiredBytes);
+        }
+
+        const publishedPaths: string[] = [];
+        const results: IScanCleanupRasterBatchResult[] = [];
         let terminationProof: Promise<boolean> | undefined;
         let failure: unknown;
         const recordLocalProof: TTerminationProofSink = (proof) => {
@@ -155,157 +218,116 @@ export function createScanCleanupRasterBatchRenderer(
         );
         const directProofSink =
             scopedBrokerRun === undefined ? mergeTerminationProofSinks(input.onTerminationProof, recordLocalProof) : undefined;
-        /** Targets this batch has published; a batch that fails takes them back. */
-        const publishedPaths: string[] = [];
-        const commandLabel = `pdftoppm(pages=${String(firstPage)}-${String(lastPage)},dpi=${String(input.dpi)})`;
-        const isMultiPageBatch = input.targets.length > 1;
-        const stallAbort = isMultiPageBatch ? new AbortController() : undefined;
-        const completedProgressPages = new Set<number>();
-        let stallTimer: NodeJS.Timeout | undefined;
-        const clearStallTimer = () => {
-            if (stallTimer !== undefined) {
-                clearTimeout(stallTimer);
-                stallTimer = undefined;
-            }
-        };
-        const armStallTimer = () => {
-            if (stallAbort === undefined) {
-                return;
-            }
-            clearStallTimer();
-            stallTimer = setTimeout(() => {
-                stallTimer = undefined;
-                stallAbort.abort(new Error(`${commandLabel} timed out after ${String(PDFTOPPM_BATCH_TIMEOUT_MS)}ms without page progress`));
-            }, PDFTOPPM_BATCH_TIMEOUT_MS);
-            stallTimer.unref();
-        };
-        try {
-            // Poppler writes PPM; its PNG writer is fixed at maximum zlib
-            // compression and would dominate detection on scanned pages.
-            // Preserve each page's three-minute budget across multi-page runs by
-            // renewing the inactivity deadline on each newly completed page.
-            armStallTimer();
-            try {
-                await runCommand(
-                    input.pdftoppmBinary,
-                    [
-                        '-progress',
-                        ...buildPdftoppmRenderArgs({
-                            dpi: input.dpi,
-                            renderBox: input.crop !== undefined ? 'mediabox' : input.renderBox,
-                            annotations: input.annotations ?? 'exclude',
-                            limits: input.targets[0]!.limits,
-                        }),
-                        '-f',
-                        String(firstPage),
-                        '-l',
-                        String(lastPage),
-                        ...(input.crop === undefined
-                            ? []
-                            : ['-x', String(input.crop.x), '-y', String(input.crop.y), '-W', String(input.crop.width), '-H', String(input.crop.height)]),
-                        input.sourcePdfPath,
-                        prefix,
-                    ],
-                    {
-                        commandLabel,
-                        ...(input.popplerEnv === undefined ? {} : {env: input.popplerEnv}),
-                        timeoutMs: PDFTOPPM_BATCH_TIMEOUT_MS * input.targets.length,
-                        signal: stallAbort === undefined ? input.signal : AbortSignal.any([input.signal, stallAbort.signal]),
-                        log: input.log,
-                        ...(scopedBrokerRun !== undefined
-                            ? {brokerRun: scopedBrokerRun}
-                            : directProofSink === undefined
-                              ? {}
-                              : {onTerminationProof: directProofSink}),
-                        onStderr: createPdftoppmPageProgress((pageNumber) => {
-                            if (pageNumber < firstPage || pageNumber > lastPage) {
-                                return;
-                            }
-                            if (!completedProgressPages.has(pageNumber)) {
-                                completedProgressPages.add(pageNumber);
-                                armStallTimer();
-                            }
-                            // Progress is a side channel: its failure must neither
-                            // stop Poppler nor fail the pages this batch rendered.
-                            try {
-                                input.onPageRendered?.(pageNumber);
-                            } catch (error) {
-                                input.log(
-                                    'warn',
-                                    `Scan cleanup could not report rendered page ${String(pageNumber)}: ${getErrorMessage(error)}`,
-                                );
-                            }
-                        }),
-                    },
-                );
-            } finally {
-                clearStallTimer();
-            }
-            const generatedByPage = new Map<number, string>();
-            for (const entry of await fileSystem.readdir(scratch, {withFileTypes: true})) {
-                const match = /^page-(\d+)\.ppm$/u.exec(entry.name);
-                if (!entry.isFile() || match === null) {
-                    continue;
-                }
-                generatedByPage.set(Number.parseInt(match[1]!, 10), join(scratch, entry.name));
-            }
-            const results: IScanCleanupRasterBatchResult[] = [];
-            for (const target of input.targets) {
-                input.signal.throwIfAborted();
-                const generatedPath = generatedByPage.get(target.pageNumber);
-                if (generatedPath === undefined) {
-                    throw new Error(`Poppler raster batch did not produce page ${String(target.pageNumber)}`);
-                }
-                const dimensions = await readPpmDimensions(generatedPath, fileSystem.open);
-                if (
-                    dimensions.width > target.limits.maxDimensionPx ||
-                    dimensions.height > target.limits.maxDimensionPx ||
-                    dimensions.width * dimensions.height > target.limits.maxPixels
-                ) {
-                    throw new RangeError(`PPM raster ${String(dimensions.width)}x${String(dimensions.height)} exceeds limits`);
-                }
-                // evb-scan-cleanup sniffs P6 magic bytes directly, so handing
-                // Poppler's PPM straight through skips per-page PNG encode and
-                // decode during detection.
-                await fileSystem.rename(generatedPath, target.outputPath);
-                publishedPaths.push(target.outputPath);
-                results.push({
-                    height: dimensions.height,
-                    pageNumber: target.pageNumber,
-                    width: dimensions.width,
-                });
-            }
-            return results;
-        } catch (error) {
-            failure = error;
-            // Pages publish only after Poppler has exited, so a later page's
-            // failure leaves nothing writing them: the caller renders them
-            // again elsewhere, and their copies here would be orphaned.
-            await Promise.all(
+
+        const rollbackPublished = () =>
+            Promise.all(
                 publishedPaths.map((path) =>
-                    fileSystem.rm(path, {force: true, recursive: false}).catch((removeError: unknown) => {
+                    removeFile(path, {force: true, recursive: false}).catch((removeError: unknown) => {
                         input.log('warn', `Scan cleanup could not remove a raster of a failed batch: ${getErrorMessage(removeError)}`);
                     }),
                 ),
             );
-            throw error;
-        } finally {
-            const removeScratch = () =>
-                fileSystem
-                    .rm(scratch, {
-                        force: true,
-                        recursive: true,
-                    })
-                    .catch((error: unknown) => {
-                        input.log('warn', `Scan cleanup could not remove raster batch scratch directory: ${getErrorMessage(error)}`);
-                    });
-            // The shared single-page renderer's rule: a Poppler that may still
-            // be writing keeps its directory until the runner proves it gone.
-            if (getUnprovenNativeTerminationDetail(failure) === undefined) {
-                await removeScratch();
-            } else {
-                void terminationProof?.then((proven) => (proven ? removeScratch() : undefined)).catch(() => undefined);
+
+        try {
+            for (const target of input.targets) {
+                input.signal.throwIfAborted();
+                const pageGeometry =
+                    input.pageGeometriesByPage?.get(target.pageNumber) ??
+                    (await options.resolvePageGeometry?.(input.sourcePdfPath, target.pageNumber, input.signal));
+                const userUnit = normalizeScanCleanupUserUnit(pageGeometry?.userUnit);
+                const physicalDpi =
+                    options.legacyDpiIncludesUserUnit === true ? unscaleBatchDpi(input.dpi, userUnit) : input.dpi;
+                const isDerivedMediaSliceFromDetection =
+                    pageGeometry !== undefined &&
+                    options.legacyDpiIncludesUserUnit === true &&
+                    input.renderBox === 'mediabox' &&
+                    input.crop !== undefined;
+                const effectiveRenderBox: 'cropbox' | 'mediabox' =
+                    input.renderBox === 'mediabox' && input.crop === undefined ? 'mediabox' : 'cropbox';
+
+                const pageTimeoutAbort = new AbortController();
+                let pageTimer: NodeJS.Timeout | undefined = setTimeout(() => {
+                    pageTimer = undefined;
+                    pageTimeoutAbort.abort(
+                        new Error(
+                            `scan-cleanup host raster batch page ${String(target.pageNumber)} timed out after ${String(pageTimeoutMs)}ms without page progress`,
+                        ),
+                    );
+                }, pageTimeoutMs);
+                pageTimer.unref();
+                const pageSignal = AbortSignal.any([input.signal, pageTimeoutAbort.signal]);
+                let rendered;
+                try {
+                    const renderHostPage = await resolveRenderHostPage();
+                    rendered = await renderHostPage(
+                        {
+                            sourcePdfPath: input.sourcePdfPath,
+                            ...(input.sourceRevision === undefined ? {} : {sourceRevision: input.sourceRevision}),
+                            ...(input.sourceWitness === undefined ? {} : {sourceWitness: input.sourceWitness}),
+                            pageNumber: target.pageNumber,
+                            outputPath: target.outputPath,
+                            format: targetFormat,
+                            physicalDpi,
+                            renderBox: effectiveRenderBox,
+                            ...(pageGeometry === undefined ? {} : {pageGeometry}),
+                            ...(input.crop !== undefined && !isDerivedMediaSliceFromDetection ? {roi: input.crop} : {}),
+                            limits: target.limits,
+                            ...(input.limitPreset === undefined ? {} : {limitPreset: input.limitPreset}),
+                            whiteRgb: [255, 255, 255],
+                            annotations: input.annotations ?? 'exclude',
+                            deadlineMs: pageTimeoutMs,
+                            signal: pageSignal,
+                            log: input.log,
+                            ...(directProofSink === undefined ? {} : {onTerminationProof: directProofSink}),
+                        },
+                        {
+                            ...options.hostOptions,
+                            ...(scopedBrokerRun === undefined ? {} : {brokerRun: scopedBrokerRun}),
+                            ...(directProofSink === undefined ? {} : {onTerminationProof: directProofSink}),
+                        },
+                    );
+                } finally {
+                    if (pageTimer !== undefined) {
+                        clearTimeout(pageTimer);
+                        pageTimer = undefined;
+                    }
+                }
+                publishedPaths.push(target.outputPath);
+                if (
+                    rendered.width > target.limits.maxDimensionPx ||
+                    rendered.height > target.limits.maxDimensionPx ||
+                    rendered.width * rendered.height > target.limits.maxPixels
+                ) {
+                    throw new RangeError(`PPM raster ${String(rendered.width)}x${String(rendered.height)} exceeds limits`);
+                }
+                results.push({
+                    height: rendered.height,
+                    pageNumber: target.pageNumber,
+                    width: rendered.width,
+                });
+                try {
+                    input.onPageRendered?.(target.pageNumber);
+                } catch (progressError) {
+                    input.log(
+                        'warn',
+                        `Scan cleanup could not report rendered page ${String(target.pageNumber)}: ${getErrorMessage(progressError)}`,
+                    );
+                }
             }
+            return results;
+        } catch (error) {
+            failure = error;
+            if (getUnprovenNativeTerminationDetail(failure) === undefined) {
+                await rollbackPublished();
+            } else {
+                const marked = markUnprovenNativeTermination(
+                    failure instanceof Error ? failure : new Error(getErrorMessage(failure)),
+                    getUnprovenNativeTerminationDetail(failure) ?? 'host raster termination unproven',
+                );
+                void terminationProof?.then((proven) => (proven ? rollbackPublished() : undefined)).catch(() => undefined);
+                throw marked;
+            }
+            throw error;
         }
     };
 }

@@ -347,7 +347,7 @@ describe('Cargo artifact staging', () => {
         });
     });
 
-    it.each(['scan-cleanup', 'pdf-image-combine'] as const)(
+    it.each(['windows-job-launcher'] as const)(
         'applies static CRT only to the %s release binary, not its proc-macro dependencies',
         (toolId) => {
             const target = {
@@ -398,12 +398,12 @@ describe('Cargo artifact staging', () => {
                     platform: 'linux',
                 },
             ),
-            tool: getGeneratedNativeToolResource('scan-cleanup'),
+            tool: getGeneratedNativeToolResource('windows-job-launcher'),
         });
         expect(plan.cargoArgs).toEqual([
             'build',
             '--manifest-path',
-            'native/scan-cleanup/Cargo.toml',
+            'native/windows-job-launcher/Cargo.toml',
             '--release',
             '--locked',
             '--target',
@@ -415,7 +415,7 @@ describe('Cargo artifact staging', () => {
                 rustTarget: plan.rustTarget,
                 targetDirectory: '/checkout/native/target',
             }),
-        ).toBe(path.join('/checkout/native/target', 'x86_64-unknown-linux-gnu', 'release', 'evb-scan-cleanup'));
+        ).toBe(path.join('/checkout/native/target', 'x86_64-unknown-linux-gnu', 'release', 'evb-windows-job-launcher'));
     });
 
     it('uses Cargo metadata as the authority for a shared workspace target directory', () => {
@@ -581,7 +581,7 @@ describe('Cargo artifact staging', () => {
     });
 
     it('derives every native and WASM staging plan from artifact manifests', async () => {
-        for (const toolId of ['pdf-image-combine', 'scan-cleanup']) {
+        for (const toolId of ['windows-job-launcher']) {
             const tool = getGeneratedNativeToolResource(toolId);
             const plan = createNativeToolBuildPlan({
                 projectRoot: '/repo',
@@ -600,7 +600,7 @@ describe('Cargo artifact staging', () => {
             expect(plan.rustTarget).toBe('aarch64-pc-windows-msvc');
         }
 
-        for (const crateName of ['pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'scan-cleanup']) {
+        for (const crateName of ['evb-raster-io', 'pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'scan-cleanup']) {
             for (const artifact of getWasmArtifactsByCrateName(crateName)) {
                 const plan = createWasmToolBuildPlan({
                     artifact,
@@ -614,6 +614,20 @@ describe('Cargo artifact staging', () => {
                 expect(plan.cargoArgs).toContain(artifact.rustTarget);
             }
         }
+        expect(getWasmArtifactsByCrateName('evb-raster-io').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
+            ['public/wasm/evb-raster-io.wasm', 'wasm32-unknown-unknown'],
+        ]);
+        expect(
+            getWasmArtifactsByCrateName('pdf-image-combine').map((artifact) => [
+                artifact.publicRelativePath,
+                artifact.rustTarget,
+                artifact.cargoFeatures ?? [],
+                artifact.cargoTargetDir ?? null,
+            ]),
+        ).toEqual([
+            ['public/wasm/evb-pdf-image-combine.wasm', 'wasm32-unknown-unknown', [], null],
+            ['resources/wasm/evb-pdf-image-combine-host.wasm', 'wasm32-unknown-unknown', ['wasm-host-io'], 'native/target/wasm-host'],
+        ]);
         expect(getWasmArtifactsByCrateName('scan-cleanup').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
             ['public/wasm/evb-scan-cleanup.wasm', 'wasm32-unknown-unknown'],
             ['public/wasm/evb-scan-cleanup-threads.wasm', 'wasm32-wasip1-threads'],

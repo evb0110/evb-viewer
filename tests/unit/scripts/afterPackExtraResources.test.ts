@@ -112,30 +112,24 @@ describe('afterPack extraResources preflight', () => {
         const root = await mkdtemp(path.join(tmpdir(), 'evb-mac-native-data-'));
         const app = path.join(root, 'EVB Viewer.app');
         const resources = path.join(app, 'Contents', 'Resources');
-        const source = path.join(resources, 'poppler', 'darwin-arm64');
-        const destination = path.join(app, 'Contents', 'MacOS', 'native-tools', 'poppler', 'darwin-arm64');
+        const source = path.join(resources, 'pdf-print-dialog', 'darwin-arm64');
+        const destination = path.join(app, 'Contents', 'MacOS', 'native-tools', 'pdf-print-dialog', 'darwin-arm64');
         const context = createContext('darwin', 'arm64', resources);
         context.appOutDir = root;
         try {
-            for (const relative of [
-                'bin/pdftoppm',
-                'lib/libpoppler.dylib',
-                'etc/fonts/conf.d/10-hinting.conf',
-                'share/poppler/cMap/example',
-            ]) {
+            for (const relative of ['bin/pdf-print-dialog', 'lib/libhelper.dylib', 'share/helper/metadata.txt']) {
                 await createRequiredPath(path.join(source, relative), 'file');
             }
             moveMacNativeToolResources(context);
-            expect(await readFile(path.join(destination, 'bin/pdftoppm'), 'utf8')).toBe('fixture');
-            expect(await readFile(path.join(destination, 'lib/libpoppler.dylib'), 'utf8')).toBe('fixture');
-            expect(await readFile(path.join(source, 'etc/fonts/conf.d/10-hinting.conf'), 'utf8')).toBe('fixture');
-            expect(await readFile(path.join(source, 'share/poppler/cMap/example'), 'utf8')).toBe('fixture');
-            await expect(stat(path.join(destination, 'etc'))).rejects.toMatchObject({code: 'ENOENT'});
+            expect(await readFile(path.join(destination, 'bin/pdf-print-dialog'), 'utf8')).toBe('fixture');
+            expect(await readFile(path.join(destination, 'lib/libhelper.dylib'), 'utf8')).toBe('fixture');
+            expect(await readFile(path.join(source, 'share/helper/metadata.txt'), 'utf8')).toBe('fixture');
+            await expect(stat(path.join(destination, 'share'))).rejects.toMatchObject({code: 'ENOENT'});
             await expect(stat(path.join(source, 'bin'))).rejects.toMatchObject({code: 'ENOENT'});
             // A second pass over the packed app keeps the moved code.
             moveMacNativeToolResources(context);
-            expect(await readFile(path.join(destination, 'bin/pdftoppm'), 'utf8')).toBe('fixture');
-            expect(await readFile(path.join(source, 'share/poppler/cMap/example'), 'utf8')).toBe('fixture');
+            expect(await readFile(path.join(destination, 'bin/pdf-print-dialog'), 'utf8')).toBe('fixture');
+            expect(await readFile(path.join(source, 'share/helper/metadata.txt'), 'utf8')).toBe('fixture');
         } finally {
             await rm(root, {
                 recursive: true,
@@ -329,13 +323,6 @@ describe('afterPack extraResources preflight', () => {
                 type: 'directory',
             }),
             expect.objectContaining({
-                label: 'Poppler native tools (darwin-arm64)',
-                sourcePath: path.join('/repo', 'resources', 'poppler', 'darwin-arm64'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'poppler', 'darwin-arm64'),
-                tag: 'darwin-arm64',
-                type: 'directory',
-            }),
-            expect.objectContaining({
                 label: 'macOS PDF print dialog helper (darwin-arm64)',
                 sourcePath: path.join('/repo', '.tmp', 'pdf-print-dialog', 'darwin-arm64'),
                 stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'pdf-print-dialog', 'darwin-arm64'),
@@ -349,22 +336,11 @@ describe('afterPack extraResources preflight', () => {
                 tag: 'darwin-arm64',
                 type: 'directory',
             }),
-            expect.objectContaining({
-                label: 'PDF image combine native tool (darwin-arm64)',
-                sourcePath: path.join('/repo', '.tmp', 'pdf-image-combine', 'darwin-arm64'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'pdf-image-combine', 'darwin-arm64'),
-                tag: 'darwin-arm64',
-                type: 'directory',
-            }),
-            expect.objectContaining({
-                label: 'Scan cleanup native tool (darwin-arm64)',
-                sourcePath: path.join('/repo', '.tmp', 'scan-cleanup', 'darwin-arm64'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'scan-cleanup', 'darwin-arm64'),
-                tag: 'darwin-arm64',
-                type: 'directory',
-            }),
         ]);
+        expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('poppler');
+        expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('scan-cleanup');
         expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('page-processing');
+        expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('pdf-image-combine');
     });
 
     it('fails with useful source-path messages when required extraResources are absent', async () => {
@@ -377,8 +353,11 @@ describe('afterPack extraResources preflight', () => {
 
             expect(message).toContain('[afterPack] Missing required electron-builder extraResources for linux-x64:');
             expect(message).toContain(path.join(tempRoot, 'resources', 'tesseract', 'tessdata'));
-            expect(message).toContain(path.join(tempRoot, '.tmp', 'pdf-image-combine', 'linux-x64'));
+            expect(message).toContain(path.join(tempRoot, '.tmp', 'windows-job-launcher', 'linux-x64'));
+            expect(message).not.toContain('poppler');
+            expect(message).not.toContain('scan-cleanup');
             expect(message).not.toContain('page-processing');
+            expect(message).not.toContain('pdf-image-combine');
         } finally {
             await rm(tempRoot, {
                 force: true,
@@ -399,19 +378,19 @@ describe('afterPack extraResources preflight', () => {
             const message = captureErrorMessage(() => assertRequiredExtraResources(context, {projectRoot: tempRoot}));
 
             expect(message).toContain(
-                `packaged PDF image combine native tool (win32-arm64): ${path.join(resourcesDir, 'pdf-image-combine', 'win32-arm64')}`,
+                `packaged Windows native process Job Object launcher (win32-arm64): ${path.join(resourcesDir, 'windows-job-launcher', 'win32-arm64')}`,
             );
 
             await createRequiredPaths(entries, 'staged');
 
             expect(() => assertRequiredExtraResources(context, {projectRoot: tempRoot})).not.toThrow();
 
-            const pdfImageCombine = entries.find((entry) => entry.label.startsWith('PDF image combine native tool'))!;
-            const pdfImageCombineBinary = pdfImageCombine.packagedEntries?.find((entry) => entry.label === 'evb-pdf-image-combine binary');
-            expect(pdfImageCombineBinary).toBeDefined();
-            await writeFile(path.join(pdfImageCombine.stagedPath, pdfImageCombineBinary!.relativePath), 'stale-binary', 'utf8');
+            const launcher = entries.find((entry) => entry.label.startsWith('Windows native process Job Object launcher'))!;
+            const launcherBinary = launcher.packagedEntries?.find((entry) => entry.label === 'evb-windows-job-launcher binary');
+            expect(launcherBinary).toBeDefined();
+            await writeFile(path.join(launcher.stagedPath, launcherBinary!.relativePath), 'stale-binary', 'utf8');
             const mismatchMessage = captureErrorMessage(() => assertRequiredExtraResources(context, {projectRoot: tempRoot}));
-            expect(mismatchMessage).toContain('packaged evb-pdf-image-combine binary differs from staged build');
+            expect(mismatchMessage).toContain('packaged evb-windows-job-launcher binary differs from staged build');
         } finally {
             await rm(tempRoot, {
                 force: true,

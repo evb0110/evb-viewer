@@ -731,12 +731,16 @@ fn replacement_keeps_the_original_page_when_source_actual_text_is_not_supported(
         document.save(&source_path).unwrap();
         let before = fs::read(&source_path).unwrap();
         let extract = |path: &Path| {
-            Command::new("pdftotext")
-                .args(["-layout"])
-                .arg(path)
-                .arg("-")
-                .output()
-                .unwrap()
+            Command::new(external_tool::tool_path(
+                "PDFTOTEXT_PATH",
+                "poppler",
+                "pdftotext",
+            ))
+            .args(["-layout"])
+            .arg(path)
+            .arg("-")
+            .output()
+            .unwrap()
         };
         let original = extract(&source_path);
         assert!(original.status.success());

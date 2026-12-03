@@ -20,6 +20,7 @@ import type {TNativeScanCleanupPreviewOutputArtifactMetadataV3} from '@contracts
 import {scanCleanupLayoutSignature} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import type {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import type {createPdfPageSizeStore, IPdfPageSize, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import type {IPdfJobDecryptScope} from '@electron/pdf/sourceDpiDetection';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
 
 import type {
@@ -32,20 +33,27 @@ import {
 } from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
 
 import type {atomicReplace} from '@electron/utils/atomicReplace';
-import type {renderPdfPageToPng, renderPdfPageToPpm, TElectronRenderPdfPage, TWorkerLog} from '@electron/features/ocr/publicNative';
-import type {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
-import type {runScanCleanupSidecar} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import type {TWorkerLog} from '@electron/features/ocr/publicNative';
+import type {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import type {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 
 import type {IScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
 
-import type {
-    IDetectedPageRaster,
-    IPdfMrcLayers,
-    IScanCleanupDetectionResultStore,
-    IScanCleanupPageRasterSource,
-    TScanCleanupRunCommand,
+import {
+    attachScanCleanupHostRendererExtensions,
+    getScanCleanupHostRendererExtensions,
+    type IDetectedPageRaster,
+    type IPdfMrcLayers,
+    type IScanCleanupDetectionResultStore,
+    type IScanCleanupPageRasterSource,
+    type TScanCleanupProbePageGeometry,
+    type TScanCleanupRenderPage,
+    type TScanCleanupRenderPageStructured,
+    type TScanCleanupRunCommand,
 } from '@evb/scan-cleanup/core/types';
 import {chainJobBrokerRunContext, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
+
+export type TElectronRenderPdfPage = (...args: [...Parameters<TScanCleanupRenderPage>, brokerRun?: IJobBrokerRunContext]) => Promise<void>;
 
 import type {IMainJobScratch, IMainJobSender, TMainJobSnapshot} from '@electron/operation-lifecycle/createMainJobRegistry';
 import {type ensureWorkingCopyMaterialized} from '@electron/file-access/documentStore';
@@ -56,7 +64,8 @@ export const BASE_ANALYSIS_CACHE_PAGE_LIMIT = 32;
 // the native metadata (stroke masks included) kept beside them, so browsing a
 // long document cannot turn detail parity into an unbounded main-process heap.
 export const BASE_ANALYSIS_CACHE_BYTE_LIMIT = 64 * 1024 * 1024;
-export const RAW_RASTER_RETENTION_PREFIX = 'scan-cleanup-rasters-';
+export const SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE = 'scan-cleanup-raster-v2';
+export const RAW_RASTER_RETENTION_PREFIX = 'scan-cleanup-rasters-v2-';
 // How long a background prefetch may wait for the machine before it is dropped.
 // A prefetch is an optimisation, so it must never be the reason a page the user
 // later opens is already committed to a reservation nothing can grant.
@@ -70,8 +79,10 @@ export const RASTER_PAGE_SOURCE_PROBE_BATCH_PAGES = SCAN_CLEANUP_STREAMING_BATCH
 export const PAGE_MEASUREMENT_CACHE_MAX_ENTRIES = 256;
 
 /** Stable identity for two equivalent preview requests. */
-export function previewIdentityKey(request: Omit<IScanCleanupPreviewRequest, 'detail'>) {
+export function previewIdentityKey(request: Omit<IScanCleanupPreviewRequest, 'detail'>, rasterRecipeDigest?: string) {
     return JSON.stringify({
+        rasterNamespace: SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE,
+        rasterRecipeDigest: rasterRecipeDigest ?? null,
         sourcePdfPath: request.sourcePdfPath,
         documentRevision: request.documentRevision,
         pageNumber: request.pageNumber,
@@ -104,6 +115,8 @@ export interface IRetainedDocument {
     // equal-millisecond replacement of the file must not serve rasters
     // rendered from the bytes it replaced.
     sourceStatIdentity: string;
+    /** Active raster recipe digest (PDF.js assets, protocol, paint policy, page-ops Wasm). */
+    rasterRecipeDigest?: string;
     pageCount: Promise<number> | null;
     // Page geometry is document work shared by preview, raster facts, and
     // detection. Keep one in-flight store acquisition on the retained
@@ -123,6 +136,7 @@ export interface IRetainedDocument {
               caller?: {
                   brokerRun?: IJobBrokerRunContext;
                   signal: AbortSignal;
+                  decryptScope?: IPdfJobDecryptScope;
               },
           ) => Promise<IDetectedPageRaster | undefined>)
         | null;
@@ -135,7 +149,7 @@ export interface IRetainedDocument {
     // settings and detected layouts shape. Keep the few most recent ones.
     previewCanvasBySignature: Map<string, Promise<IScanCleanupDocumentCanvasAccumulator>>;
     // Page geometry can carry the only bounded DPI evidence available before
-    // pdfimages has visited a page. Keep that evidence as one scalar so the
+    // I1 raster inventory has visited a page. Keep that evidence as one scalar so the
     // raster source can expose it without retaining a page-indexed map.
     pageGeometryDpi: number | null;
     // Core owns the detection loop, so retention owns every store it asks us
@@ -178,11 +192,13 @@ export interface IScanCleanupRasterRetention {
         pageNumber: number,
         signal: AbortSignal,
         brokerRun?: IJobBrokerRunContext,
+        decryptScope?: IPdfJobDecryptScope,
     ): Promise<number | null>;
     rasterPageSource(
         document: IRetainedDocument,
         signal: AbortSignal,
         brokerRun?: IJobBrokerRunContext,
+        decryptScope?: IPdfJobDecryptScope,
     ): Promise<IScanCleanupPageRasterSource>;
     rasterScratchPath(document: IRetainedDocument, pageNumber: number, dpi: number, format?: 'png' | 'ppm'): Promise<string>;
     stagedRasterPath(document: IRetainedDocument, pageNumber: number, dpi: number): Promise<string>;
@@ -259,6 +275,7 @@ export interface IBasePreviewAnalysis {
     /** Detail runs reading the artifacts; an evicted analysis is removed when this returns to zero. */
     pins: number;
     sourceStatIdentity: string;
+    rasterRecipeDigest?: string;
     outputMode?: TScanCleanupOutputMode;
     pageMetadata: IScanCleanupPreviewResult['pageMetadata'];
     outputs: Partial<Record<IScanCleanupPreviewMetadata['half'], INativePreviewOutputMetadata>>;
@@ -400,15 +417,18 @@ export interface IScanCleanupPreviewDependencies {
     ) => IPdfPageSizeStore | Promise<IPdfPageSizeStore>;
     prefetchLeaseTimeoutMs?: number;
     publishRaster: typeof atomicReplace;
-    renderPage: typeof renderPdfPageToPng;
-    renderPagePpm: typeof renderPdfPageToPpm;
-    renderPageBatch?: ReturnType<typeof createScanCleanupRasterBatchRenderer>;
-    runSidecar: typeof runScanCleanupSidecar;
+    renderPage: TElectronRenderPdfPage;
+    renderPagePpm: TElectronRenderPdfPage;
+    renderScanPage?: TScanCleanupRenderPageStructured;
+    probeScanPageGeometry?: TScanCleanupProbePageGeometry;
+    getRasterRecipeDigest?: () => Promise<string> | string;
+    renderPageBatch?: ReturnType<typeof createScanCleanupHostRasterBatchRenderer>;
+    runSidecar: typeof runScanCleanupEngineManifest;
+    isPreviewPending?: () => boolean;
     resolveBinary: () => string | null;
     resolvePageOpsBinary: () => string | null;
     getTempDir: () => string;
     getPdftoppmBinary: () => string;
-    getPdfinfoBinary?: () => string;
     getQpdfBinary?: () => string;
     runCommand?: TScanCleanupRunCommand;
     detectSourceDpi?: (
@@ -416,14 +436,16 @@ export interface IScanCleanupPreviewDependencies {
         pageNumber: number,
         signal: AbortSignal,
         brokerRun?: IJobBrokerRunContext,
+        decryptScope?: IPdfJobDecryptScope,
     ) => Promise<number | null>;
     detectRasterPages?: (
         sourcePdfPath: string,
         signal: AbortSignal,
         pageNumbers?: readonly number[],
         brokerRun?: IJobBrokerRunContext,
+        decryptScope?: IPdfJobDecryptScope,
     ) => Promise<IScanCleanupPageRasterSource>;
-    /** Whether bounded pdfimages probes can distinguish raster from vector pages. */
+    /** Whether bounded I1/I2/I3 page-ops Wasm probes can distinguish raster from vector pages. */
     isRasterDetectionAvailable?: () => boolean;
     extractMrcLayers?: (
         sourcePdfPath: string,
@@ -433,6 +455,7 @@ export interface IScanCleanupPreviewDependencies {
         signal: AbortSignal,
         log: TWorkerLog,
         brokerRun?: IJobBrokerRunContext,
+        decryptScope?: IPdfJobDecryptScope,
     ) => Promise<IPdfMrcLayers | null>;
     runWithDetectionLease?: <T>(
         jobId: string,
@@ -479,13 +502,17 @@ export type IScanCleanupRasterDependencies = Pick<
     | 'getSourceStatIdentity'
     | 'fileSystem'
 > &
-    Partial<Pick<IScanCleanupPreviewDependencies, 'renderPagePpm' | 'getPdfinfoBinary' | 'getQpdfBinary' | 'runCommand'>>;
+    Partial<
+        Pick<
+            IScanCleanupPreviewDependencies,
+            'renderPagePpm' | 'renderScanPage' | 'probeScanPageGeometry' | 'getRasterRecipeDigest' | 'getQpdfBinary' | 'runCommand'
+        >
+    >;
 
 export type IScanCleanupDetectionOwnerDependencies = Pick<
     IScanCleanupPreviewDependencies,
     | 'runWithDetectionLease'
     | 'getPdftoppmBinary'
-    | 'getPdfinfoBinary'
     | 'getQpdfBinary'
     | 'runCommand'
     | 'fileSystem'
@@ -493,10 +520,14 @@ export type IScanCleanupDetectionOwnerDependencies = Pick<
     | 'getTempDir'
     | 'renderPage'
     | 'renderPagePpm'
+    | 'renderScanPage'
+    | 'probeScanPageGeometry'
+    | 'getRasterRecipeDigest'
     | 'renderPageBatch'
     | 'getAvailableScratchBytes'
     | 'resolveBinary'
     | 'runSidecar'
+    | 'isPreviewPending'
     | 'materializeWorkingCopy'
     | 'materializeRequest'
 >;
@@ -532,11 +563,13 @@ export type IScanCleanupRenderingDependencies = Pick<
     | 'resolveBinary'
     | 'runSidecar'
     | 'getPdftoppmBinary'
-    | 'getPdfinfoBinary'
     | 'getQpdfBinary'
     | 'runCommand'
     | 'renderPage'
     | 'renderPagePpm'
+    | 'renderScanPage'
+    | 'probeScanPageGeometry'
+    | 'getRasterRecipeDigest'
     | 'getPageCount'
     | 'publishRaster'
     | 'resolvePageOpsBinary'
@@ -570,14 +603,38 @@ function mergeBoundBrokerRun(
  */
 export function bindScanCleanupTerminationProof<
     TDeps extends Pick<IScanCleanupPreviewDependencies, 'getTempDir' | 'renderPage' | 'renderPagePpm' | 'runSidecar'> &
-        Partial<Pick<IScanCleanupPreviewDependencies, 'extractMrcLayers' | 'nativeAllowedPathRoot' | 'renderPageBatch'>>,
+        Partial<
+            Pick<
+                IScanCleanupPreviewDependencies,
+                | 'extractMrcLayers'
+                | 'isPreviewPending'
+                | 'nativeAllowedPathRoot'
+                | 'renderPageBatch'
+                | 'renderScanPage'
+                | 'probeScanPageGeometry'
+            >
+        >,
 >(dependencies: TDeps, brokerRun: IJobBrokerRunContext | undefined): TDeps {
     if (brokerRun === undefined) {
         return dependencies;
     }
-    const wrapRenderPage =
-        (render: TElectronRenderPdfPage): TElectronRenderPdfPage =>
-        (
+    const wrapStructuredRender = (
+        structured: TScanCleanupRenderPageStructured | undefined,
+    ): TScanCleanupRenderPageStructured | undefined => {
+        if (structured === undefined) {
+            return undefined;
+        }
+        const withBrokerRun = (structured as {withBrokerRun?: (run: IJobBrokerRunContext) => TScanCleanupRenderPageStructured})
+            .withBrokerRun;
+        const bound = withBrokerRun !== undefined ? withBrokerRun(brokerRun) : structured;
+        return (request) =>
+            bound({
+                ...request,
+                onTerminationProof: mergeBoundBrokerRun(brokerRun, undefined, request.onTerminationProof).onTerminationProof,
+            });
+    };
+    const wrapRenderPage = (render: IScanCleanupPreviewDependencies['renderPage']): IScanCleanupPreviewDependencies['renderPage'] => {
+        const wrapped: TElectronRenderPdfPage = (
             paths,
             log,
             pageNumber,
@@ -609,10 +666,22 @@ export function bindScanCleanupTerminationProof<
                 innerProof,
                 mergeBoundBrokerRun(brokerRun, innerBrokerRun),
             );
+        const extensions = getScanCleanupHostRendererExtensions(render);
+        const boundStructured = wrapStructuredRender(extensions?.renderStructured);
+        if (boundStructured !== undefined || extensions?.probePageGeometry !== undefined) {
+            return attachScanCleanupHostRendererExtensions(wrapped, {
+                ...(boundStructured === undefined ? {} : {renderStructured: boundStructured}),
+                ...(extensions?.probePageGeometry === undefined ? {} : {probePageGeometry: extensions.probePageGeometry}),
+            });
+        }
+        return wrapped;
+    };
+    const boundRenderScanPage = wrapStructuredRender(dependencies.renderScanPage);
     return {
         ...dependencies,
         renderPage: wrapRenderPage(dependencies.renderPage),
         renderPagePpm: wrapRenderPage(dependencies.renderPagePpm),
+        ...(boundRenderScanPage === undefined ? {} : {renderScanPage: boundRenderScanPage}),
         ...(dependencies.renderPageBatch === undefined
             ? {}
             : {
@@ -635,6 +704,7 @@ export function bindScanCleanupTerminationProof<
                       signal,
                       log,
                       innerBrokerRun,
+                      decryptScope,
                   ) =>
                       dependencies.extractMrcLayers!(
                           sourcePdfPath,
@@ -644,12 +714,14 @@ export function bindScanCleanupTerminationProof<
                           signal,
                           log,
                           mergeBoundBrokerRun(brokerRun, innerBrokerRun),
+                          ...(decryptScope === undefined ? [] : [decryptScope]),
                       ),
               }),
         runSidecar: (binaryPath, manifestPath, signal, log, onProgress, options) => {
             const {onTerminationProof: innerProof, brokerRun: innerBrokerRun, ...restOptions} = options ?? {};
             return dependencies.runSidecar(binaryPath, manifestPath, signal, log, onProgress, {
                 allowedPathRoot: dependencies.nativeAllowedPathRoot ?? dependencies.getTempDir(),
+                ...(dependencies.isPreviewPending === undefined ? {} : {isPreviewPending: dependencies.isPreviewPending}),
                 ...restOptions,
                 brokerRun: mergeBoundBrokerRun(brokerRun, innerBrokerRun, innerProof),
             });

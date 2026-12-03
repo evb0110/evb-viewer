@@ -162,9 +162,6 @@ export {
 export type {ITiffImageDescriptor} from '@pdf-core/tiffEncoding';
 export {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 export {
-    buildCanonicalCropSaveMutationsPayload,
-    buildPopplerPageRenderArgs,
-    groupConsecutivePopplerRenderPlans,
     normalizePdfPageRotation,
     normalizePdfUserUnit,
     resolvePdfPhysicalPageSize,
@@ -178,7 +175,6 @@ export type {
     IPdfPhysicalPageSize,
     IPdfRasterDimensions,
     IPdfRawCropMargins,
-    IPopplerBatchablePage,
     IPopplerPageRenderPlan,
     IPopplerPixelSlice,
     TPdfPageQuarterRotation,

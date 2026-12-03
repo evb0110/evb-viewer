@@ -11,6 +11,7 @@ import {
     fsyncSync,
     ftruncateSync,
     linkSync,
+    lstatSync,
     mkdirSync,
     openSync,
     readSync,
@@ -58,7 +59,7 @@ const FOUR_GIB = 4 * 1024 * MIB;
 const COPY_CHUNK_BYTES = 4 * MIB;
 const MAX_COLLECTION_ITEMS = 100_000;
 const MAX_PATH_INPUT_PDF_PAGES = 1_000_000;
-const MAX_SIDECAR_BYTES = 256 * MIB;
+export const MAX_SIDECAR_BYTES = 256 * MIB;
 const MAX_PASSWORD_FILE_BYTES = 16 * 1024;
 const MAX_OPEN_EXTRA_SOURCE_FDS = 16;
 const MAX_U32 = 0xffff_ffff;
@@ -123,6 +124,8 @@ interface IHostSinkState {
     openGeneration?: number | undefined;
     mutationGeneration?: number | undefined;
     inPlace: boolean;
+    exclusive?: boolean | undefined;
+    createdBySink?: boolean | undefined;
     originalLen: number;
     baseSourceLen: number;
     baseCopied: boolean;
@@ -691,6 +694,10 @@ export type TDesktopPageOpsWriteTarget =
     | {
           kind: 'staged';
           outputPath: string;
+      }
+    | {
+          kind: 'staged-multi';
+          outputPaths: string[];
       };
 
 /**
@@ -705,6 +712,9 @@ export function inspectDesktopPageOpsWriteTarget(args: readonly string[]): TDesk
     }
     let inputPath: string | undefined;
     let outputPath: string | undefined;
+    let backgroundOutputPath: string | undefined;
+    let foregroundOutputPath: string | undefined;
+    let selectionMaskOutputPath: string | undefined;
     let append = false;
     let appendInPlace = false;
     for (let i = 1; i < args.length; i += 1) {
@@ -714,6 +724,15 @@ export function inspectDesktopPageOpsWriteTarget(args: readonly string[]): TDesk
             i += 1;
         } else if (arg === '--output' && i + 1 < args.length) {
             outputPath = args[i + 1];
+            i += 1;
+        } else if (arg === '--background-output' && i + 1 < args.length) {
+            backgroundOutputPath = args[i + 1];
+            i += 1;
+        } else if (arg === '--foreground-output' && i + 1 < args.length) {
+            foregroundOutputPath = args[i + 1];
+            i += 1;
+        } else if (arg === '--selection-mask-output' && i + 1 < args.length) {
+            selectionMaskOutputPath = args[i + 1];
             i += 1;
         } else if (arg === '--append') {
             append = true;
@@ -725,6 +744,12 @@ export function inspectDesktopPageOpsWriteTarget(args: readonly string[]): TDesk
         return {
             kind: 'in-place',
             path: inputPath,
+        };
+    }
+    if (command === 'extract-mrc-decoded' && backgroundOutputPath && foregroundOutputPath && selectionMaskOutputPath) {
+        return {
+            kind: 'staged-multi',
+            outputPaths: [backgroundOutputPath, foregroundOutputPath, selectionMaskOutputPath],
         };
     }
     if (outputPath && command !== 'text-box-appearance') {
@@ -969,9 +994,12 @@ export interface IPdfPageOpsWasmRunner {
     runRawRequest(request: Uint8Array): Uint8Array<ArrayBuffer>;
     getVisibilitySessionIdentity?(sessionId: number): string | undefined;
     setVisibilitySessionIdentity?(sessionId: number, identity: string | null): void;
+    getScanCleanupSessionIdentity?(sessionId: number): string | undefined;
+    setScanCleanupSessionIdentity?(sessionId: number, identity: string | null): void;
     maybeRecycle(): void;
     dispose(): void;
     memoryBytes(): number;
+    peakMemoryBytes?(): number;
 }
 
 /**
@@ -1001,8 +1029,21 @@ export function createPdfPageOpsWasmRunner(
             return null;
         }
         if (sink.fd === null) {
-            const truncatesExisting = !sink.inPlace;
-            sink.fd = openSync(sink.path, sink.inPlace ? 'r+' : 'w+');
+            const truncatesExisting = !sink.inPlace && !sink.exclusive;
+            if (sink.inPlace) {
+                sink.fd = openSync(sink.path, 'r+');
+            } else if (sink.exclusive) {
+                const exclusiveFlags =
+                    fsConstants.O_CREAT |
+                    fsConstants.O_EXCL |
+                    fsConstants.O_RDWR |
+                    (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+                sink.fd = openSync(sink.path, exclusiveFlags, 0o600);
+                sink.createdBySink = true;
+            } else {
+                sink.fd = openSync(sink.path, 'w+');
+                sink.createdBySink = true;
+            }
             sink.dev = undefined;
             sink.ino = undefined;
             sink.openGeneration = (sink.openGeneration ?? 0) + 1;
@@ -1115,6 +1156,7 @@ export function createPdfPageOpsWasmRunner(
                         }
                         try {
                             sink.fd = copyBasePreservingSparseSync(source0.path, source0Fd, sink.baseSourceLen, sink.path, copyBuffer);
+                            sink.createdBySink = true;
                         } finally {
                             sink.dev = undefined;
                             sink.ino = undefined;
@@ -1196,15 +1238,27 @@ export function createPdfPageOpsWasmRunner(
     };
 
     const visibilitySessionIdentities = new Map<number, string>();
+    const scanCleanupSessionIdentities = new Map<number, string>();
+    let peakLinearMemoryBytes = 0;
+
+    function recordLinearMemoryBytes() {
+        const current = tool?.memory.buffer.byteLength ?? 0;
+        if (current > peakLinearMemoryBytes) {
+            peakLinearMemoryBytes = current;
+        }
+    }
 
     function getTool() {
         tool ??= readExports(new WebAssembly.Instance(wasmModule, hostImports).exports);
+        recordLinearMemoryBytes();
         return tool;
     }
 
     function dispose() {
+        recordLinearMemoryBytes();
         tool = null;
         visibilitySessionIdentities.clear();
+        scanCleanupSessionIdentities.clear();
     }
 
     function getVisibilitySessionIdentity(sessionId: number) {
@@ -1219,8 +1273,21 @@ export function createPdfPageOpsWasmRunner(
         }
     }
 
+    function getScanCleanupSessionIdentity(sessionId: number) {
+        return scanCleanupSessionIdentities.get(sessionId);
+    }
+
+    function setScanCleanupSessionIdentity(sessionId: number, identity: string | null) {
+        if (identity !== null) {
+            scanCleanupSessionIdentities.set(sessionId, identity);
+        } else {
+            scanCleanupSessionIdentities.delete(sessionId);
+        }
+    }
+
     function maybeRecycle() {
-        const limit = visibilitySessionIdentities.size > 0 ? highWaterBytes * 2 : highWaterBytes;
+        const hasSessions = visibilitySessionIdentities.size > 0 || scanCleanupSessionIdentities.size > 0;
+        const limit = hasSessions ? highWaterBytes * 2 : highWaterBytes;
         if (tool && tool.memory.buffer.byteLength > limit) {
             dispose();
         }
@@ -1261,6 +1328,7 @@ export function createPdfPageOpsWasmRunner(
                 error instanceof Error ? error.message : String(error),
             );
         } finally {
+            recordLinearMemoryBytes();
             activeReadCache?.clear();
             activeReadCache = null;
             activeOpenSources.clear();
@@ -1308,9 +1376,12 @@ export function createPdfPageOpsWasmRunner(
         runRawRequest: (request) => runInternal(request, null),
         getVisibilitySessionIdentity,
         setVisibilitySessionIdentity,
+        getScanCleanupSessionIdentity,
+        setScanCleanupSessionIdentity,
         maybeRecycle,
         dispose,
         memoryBytes: () => tool?.memory.buffer.byteLength ?? 0,
+        peakMemoryBytes: () => Math.max(peakLinearMemoryBytes, tool?.memory.buffer.byteLength ?? 0),
     };
 }
 
@@ -1412,7 +1483,7 @@ function decodeTextBoxAppearanceResponse(bytes: Uint8Array): {
     };
 }
 
-function readBoundedSidecarBytes(filePath: string, label: string, maxBytes = MAX_SIDECAR_BYTES): Uint8Array {
+export function readBoundedSidecarBytes(filePath: string, label: string, maxBytes = MAX_SIDECAR_BYTES): Uint8Array {
     let fd: number;
     try {
         fd = openSync(filePath, 'r');
@@ -1533,6 +1604,9 @@ interface IParsedCliArgs {
     sources: string[];
     afterPage?: number;
     pagesFile?: string;
+    pagesCsv?: string;
+    pagesRange?: string;
+    requestJson?: string;
     mutationsFile?: string;
     identityBindingsFile?: string;
     passwordFile?: string;
@@ -1557,6 +1631,11 @@ interface IParsedCliArgs {
     closeSession?: number;
     viewMode?: string;
     orientation?: string;
+    backgroundOutputPath?: string;
+    foregroundOutputPath?: string;
+    selectionMaskOutputPath?: string;
+    backgroundFormat?: 'png' | 'ppm';
+    keepPartials: boolean;
 }
 
 function parseNonNegativeFloatFlag(flag: string, raw: string): number {
@@ -1577,6 +1656,9 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
     const sources: string[] = [];
     let afterPage: number | undefined;
     let pagesFile: string | undefined;
+    let pagesCsv: string | undefined;
+    let pagesRange: string | undefined;
+    let requestJson: string | undefined;
     let mutationsFile: string | undefined;
     let identityBindingsFile: string | undefined;
     let passwordFile: string | undefined;
@@ -1601,6 +1683,11 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
     let closeSession: number | undefined;
     let viewMode: string | undefined;
     let orientation: string | undefined;
+    let backgroundOutputPath: string | undefined;
+    let foregroundOutputPath: string | undefined;
+    let selectionMaskOutputPath: string | undefined;
+    let backgroundFormat: 'png' | 'ppm' | undefined;
+    let keepPartials = false;
 
     const nextValue = (flag: string, index: number) => {
         if (index + 1 >= args.length) {
@@ -1637,6 +1724,72 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
             case '--pages-file':
                 pagesFile = nextValue(arg, i);
                 i += 1;
+                break;
+            case '--pages':
+                if (command !== 'inspect-scan-cleanup-pdf') {
+                    throw new PdfPageOpsNativeError('invalid-request', '--pages is only valid for inspect-scan-cleanup-pdf');
+                }
+                pagesCsv = nextValue(arg, i);
+                i += 1;
+                break;
+            case '--pages-range':
+                if (command !== 'inspect-scan-cleanup-pdf') {
+                    throw new PdfPageOpsNativeError('invalid-request', '--pages-range is only valid for inspect-scan-cleanup-pdf');
+                }
+                pagesRange = nextValue(arg, i);
+                i += 1;
+                break;
+            case '--request-json':
+                if (command !== 'extract-mrc-layer' && command !== 'render-scan-cleanup-raster' && command !== 'extract-mrc-decoded') {
+                    throw new PdfPageOpsNativeError(
+                        'invalid-request',
+                        '--request-json is only valid for extract-mrc-layer, render-scan-cleanup-raster, and extract-mrc-decoded',
+                    );
+                }
+                requestJson = nextValue(arg, i);
+                i += 1;
+                break;
+            case '--background-output':
+                if (command !== 'extract-mrc-decoded') {
+                    throw new PdfPageOpsNativeError('invalid-request', '--background-output is only valid for extract-mrc-decoded');
+                }
+                backgroundOutputPath = nextValue(arg, i);
+                i += 1;
+                break;
+            case '--foreground-output':
+                if (command !== 'extract-mrc-decoded') {
+                    throw new PdfPageOpsNativeError('invalid-request', '--foreground-output is only valid for extract-mrc-decoded');
+                }
+                foregroundOutputPath = nextValue(arg, i);
+                i += 1;
+                break;
+            case '--selection-mask-output':
+                if (command !== 'extract-mrc-decoded') {
+                    throw new PdfPageOpsNativeError('invalid-request', '--selection-mask-output is only valid for extract-mrc-decoded');
+                }
+                selectionMaskOutputPath = nextValue(arg, i);
+                i += 1;
+                break;
+            case '--background-format': {
+                if (command !== 'extract-mrc-decoded') {
+                    throw new PdfPageOpsNativeError('invalid-request', '--background-format is only valid for extract-mrc-decoded');
+                }
+                const rawFormat = nextValue(arg, i);
+                if (rawFormat !== 'png' && rawFormat !== 'ppm') {
+                    throw new PdfPageOpsNativeError('invalid-request', `Invalid --background-format value: ${rawFormat}`);
+                }
+                backgroundFormat = rawFormat;
+                i += 1;
+                break;
+            }
+            case '--keep-partials':
+                if (command !== 'extract-mrc-decoded' && command !== 'render-scan-cleanup-raster') {
+                    throw new PdfPageOpsNativeError(
+                        'invalid-request',
+                        '--keep-partials is only valid for render-scan-cleanup-raster and extract-mrc-decoded',
+                    );
+                }
+                keepPartials = true;
                 break;
             case '--mutations-file':
                 mutationsFile = nextValue(arg, i);
@@ -1715,8 +1868,16 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
                 stripEvbOcrIncrement = true;
                 break;
             case '--session-id': {
-                if (command !== 'ocr-text-visibility') {
-                    throw new PdfPageOpsNativeError('invalid-request', '--session-id is only valid for ocr-text-visibility');
+                if (
+                    command !== 'ocr-text-visibility' &&
+                    command !== 'inspect-scan-cleanup-pdf' &&
+                    command !== 'render-scan-cleanup-raster' &&
+                    command !== 'extract-mrc-decoded'
+                ) {
+                    throw new PdfPageOpsNativeError(
+                        'invalid-request',
+                        '--session-id is only valid for ocr-text-visibility, inspect-scan-cleanup-pdf, render-scan-cleanup-raster, and extract-mrc-decoded',
+                    );
                 }
                 const raw = nextValue(arg, i);
                 const parsedValue = Number(raw);
@@ -1728,8 +1889,16 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
                 break;
             }
             case '--close-session': {
-                if (command !== 'ocr-text-visibility') {
-                    throw new PdfPageOpsNativeError('invalid-request', '--close-session is only valid for ocr-text-visibility');
+                if (
+                    command !== 'ocr-text-visibility' &&
+                    command !== 'inspect-scan-cleanup-pdf' &&
+                    command !== 'render-scan-cleanup-raster' &&
+                    command !== 'extract-mrc-decoded'
+                ) {
+                    throw new PdfPageOpsNativeError(
+                        'invalid-request',
+                        '--close-session is only valid for ocr-text-visibility, inspect-scan-cleanup-pdf, render-scan-cleanup-raster, and extract-mrc-decoded',
+                    );
                 }
                 const raw = nextValue(arg, i);
                 const parsedValue = Number(raw);
@@ -1795,17 +1964,20 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
     if (identityBindingsFile !== undefined && command !== 'save-mutations') {
         throw new PdfPageOpsNativeError('invalid-request', '--identity-bindings-file is only valid for save-mutations');
     }
-    if (!inputPath) {
+    if (!inputPath && closeSession === undefined) {
         throw new PdfPageOpsNativeError('invalid-request', 'Missing --input value');
     }
 
     return {
         command,
-        inputPath,
+        inputPath: inputPath ?? '',
         ...(outputPath === undefined ? {} : {outputPath}),
         sources,
         ...(afterPage === undefined ? {} : {afterPage}),
         ...(pagesFile === undefined ? {} : {pagesFile}),
+        ...(pagesCsv === undefined ? {} : {pagesCsv}),
+        ...(pagesRange === undefined ? {} : {pagesRange}),
+        ...(requestJson === undefined ? {} : {requestJson}),
         ...(mutationsFile === undefined ? {} : {mutationsFile}),
         ...(identityBindingsFile === undefined ? {} : {identityBindingsFile}),
         ...(passwordFile === undefined ? {} : {passwordFile}),
@@ -1830,6 +2002,11 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
         ...(closeSession === undefined ? {} : {closeSession}),
         ...(viewMode === undefined ? {} : {viewMode}),
         ...(orientation === undefined ? {} : {orientation}),
+        ...(backgroundOutputPath === undefined ? {} : {backgroundOutputPath}),
+        ...(foregroundOutputPath === undefined ? {} : {foregroundOutputPath}),
+        ...(selectionMaskOutputPath === undefined ? {} : {selectionMaskOutputPath}),
+        ...(backgroundFormat === undefined ? {} : {backgroundFormat}),
+        keepPartials,
     };
 }
 
@@ -1847,12 +2024,50 @@ function requireFlag(value: string | undefined, flag: string): string {
     return value;
 }
 
+function assertNotSymlinkTarget(filePath: string, label: string) {
+    try {
+        const st = lstatSync(filePath);
+        if (st.isSymbolicLink()) {
+            throw new PdfPageOpsNativeError('invalid-request', `${label} must not be a symlink: ${filePath}`);
+        }
+    } catch (error) {
+        if (error instanceof PdfPageOpsNativeError) {
+            throw error;
+        }
+        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+            throw error;
+        }
+    }
+}
+
+function assertValidTupleOutputTarget(filePath: string, label: string) {
+    try {
+        const st = lstatSync(filePath);
+        if (st.isSymbolicLink()) {
+            throw new PdfPageOpsNativeError('invalid-request', `${label} must not be a symlink: ${filePath}`);
+        }
+        if (st.isDirectory()) {
+            throw new PdfPageOpsNativeError('invalid-request', `EISDIR: ${label} must not be a directory: ${filePath}`);
+        }
+    } catch (error) {
+        if (error instanceof PdfPageOpsNativeError) {
+            throw error;
+        }
+        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+            throw error;
+        }
+    }
+}
+
 function withHostFiles<T>(
     options: {
         sourcePaths: readonly string[];
         outputPath?: string;
         stagedOutputPath?: string;
         inPlace?: boolean;
+        exclusive?: boolean;
+        keepPartialOutput?: boolean;
+        rejectSymlinkOutput?: boolean;
         lazyAppendBase?: boolean;
         forbidOutputAliasingInput?: boolean;
         verifyWitness?: boolean;
@@ -1867,6 +2082,9 @@ function withHostFiles<T>(
     let sink: IHostSinkState | null = null;
     let committed = false;
     try {
+        if (options.rejectSymlinkOutput && options.outputPath !== undefined) {
+            assertNotSymlinkTarget(options.outputPath, 'Output path');
+        }
         if (options.forbidOutputAliasingInput && options.outputPath !== undefined && options.sourcePaths[0]) {
             if (sameFileSync(options.sourcePaths[0], options.outputPath)) {
                 throw new PdfPageOpsNativeError('invalid-request', 'Output path must not overwrite the input PDF');
@@ -1939,6 +2157,8 @@ function withHostFiles<T>(
                 openGeneration: inPlace ? 1 : 0,
                 mutationGeneration: 0,
                 inPlace,
+                exclusive: options.exclusive === true,
+                createdBySink: false,
                 originalLen: inPlace ? source0Len : 0,
                 baseSourceLen: options.lazyAppendBase ? source0Len : 0,
                 baseCopied: inPlace,
@@ -1982,12 +2202,16 @@ function withHostFiles<T>(
                 if (source0Witness && source0Path) {
                     assertFileWitnessUnchanged(source0Path, source0Witness, 'Input PDF');
                 }
-                if (outputWitness) {
-                    assertFileWitnessUnchanged(options.outputPath, outputWitness, 'Output PDF');
+                if (options.keepPartialOutput) {
+                    committed = true;
+                } else {
+                    if (outputWitness) {
+                        assertFileWitnessUnchanged(options.outputPath, outputWitness, 'Output PDF');
+                    }
+                    renameWithRetrySync(sink.path, options.outputPath);
+                    committed = true;
                 }
-                renameWithRetrySync(sink.path, options.outputPath);
-                committed = true;
-            } else {
+            } else if (sink.createdBySink) {
                 unlinkBestEffortSync(sink.path);
             }
         } else {
@@ -2020,7 +2244,7 @@ function withHostFiles<T>(
             }
         }
         extraOpenOrder.length = 0;
-        if (sink && !sink.inPlace && !committed) {
+        if (sink && !sink.inPlace && !committed && sink.createdBySink) {
             unlinkBestEffortSync(sink.path);
         }
         throw error;
@@ -2073,6 +2297,38 @@ function buildSaveMutationsPayloadBytes(
         payloadBytes: textEncoder.encode(JSON.stringify(payload)),
         placedImageSources,
     };
+}
+
+function evictScanCleanupSession(runner: IPdfPageOpsWasmRunner, id: number): void {
+    const evictRequest = encodeFileRequest({
+        operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+        sourceCount: 0,
+        afterPage: id,
+        tail: textEncoder.encode('close'),
+    });
+    const emptyIo: IHostIoContext = {
+        sources: [],
+        extraOpenOrder: [],
+        sink: null,
+        memory: null,
+    };
+    try {
+        runner.runFileRequest(evictRequest, emptyIo);
+    } catch {
+        runner.dispose();
+    } finally {
+        runner.setScanCleanupSessionIdentity?.(id, null);
+    }
+}
+
+function ensureScanCleanupSessionFresh(runner: IPdfPageOpsWasmRunner, sessionId: number | undefined, fdIdentity: string | null): void {
+    if (sessionId === undefined) {
+        return;
+    }
+    const cachedIdentity = runner.getScanCleanupSessionIdentity?.(sessionId);
+    if (cachedIdentity !== undefined && cachedIdentity !== fdIdentity) {
+        evictScanCleanupSession(runner, sessionId);
+    }
 }
 
 function rewriteIndexedSourceInstructions(
@@ -2147,6 +2403,7 @@ function writeDecryptReceiptSync(outputPath: string, reportJson: string, rewritt
 
 export interface IExecuteDesktopPageOpsOptions {
     stagedOutputPath?: string;
+    stagedOutputPaths?: string[];
 }
 
 function dispatchDesktopPageOpsCommand(
@@ -2843,6 +3100,530 @@ function dispatchDesktopPageOpsCommand(
             atomicWriteFileSync(metadataFile, metadataBytes);
             atomicWriteFileSync(outputPath, pdfBytes);
             return okResult();
+        }
+
+        case 'inspect-scan-cleanup-pdf': {
+            if (parsed.outputPath !== undefined) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    'inspect-scan-cleanup-pdf prints its result on stdout and takes no --output',
+                );
+            }
+            if (parsed.sessionId !== undefined && parsed.closeSession !== undefined) {
+                throw new PdfPageOpsNativeError('invalid-request', '--session-id and --close-session cannot be combined');
+            }
+            if (parsed.closeSession !== undefined) {
+                const request = encodeFileRequest({
+                    operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+                    sourceCount: 0,
+                    afterPage: parsed.closeSession,
+                    tail: textEncoder.encode('close'),
+                });
+                const emptyIo: IHostIoContext = {
+                    sources: [],
+                    extraOpenOrder: [],
+                    sink: null,
+                    memory: null,
+                };
+                try {
+                    return okResult(decodeJsonResponse(runner.runFileRequest(request, emptyIo)));
+                } finally {
+                    runner.setScanCleanupSessionIdentity?.(parsed.closeSession, null);
+                }
+            }
+            const selectorCount =
+                (parsed.pagesFile !== undefined ? 1 : 0) +
+                (parsed.pagesCsv !== undefined ? 1 : 0) +
+                (parsed.pagesRange !== undefined ? 1 : 0);
+            if (selectorCount > 1) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    'inspect-scan-cleanup-pdf accepts at most one of --pages-file, --pages, or --pages-range',
+                );
+            }
+            let pages: number[] = [];
+            let tail: Uint8Array | undefined;
+            if (parsed.pagesFile !== undefined) {
+                pages = readPagesFile(parsed.pagesFile, MAX_COLLECTION_ITEMS);
+            } else if (parsed.pagesCsv !== undefined) {
+                const rawItems = parsed.pagesCsv
+                    .split(',')
+                    .map((item) => item.trim())
+                    .filter((item) => item.length > 0);
+                if (rawItems.length === 0) {
+                    throw new PdfPageOpsNativeError('invalid-request', 'At least one page must be selected in --pages');
+                }
+                if (rawItems.length > MAX_COLLECTION_ITEMS) {
+                    throw new PdfPageOpsNativeError(
+                        'too-large',
+                        `Page selection exceeds the ${MAX_COLLECTION_ITEMS}-item admission ceiling`,
+                    );
+                }
+                pages = rawItems.map((item) => {
+                    const value = Number(item);
+                    if (!/^\d+$/u.test(item) || !Number.isSafeInteger(value) || value <= 0 || value > MAX_U32) {
+                        throw new PdfPageOpsNativeError('invalid-request', `Invalid page number in --pages: ${item}`);
+                    }
+                    return value;
+                });
+            } else if (parsed.pagesRange !== undefined) {
+                const match = /^(\d+):(\d+)$/u.exec(parsed.pagesRange.trim());
+                if (match === null) {
+                    throw new PdfPageOpsNativeError('invalid-request', `Invalid --pages-range value: ${parsed.pagesRange}`);
+                }
+                const first = Number(match[1]!);
+                const last = Number(match[2]!);
+                if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first <= 0 || last < first || last > MAX_U32) {
+                    throw new PdfPageOpsNativeError('invalid-request', `Invalid --pages-range bounds: ${parsed.pagesRange}`);
+                }
+                tail = textEncoder.encode(`range:${String(first)}:${String(last)}`);
+            }
+            return withHostFiles({sourcePaths: [parsed.inputPath]}, (io) => {
+                const fdIdentity = io.sources[0]?.fdIdentity ?? null;
+                ensureScanCleanupSessionFresh(runner, parsed.sessionId, fdIdentity);
+                const request = encodeFileRequest({
+                    operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+                    sourceCount: 1,
+                    ...(parsed.sessionId === undefined ? {} : {afterPage: parsed.sessionId}),
+                    pages,
+                    ...(tail === undefined ? {} : {tail}),
+                });
+                try {
+                    const result = okResult(decodeJsonResponse(runner.runFileRequest(request, io)));
+                    if (parsed.sessionId !== undefined) {
+                        runner.setScanCleanupSessionIdentity?.(parsed.sessionId, fdIdentity);
+                    }
+                    return {
+                        result,
+                        commitOutput: false,
+                    };
+                } catch (error) {
+                    if (parsed.sessionId !== undefined) {
+                        evictScanCleanupSession(runner, parsed.sessionId);
+                    }
+                    throw error;
+                }
+            });
+        }
+
+        case 'extract-mrc-layer': {
+            const outputPath = requireOutputPath(parsed);
+            if (sameFileSync(parsed.inputPath, outputPath)) {
+                throw new PdfPageOpsNativeError('invalid-request', 'extract-mrc-layer requires a distinct --output path');
+            }
+            if (parsed.instructionsFile !== undefined && parsed.requestJson !== undefined) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    'extract-mrc-layer cannot combine --instructions-file and --request-json',
+                );
+            }
+            const tail =
+                parsed.requestJson !== undefined
+                    ? textEncoder.encode(parsed.requestJson)
+                    : readBoundedSidecarBytes(requireFlag(parsed.instructionsFile, '--instructions-file'), 'MRC layer extraction request');
+            return withHostFiles(
+                {
+                    sourcePaths: [parsed.inputPath],
+                    outputPath,
+                    ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
+                    verifyWitness: true,
+                    rejectSymlinkOutput: true,
+                },
+                (io) => {
+                    const request = encodeFileRequest({
+                        operation: OPERATION_CODES.extractMrcLayerFile,
+                        sourceCount: 1,
+                        tail,
+                    });
+                    const written = decodeWrittenResponse(runner.runFileRequest(request, io));
+                    return {
+                        result: okResult(textDecoder.decode(written.trailing)),
+                        commitOutput: written.length > 0 && io.sink?.writtenAny === true,
+                    };
+                },
+            );
+        }
+
+        case 'render-scan-cleanup-raster': {
+            if (parsed.sessionId !== undefined && parsed.closeSession !== undefined) {
+                throw new PdfPageOpsNativeError('invalid-request', '--session-id and --close-session cannot be combined');
+            }
+            if (parsed.closeSession !== undefined) {
+                const closeReq = encodeFileRequest({
+                    operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+                    sourceCount: 0,
+                    afterPage: parsed.closeSession,
+                    tail: textEncoder.encode('close'),
+                });
+                const emptyIo: IHostIoContext = {
+                    sources: [],
+                    extraOpenOrder: [],
+                    sink: null,
+                    memory: null,
+                };
+                try {
+                    return okResult(decodeJsonResponse(runner.runFileRequest(closeReq, emptyIo)));
+                } finally {
+                    runner.setScanCleanupSessionIdentity?.(parsed.closeSession, null);
+                }
+            }
+            const outputPath = requireOutputPath(parsed);
+            if (sameFileSync(parsed.inputPath, outputPath)) {
+                throw new PdfPageOpsNativeError('invalid-request', 'render-scan-cleanup-raster requires a distinct --output path');
+            }
+            if (parsed.instructionsFile !== undefined && parsed.requestJson !== undefined) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    'render-scan-cleanup-raster cannot combine --instructions-file and --request-json',
+                );
+            }
+            const tail =
+                parsed.requestJson !== undefined
+                    ? textEncoder.encode(parsed.requestJson)
+                    : readBoundedSidecarBytes(requireFlag(parsed.instructionsFile, '--instructions-file'), 'scan raster request');
+            return withHostFiles(
+                {
+                    sourcePaths: [parsed.inputPath],
+                    outputPath,
+                    ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
+                    forbidOutputAliasingInput: true,
+                    verifyWitness: true,
+                    exclusive: true,
+                    keepPartialOutput: parsed.keepPartials,
+                    rejectSymlinkOutput: true,
+                },
+                (io) => {
+                    const fdIdentity = io.sources[0]?.fdIdentity ?? null;
+                    ensureScanCleanupSessionFresh(runner, parsed.sessionId, fdIdentity);
+                    const request = encodeFileRequest({
+                        operation: OPERATION_CODES.renderScanCleanupRasterFile,
+                        sourceCount: 1,
+                        ...(parsed.sessionId === undefined ? {} : {afterPage: parsed.sessionId}),
+                        tail,
+                    });
+                    let written: ReturnType<typeof decodeWrittenResponse>;
+                    try {
+                        written = decodeWrittenResponse(runner.runFileRequest(request, io));
+                        if (parsed.sessionId !== undefined) {
+                            runner.setScanCleanupSessionIdentity?.(parsed.sessionId, fdIdentity);
+                        }
+                    } catch (error) {
+                        if (parsed.sessionId !== undefined) {
+                            evictScanCleanupSession(runner, parsed.sessionId);
+                        }
+                        throw error;
+                    }
+                    const committed = written.length > 0 && io.sink?.writtenAny === true;
+                    let stdout = textDecoder.decode(written.trailing);
+                    if (committed && parsed.keepPartials && io.sink) {
+                        const report = JSON.parse(stdout) as Record<string, unknown>;
+                        report.partialPath = io.sink.path;
+                        stdout = JSON.stringify(report);
+                    }
+                    return {
+                        result: okResult(stdout),
+                        commitOutput: committed,
+                    };
+                },
+            );
+        }
+
+        case 'extract-mrc-decoded': {
+            if (parsed.sessionId !== undefined && parsed.closeSession !== undefined) {
+                throw new PdfPageOpsNativeError('invalid-request', '--session-id and --close-session cannot be combined');
+            }
+            if (parsed.closeSession !== undefined) {
+                const closeReq = encodeFileRequest({
+                    operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+                    sourceCount: 0,
+                    afterPage: parsed.closeSession,
+                    tail: textEncoder.encode('close'),
+                });
+                const emptyIo: IHostIoContext = {
+                    sources: [],
+                    extraOpenOrder: [],
+                    sink: null,
+                    memory: null,
+                };
+                try {
+                    return okResult(decodeJsonResponse(runner.runFileRequest(closeReq, emptyIo)));
+                } finally {
+                    runner.setScanCleanupSessionIdentity?.(parsed.closeSession, null);
+                }
+            }
+            const hasTupleOutputs =
+                parsed.backgroundOutputPath !== undefined ||
+                parsed.foregroundOutputPath !== undefined ||
+                parsed.selectionMaskOutputPath !== undefined;
+            if (hasTupleOutputs && parsed.outputPath !== undefined) {
+                throw new PdfPageOpsNativeError('invalid-request', 'extract-mrc-decoded cannot combine --output with tuple output flags');
+            }
+            if (parsed.instructionsFile !== undefined && parsed.requestJson !== undefined) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    'extract-mrc-decoded cannot combine --instructions-file and --request-json',
+                );
+            }
+
+            // Single-layer mode: `--output <path>` + JSON request naming `layer`.
+            if (!hasTupleOutputs) {
+                const outputPath = requireOutputPath(parsed);
+                if (sameFileSync(parsed.inputPath, outputPath)) {
+                    throw new PdfPageOpsNativeError('invalid-request', 'extract-mrc-decoded requires a distinct --output path');
+                }
+                const tail =
+                    parsed.requestJson !== undefined
+                        ? textEncoder.encode(parsed.requestJson)
+                        : readBoundedSidecarBytes(
+                              requireFlag(parsed.instructionsFile, '--instructions-file'),
+                              'MRC decoded extraction request',
+                          );
+                return withHostFiles(
+                    {
+                        sourcePaths: [parsed.inputPath],
+                        outputPath,
+                        ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
+                        forbidOutputAliasingInput: true,
+                        verifyWitness: true,
+                        exclusive: true,
+                        keepPartialOutput: parsed.keepPartials,
+                        rejectSymlinkOutput: true,
+                    },
+                    (io) => {
+                        const fdIdentity = io.sources[0]?.fdIdentity ?? null;
+                        ensureScanCleanupSessionFresh(runner, parsed.sessionId, fdIdentity);
+                        const request = encodeFileRequest({
+                            operation: OPERATION_CODES.extractMrcDecodedFile,
+                            sourceCount: 1,
+                            ...(parsed.sessionId === undefined ? {} : {afterPage: parsed.sessionId}),
+                            tail,
+                        });
+                        let written: ReturnType<typeof decodeWrittenResponse>;
+                        try {
+                            written = decodeWrittenResponse(runner.runFileRequest(request, io));
+                            if (parsed.sessionId !== undefined) {
+                                runner.setScanCleanupSessionIdentity?.(parsed.sessionId, fdIdentity);
+                            }
+                        } catch (error) {
+                            if (parsed.sessionId !== undefined) {
+                                evictScanCleanupSession(runner, parsed.sessionId);
+                            }
+                            throw error;
+                        }
+                        const committed = written.length > 0 && io.sink?.writtenAny === true;
+                        let stdout = textDecoder.decode(written.trailing);
+                        if (committed && parsed.keepPartials && io.sink) {
+                            const report = JSON.parse(stdout) as Record<string, unknown>;
+                            report.partialPath = io.sink.path;
+                            stdout = JSON.stringify(report);
+                        }
+                        return {
+                            result: okResult(stdout),
+                            commitOutput: committed,
+                        };
+                    },
+                );
+            }
+
+            // Tuple mode: extracts all three layers (`selectionMask`, `foreground`, `background`)
+            // into private exclusive 0o600 partial files inside the caller's staging directory
+            // and returns verified partial-file receipts. Publication of a tuple over caller
+            // destinations is always the caller's job (never renamed or overwritten here).
+            const bgOut = requireFlag(parsed.backgroundOutputPath, '--background-output');
+            const fgOut = requireFlag(parsed.foregroundOutputPath, '--foreground-output');
+            const maskOut = requireFlag(parsed.selectionMaskOutputPath, '--selection-mask-output');
+            const targets = [bgOut, fgOut, maskOut];
+            for (const target of targets) {
+                assertValidTupleOutputTarget(target, 'MRC output path');
+                if (sameFileSync(parsed.inputPath, target)) {
+                    throw new PdfPageOpsNativeError('invalid-request', 'MRC output path must not overwrite the input PDF');
+                }
+            }
+            if (sameFileSync(bgOut, fgOut) || sameFileSync(bgOut, maskOut) || sameFileSync(fgOut, maskOut)) {
+                throw new PdfPageOpsNativeError('invalid-request', 'MRC tuple outputs must be three distinct paths');
+            }
+            let baseRequest: Record<string, unknown> = {};
+            if (parsed.requestJson !== undefined) {
+                try {
+                    const parsedObj = JSON.parse(parsed.requestJson) as unknown;
+                    if (!parsedObj || typeof parsedObj !== 'object' || Array.isArray(parsedObj)) {
+                        throw new Error('Request must be a JSON object');
+                    }
+                    baseRequest = {...(parsedObj as Record<string, unknown>)};
+                } catch (error) {
+                    throw new PdfPageOpsNativeError(
+                        'invalid-request',
+                        `Invalid MRC decoded extraction request JSON: ${error instanceof Error ? error.message : String(error)}`,
+                    );
+                }
+            } else if (parsed.instructionsFile !== undefined) {
+                const raw = readBoundedSidecarBytes(parsed.instructionsFile, 'MRC decoded extraction request');
+                try {
+                    const parsedObj = JSON.parse(textDecoder.decode(raw)) as unknown;
+                    if (!parsedObj || typeof parsedObj !== 'object' || Array.isArray(parsedObj)) {
+                        throw new Error('Request must be a JSON object');
+                    }
+                    baseRequest = {...(parsedObj as Record<string, unknown>)};
+                } catch (error) {
+                    throw new PdfPageOpsNativeError(
+                        'invalid-request',
+                        `Invalid MRC decoded extraction request JSON: ${error instanceof Error ? error.message : String(error)}`,
+                    );
+                }
+            }
+            const pageNumber = parsed.pageNumber ?? (typeof baseRequest.pageNumber === 'number' ? baseRequest.pageNumber : undefined);
+            if (pageNumber === undefined || !Number.isSafeInteger(pageNumber) || pageNumber <= 0 || pageNumber > MAX_U32) {
+                throw new PdfPageOpsNativeError('invalid-request', 'extract-mrc-decoded requires --page or pageNumber');
+            }
+            const backgroundFormat =
+                parsed.backgroundFormat ??
+                (baseRequest.backgroundFormat === 'png' || baseRequest.backgroundFormat === 'ppm' ? baseRequest.backgroundFormat : 'png');
+            const maxPixels = typeof baseRequest.maxPixels === 'number' ? baseRequest.maxPixels : undefined;
+            const maxMemoryBytes = typeof baseRequest.maxMemoryBytes === 'number' ? baseRequest.maxMemoryBytes : undefined;
+
+            const stagedBg = hostOptions.stagedOutputPaths?.[0] ?? createTempSiblingPath(bgOut);
+            const stagedFg = hostOptions.stagedOutputPaths?.[1] ?? createTempSiblingPath(fgOut);
+            const stagedMask = hostOptions.stagedOutputPaths?.[2] ?? createTempSiblingPath(maskOut);
+            const sourceWitness = captureFileWitness(parsed.inputPath);
+            // Reuse a pinned session across the three layer calls so xref and I1 parse once.
+            const ephemeralSessionId = parsed.sessionId ?? 0x7fff_fffe;
+            const ownsSession = parsed.sessionId === undefined;
+            const receipts: Record<string, Record<string, unknown>> = {};
+            const createdPartials: string[] = [];
+            try {
+                const layerPlan: ReadonlyArray<{
+                    layer: 'selectionMask' | 'foreground' | 'background';
+                    targetPath: string;
+                    partialPath: string;
+                }> = [
+                    {layer: 'selectionMask', targetPath: maskOut, partialPath: stagedMask},
+                    {layer: 'foreground', targetPath: fgOut, partialPath: stagedFg},
+                    {layer: 'background', targetPath: bgOut, partialPath: stagedBg},
+                ];
+                for (const item of layerPlan) {
+                    const reqPayload = textEncoder.encode(
+                        JSON.stringify({
+                            pageNumber,
+                            layer: item.layer,
+                            backgroundFormat,
+                            ...(maxPixels === undefined ? {} : {maxPixels}),
+                            ...(maxMemoryBytes === undefined ? {} : {maxMemoryBytes}),
+                        }),
+                    );
+                    let layerCreatedPartial = false;
+                    const outcomeText = withHostFiles(
+                        {
+                            sourcePaths: [parsed.inputPath],
+                            outputPath: item.targetPath,
+                            stagedOutputPath: item.partialPath,
+                            forbidOutputAliasingInput: true,
+                            verifyWitness: true,
+                            exclusive: true,
+                            keepPartialOutput: true,
+                            rejectSymlinkOutput: true,
+                        },
+                        (io) => {
+                            const fdIdentity = io.sources[0]?.fdIdentity ?? null;
+                            ensureScanCleanupSessionFresh(runner, ephemeralSessionId, fdIdentity);
+                            const req = encodeFileRequest({
+                                operation: OPERATION_CODES.extractMrcDecodedFile,
+                                sourceCount: 1,
+                                afterPage: ephemeralSessionId,
+                                tail: reqPayload,
+                            });
+                            let written: ReturnType<typeof decodeWrittenResponse>;
+                            try {
+                                written = decodeWrittenResponse(runner.runFileRequest(req, io));
+                                runner.setScanCleanupSessionIdentity?.(ephemeralSessionId, fdIdentity);
+                            } catch (error) {
+                                evictScanCleanupSession(runner, ephemeralSessionId);
+                                throw error;
+                            }
+                            const ok = written.length > 0 && io.sink?.writtenAny === true;
+                            layerCreatedPartial = ok && io.sink?.createdBySink === true;
+                            return {
+                                result: textDecoder.decode(written.trailing),
+                                commitOutput: ok,
+                            };
+                        },
+                    );
+                    if (layerCreatedPartial) {
+                        createdPartials.push(item.partialPath);
+                    }
+                    const parsedOutcome = JSON.parse(outcomeText) as Record<string, unknown>;
+                    if (parsedOutcome.status !== 'extracted') {
+                        for (const p of createdPartials) {
+                            unlinkBestEffortSync(p);
+                        }
+                        return okResult(outcomeText);
+                    }
+                    const expectedLen = Number(parsedOutcome.byteLength);
+                    const st = statSync(item.partialPath);
+                    if (!st.isFile() || !Number.isSafeInteger(expectedLen) || expectedLen <= 0 || st.size !== expectedLen) {
+                        throw new PdfPageOpsNativeError('io', `Extracted MRC ${item.layer} partial file size did not match receipt`);
+                    }
+                    receipts[item.layer] = parsedOutcome;
+                }
+                if (sourceWitness) {
+                    assertFileWitnessUnchanged(parsed.inputPath, sourceWitness, 'Input PDF');
+                }
+                const maskReceipt = receipts.selectionMask!;
+                const fgReceipt = receipts.foreground!;
+                const bgReceipt = receipts.background!;
+                return okResult(
+                    JSON.stringify({
+                        status: 'extracted',
+                        pageNumber,
+                        userUnit: maskReceipt.userUnit,
+                        selectionMaskDecode: 'default',
+                        sourceDecodePolarity: maskReceipt.sourceDecodePolarity,
+                        background: {
+                            ...bgReceipt,
+                            path: stagedBg,
+                            partialPath: stagedBg,
+                            targetPath: bgOut,
+                        },
+                        foreground: {
+                            ...fgReceipt,
+                            path: stagedFg,
+                            partialPath: stagedFg,
+                            targetPath: fgOut,
+                        },
+                        selectionMask: {
+                            ...maskReceipt,
+                            path: stagedMask,
+                            partialPath: stagedMask,
+                            targetPath: maskOut,
+                        },
+                    }),
+                );
+            } catch (error) {
+                // Clean up only the runner-created private exclusive partial files;
+                // caller destination paths and unowned pre-existing files are never unlinked here.
+                for (const p of createdPartials) {
+                    unlinkBestEffortSync(p);
+                }
+                throw error;
+            } finally {
+                if (ownsSession) {
+                    const closeReq = encodeFileRequest({
+                        operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+                        sourceCount: 0,
+                        afterPage: ephemeralSessionId,
+                        tail: textEncoder.encode('close'),
+                    });
+                    try {
+                        runner.runFileRequest(closeReq, {
+                            sources: [],
+                            extraOpenOrder: [],
+                            sink: null,
+                            memory: null,
+                        });
+                    } catch {
+                        runner.dispose();
+                    }
+                }
+            }
         }
 
         default:

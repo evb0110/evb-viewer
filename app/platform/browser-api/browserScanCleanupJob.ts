@@ -4,6 +4,7 @@ import {createBrowserPdfBoxRaster, renderBrowserPdfRaster} from '@app/platform/b
 import {
     estimateBrowserScanCleanupEngineBytes,
     runBrowserScanCleanupWorkerRequest,
+    warmBrowserRasterIoPngWasm,
 } from '@app/platform/browser-api/browserScanCleanupWorkerClient';
 import {resolveBrowserPageLanes} from '@app/platform/browser-api/browserWorkerClient';
 import type {TBrowserHeavyWorkerPriority} from '@app/platform/browser-api/browserWorkerAdmission';
@@ -87,7 +88,7 @@ import {
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {resolveReusablePagePlan} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
-import type {IPageRasterDetectionResult, IScanCleanupRasterRow} from '@evb/scan-cleanup/core/sourceRasterFacts';
+import type {IPageRasterDetectionResult} from '@evb/scan-cleanup/core/sourceRasterFacts';
 
 /**
  * One immutable revision of a source document, opened once for every page a
@@ -98,8 +99,6 @@ export interface IBrowserScanCleanupSource {
     ref: string;
     revision: string;
     pageSizes: readonly IPdfPageSize[];
-    /** Each painted image, as desktop's pdfimages listing rows describe them. */
-    rasterRows: readonly IScanCleanupRasterRow[];
     /** The page-ops module that inspected this source, as its worker identified it. */
     pageOpsEngineSha256: string | null;
     /** Pages whose images the inventory could not all measure. */
@@ -325,6 +324,9 @@ export async function renderBrowserScanCleanupWorkspacePreview(
     input: IRenderBrowserScanCleanupPreviewInput,
 ): Promise<IBrowserScanCleanupPreviewRendering> {
     const {request, source, signal} = input;
+    if (request.detail === undefined) {
+        warmBrowserRasterIoPngWasm?.();
+    }
     attachScanCleanupPageOverrideDefaults(request.options.pageOverrides, request.options.pageOverrideDefaults, request.options.marginsMm);
     const totalPages = source.pageSizes.length;
     const recordedPageSize = source.pageSizes[request.pageNumber - 1];

@@ -115,17 +115,19 @@ edit began on and reports the failure. Damaged page trees and damage in
 inserted inputs are `invalid-request` and do not trigger repair. Browser repair
 stays within qpdf WASM's input limit.
 
-The application retains qpdf for whole-file optimization, repair and
-normalization; desktop conformance checks, whose structural view qpdf reads
-with recovery, and page counts; image-export subsets; overlay-text source
-batches above the byte budget; DjVu conversion joins; and scan-cleanup joins,
-validation and MRC mask dictionaries. Whole rewrites below the 512 MiB byte
-budget (split and overlay text) and their sources, print layout sheets,
-replacement page PDFs, and decryption still load eagerly through
+The application retains `evb-qpdf.wasm` (on both desktop worker threads and
+browser Web Workers) for whole-file optimization, repair and normalization;
+desktop conformance checks, whose structural view qpdf reads with recovery, and
+page counts; image-export subsets; overlay-text source batches above the byte
+budget; DjVu conversion joins; and scan-cleanup joins, validation and MRC mask
+dictionaries. Embedded raster inspection, exact-scan extraction, and MRC layer
+decoding run directly in `evb-pdf-page-ops.wasm`. Whole rewrites below the
+512 MiB byte budget (split and overlay text) and their sources, print layout
+sheets, replacement page PDFs, and decryption still load eagerly through
 lopdf. Their preflight measures every physical stream, those of earlier revisions
 included, as the revision that wrote it reads it: an indirect `/Length`
 resolves through that revision's cross-references, a body ends before the
 next object any revision lists, and a body it cannot measure is refused. It
-keeps one entry per cross-reference listing, not one view per revision. Crop and crop removal keep the host's strict qpdf structure
-gate; page-structure outputs use the engine's verification. Browser qpdf WASM
-serves normalization, validation and conversion paths.
+keeps one entry per cross-reference listing, not one view per revision. Crop and
+crop removal keep the host's strict qpdf structure gate; page-structure outputs
+use the engine's verification.

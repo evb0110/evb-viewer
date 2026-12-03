@@ -1,15 +1,23 @@
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';
 import * as v from 'valibot';
 import {decodePdfPageSizeRecord, toPhysicalScanCleanupRasterRow} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {reduceScanCleanupRasterRows, type IScanCleanupRasterRow} from '@evb/scan-cleanup/core/sourceRasterFacts';
+import type {IDetectedPageRaster, IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError} from '@app/platform/browser/browserDocumentReadError';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
 import {evictBrowserPageOpsDocumentCache, runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
+
+export const BROWSER_SCAN_CLEANUP_INSPECT_WINDOW_PAGES = 128;
+
+let nextInspectSessionId = 1;
+function allocateInspectSessionId(): number {
+    const id = nextInspectSessionId;
+    nextInspectSessionId = (nextInspectSessionId % 0x7fff_fffe) + 1;
+    return id;
+}
 
 interface ISourceEntry {
     borrowers: number;
@@ -55,56 +63,161 @@ export async function readBoundedRevisionBlobBytes(blob: Blob, maxBytes: number,
 }
 
 /**
- * Opens one revision of a source: its page records, read once by the same
- * Rust reader desktop's page-size sidecar runs, and its PDF.js document.
+ * Opens one revision of a source: its page records, read in bounded page
+ * windows via range-backed `inspectScanCleanupPdfFile` over the revision-pinned
+ * Blob (never buffering the whole PDF into JS or WASM linear memory), and its
+ * PDF.js document.
  */
 async function openSource(ref: string, revision: string, signal: AbortSignal): Promise<IBrowserScanCleanupSource> {
     const token = requireDocumentRevisionToken(revision);
-    const {blob: source, instance, byteRevision} = await browserDocumentStore.readableRevision(ref, {token});
+    const {blob: initialSource, instance, byteRevision} = await browserDocumentStore.readableRevision(ref, {token});
+    let currentSource = initialSource;
     const assertCurrent = () =>
         browserDocumentStore.assertDocumentRevisionCurrent(ref, token, {
             strict: true,
             expectedInstance: instance,
             ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
         });
-    const data = await readBoundedRevisionBlobBytes(source, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES - REQUEST_HEADER.bytes, ref);
+    const refreshSource = async () => {
+        const refreshed = await browserDocumentStore.readableRevision(ref, {token});
+        if (refreshed.instance !== instance || (byteRevision !== undefined && refreshed.byteRevision !== byteRevision)) {
+            await assertCurrent();
+        }
+        currentSource = refreshed.blob;
+        return currentSource;
+    };
+    const isStaleBlobError = (error: unknown) =>
+        error instanceof Error &&
+        (error.name === 'NotReadableError' ||
+            Reflect.get(error, 'code') === 'NotReadableError' ||
+            error.message.includes('NotReadableError'));
+
     await assertCurrent();
     let pageOpsEngineSha256: string | null = null;
-    const inspected = await runBrowserPageOpsWorkerRequest(
-        'inspectScanCleanupPdf',
-        {
-            data,
-            pages: [],
-        },
-        {
-            dedicated: true,
-            transferInput: true,
-            signal,
-            onEngineIdentity: (sha256) => {
-                pageOpsEngineSha256 = sha256;
-            },
-        },
-    );
-    if (isBrowserPageOpsWasmFailure(inspected)) {
-        throw new Error(`Scan cleanup could not read the page geometry: ${inspected.error.message}`);
-    }
-    const pageSizes = inspected.pages.map((page, index) => decodePdfPageSizeRecord(page, inspected.pageCount, `page ${String(index + 1)}`));
-    if (pageSizes.length !== inspected.pageCount || pageSizes.some((page, index) => page.pageNumber !== index + 1)) {
-        throw new Error('Scan cleanup page geometry does not cover the document in page order');
-    }
-    const rasterRows: IScanCleanupRasterRow[] = [];
+    const inspectSessionId = allocateInspectSessionId();
+    let inspectSessionOpened = false;
+    let inspectSessionClosed = false;
+    const closeInspectSession = async () => {
+        if (!inspectSessionOpened || inspectSessionClosed) {
+            return;
+        }
+        inspectSessionClosed = true;
+        try {
+            await runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    data: new Uint8Array(0),
+                    pages: [],
+                    closeSession: inspectSessionId,
+                },
+                {
+                    dedicated: true,
+                    requireWorker: true,
+                },
+            );
+        } catch {
+            // Best-effort session teardown; the worker may already have exited or be unavailable.
+        }
+    };
+    const inspectWindow = async (firstPage: number, lastPage: number) => {
+        const runWindow = (blob: Blob) => {
+            inspectSessionOpened = true;
+            return runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    source: blob,
+                    data: new Uint8Array(0),
+                    pages: [],
+                    pageRange: {firstPage, lastPage},
+                    sessionId: inspectSessionId,
+                },
+                {
+                    dedicated: true,
+                    requireWorker: true,
+                    signal,
+                    onEngineIdentity: (sha256) => {
+                        pageOpsEngineSha256 = sha256;
+                    },
+                },
+            );
+        };
+        try {
+            return await runWindow(currentSource);
+        } catch (error) {
+            if (isStaleBlobError(error) && !signal.aborted) {
+                return runWindow(await refreshSource());
+            }
+            throw error;
+        }
+    };
+
+    const pageSizes: IPdfPageSize[] = [];
+    const rasterByPage = new Map<number, IDetectedPageRaster>();
+    let documentDpi = 0;
     const annotatedPages = new Set<number>();
     const incompleteRasterPages = new Set<number>();
-    for (const [index, record] of inspected.pages.entries()) {
-        const facts = v.parse(INSPECTED_PAGE_FACTS_SCHEMA, record);
-        const pageNumber = index + 1;
-        if (!facts.rasterInventoryComplete) {
-            incompleteRasterPages.add(pageNumber);
+    let totalPageCount: number | null = null;
+    let nextPageNumber = 1;
+
+    try {
+        while (totalPageCount === null || nextPageNumber <= totalPageCount) {
+            signal.throwIfAborted();
+            const windowEnd =
+                totalPageCount === null
+                    ? nextPageNumber + BROWSER_SCAN_CLEANUP_INSPECT_WINDOW_PAGES - 1
+                    : Math.min(totalPageCount, nextPageNumber + BROWSER_SCAN_CLEANUP_INSPECT_WINDOW_PAGES - 1);
+            const inspected = await inspectWindow(nextPageNumber, windowEnd);
+            if (isBrowserPageOpsWasmFailure(inspected)) {
+                throw new Error(`Scan cleanup could not read the page geometry: ${inspected.error.message}`);
+            }
+            await assertCurrent();
+            if (totalPageCount === null) {
+                totalPageCount = inspected.pageCount;
+            } else if (inspected.pageCount !== totalPageCount) {
+                throw new Error('Scan cleanup page count changed during windowed inspection');
+            }
+            if (totalPageCount === 0) {
+                break;
+            }
+            const expectedWindowCount = Math.min(totalPageCount, windowEnd) - nextPageNumber + 1;
+            if (inspected.pages.length !== expectedWindowCount) {
+                throw new Error('Scan cleanup page geometry does not cover the document in page order');
+            }
+            const windowRasterRows: IScanCleanupRasterRow[] = [];
+            for (const record of inspected.pages) {
+                const expectedPageNumber = nextPageNumber;
+                const pageSize = decodePdfPageSizeRecord(record, totalPageCount, `page ${String(expectedPageNumber)}`);
+                if (pageSize.pageNumber !== expectedPageNumber) {
+                    throw new Error('Scan cleanup page geometry does not cover the document in page order');
+                }
+                pageSizes.push(pageSize);
+                const facts = v.parse(INSPECTED_PAGE_FACTS_SCHEMA, record);
+                if (!facts.rasterInventoryComplete) {
+                    incompleteRasterPages.add(expectedPageNumber);
+                }
+                if (facts.hasAnnotations) {
+                    annotatedPages.add(expectedPageNumber);
+                }
+                for (const use of facts.rasterUses) {
+                    windowRasterRows.push(toPhysicalScanCleanupRasterRow(expectedPageNumber, use, pageSize.userUnit));
+                }
+                nextPageNumber += 1;
+            }
+            // Reduce each window into bounded per-page raster facts immediately so raw
+            // occurrence rows are never retained across windows or for the source's lifetime.
+            if (windowRasterRows.length > 0) {
+                const windowFacts = reduceScanCleanupRasterRows(windowRasterRows);
+                for (const [pageNumber, raster] of windowFacts.rasterByPage) {
+                    rasterByPage.set(pageNumber, raster);
+                    documentDpi = Math.max(documentDpi, raster.dpi);
+                }
+            }
         }
-        if (facts.hasAnnotations) {
-            annotatedPages.add(pageNumber);
-        }
-        rasterRows.push(...facts.rasterUses.map((use) => toPhysicalScanCleanupRasterRow(pageNumber, use, pageSizes[index]!.userUnit)));
+    } finally {
+        await closeInspectSession();
+    }
+    if (totalPageCount === null || pageSizes.length !== totalPageCount) {
+        throw new Error('Scan cleanup page geometry does not cover the document in page order');
     }
     signal.throwIfAborted();
     const pdf = await loadBrowserPdfjsDocument(ref);
@@ -115,28 +228,22 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
         await pdf.loadingTask.destroy();
         throw error;
     }
-    let currentSource = source;
     return {
         ref,
         revision,
         pageSizes,
-        rasterRows,
         incompleteRasterPages,
         pageOpsEngineSha256,
-        rasterFacts: reduceScanCleanupRasterRows(rasterRows),
+        rasterFacts: {
+            documentDpi: documentDpi > 0 ? documentDpi : null,
+            rasterByPage,
+        },
         annotatedPages,
         assertCurrent,
         get source() {
             return currentSource;
         },
-        async refreshSource() {
-            const refreshed = await browserDocumentStore.readableRevision(ref, {token});
-            if (refreshed.instance !== instance || (byteRevision !== undefined && refreshed.byteRevision !== byteRevision)) {
-                await assertCurrent();
-            }
-            currentSource = refreshed.blob;
-            return currentSource;
-        },
+        refreshSource,
         pdf,
     };
 }

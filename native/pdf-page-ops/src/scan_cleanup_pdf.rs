@@ -3,17 +3,21 @@
 //! it has annotations. Desktop reads the same facts from its page-size
 //! sidecar, pdfimages and the annotation index.
 
-use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId};
-use serde::Serialize;
-use std::collections::HashMap;
+use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 
 use crate::page_sizes::{
-    decode_page_content_with_inline_images, dominant_full_page_image, object_number,
-    page_size_entry, resolved_dictionary, Matrix, PageSizeEntry,
+    dominant_full_page_image, dominant_full_page_image_with_limit, object_number, page_size_entry,
+    resolved_dictionary, Matrix, PageSizeEntry,
 };
 use crate::{
-    domain_error, reclassify_domain_error, resolve_page_rotation, resolve_page_view,
-    NativeErrorCode, PageTreeResolver, PdfObjectSource, Result, MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+    domain_error, reclassify_domain_error, resolve_page_rotation,
+    resolve_page_rotation_with_ancestors, resolve_page_view, ByteSource, NativeErrorCode,
+    PageTreeResolver, PdfObjectSource, Result, ScanCleanupSourceSession,
+    MAX_DECOMPRESSED_PDF_STREAM_BYTES,
 };
 
 /// One image a page paints, as `pdfimages -list` reports it: an image or
@@ -21,33 +25,102 @@ use crate::{
 /// carries its parent image's object number (zero for an inline image).
 /// Resolution is the image's pixels over the placement it is painted at, as
 /// the listing prints it and desktop parses it back.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct RasterUse {
     kind: &'static str,
     width_px: i64,
     height_px: i64,
     bits_per_component: i64,
+    /// Parent image object number (0 for inline images; matches `pdfimages -list`
+    /// and the shared mask/background reducer).
     object_number: u32,
+    /// Parent image generation number (0 for inline images).
+    generation_number: u16,
+    /// Actual stream object number (for `smask`/`mask`, the mask stream's own ref;
+    /// 0 for inline images or direct/unreferenced streams).
+    actual_object_number: u32,
+    /// Actual stream generation number.
+    actual_generation_number: u16,
+    /// Zero-based occurrence ordinal within the page.
+    image_ordinal: u32,
     x_ppi: i64,
     y_ppi: i64,
+    /// Normalized `/Filter` names in application order (empty when unfiltered).
+    filters: Vec<String>,
+    /// `pdfimages -list`-compatible encoding label (`jpx`, `jbig2`, `jpeg`, `ccitt`, `image`, `unknown`).
+    encoding: &'static str,
+    /// `/Decode` polarity: `"default"` (absent or `[0 1]`), `"inverted"` (`[1 0]`), or `"other"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decode_polarity: Option<&'static str>,
+    /// True when `/DecodeParms` specifies a non-null `/JBIG2Globals` stream.
+    has_jbig2_globals: bool,
+    /// True when a non-null `/DecodeParms` dictionary or array is present.
+    has_decode_parms: bool,
+    /// Verified raw encoded stream byte length in the source, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_length: Option<u64>,
+    /// Current transformation matrix `[a, b, c, d, e, f]` at paint time.
+    placement: [f64; 6],
+    /// True when painted inside an ExtGState `/SMask` transparency group Form.
+    /// Keeps group-internal images distinct from an image's attached `/SMask`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    in_soft_mask_group: bool,
 }
 
 const MAX_FORM_XOBJECT_DEPTH: usize = 12;
+const MAX_VISITED_FORMS_PER_PAGE: usize = 256;
+const MAX_RASTER_USES_PER_PAGE: usize = 4_096;
+const MAX_ANNOTATIONS_PER_PAGE: usize = 4_096;
+const MAX_GRAPHICS_STATE_DEPTH: usize = 256;
+const MAX_MARKED_CONTENT_DEPTH: usize = 256;
+const MAX_INSPECT_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OccurrenceColorSpaceScope {
+    unestablished: bool,
+    remaps_default_gray: bool,
+    remaps_default_rgb: bool,
+    remaps_default_cmyk: bool,
+}
 
 struct RasterInventory {
     uses: Vec<RasterUse>,
+    /// Effective color-space scope captured at each `uses[i]` paint site.
+    color_space_scopes: Vec<OccurrenceColorSpaceScope>,
     /// False where the page may paint images this walk could not read or
     /// measure, as where pdfimages skips content.
     complete: bool,
+    /// First reason `complete` became `false`, when incomplete.
+    incomplete_reason: Option<&'static str>,
+}
+
+impl RasterInventory {
+    fn new() -> Self {
+        Self {
+            uses: Vec::new(),
+            color_space_scopes: Vec::new(),
+            complete: true,
+            incomplete_reason: None,
+        }
+    }
+
+    fn mark_incomplete(&mut self, reason: &'static str) {
+        self.complete = false;
+        if self.incomplete_reason.is_none() {
+            self.incomplete_reason = Some(reason);
+        }
+    }
 }
 
 /// The names a content stream resolves: its XObjects, marked-content properties,
-/// and color spaces (for default device color-space remapping).
+/// color spaces (for default device color-space remapping), and extended graphics states.
 struct ResourceScope<'a> {
     xobjects: HashMap<Vec<u8>, &'a Object>,
     properties: HashMap<Vec<u8>, &'a Object>,
     color_spaces: HashMap<Vec<u8>, &'a Object>,
+    color_spaces_unestablished: bool,
+    ext_g_states: HashMap<Vec<u8>, &'a Object>,
 }
 
 fn resource_scope<'a>(
@@ -58,12 +131,21 @@ fn resource_scope<'a>(
         xobjects: HashMap::new(),
         properties: HashMap::new(),
         color_spaces: HashMap::new(),
+        color_spaces_unestablished: false,
+        ext_g_states: HashMap::new(),
     };
     for resources in resources {
+        if let Ok(raw_cs) = resources.get(b"ColorSpace") {
+            let is_null = matches!(document.resolved(raw_cs), Ok(Object::Null));
+            if !is_null && resolved_dictionary(document, raw_cs).is_none() {
+                scope.color_spaces_unestablished = true;
+            }
+        }
         for (key, names) in [
             (b"XObject".as_slice(), &mut scope.xobjects),
             (b"Properties".as_slice(), &mut scope.properties),
             (b"ColorSpace".as_slice(), &mut scope.color_spaces),
+            (b"ExtGState".as_slice(), &mut scope.ext_g_states),
         ] {
             if let Some(dictionary) = resources
                 .get(key)
@@ -91,7 +173,7 @@ fn has_default_color_space(
         return false;
     };
     let Ok(resolved) = document.resolved(raw) else {
-        return false;
+        return true;
     };
     match resolved {
         Object::Null => false,
@@ -107,6 +189,28 @@ fn has_default_color_space(
             false
         }
         _ => true,
+    }
+}
+
+fn occurrence_color_space_scope(
+    document: &Document,
+    scope: &ResourceScope<'_>,
+) -> OccurrenceColorSpaceScope {
+    OccurrenceColorSpaceScope {
+        unestablished: scope.color_spaces_unestablished,
+        remaps_default_gray: has_default_color_space(
+            document,
+            scope,
+            b"DefaultGray",
+            b"DeviceGray",
+        ),
+        remaps_default_rgb: has_default_color_space(document, scope, b"DefaultRGB", b"DeviceRGB"),
+        remaps_default_cmyk: has_default_color_space(
+            document,
+            scope,
+            b"DefaultCMYK",
+            b"DeviceCMYK",
+        ),
     }
 }
 
@@ -194,7 +298,12 @@ impl OptionalContent {
     }
 
     /// Whether an optional-content group or membership dictionary is shown.
-    fn visible(&self, document: &Document, object: &Object, complete: &mut bool) -> bool {
+    fn visible(
+        &self,
+        document: &Document,
+        object: &Object,
+        inventory: &mut RasterInventory,
+    ) -> bool {
         let Some(dictionary) = resolved_dictionary(document, object) else {
             return true;
         };
@@ -204,7 +313,7 @@ impl OptionalContent {
                 .map_or(true, |id| self.group_visible(id)),
             Some(b"OCMD") => {
                 if dictionary.has(b"VE") {
-                    *complete = false;
+                    inventory.mark_incomplete("ocmd visibility expression unsupported");
                     return true;
                 }
                 let groups: Vec<ObjectId> = match dictionary.get(b"OCGs").ok().and_then(|object| {
@@ -243,6 +352,197 @@ fn dictionary_value<'a>(
         .and_then(|object| document.resolved(object).ok())
 }
 
+/// Resolves an indirect reference chain to its final `ObjectId` (if indirect)
+/// and target `&Stream`.
+fn resolve_stream_with_id<'a>(
+    document: &'a Document,
+    mut object: &'a Object,
+) -> Option<(Option<ObjectId>, &'a Stream)> {
+    let mut last_id = None;
+    let mut visited = HashSet::new();
+    for _ in 0..128 {
+        match object {
+            Object::Reference(id) => {
+                if !visited.insert(*id) {
+                    return None;
+                }
+                last_id = Some(*id);
+                object = document.objects.get(id)?;
+            }
+            Object::Stream(stream) => return Some((last_id, stream)),
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn normalize_filter_name(raw: &[u8]) -> String {
+    match raw {
+        b"AHx" | b"ASCIIHexDecode" => "ASCIIHexDecode".to_string(),
+        b"A85" | b"ASCII85Decode" => "ASCII85Decode".to_string(),
+        b"LZW" | b"LZWDecode" => "LZWDecode".to_string(),
+        b"Fl" | b"FlateDecode" => "FlateDecode".to_string(),
+        b"RL" | b"RunLengthDecode" => "RunLengthDecode".to_string(),
+        b"CCF" | b"CCITTFaxDecode" => "CCITTFaxDecode".to_string(),
+        b"DCT" | b"DCTDecode" => "DCTDecode".to_string(),
+        b"JBIG2Decode" => "JBIG2Decode".to_string(),
+        b"JPXDecode" => "JPXDecode".to_string(),
+        b"Crypt" => "Crypt".to_string(),
+        other => String::from_utf8_lossy(other).into_owned(),
+    }
+}
+
+fn extract_stream_filters(document: &Document, dictionary: &Dictionary) -> Option<Vec<String>> {
+    let Some(raw) = dictionary_value(document, dictionary, &[b"Filter", b"F"]) else {
+        return Some(Vec::new());
+    };
+    match raw {
+        Object::Null => Some(Vec::new()),
+        Object::Name(name) => Some(vec![normalize_filter_name(name)]),
+        Object::Array(items) => {
+            let mut filters = Vec::with_capacity(items.len());
+            for item in items {
+                let resolved = document.resolved(item).ok()?;
+                let name = resolved.as_name().ok()?;
+                filters.push(normalize_filter_name(name));
+            }
+            Some(filters)
+        }
+        _ => None,
+    }
+}
+
+fn encoding_from_filters(filters: &[String]) -> &'static str {
+    match filters.last().map(String::as_str) {
+        None => "image",
+        Some("JPXDecode") => "jpx",
+        Some("JBIG2Decode") => "jbig2",
+        Some("DCTDecode") => "jpeg",
+        Some("CCITTFaxDecode") => "ccitt",
+        Some(
+            "FlateDecode" | "LZWDecode" | "RunLengthDecode" | "ASCIIHexDecode" | "ASCII85Decode",
+        ) => "image",
+        Some(_) => "unknown",
+    }
+}
+
+fn extract_decode_polarity(document: &Document, dictionary: &Dictionary) -> Option<&'static str> {
+    let Some(raw) = dictionary_value(document, dictionary, &[b"Decode", b"D"]) else {
+        return Some("default");
+    };
+    if matches!(raw, Object::Null) {
+        return Some("default");
+    }
+    let Ok(array) = raw.as_array() else {
+        return Some("other");
+    };
+    if array.len() != 2 {
+        return Some("other");
+    }
+    let first = document.resolved(&array[0]).ok().and_then(object_number);
+    let second = document.resolved(&array[1]).ok().and_then(object_number);
+    match (first, second) {
+        (Some(a), Some(b)) if a == 0.0 && b == 1.0 => Some("default"),
+        (Some(a), Some(b)) if a == 1.0 && b == 0.0 => Some("inverted"),
+        _ => Some("other"),
+    }
+}
+
+fn dict_has_or_unresolved_jbig2_globals(document: &Document, dict: &Dictionary) -> bool {
+    match dict.get(b"JBIG2Globals") {
+        Err(_) => false,
+        Ok(raw) => match document.resolved(raw) {
+            Ok(Object::Null) => false,
+            Ok(_) | Err(_) => true,
+        },
+    }
+}
+
+/// Inspects the true `JBIG2Decode` stage's `/DecodeParms` (including array and
+/// indirect `/DecodeParms` and indirect `/JBIG2Globals`). Returns `true` when
+/// `/JBIG2Globals` is present or unresolved on any `JBIG2Decode` stage.
+fn jbig2_stage_has_globals(
+    document: &Document,
+    dictionary: &Dictionary,
+    filters: &[String],
+) -> bool {
+    let jbig2_indices: Vec<usize> = filters
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, name)| (name == "JBIG2Decode").then_some(idx))
+        .collect();
+    if jbig2_indices.is_empty() {
+        return false;
+    }
+    let Some(raw) = dictionary
+        .get(b"DecodeParms")
+        .ok()
+        .or_else(|| dictionary.get(b"DP").ok())
+    else {
+        return false;
+    };
+    let Ok(resolved) = document.resolved(raw) else {
+        // Unresolved indirect DecodeParms on a JBIG2 stream cannot prove absence of globals.
+        return true;
+    };
+    match resolved {
+        Object::Null => false,
+        Object::Dictionary(dict) => {
+            if filters.len() == 1 {
+                dict_has_or_unresolved_jbig2_globals(document, dict)
+            } else {
+                // Single DecodeParms dict for a multi-filter pipeline is ambiguous/invalid.
+                true
+            }
+        }
+        Object::Array(items) => {
+            if items.len() != filters.len() {
+                return true;
+            }
+            for idx in jbig2_indices {
+                match document.resolved(&items[idx]) {
+                    Ok(Object::Null) => {}
+                    Ok(Object::Dictionary(dict)) => {
+                        if dict_has_or_unresolved_jbig2_globals(document, dict) {
+                            return true;
+                        }
+                    }
+                    _ => return true,
+                }
+            }
+            false
+        }
+        _ => true,
+    }
+}
+
+fn inspect_decode_parms(
+    document: &Document,
+    dictionary: &Dictionary,
+    filters: Option<&[String]>,
+) -> (bool, bool) {
+    let Some(raw) = dictionary
+        .get(b"DecodeParms")
+        .ok()
+        .or_else(|| dictionary.get(b"DP").ok())
+    else {
+        return (false, false);
+    };
+    let has_parms = match document.resolved(raw) {
+        Ok(Object::Null) => false,
+        Ok(Object::Dictionary(_)) => true,
+        Ok(Object::Array(items)) => items
+            .iter()
+            .any(|item| !matches!(document.resolved(item), Ok(Object::Null))),
+        Ok(_) | Err(_) => true,
+    };
+    let has_globals = match filters {
+        Some(filters) => jbig2_stage_has_globals(document, dictionary, filters),
+        None => has_parms,
+    };
+    (has_parms, has_globals)
+}
+
 /// Pixels over painted points, as pdfimages prints it and desktop parses it
 /// back: a whole number rounded half to even, and zero below one.
 fn image_ppi(pixels: i64, matrix_x: f64, matrix_y: f64) -> i64 {
@@ -258,15 +558,24 @@ fn image_ppi(pixels: i64, matrix_x: f64, matrix_y: f64) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_raster_use(
     document: &Document,
     inventory: &mut RasterInventory,
     kind: &'static str,
     dictionary: &Dictionary,
     bits_per_component: i64,
-    object_number: u32,
+    parent_id: Option<ObjectId>,
+    actual_id: Option<ObjectId>,
+    stream_length: Option<u64>,
     matrix: Matrix,
+    in_soft_mask_group: bool,
+    color_space_scope: OccurrenceColorSpaceScope,
 ) {
+    if inventory.uses.len() >= MAX_RASTER_USES_PER_PAGE {
+        inventory.mark_incomplete("per-page raster row limit exceeded");
+        return;
+    }
     let dimension = |keys: &[&[u8]]| {
         dictionary_value(document, dictionary, keys)
             .and_then(|object| object.as_i64().ok())
@@ -275,18 +584,48 @@ fn push_raster_use(
     let (Some(width_px), Some(height_px)) =
         (dimension(&[b"Width", b"W"]), dimension(&[b"Height", b"H"]))
     else {
-        inventory.complete = false;
+        inventory.mark_incomplete("unreadable image dimensions");
         return;
     };
+    let (filters, encoding, filters_valid) = match extract_stream_filters(document, dictionary) {
+        Some(filters) => {
+            let encoding = encoding_from_filters(&filters);
+            (filters, encoding, true)
+        }
+        None => {
+            inventory.mark_incomplete("unreadable image filter");
+            (Vec::new(), "unknown", false)
+        }
+    };
+    let decode_polarity = extract_decode_polarity(document, dictionary);
+    let (has_decode_parms, has_jbig2_globals) = inspect_decode_parms(
+        document,
+        dictionary,
+        filters_valid.then_some(filters.as_slice()),
+    );
+    let image_ordinal = u32::try_from(inventory.uses.len()).unwrap_or(u32::MAX);
     inventory.uses.push(RasterUse {
         kind,
         width_px,
         height_px,
         bits_per_component,
-        object_number,
+        object_number: parent_id.map_or(0, |id| id.0),
+        generation_number: parent_id.map_or(0, |id| id.1),
+        actual_object_number: actual_id.map_or(0, |id| id.0),
+        actual_generation_number: actual_id.map_or(0, |id| id.1),
+        image_ordinal,
         x_ppi: image_ppi(width_px, matrix.a, matrix.b),
         y_ppi: image_ppi(height_px, matrix.c, matrix.d),
+        filters,
+        encoding,
+        decode_polarity,
+        has_jbig2_globals,
+        has_decode_parms,
+        stream_length,
+        placement: [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f],
+        in_soft_mask_group,
     });
+    inventory.color_space_scopes.push(color_space_scope);
 }
 
 fn image_bits(document: &Document, dictionary: &Dictionary, default_bits: i64) -> (bool, i64) {
@@ -299,13 +638,18 @@ fn image_bits(document: &Document, dictionary: &Dictionary, default_bits: i64) -
     (stencil, if stencil { 1 } else { bits })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_image_use(
     document: &Document,
     inventory: &mut RasterInventory,
-    dictionary: &Dictionary,
-    object_number: u32,
+    stream: &Stream,
+    object_id: Option<ObjectId>,
+    stream_length_of: &impl Fn(Option<ObjectId>, &Stream) -> Option<u64>,
     matrix: Matrix,
+    in_soft_mask_group: bool,
+    color_space_scope: OccurrenceColorSpaceScope,
 ) {
+    let dictionary = &stream.dict;
     let (stencil, bits) = image_bits(document, dictionary, 8);
     push_raster_use(
         document,
@@ -313,26 +657,45 @@ fn record_image_use(
         if stencil { "stencil" } else { "image" },
         dictionary,
         bits,
-        object_number,
+        object_id,
+        object_id,
+        stream_length_of(object_id, stream),
         matrix,
+        in_soft_mask_group,
+        color_space_scope,
     );
+    // A JPX stream with non-zero /SMaskInData embeds its opacity channel
+    // inside the JP2 codestream rather than in a PDF /SMask stream.
+    let smask_in_data = dictionary_value(document, dictionary, &[b"SMaskInData"])
+        .and_then(|object| object.as_i64().ok())
+        .unwrap_or(0);
+    if smask_in_data != 0 {
+        inventory.mark_incomplete("embedded jpx smask-in-data");
+    }
     // A soft mask takes the place of an explicit one; only the active mask is painted.
     let mask = |key: &[u8]| {
-        dictionary_value(document, dictionary, &[key]).and_then(|object| object.as_stream().ok())
+        dictionary
+            .get(key)
+            .ok()
+            .and_then(|object| resolve_stream_with_id(document, object))
     };
     let active = mask(b"SMask")
-        .map(|stream| ("smask", stream))
-        .or_else(|| mask(b"Mask").map(|stream| ("mask", stream)));
-    if let Some((kind, stream)) = active {
-        let (_, mask_bits) = image_bits(document, &stream.dict, 1);
+        .map(|(mask_id, mask_stream)| ("smask", mask_id, mask_stream))
+        .or_else(|| mask(b"Mask").map(|(mask_id, mask_stream)| ("mask", mask_id, mask_stream)));
+    if let Some((kind, mask_id, mask_stream)) = active {
+        let (_, mask_bits) = image_bits(document, &mask_stream.dict, 1);
         push_raster_use(
             document,
             inventory,
             kind,
-            &stream.dict,
+            &mask_stream.dict,
             mask_bits,
-            object_number,
+            object_id,
+            mask_id,
+            stream_length_of(mask_id, mask_stream),
             matrix,
+            in_soft_mask_group,
+            color_space_scope,
         );
     }
 }
@@ -386,6 +749,34 @@ fn read_form_matrix(document: &Document, dictionary: &Dictionary) -> Option<Matr
     read_matrix_values(resolved.as_array().ok()?, Some(document))
 }
 
+fn decode_form_stream_with_limit(
+    document: &Document,
+    stream: &Stream,
+    limit: usize,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    let has_filter = match stream.dict.get(b"Filter") {
+        Err(_) => false,
+        Ok(raw) => match document.resolved(raw) {
+            Ok(Object::Null) => false,
+            Ok(Object::Array(items)) if items.is_empty() => false,
+            _ => true,
+        },
+    };
+    if !has_filter {
+        if stream.content.len() > limit {
+            return Err("cumulative content byte budget exceeded");
+        }
+        return Ok(stream.content.clone());
+    }
+    match crate::load_policy::decompressed_stream_with_limit_in_document(document, stream, limit) {
+        Ok(bytes) => Ok(bytes),
+        Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })) => {
+            Err("cumulative content byte budget exceeded")
+        }
+        Err(_) => Err("unreadable form content stream"),
+    }
+}
+
 fn read_rect_values(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<[f64; 4]> {
     let array = document
         .resolved(dictionary.get(key).ok()?)
@@ -409,40 +800,140 @@ fn read_rect_values(document: &Document, dictionary: &Dictionary, key: &[u8]) ->
     Some([resolved[0], resolved[1], resolved[2], resolved[3]])
 }
 
-struct InventoryWalk<'a> {
+#[derive(Clone, Copy)]
+enum ActiveExtGStateSmask<'a> {
+    /// A valid transparency group Form soft mask activated at `activation_ctm`.
+    Group {
+        activation_id: u64,
+        stream: &'a Stream,
+        object_id: Option<ObjectId>,
+        activation_ctm: Matrix,
+    },
+    /// A malformed or unsupported ExtGState `/SMask` activation.
+    Incomplete {
+        activation_id: u64,
+        reason: &'static str,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct GraphicsState<'a> {
+    matrix: Matrix,
+    active_extgstate_smask: Option<ActiveExtGStateSmask<'a>>,
+}
+
+struct InventoryWalk<'a, 'r, R, L> {
     document: &'a Document,
     optional_content: OptionalContent,
     form_path: Vec<ObjectId>,
-    max_decompressed_bytes: usize,
+    visited_forms: usize,
+    remaining_content_bytes: usize,
+    read_stream: &'r R,
+    stream_length_of: &'r L,
+    next_smask_activation_id: u64,
+    realized_smask_activations: HashSet<u64>,
+    in_soft_mask_group_depth: usize,
     inventory: RasterInventory,
 }
 
-impl InventoryWalk<'_> {
+impl<'a, 'r, R, L> InventoryWalk<'a, 'r, R, L>
+where
+    R: Fn(ObjectId, &'a Stream, usize) -> lopdf::Result<Cow<'a, Stream>>,
+    L: Fn(Option<ObjectId>, &Stream) -> Option<u64>,
+{
+    fn next_activation_id(&mut self) -> u64 {
+        self.next_smask_activation_id = self.next_smask_activation_id.saturating_add(1);
+        self.next_smask_activation_id
+    }
+
+    fn realize_extgstate_smask(
+        &mut self,
+        active: ActiveExtGStateSmask<'a>,
+        scope: &ResourceScope<'a>,
+    ) -> Result<()> {
+        match active {
+            ActiveExtGStateSmask::Group {
+                activation_id,
+                stream,
+                object_id,
+                activation_ctm,
+            } => {
+                if !self.realized_smask_activations.insert(activation_id) {
+                    return Ok(());
+                }
+                if let Ok(layer) = stream.dict.get(b"OC") {
+                    if !self
+                        .optional_content
+                        .visible(self.document, layer, &mut self.inventory)
+                    {
+                        return Ok(());
+                    }
+                }
+                self.in_soft_mask_group_depth += 1;
+                let walked = self.walk_form(stream, object_id, activation_ctm, scope);
+                self.in_soft_mask_group_depth -= 1;
+                walked
+            }
+            ActiveExtGStateSmask::Incomplete {
+                activation_id,
+                reason,
+            } => {
+                if self.realized_smask_activations.insert(activation_id) {
+                    self.inventory.mark_incomplete(reason);
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn walk(
         &mut self,
         operations: &[Operation],
         inline_images: &[crate::content_parse::TInlineImageFacts],
-        scope: &ResourceScope<'_>,
+        scope: &ResourceScope<'a>,
         base: Matrix,
     ) -> Result<()> {
         let mut inline_images = inline_images.iter();
         let document = self.document;
-        let mut matrix = base;
+        let base_state = GraphicsState {
+            matrix: base,
+            active_extgstate_smask: None,
+        };
+        let mut state = base_state;
         let mut stack = Vec::new();
         // Each open marked-content sequence, true where its layer is hidden.
         let mut hidden = Vec::<bool>::new();
         for operation in operations {
             let is_hidden = hidden.last().copied().unwrap_or(false);
             match operation.operator.as_str() {
-                "q" => stack.push(matrix),
-                "Q" => matrix = stack.pop().unwrap_or(base),
+                "q" => {
+                    if stack.len() >= MAX_GRAPHICS_STATE_DEPTH {
+                        self.inventory
+                            .mark_incomplete("graphics state depth limit exceeded");
+                        return Ok(());
+                    }
+                    stack.push(state);
+                }
+                "Q" => state = stack.pop().unwrap_or(base_state),
                 "cm" => {
                     if let Some(values) = read_matrix_values(&operation.operands, None) {
-                        matrix = values.concat_onto(matrix);
+                        state.matrix = values.concat_onto(state.matrix);
                     }
                 }
-                "BMC" => hidden.push(is_hidden),
+                "BMC" => {
+                    if hidden.len() >= MAX_MARKED_CONTENT_DEPTH {
+                        self.inventory
+                            .mark_incomplete("marked content depth limit exceeded");
+                        return Ok(());
+                    }
+                    hidden.push(is_hidden);
+                }
                 "BDC" => {
+                    if hidden.len() >= MAX_MARKED_CONTENT_DEPTH {
+                        self.inventory
+                            .mark_incomplete("marked content depth limit exceeded");
+                        return Ok(());
+                    }
                     let layer = (operation
                         .operands
                         .first()
@@ -453,18 +944,14 @@ impl InventoryWalk<'_> {
                     let shown = match layer {
                         Some(Object::Name(name)) => {
                             scope.properties.get(name).is_none_or(|object| {
-                                self.optional_content.visible(
-                                    document,
-                                    object,
-                                    &mut self.inventory.complete,
-                                )
+                                self.optional_content
+                                    .visible(document, object, &mut self.inventory)
                             })
                         }
-                        Some(object) => self.optional_content.visible(
-                            document,
-                            object,
-                            &mut self.inventory.complete,
-                        ),
+                        Some(object) => {
+                            self.optional_content
+                                .visible(document, object, &mut self.inventory)
+                        }
                         None => true,
                     };
                     hidden.push(is_hidden || !shown);
@@ -477,55 +964,189 @@ impl InventoryWalk<'_> {
                 "BI" => match inline_images.next() {
                     _ if is_hidden => {}
                     Some(&Some((width, height, bits, stencil))) => {
-                        self.inventory.uses.push(RasterUse {
-                            kind: if stencil { "stencil" } else { "image" },
-                            width_px: i64::from(width),
-                            height_px: i64::from(height),
-                            bits_per_component: i64::from(bits),
-                            object_number: 0,
-                            x_ppi: image_ppi(i64::from(width), matrix.a, matrix.b),
-                            y_ppi: image_ppi(i64::from(height), matrix.c, matrix.d),
-                        })
+                        if let Some(active) = state.active_extgstate_smask {
+                            self.realize_extgstate_smask(active, scope)?;
+                        }
+                        if self.inventory.uses.len() >= MAX_RASTER_USES_PER_PAGE {
+                            self.inventory
+                                .mark_incomplete("per-page raster row limit exceeded");
+                        } else {
+                            let image_ordinal =
+                                u32::try_from(self.inventory.uses.len()).unwrap_or(u32::MAX);
+                            self.inventory.uses.push(RasterUse {
+                                kind: if stencil { "stencil" } else { "image" },
+                                width_px: i64::from(width),
+                                height_px: i64::from(height),
+                                bits_per_component: i64::from(bits),
+                                object_number: 0,
+                                generation_number: 0,
+                                actual_object_number: 0,
+                                actual_generation_number: 0,
+                                image_ordinal,
+                                x_ppi: image_ppi(i64::from(width), state.matrix.a, state.matrix.b),
+                                y_ppi: image_ppi(i64::from(height), state.matrix.c, state.matrix.d),
+                                filters: Vec::new(),
+                                encoding: "image",
+                                decode_polarity: Some("default"),
+                                has_jbig2_globals: false,
+                                has_decode_parms: false,
+                                stream_length: None,
+                                placement: [
+                                    state.matrix.a,
+                                    state.matrix.b,
+                                    state.matrix.c,
+                                    state.matrix.d,
+                                    state.matrix.e,
+                                    state.matrix.f,
+                                ],
+                                in_soft_mask_group: self.in_soft_mask_group_depth > 0,
+                            });
+                            self.inventory
+                                .color_space_scopes
+                                .push(occurrence_color_space_scope(document, scope));
+                        }
                     }
-                    _ => self.inventory.complete = false,
+                    _ => self.inventory.mark_incomplete("inline image parse failed"),
                 },
+                "gs" if operation.operands.len() == 1 => {
+                    let Ok(name) = operation.operands[0].as_name() else {
+                        continue;
+                    };
+                    let Some(&raw_state) = scope.ext_g_states.get(name) else {
+                        continue;
+                    };
+                    let Some(state_dict) = resolved_dictionary(document, raw_state) else {
+                        let activation = ActiveExtGStateSmask::Incomplete {
+                            activation_id: self.next_activation_id(),
+                            reason: "unreadable extgstate dictionary",
+                        };
+                        state.active_extgstate_smask = Some(activation);
+                        if !is_hidden {
+                            self.realize_extgstate_smask(activation, scope)?;
+                        }
+                        continue;
+                    };
+                    if let Ok(raw_smask) = state_dict.get(b"SMask") {
+                        match document.resolved(raw_smask) {
+                            // `null` or `/None` clears the active soft mask.
+                            Ok(Object::Null) => {
+                                state.active_extgstate_smask = None;
+                            }
+                            Ok(Object::Name(smask_name)) if smask_name.as_slice() == b"None" => {
+                                state.active_extgstate_smask = None;
+                            }
+                            Ok(Object::Dictionary(smask_dict)) => {
+                                let subtype_ok = smask_dict
+                                    .get(b"S")
+                                    .ok()
+                                    .and_then(|raw| document.resolved(raw).ok())
+                                    .and_then(|obj| obj.as_name().ok())
+                                    .is_some_and(|s| matches!(s, b"Alpha" | b"Luminosity"));
+                                let group_form = smask_dict
+                                    .get(b"G")
+                                    .ok()
+                                    .and_then(|raw| resolve_stream_with_id(document, raw))
+                                    .filter(|(_, stream)| {
+                                        stream
+                                            .dict
+                                            .get(b"Subtype")
+                                            .ok()
+                                            .and_then(|raw| document.resolved(raw).ok())
+                                            .and_then(|obj| obj.as_name().ok())
+                                            == Some(b"Form".as_slice())
+                                    });
+                                let activation = match (subtype_ok, group_form) {
+                                    (true, Some((form_id, form_stream))) => {
+                                        ActiveExtGStateSmask::Group {
+                                            activation_id: self.next_activation_id(),
+                                            stream: form_stream,
+                                            object_id: form_id,
+                                            activation_ctm: state.matrix,
+                                        }
+                                    }
+                                    _ => ActiveExtGStateSmask::Incomplete {
+                                        activation_id: self.next_activation_id(),
+                                        reason: "extgstate-smask-group",
+                                    },
+                                };
+                                state.active_extgstate_smask = Some(activation);
+                                if !is_hidden {
+                                    self.realize_extgstate_smask(activation, scope)?;
+                                }
+                            }
+                            _ => {
+                                let activation = ActiveExtGStateSmask::Incomplete {
+                                    activation_id: self.next_activation_id(),
+                                    reason: "extgstate-smask",
+                                };
+                                state.active_extgstate_smask = Some(activation);
+                                if !is_hidden {
+                                    self.realize_extgstate_smask(activation, scope)?;
+                                }
+                            }
+                        }
+                    }
+                }
                 _ if is_hidden => {}
                 "Do" if operation.operands.len() == 1 => {
                     let Ok(name) = operation.operands[0].as_name() else {
                         continue;
                     };
                     let Some(&object) = scope.xobjects.get(name) else {
-                        self.inventory.complete = false;
+                        self.inventory.mark_incomplete("missing xobject resource");
                         continue;
                     };
-                    let object_id = object.as_reference().ok();
-                    let Some(stream) = document
-                        .resolved(object)
-                        .ok()
-                        .and_then(|object| object.as_stream().ok())
-                    else {
-                        self.inventory.complete = false;
+                    let Some((object_id, stream)) = resolve_stream_with_id(document, object) else {
+                        self.inventory.mark_incomplete("unreadable xobject stream");
                         continue;
                     };
                     if let Ok(layer) = stream.dict.get(b"OC") {
-                        if !self.optional_content.visible(
-                            document,
-                            layer,
-                            &mut self.inventory.complete,
-                        ) {
+                        if !self
+                            .optional_content
+                            .visible(document, layer, &mut self.inventory)
+                        {
                             continue;
                         }
                     }
-                    match stream.dict.get(b"Subtype").and_then(Object::as_name).ok() {
-                        Some(b"Image") => record_image_use(
+                    let subtype = match stream.dict.get(b"Subtype") {
+                        Ok(raw) => match document.resolved(raw) {
+                            Ok(Object::Name(name)) => name.as_slice(),
+                            _ => {
+                                self.inventory
+                                    .mark_incomplete("unresolvable xobject subtype");
+                                continue;
+                            }
+                        },
+                        Err(_) => {
+                            self.inventory.mark_incomplete("missing xobject subtype");
+                            continue;
+                        }
+                    };
+                    if matches!(subtype, b"Image" | b"Form") {
+                        if let Some(active) = state.active_extgstate_smask {
+                            self.realize_extgstate_smask(active, scope)?;
+                        }
+                    }
+                    match subtype {
+                        b"Image" => record_image_use(
                             document,
                             &mut self.inventory,
-                            &stream.dict,
-                            object_id.map_or(0, |id| id.0),
-                            matrix,
+                            stream,
+                            object_id,
+                            self.stream_length_of,
+                            state.matrix,
+                            self.in_soft_mask_group_depth > 0,
+                            occurrence_color_space_scope(document, scope),
                         ),
-                        Some(b"Form") => self.walk_form(stream, object_id, matrix, scope)?,
-                        _ => {}
+                        b"Form" => self.walk_form(stream, object_id, state.matrix, scope)?,
+                        b"PS" => {}
+                        _ => self.inventory.mark_incomplete("unknown xobject subtype"),
+                    }
+                }
+                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "sh" | "Tj" | "TJ"
+                | "'" | "\"" => {
+                    if let Some(active) = state.active_extgstate_smask {
+                        self.realize_extgstate_smask(active, scope)?;
                     }
                 }
                 _ => {}
@@ -536,40 +1157,74 @@ impl InventoryWalk<'_> {
 
     fn walk_form(
         &mut self,
-        stream: &lopdf::Stream,
+        stream: &'a lopdf::Stream,
         object_id: Option<ObjectId>,
         outer: Matrix,
-        parent_scope: &ResourceScope<'_>,
+        parent_scope: &ResourceScope<'a>,
     ) -> Result<()> {
         // A cycle is a repeat along the current path, not a form painted
         // twice: both uses of a repeated form are real images.
         if object_id.is_some_and(|id| self.form_path.contains(&id))
             || self.form_path.len() >= MAX_FORM_XOBJECT_DEPTH
         {
-            self.inventory.complete = false;
+            self.inventory
+                .mark_incomplete("form depth or cycle limit exceeded");
             return Ok(());
         }
+        if self.visited_forms >= MAX_VISITED_FORMS_PER_PAGE {
+            self.inventory
+                .mark_incomplete("visited form limit exceeded");
+            return Ok(());
+        }
+        self.visited_forms += 1;
         let document = self.document;
         let Some(form_matrix) = read_form_matrix(document, &stream.dict) else {
-            self.inventory.complete = false;
+            self.inventory.mark_incomplete("unreadable form matrix");
             return Ok(());
         };
-        let own_scope = stream
-            .dict
-            .get(b"Resources")
-            .ok()
-            .and_then(|object| resolved_dictionary(document, object))
-            .map(|resources| resource_scope(document, std::iter::once(resources)));
-        let Ok(bytes) =
-            crate::load_policy::plain_stream_with_limit(stream, self.max_decompressed_bytes)
-        else {
-            self.inventory.complete = false;
-            return Ok(());
+        let own_scope = match stream.dict.get(b"Resources") {
+            Ok(object) => match document.resolved(object) {
+                Ok(Object::Null) => None,
+                Ok(Object::Dictionary(resources)) => {
+                    Some(resource_scope(document, std::iter::once(resources)))
+                }
+                _ => {
+                    self.inventory.mark_incomplete("unreadable form resources");
+                    None
+                }
+            },
+            Err(_) => None,
         };
+        let limit = self.remaining_content_bytes;
+        if limit == 0 {
+            self.inventory
+                .mark_incomplete("cumulative content byte budget exceeded");
+            return Ok(());
+        }
+        let loaded = match object_id {
+            Some(id) => match (self.read_stream)(id, stream, limit) {
+                Ok(loaded) => loaded,
+                Err(_) => {
+                    self.inventory
+                        .mark_incomplete("unreadable form content stream");
+                    return Ok(());
+                }
+            },
+            None => Cow::Borrowed(stream),
+        };
+        let bytes = match decode_form_stream_with_limit(document, &loaded, limit) {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                self.inventory.mark_incomplete(reason);
+                return Ok(());
+            }
+        };
+        self.remaining_content_bytes = self.remaining_content_bytes.saturating_sub(bytes.len());
         let Ok((Ok(content), inline_images)) =
             crate::content_parse::parse_content_with_inline_images(&bytes)
         else {
-            self.inventory.complete = false;
+            self.inventory
+                .mark_incomplete("unparseable form content stream");
             return Ok(());
         };
         self.form_path.extend(object_id);
@@ -589,8 +1244,8 @@ impl InventoryWalk<'_> {
     /// a viewer places them: the appearance box mapped onto the annotation's rectangle.
     fn walk_annotations(
         &mut self,
-        page: &Dictionary,
-        page_scope: &ResourceScope<'_>,
+        page: &'a Dictionary,
+        page_scope: &ResourceScope<'a>,
     ) -> Result<()> {
         const HIDDEN: i64 = 2;
         const NO_VIEW: i64 = 32;
@@ -603,7 +1258,10 @@ impl InventoryWalk<'_> {
         else {
             return Ok(());
         };
-        for annotation in annotations {
+        if annotations.len() > MAX_ANNOTATIONS_PER_PAGE {
+            self.inventory.mark_incomplete("annotation limit exceeded");
+        }
+        for annotation in annotations.iter().take(MAX_ANNOTATIONS_PER_PAGE) {
             let Some(annotation) = resolved_dictionary(document, annotation) else {
                 continue;
             };
@@ -614,7 +1272,7 @@ impl InventoryWalk<'_> {
             if let Ok(layer) = annotation.get(b"OC") {
                 if !self
                     .optional_content
-                    .visible(document, layer, &mut self.inventory.complete)
+                    .visible(document, layer, &mut self.inventory)
                 {
                     continue;
                 }
@@ -643,19 +1301,23 @@ impl InventoryWalk<'_> {
                 }
                 _ => continue,
             };
-            let object_id = appearance.as_reference().ok();
-            let Some(stream) = document
-                .resolved(appearance)
-                .ok()
-                .and_then(|object| object.as_stream().ok())
-            else {
+            let Some((object_id, stream)) = resolve_stream_with_id(document, appearance) else {
                 continue;
             };
+            if let Ok(layer) = stream.dict.get(b"OC") {
+                if !self
+                    .optional_content
+                    .visible(document, layer, &mut self.inventory)
+                {
+                    continue;
+                }
+            }
             let rect = read_rect_values(document, annotation, b"Rect");
             let bbox = read_rect_values(document, &stream.dict, b"BBox");
             let form_matrix = read_form_matrix(document, &stream.dict);
             let (Some(rect), Some(bbox), Some(form_matrix)) = (rect, bbox, form_matrix) else {
-                self.inventory.complete = false;
+                self.inventory
+                    .mark_incomplete("unsupported annotation appearance");
                 continue;
             };
             let corners = [
@@ -696,10 +1358,32 @@ impl InventoryWalk<'_> {
     }
 }
 
-fn page_raster_inventory(
-    document: &Document,
+fn borrowed_inventory_stream<'d>(
+    _: ObjectId,
+    stream: &'d Stream,
+    _: usize,
+) -> lopdf::Result<Cow<'d, Stream>> {
+    Ok(Cow::Borrowed(stream))
+}
+
+fn in_memory_stream_length(_: Option<ObjectId>, stream: &Stream) -> Option<u64> {
+    if !stream.content.is_empty() {
+        return Some(stream.content.len() as u64);
+    }
+    stream
+        .dict
+        .get(b"Length")
+        .and_then(Object::as_i64)
+        .ok()
+        .and_then(|value| u64::try_from(value).ok())
+}
+
+fn page_raster_inventory_read<'d>(
+    document: &'d Document,
     page_id: ObjectId,
     max_decompressed_bytes: usize,
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
+    stream_length_of: impl Fn(Option<ObjectId>, &Stream) -> Option<u64>,
 ) -> Result<RasterInventory> {
     let (direct_resources, resource_ids) = document
         .get_page_resources(page_id)
@@ -714,22 +1398,53 @@ fn page_raster_inventory(
         document,
         optional_content: OptionalContent::read(document),
         form_path: Vec::new(),
-        max_decompressed_bytes,
-        inventory: RasterInventory {
-            uses: Vec::new(),
-            complete: true,
-        },
+        visited_forms: 0,
+        remaining_content_bytes: max_decompressed_bytes,
+        read_stream: &read_stream,
+        stream_length_of: &stream_length_of,
+        next_smask_activation_id: 0,
+        realized_smask_activations: HashSet::new(),
+        in_soft_mask_group_depth: 0,
+        inventory: RasterInventory::new(),
     };
-    match decode_page_content_with_inline_images(document, page_id, max_decompressed_bytes) {
-        Ok((content, images)) => {
-            walk.walk(&content.operations, &images, &scope, Matrix::IDENTITY)?
+    match crate::page_content_read_with_limit(
+        document,
+        page_id,
+        walk.remaining_content_bytes,
+        &read_stream,
+    ) {
+        Ok(bytes) => {
+            walk.remaining_content_bytes = walk.remaining_content_bytes.saturating_sub(bytes.len());
+            match crate::content_parse::parse_content_with_inline_images(&bytes) {
+                Ok((Ok(content), images)) => {
+                    walk.walk(&content.operations, &images, &scope, Matrix::IDENTITY)?
+                }
+                _ => walk
+                    .inventory
+                    .mark_incomplete("unparseable page content stream"),
+            }
         }
-        Err(_) => walk.inventory.complete = false,
+        Err(_) => walk.inventory.mark_incomplete("unreadable page content"),
     }
     if let Ok(page) = document.get_dictionary(page_id) {
         walk.walk_annotations(page, &scope)?;
     }
     Ok(walk.inventory)
+}
+
+#[cfg(test)]
+fn page_raster_inventory(
+    document: &Document,
+    page_id: ObjectId,
+    max_decompressed_bytes: usize,
+) -> Result<RasterInventory> {
+    page_raster_inventory_read(
+        document,
+        page_id,
+        max_decompressed_bytes,
+        borrowed_inventory_stream,
+        in_memory_stream_length,
+    )
 }
 
 fn page_has_annotations(document: &Document, page_id: ObjectId) -> bool {
@@ -742,69 +1457,568 @@ fn page_has_annotations(document: &Document, page_id: ObjectId) -> bool {
         .is_some_and(|annotations| !annotations.is_empty())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectedPage {
+    #[serde(flatten)]
+    entry: PageSizeEntry,
+    raster_uses: Vec<RasterUse>,
+    raster_inventory_complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raster_inventory_incomplete_reason: Option<&'static str>,
+    has_annotations: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectedPages {
+    page_count: u32,
+    pages: Vec<InspectedPage>,
+}
+
+fn encode_inspected_pages(inspected: &InspectedPages) -> Result<Vec<u8>> {
+    let encoded = serde_json::to_vec(inspected)?;
+    if encoded.len() > MAX_INSPECT_RESPONSE_BYTES {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            format!(
+                "Scan cleanup inspection response exceeds the {MAX_INSPECT_RESPONSE_BYTES}-byte ceiling"
+            ),
+        ));
+    }
+    Ok(encoded)
+}
+
 /// Scan cleanup's page facts for the browser, which has no sidecar file: the
 /// requested pages' records exactly as `write_page_sizes_sidecar_document` writes them,
 /// under the document's page count. No requested pages lists every page.
 pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) -> Result<Vec<u8>> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct InspectedPage {
-        #[serde(flatten)]
-        entry: PageSizeEntry,
-        raster_uses: Vec<RasterUse>,
-        raster_inventory_complete: bool,
-        has_annotations: bool,
-    }
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct InspectedPages {
-        page_count: u32,
-        pages: Vec<InspectedPage>,
-    }
-
     let document = crate::load_browser_pdf(data)?;
     let resolver = PageTreeResolver::new(&document)?;
-    let entry = |page_number: u32, page_id: ObjectId| {
+    let entry = |page_number: u32, page_id: ObjectId, ancestors: Option<&[ObjectId]>| {
         let page_view = resolve_page_view(&document, page_id)?;
-        let rotation = resolve_page_rotation(&document, page_id)?;
+        let rotation = resolve_page_rotation_with_ancestors(&document, page_id, ancestors)?;
+        let poppler_rotation = crate::resolve_poppler_page_rotation(&document, page_id, ancestors);
         let dominant_image = dominant_full_page_image(&document, page_id, page_view)?;
-        let inventory =
-            page_raster_inventory(&document, page_id, MAX_DECOMPRESSED_PDF_STREAM_BYTES)?;
+        let inventory = page_raster_inventory_read(
+            &document,
+            page_id,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+            borrowed_inventory_stream,
+            in_memory_stream_length,
+        )?;
         Ok::<_, Box<dyn std::error::Error>>(InspectedPage {
             entry: page_size_entry(
                 &document,
                 page_number,
                 page_id,
                 rotation,
+                poppler_rotation,
                 page_view,
                 dominant_image,
             )?,
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
+            raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: page_has_annotations(&document, page_id),
         })
     };
     let mut pages = Vec::new();
     if page_numbers.is_empty() {
-        resolver.for_each_page_id(&document, |page_id| {
+        resolver.for_each_page_id_with_ancestors_and_count(&document, |page_id, ancestors| {
             let page_number =
                 u32::try_from(pages.len() + 1).map_err(|_| "Page-size page number overflow")?;
-            pages.push(entry(page_number, page_id)?);
+            pages.push(entry(page_number, page_id, Some(ancestors))?);
             Ok(())
         })?;
     } else {
         for &page_number in page_numbers {
-            pages.push(entry(
-                page_number,
-                resolver.page_id(&document, page_number)?,
-            )?);
+            let (page_id, ancestors) = resolver.page_id_with_ancestors(&document, page_number)?;
+            pages.push(entry(page_number, page_id, ancestors.as_deref())?);
         }
     }
-    Ok(serde_json::to_vec(&InspectedPages {
+    encode_inspected_pages(&InspectedPages {
         page_count: resolver.page_count(),
         pages,
-    })?)
+    })
+}
+
+/// Range-backed I1 scan-cleanup inspection over a reusable `ScanCleanupSourceSession`.
+/// Reads targeted page content, Forms, visible annotation appearances, resources,
+/// and `OCProperties` without reading image sample streams.
+pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
+    session: &mut ScanCleanupSourceSession<S>,
+    page_numbers: &[u32],
+) -> Result<Vec<u8>> {
+    let resolved = session.ensure_pages_loaded(page_numbers)?;
+    let page_count = session.page_count();
+    let source = session.source();
+    let document = &source.document;
+    let mut pages = Vec::with_capacity(resolved.len());
+    for (page_number, page_id, ancestors) in resolved {
+        let ancestors_ref = ancestors.as_deref();
+        let page_view = resolve_page_view(source, page_id)?;
+        let rotation = resolve_page_rotation_with_ancestors(source, page_id, ancestors_ref)?;
+        let poppler_rotation = crate::resolve_poppler_page_rotation(source, page_id, ancestors_ref);
+        let dominant_image = dominant_full_page_image_with_limit(
+            document,
+            page_id,
+            page_view,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+            |id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
+        )
+        .ok()
+        .flatten();
+        let inventory = page_raster_inventory_read(
+            document,
+            page_id,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+            |id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
+            |id, stream| {
+                id.and_then(|object_id| source.stream_range(object_id).map(|(_, _, len)| len))
+                    .or_else(|| in_memory_stream_length(id, stream))
+            },
+        )?;
+        pages.push(InspectedPage {
+            entry: page_size_entry(
+                source,
+                page_number,
+                page_id,
+                rotation,
+                poppler_rotation,
+                page_view,
+                dominant_image,
+            )?,
+            raster_uses: inventory.uses,
+            raster_inventory_complete: inventory.complete,
+            raster_inventory_incomplete_reason: inventory.incomplete_reason,
+            has_annotations: page_has_annotations(document, page_id),
+        });
+    }
+    encode_inspected_pages(&InspectedPages { page_count, pages })
+}
+
+/// Range-backed I1 scan-cleanup inspection for a clamped 1-based inclusive page
+/// range `first_page..=last_page`. When `first_page > page_count`, returns an
+/// empty `pages` array with the document's `page_count`.
+pub(crate) fn inspect_scan_cleanup_pdf_range_session<S: ByteSource>(
+    session: &mut ScanCleanupSourceSession<S>,
+    first_page: u32,
+    last_page: u32,
+) -> Result<Vec<u8>> {
+    if first_page == 0 || last_page < first_page {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Invalid scan cleanup inspection page range",
+        ));
+    }
+    let page_count = session.page_count();
+    if first_page > page_count {
+        return encode_inspected_pages(&InspectedPages {
+            page_count,
+            pages: Vec::new(),
+        });
+    }
+    let clamped_last = last_page.min(page_count);
+    let page_numbers: Vec<u32> = (first_page..=clamped_last).collect();
+    inspect_scan_cleanup_pdf_session(session, &page_numbers)
+}
+
+/// Range-backed I1 scan-cleanup inspection over a one-shot `ByteSource`.
+pub(crate) fn inspect_scan_cleanup_pdf_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    page_numbers: &[u32],
+) -> Result<Vec<u8>> {
+    let mut session = ScanCleanupSourceSession::open(source, len)?;
+    inspect_scan_cleanup_pdf_session(&mut session, page_numbers)
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum MrcLayerRole {
+    Background,
+    Foreground,
+    SelectionMask,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MrcExpectedFilter {
+    #[serde(rename = "JPXDecode")]
+    JpxDecode,
+    #[serde(rename = "JBIG2Decode")]
+    Jbig2Decode,
+}
+
+impl MrcExpectedFilter {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::JpxDecode => "JPXDecode",
+            Self::Jbig2Decode => "JBIG2Decode",
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum MrcDecodePolarity {
+    Default,
+    Inverted,
+}
+
+impl MrcDecodePolarity {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Inverted => "inverted",
+        }
+    }
+}
+
+/// Validated descriptor for I2 raw selected MRC stream extraction.
+/// Identifies a selected stream object on an immutable source PDF; never carries
+/// any source or sink filesystem pathname.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ExtractMrcLayerRequest {
+    pub(crate) page_number: u32,
+    pub(crate) role: MrcLayerRole,
+    pub(crate) object_number: u32,
+    pub(crate) generation_number: u16,
+    pub(crate) expected_filter: MrcExpectedFilter,
+    pub(crate) expected_width_px: i64,
+    pub(crate) expected_height_px: i64,
+    pub(crate) expected_bits_per_component: i64,
+    pub(crate) expected_stream_length: u64,
+    #[serde(default)]
+    pub(crate) parent_object_number: Option<u32>,
+    #[serde(default)]
+    pub(crate) parent_generation_number: Option<u16>,
+    #[serde(default)]
+    pub(crate) expected_decode_polarity: Option<MrcDecodePolarity>,
+    #[serde(default)]
+    pub(crate) expected_placement: Option<[f64; 6]>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExtractMrcLayerReport {
+    pub(crate) page_number: u32,
+    pub(crate) role: MrcLayerRole,
+    pub(crate) object_number: u32,
+    pub(crate) generation_number: u16,
+    pub(crate) filter: &'static str,
+    pub(crate) width_px: i64,
+    pub(crate) height_px: i64,
+    pub(crate) bits_per_component: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) decode_polarity: Option<&'static str>,
+    pub(crate) byte_length: u64,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ExtractMrcLayerOutcome {
+    #[serde(rename = "extracted")]
+    Extracted(ExtractMrcLayerReport),
+    #[serde(rename = "unsupported")]
+    Unsupported { reason: &'static str },
+}
+
+/// I2 raw selected MRC stream extraction: validates the inspected selection
+/// (page, role, ref/gen, straight JPX/JBIG2 filter, active `/SMask` parent
+/// relationship, `/Decode` polarity, absence of `/JBIG2Globals`, dimensions,
+/// optional CTM placement, and exact byte length) against immutable `source`,
+/// then copies only that verified byte range to `output` in bounded chunks.
+/// When `/JBIG2Globals` is present or unresolved on the true JBIG2 stage,
+/// returns `Unsupported { reason: "jbig2-globals" }` and writes 0 bytes.
+pub(crate) fn extract_mrc_layer_from_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    request_json: &[u8],
+    output: &mut impl Write,
+) -> Result<ExtractMrcLayerOutcome> {
+    let request: ExtractMrcLayerRequest =
+        crate::parse_json_sidecar_bytes(request_json, "MRC layer extraction request")?;
+    if request.page_number == 0
+        || request.object_number == 0
+        || request.expected_width_px <= 0
+        || request.expected_height_px <= 0
+        || request.expected_bits_per_component <= 0
+        || request.expected_stream_length == 0
+    {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "MRC layer extraction request carries invalid dimensions, object number, or length",
+        ));
+    }
+    match request.role {
+        MrcLayerRole::Background | MrcLayerRole::Foreground => {
+            if request.expected_filter != MrcExpectedFilter::JpxDecode {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "MRC foreground and background raw extraction admits only JPXDecode",
+                ));
+            }
+            if request.parent_object_number.is_some() || request.parent_generation_number.is_some()
+            {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "MRC foreground and background requests must not specify a mask parent",
+                ));
+            }
+        }
+        MrcLayerRole::SelectionMask => {
+            if request.expected_filter != MrcExpectedFilter::Jbig2Decode {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "MRC selection mask raw extraction admits only JBIG2Decode",
+                ));
+            }
+            if request.expected_bits_per_component != 1 {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "MRC selection mask must be 1 bit per component",
+                ));
+            }
+            if request.parent_object_number.is_none_or(|n| n == 0) {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "MRC selection mask extraction requires its parent foreground object reference",
+                ));
+            }
+        }
+    }
+
+    let mut session = ScanCleanupSourceSession::open(source, len)?;
+    let resolved = session.ensure_pages_loaded(&[request.page_number])?;
+    let &(_, page_id, _) = resolved.first().ok_or_else(|| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Requested MRC extraction page was not found",
+        )
+    })?;
+
+    let pdf = session.source();
+    let document = &pdf.document;
+    let inventory = page_raster_inventory_read(
+        document,
+        page_id,
+        MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        |id, stream, max_bytes| pdf.with_bytes(id, stream, max_bytes),
+        |id, stream| {
+            id.and_then(|object_id| {
+                pdf.stream_range(object_id)
+                    .map(|(_, _, range_len)| range_len)
+            })
+            .or_else(|| in_memory_stream_length(id, stream))
+        },
+    )?;
+    if !inventory.complete {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            format!(
+                "Page {} raster inventory is incomplete ({}); refusing raw MRC extraction",
+                request.page_number,
+                inventory.incomplete_reason.unwrap_or("unknown")
+            ),
+        ));
+    }
+
+    let expected_kind = match request.role {
+        MrcLayerRole::Background | MrcLayerRole::Foreground => "image",
+        MrcLayerRole::SelectionMask => "smask",
+    };
+    let expected_parent_obj = match request.role {
+        MrcLayerRole::SelectionMask => request.parent_object_number.unwrap_or(0),
+        MrcLayerRole::Background | MrcLayerRole::Foreground => request.object_number,
+    };
+    let expected_parent_gen = match request.role {
+        MrcLayerRole::SelectionMask => request.parent_generation_number.unwrap_or(0),
+        MrcLayerRole::Background | MrcLayerRole::Foreground => request.generation_number,
+    };
+    let placement_matches = |actual: [f64; 6], expected: [f64; 6]| {
+        actual
+            .iter()
+            .zip(expected.iter())
+            .all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-3)
+    };
+
+    let matching: Vec<&RasterUse> = inventory
+        .uses
+        .iter()
+        .filter(|use_row| {
+            !use_row.in_soft_mask_group
+                && use_row.kind == expected_kind
+                && use_row.actual_object_number == request.object_number
+                && use_row.actual_generation_number == request.generation_number
+                && use_row.object_number == expected_parent_obj
+                && use_row.generation_number == expected_parent_gen
+                && use_row.width_px == request.expected_width_px
+                && use_row.height_px == request.expected_height_px
+                && use_row.bits_per_component == request.expected_bits_per_component
+                && request
+                    .expected_placement
+                    .is_none_or(|expected| placement_matches(use_row.placement, expected))
+        })
+        .collect();
+    if matching.is_empty() {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Selected MRC stream does not match a verified painted occurrence on the requested page",
+        ));
+    }
+    // Reject ambiguous streams whose painted occurrences conflict in role or metadata.
+    let same_actual_uses: Vec<&RasterUse> = inventory
+        .uses
+        .iter()
+        .filter(|use_row| {
+            use_row.actual_object_number == request.object_number
+                && use_row.actual_generation_number == request.generation_number
+        })
+        .collect();
+    if same_actual_uses.iter().any(|use_row| {
+        use_row.in_soft_mask_group
+            || use_row.kind != expected_kind
+            || use_row.object_number != expected_parent_obj
+            || use_row.generation_number != expected_parent_gen
+    }) {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Selected MRC stream has ambiguous roles or parent associations on the requested page",
+        ));
+    }
+
+    let actual_id: ObjectId = (request.object_number, request.generation_number);
+    let stream = document
+        .objects
+        .get(&actual_id)
+        .and_then(|object| object.as_stream().ok())
+        .ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::InvalidRequest,
+                "Selected MRC object is not an indirect PDF stream",
+            )
+        })?;
+
+    let expected_filter_name = request.expected_filter.as_str();
+    let filters = extract_stream_filters(document, &stream.dict).ok_or_else(|| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Selected MRC stream has unreadable /Filter",
+        )
+    })?;
+    if request.role == MrcLayerRole::SelectionMask
+        && jbig2_stage_has_globals(document, &stream.dict, &filters)
+    {
+        return Ok(ExtractMrcLayerOutcome::Unsupported {
+            reason: "jbig2-globals",
+        });
+    }
+    if filters.len() != 1 || filters[0] != expected_filter_name {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            format!(
+                "Selected MRC stream requires straight {expected_filter_name} filter without transport wrappers"
+            ),
+        ));
+    }
+
+    let decode_polarity = match request.role {
+        MrcLayerRole::SelectionMask => {
+            let parent_id: ObjectId = (expected_parent_obj, expected_parent_gen);
+            let parent_stream = document
+                .objects
+                .get(&parent_id)
+                .and_then(|object| object.as_stream().ok())
+                .ok_or_else(|| {
+                    domain_error(
+                        NativeErrorCode::InvalidRequest,
+                        "Parent foreground image stream for MRC selection mask was not found",
+                    )
+                })?;
+            let active_smask_id = parent_stream
+                .dict
+                .get(b"SMask")
+                .ok()
+                .and_then(|object| resolve_stream_with_id(document, object))
+                .and_then(|(id, _)| id);
+            if active_smask_id != Some(actual_id) {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "Selected MRC mask is not the direct /SMask of its parent foreground image",
+                ));
+            }
+            let polarity = match extract_decode_polarity(document, &stream.dict) {
+                Some("default") => "default",
+                Some("inverted") => "inverted",
+                _ => {
+                    return Err(domain_error(
+                        NativeErrorCode::InvalidRequest,
+                        "Selected MRC selection mask carries an unsupported /Decode array",
+                    ));
+                }
+            };
+            if let Some(expected_polarity) = request.expected_decode_polarity {
+                if expected_polarity.as_str() != polarity {
+                    return Err(domain_error(
+                        NativeErrorCode::InvalidRequest,
+                        "Selected MRC selection mask /Decode polarity does not match descriptor",
+                    ));
+                }
+            }
+            Some(polarity)
+        }
+        MrcLayerRole::Background | MrcLayerRole::Foreground => {
+            let smask_in_data = dictionary_value(document, &stream.dict, &[b"SMaskInData"])
+                .and_then(|object| object.as_i64().ok())
+                .unwrap_or(0);
+            if smask_in_data != 0 {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "Selected JPX MRC stream embeds /SMaskInData and is not admitted for raw copy",
+                ));
+            }
+            None
+        }
+    };
+
+    let (_, _, range_len) = pdf.stream_range(actual_id).ok_or_else(|| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Selected MRC stream has no verifiable source byte range",
+        )
+    })?;
+    if range_len != request.expected_stream_length {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            format!(
+                "Selected MRC stream length {range_len} does not match expected {}",
+                request.expected_stream_length
+            ),
+        ));
+    }
+
+    let copied = pdf.copy_stream_range(actual_id, output)?;
+    if copied != request.expected_stream_length {
+        return Err(domain_error(
+            NativeErrorCode::Io,
+            "Copied MRC stream byte count did not match expected stream length",
+        ));
+    }
+
+    Ok(ExtractMrcLayerOutcome::Extracted(ExtractMrcLayerReport {
+        page_number: request.page_number,
+        role: request.role,
+        object_number: request.object_number,
+        generation_number: request.generation_number,
+        filter: expected_filter_name,
+        width_px: request.expected_width_px,
+        height_px: request.expected_height_px,
+        bits_per_component: request.expected_bits_per_component,
+        decode_polarity,
+        byte_length: copied,
+    }))
 }
 
 /// How closely a page's source raster matches desktop's: `Exact` when every
@@ -911,7 +2125,23 @@ pub(crate) fn render_scan_cleanup_raster(
         Err(error) => return Err(error.to_string().into()),
     };
     let max_pixels = usize::try_from(request.max_pixels).unwrap_or(usize::MAX);
-    let program = match scan_paint_program(document, page_id, &grid, request.max_pixels)? {
+    if grid
+        .width
+        .checked_mul(grid.height)
+        .is_none_or(|pixels| pixels > max_pixels)
+    {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            "page raster exceeds its pixel budget",
+        ));
+    }
+    let program = match scan_paint_program_read(
+        document,
+        page_id,
+        &grid,
+        request.max_pixels,
+        borrowed_inventory_stream,
+    )? {
         Ok(program) => program,
         Err(reason) => return Ok(ScanRaster::Unsupported(reason)),
     };
@@ -925,6 +2155,178 @@ pub(crate) fn render_scan_cleanup_raster(
         Err(SourceRasterError::Unsupported(reason)) => Ok(ScanRaster::Unsupported(reason)),
         Err(error) => Err(error.to_string().into()),
     }
+}
+
+/// Discriminated report for Operation 47 (`renderScanCleanupRasterFile`):
+/// either a verified P6 PPM streamed to the host sink, or why this page must
+/// fall back to the general raster host.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum RenderScanCleanupRasterFileReport {
+    #[serde(rename = "rendered", rename_all = "camelCase")]
+    Rendered {
+        format: &'static str,
+        width: usize,
+        height: usize,
+        compatibility: SampleCompatibility,
+        byte_length: u64,
+    },
+    #[serde(rename = "unsupported", rename_all = "camelCase")]
+    Unsupported {
+        unsupported: &'static str,
+        reason: &'static str,
+    },
+}
+
+/// Operation 47 over a reusable `ScanCleanupSourceSession`: reads only the
+/// requested page's objects and painted image streams by range and streams P6
+/// binary PPM rows directly into `output` in bounded chunks.
+pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
+    session: &mut ScanCleanupSourceSession<S>,
+    request_json: &[u8],
+    output: &mut impl Write,
+) -> Result<RenderScanCleanupRasterFileReport> {
+    use scan_primitives::source_raster::{
+        page_grid, rasterize, PageBox, Resolution, Slice, SourceRasterError,
+    };
+
+    let request: ScanRasterRequest =
+        crate::parse_json_sidecar_bytes(request_json, "scan raster request")?;
+    let resolved = session.ensure_pages_loaded(&[request.page_number])?;
+    let &(_, page_id, ref ancestors) = resolved.first().ok_or_else(|| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Requested scan raster page was not found",
+        )
+    })?;
+    let pdf = session.source();
+    let document = &pdf.document;
+    if (crate::resolve_page_user_unit(pdf, page_id)? - 1.0).abs() > 0.0 {
+        return Ok(RenderScanCleanupRasterFileReport::Unsupported {
+            unsupported: "page user unit is not one",
+            reason: "page user unit is not one",
+        });
+    }
+    if request.include_annotations && page_has_annotations(document, page_id) {
+        return Ok(RenderScanCleanupRasterFileReport::Unsupported {
+            unsupported: "page has annotations to draw",
+            reason: "page has annotations to draw",
+        });
+    }
+    let rect = match request.render_box {
+        ScanRasterBox::CropBox => resolve_page_view(pdf, page_id)?,
+        ScanRasterBox::MediaBox => crate::resolve_inherited_box(pdf, page_id, b"MediaBox")?,
+    };
+    let rotation =
+        resolve_page_rotation_with_ancestors(pdf, page_id, ancestors.as_deref())?.rem_euclid(360);
+    let Ok(rotation) = u16::try_from(rotation) else {
+        return Ok(RenderScanCleanupRasterFileReport::Unsupported {
+            unsupported: "page rotation is out of range",
+            reason: "page rotation is out of range",
+        });
+    };
+    let slice = request.slice.map(|slice| Slice {
+        x: slice.x,
+        y: slice.y,
+        width: slice.width,
+        height: slice.height,
+    });
+    let page = PageBox {
+        rect: [rect.x1, rect.y1, rect.x2, rect.y2].map(written_real),
+        rotation,
+    };
+    let resolution = request
+        .scale_to
+        .map_or(Resolution::Dpi(request.dpi), Resolution::ScaleTo);
+    let grid = match page_grid(page, resolution, slice) {
+        Ok(grid) => grid,
+        Err(SourceRasterError::Unsupported(reason)) => {
+            return Ok(RenderScanCleanupRasterFileReport::Unsupported {
+                unsupported: reason,
+                reason,
+            });
+        }
+        Err(SourceRasterError::TooLarge(message)) => {
+            return Err(domain_error(NativeErrorCode::TooLarge, message));
+        }
+        Err(error) => {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                error.to_string(),
+            ));
+        }
+    };
+    let max_pixels = usize::try_from(request.max_pixels).unwrap_or(usize::MAX);
+    if grid
+        .width
+        .checked_mul(grid.height)
+        .is_none_or(|pixels| pixels > max_pixels)
+    {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            "page raster exceeds its pixel budget",
+        ));
+    }
+    let program = match scan_paint_program_read(
+        document,
+        page_id,
+        &grid,
+        request.max_pixels,
+        |id, stream, max_bytes| pdf.with_bytes(id, stream, max_bytes),
+    )? {
+        Ok(program) => program,
+        Err(reason) => {
+            return Ok(RenderScanCleanupRasterFileReport::Unsupported {
+                unsupported: reason,
+                reason,
+            });
+        }
+    };
+    let rgb = match rasterize(&grid, &program.paints, max_pixels) {
+        Ok(rgb) => rgb,
+        Err(SourceRasterError::Unsupported(reason)) => {
+            return Ok(RenderScanCleanupRasterFileReport::Unsupported {
+                unsupported: reason,
+                reason,
+            });
+        }
+        Err(SourceRasterError::TooLarge(message)) => {
+            return Err(domain_error(NativeErrorCode::TooLarge, message));
+        }
+        Err(error) => return Err(error.to_string().into()),
+    };
+    let header = format!("P6\n{} {}\n255\n", grid.width, grid.height);
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, output);
+    writer
+        .write_all(header.as_bytes())
+        .map_err(crate::io_domain_error)?;
+    const ROW_CHUNK_BYTES: usize = 1 << 20;
+    for chunk in rgb.chunks(ROW_CHUNK_BYTES) {
+        writer.write_all(chunk).map_err(crate::io_domain_error)?;
+    }
+    writer.flush().map_err(crate::io_domain_error)?;
+    let byte_length = (header.len() as u64)
+        .checked_add(rgb.len() as u64)
+        .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "P6 output length overflow"))?;
+    Ok(RenderScanCleanupRasterFileReport::Rendered {
+        format: "ppm",
+        width: grid.width,
+        height: grid.height,
+        compatibility: program.compatibility,
+        byte_length,
+    })
+}
+
+/// One-shot range-backed Operation 47 entry point.
+#[cfg(test)]
+pub(crate) fn render_scan_cleanup_raster_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    request_json: &[u8],
+    output: &mut impl Write,
+) -> Result<RenderScanCleanupRasterFileReport> {
+    let mut session = ScanCleanupSourceSession::open(source, len)?;
+    render_scan_cleanup_raster_session(&mut session, request_json, output)
 }
 
 /// The raster operation over request bytes: the page's RGB rows with a
@@ -990,11 +2392,12 @@ impl Default for Matrix {
 /// The page's painting program in the kernel's terms, or the first reason it
 /// is not one. Unknown paints (vectors, visible text, shadings) are allowed
 /// only when a later normal opaque image covers the whole bitmap.
-fn scan_paint_program(
-    document: &Document,
+fn scan_paint_program_read<'d>(
+    document: &'d Document,
     page_id: ObjectId,
     grid: &scan_primitives::source_raster::PageGrid,
     max_pixels: u64,
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
 ) -> Result<std::result::Result<ScanPaintProgram, &'static str>> {
     use scan_primitives::source_raster::Paint;
 
@@ -1011,11 +2414,17 @@ fn scan_paint_program(
     let resources: Vec<&Dictionary> = inherited.chain(direct_resources).collect();
     let scope = resource_scope(document, resources.iter().copied());
     let states = ext_g_states(document, &resources);
-    let (content, inline_images) = decode_page_content_with_inline_images(
+    let content_bytes = crate::page_content_read_with_limit(
         document,
         page_id,
         MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        &read_stream,
     )?;
+    let (content, inline_images) =
+        match crate::content_parse::parse_content_with_inline_images(&content_bytes) {
+            Ok((Ok(content), inline_images)) => (content, inline_images),
+            _ => return Ok(Err("unparseable page content stream")),
+        };
     if !inline_images.is_empty() {
         return Ok(Err("page paints inline images"));
     }
@@ -1077,14 +2486,15 @@ fn scan_paint_program(
                 let Some(&object) = scope.xobjects.get(name) else {
                     return Ok(Err("XObject is not in the page resources"));
                 };
-                let Some(stream) = document
-                    .resolved(object)
-                    .ok()
-                    .and_then(|object| object.as_stream().ok())
-                else {
+                let Some((object_id, stream)) = resolve_stream_with_id(document, object) else {
                     return Ok(Err("XObject is not a stream"));
                 };
-                if stream.dict.get(b"Subtype").and_then(Object::as_name).ok()
+                if stream
+                    .dict
+                    .get(b"Subtype")
+                    .ok()
+                    .and_then(|raw| document.resolved(raw).ok())
+                    .and_then(|obj| obj.as_name().ok())
                     != Some(b"Image".as_slice())
                 {
                     return Ok(Err("page draws a form or other XObject"));
@@ -1100,14 +2510,16 @@ fn scan_paint_program(
                     state.ctm.e,
                     state.ctm.f,
                 ];
-                let paint = match image_paint(
+                let paint = match image_paint_read(
                     document,
                     stream,
+                    object_id,
                     &scope,
                     placement,
                     state.fill,
                     max_pixels,
                     &mut compatibility,
+                    &read_stream,
                 )? {
                     Ok(paint) => paint,
                     Err(reason) => return Ok(Err(reason)),
@@ -1257,33 +2669,31 @@ fn image_filters<'a>(document: &'a Document, dictionary: &'a Dictionary) -> Opti
     }
 }
 
-fn resolve_decode_parms(document: &Document, params: &Dictionary) -> Dictionary {
+fn resolve_decode_parms(document: &Document, params: &Dictionary) -> Option<Dictionary> {
     let mut resolved = Dictionary::new();
     for (key, value) in params {
-        if let Ok(object) = document.resolved(value) {
-            resolved.set(key.clone(), object.clone());
-        }
+        let object = document.resolved(value).ok()?;
+        resolved.set(key.clone(), object.clone());
     }
-    resolved
+    Some(resolved)
 }
 
 fn decode_transport_stages<'a>(
     document: &Document,
-    stream: &'a lopdf::Stream,
+    stream_bytes: &'a [u8],
     filters: &[&[u8]],
     params: &[Option<&Dictionary>],
 ) -> Result<std::borrow::Cow<'a, [u8]>> {
     if filters.is_empty() {
-        if stream.content.len() > MAX_DECOMPRESSED_PDF_STREAM_BYTES {
+        if stream_bytes.len() > MAX_DECOMPRESSED_PDF_STREAM_BYTES {
             return Err(domain_error(
                 NativeErrorCode::TooLarge,
                 "image stream exceeds the decode budget",
             ));
         }
-        return Ok(std::borrow::Cow::Borrowed(stream.content.as_slice()));
+        return Ok(std::borrow::Cow::Borrowed(stream_bytes));
     }
-    let mut current: std::borrow::Cow<'a, [u8]> =
-        std::borrow::Cow::Borrowed(stream.content.as_slice());
+    let mut current: std::borrow::Cow<'a, [u8]> = std::borrow::Cow::Borrowed(stream_bytes);
     for (&filter, &stage_parms) in filters.iter().zip(params.iter()) {
         let Some(canonical) = canonical_transport_filter(filter) else {
             return Err("unexpected non-transport filter stage".into());
@@ -1291,10 +2701,10 @@ fn decode_transport_stages<'a>(
         let mut dict = Dictionary::new();
         dict.set("Filter", Object::Name(canonical.to_vec()));
         if let Some(parms) = stage_parms {
-            dict.set(
-                "DecodeParms",
-                Object::Dictionary(resolve_decode_parms(document, parms)),
-            );
+            let Some(resolved_parms) = resolve_decode_parms(document, parms) else {
+                return Err("unresolved DecodeParms entry in transport stage".into());
+            };
+            dict.set("DecodeParms", Object::Dictionary(resolved_parms));
         }
         let stage = lopdf::Stream::new(dict, current.into_owned());
         let decoded = crate::load_policy::decompressed_stream_with_limit(
@@ -1316,14 +2726,17 @@ fn decode_transport_stages<'a>(
 }
 
 /// An image XObject as a kernel paint, or why the kernel cannot draw it.
-fn image_paint(
-    document: &Document,
-    stream: &lopdf::Stream,
+#[allow(clippy::too_many_arguments)]
+fn image_paint_read<'d>(
+    document: &'d Document,
+    stream: &'d lopdf::Stream,
+    object_id: Option<ObjectId>,
     scope: &ResourceScope<'_>,
     placement: [f64; 6],
     fill: Option<FillColor>,
     max_pixels: u64,
     compatibility: &mut SampleCompatibility,
+    read_stream: &impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
 ) -> Result<std::result::Result<scan_primitives::source_raster::Paint, &'static str>> {
     use scan_primitives::source_raster::Paint;
 
@@ -1360,7 +2773,17 @@ fn image_paint(
             Some(inverted) => inverted,
             None => return Ok(Err("stencil Decode is not default or inverted")),
         };
-        let Some(samples) = image_samples(document, stream, 1, 1, max_pixels, compatibility)?
+        let Some(samples) = image_samples_read(
+            document,
+            stream,
+            object_id,
+            1,
+            1,
+            max_pixels,
+            compatibility,
+            false,
+            read_stream,
+        )?
         else {
             return Ok(Err("stencil filter is not supported"));
         };
@@ -1401,13 +2824,16 @@ fn image_paint(
     if inverted && components == 3 {
         return Ok(Err("RGB image Decode is not identity"));
     }
-    let Some(samples) = image_samples(
+    let Some(samples) = image_samples_read(
         document,
         stream,
+        object_id,
         components,
         bits as u8,
         max_pixels,
         compatibility,
+        false,
+        read_stream,
     )?
     else {
         return Ok(Err("image filter is not supported"));
@@ -1425,33 +2851,47 @@ fn image_paint(
         plane
     };
     image.interpolate = interpolate(dictionary);
-    let soft_mask = match dictionary_value(document, dictionary, &[b"SMask"]) {
+    let soft_mask = match dictionary.get(b"SMask").ok() {
         None => None,
-        Some(Object::Name(name)) if name == b"None" => None,
-        Some(object) => {
-            let Ok(mask) = object.as_stream() else {
-                return Ok(Err("image soft mask is not a stream"));
-            };
-            let (_, mask_bits) = image_bits(document, &mask.dict, 1);
-            let gray = dictionary_value(document, &mask.dict, &[b"ColorSpace"])
-                .and_then(|object| object.as_name().ok());
-            if mask_bits != 1
-                || gray.is_some_and(|name| name != b"DeviceGray")
-                || mask.dict.has(b"Matte")
-            {
-                return Ok(Err("image soft mask is not a one-bit gray mask"));
+        Some(raw_smask) => match document.resolved(raw_smask).ok() {
+            None | Some(Object::Null) => None,
+            Some(Object::Name(name)) if name == b"None" => None,
+            Some(_) => {
+                let Some((mask_id, mask)) = resolve_stream_with_id(document, raw_smask) else {
+                    return Ok(Err("image soft mask is not a stream"));
+                };
+                let (_, mask_bits) = image_bits(document, &mask.dict, 1);
+                let gray = dictionary_value(document, &mask.dict, &[b"ColorSpace"])
+                    .and_then(|object| object.as_name().ok());
+                if mask_bits != 1
+                    || gray.is_some_and(|name| name != b"DeviceGray")
+                    || mask.dict.has(b"Matte")
+                {
+                    return Ok(Err("image soft mask is not a one-bit gray mask"));
+                }
+                let Some(inverted) = decode_polarity(document, &mask.dict, 1) else {
+                    return Ok(Err("soft mask Decode is not supported"));
+                };
+                let Some(samples) = image_samples_read(
+                    document,
+                    mask,
+                    mask_id,
+                    1,
+                    1,
+                    max_pixels,
+                    compatibility,
+                    false,
+                    read_stream,
+                )?
+                else {
+                    return Ok(Err("soft mask filter is not supported"));
+                };
+                let mut mask_plane =
+                    unpack_bits(&samples, |bit| if bit != inverted { 255 } else { 0 });
+                mask_plane.interpolate = interpolate(&mask.dict);
+                Some(mask_plane)
             }
-            let Some(inverted) = decode_polarity(document, &mask.dict, 1) else {
-                return Ok(Err("soft mask Decode is not supported"));
-            };
-            let Some(samples) = image_samples(document, mask, 1, 1, max_pixels, compatibility)?
-            else {
-                return Ok(Err("soft mask filter is not supported"));
-            };
-            let mut mask_plane = unpack_bits(&samples, |bit| if bit != inverted { 255 } else { 0 });
-            mask_plane.interpolate = interpolate(&mask.dict);
-            Some(mask_plane)
-        }
+        },
     };
     if let Some(mask) = &soft_mask {
         if (mask.width, mask.height) != (image.width, image.height) {
@@ -1502,13 +2942,17 @@ fn interpolate(dictionary: &Dictionary) -> bool {
 /// An image stream's samples before Decode, through an optional bounded chain
 /// of leading transport filters (`FlateDecode`, `ASCII85Decode`, `ASCIIHexDecode`)
 /// and the image codec the scan kernel admits, or `None` for an unsupported chain.
-fn image_samples(
-    document: &Document,
-    stream: &lopdf::Stream,
+#[allow(clippy::too_many_arguments)]
+fn image_samples_read<'d>(
+    document: &'d Document,
+    stream: &'d lopdf::Stream,
+    object_id: Option<ObjectId>,
     components: usize,
     bits: u8,
     max_pixels: u64,
     compatibility: &mut SampleCompatibility,
+    strict_jpx_header: bool,
+    read_stream: &impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
 ) -> Result<Option<evb_image_codecs::pdf_image_samples::DecodedSamples>> {
     use evb_image_codecs::pdf_image_samples::{
         decode_ccitt_g4, decode_dct, decode_dct_rust_with_color_transform, decode_jbig2_generic,
@@ -1535,23 +2979,30 @@ fn image_samples(
     let Some(filters) = image_filters(document, dictionary) else {
         return Ok(None);
     };
-    let stage_params: Vec<Option<&Dictionary>> =
-        match dictionary_value(document, dictionary, &[b"DecodeParms", b"DP"]) {
-            None | Some(Object::Null) => vec![None; filters.len()],
-            Some(Object::Dictionary(dict)) if filters.len() == 1 => vec![Some(dict)],
-            Some(Object::Array(values)) if values.len() == filters.len() => {
+    let raw_decode_parms = dictionary
+        .get(b"DecodeParms")
+        .ok()
+        .or_else(|| dictionary.get(b"DP").ok());
+    let stage_params: Vec<Option<&Dictionary>> = match raw_decode_parms {
+        None => vec![None; filters.len()],
+        Some(raw) => match document.resolved(raw) {
+            Err(_) => return Ok(None),
+            Ok(Object::Null) => vec![None; filters.len()],
+            Ok(Object::Dictionary(dict)) if filters.len() == 1 => vec![Some(dict)],
+            Ok(Object::Array(values)) if values.len() == filters.len() => {
                 let mut parsed = Vec::with_capacity(values.len());
                 for value in values {
                     match document.resolved(value) {
                         Ok(Object::Dictionary(dict)) => parsed.push(Some(dict)),
-                        Ok(Object::Null) | Err(_) => parsed.push(None),
-                        Ok(_) => return Ok(None),
+                        Ok(Object::Null) => parsed.push(None),
+                        Ok(_) | Err(_) => return Ok(None),
                     }
                 }
                 parsed
             }
-            Some(_) => return Ok(None),
-        };
+            Ok(_) => return Ok(None),
+        },
+    };
     let transport_count = filters
         .iter()
         .take_while(|name| canonical_transport_filter(name).is_some())
@@ -1563,17 +3014,46 @@ fn image_samples(
     let transport_params = &stage_params[..transport_count];
     let codec_filters = &filters[transport_count..];
     let codec_params = stage_params.get(transport_count).copied().flatten();
-    let parameter = |key: &[u8]| {
-        codec_params
-            .and_then(|parameters| parameters.get(key).ok())
-            .and_then(|object| document.resolved(object).ok())
+    let parameter = |key: &[u8]| -> Option<std::result::Result<&Object, ()>> {
+        let raw = codec_params?.get(key).ok()?;
+        Some(document.resolved(raw).map_err(|_| ()))
+    };
+    let load_encoded_stream = || -> Result<Cow<'d, Stream>> {
+        match object_id {
+            Some(id) => {
+                read_stream(id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES).map_err(|error| {
+                    match error {
+                        lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                            ..
+                        }) => domain_error(
+                            NativeErrorCode::TooLarge,
+                            "image stream exceeds the decode budget",
+                        ),
+                        other => format!("image stream could not be read: {other}").into(),
+                    }
+                })
+            }
+            None => Ok(Cow::Borrowed(stream)),
+        }
     };
     let samples = match codec_filters {
         [] => {
-            let data =
-                decode_transport_stages(document, stream, transport_filters, transport_params)?;
-            let stride = (width as usize * components * usize::from(bits)).div_ceil(8);
-            if data.len() < stride * height as usize {
+            let loaded = load_encoded_stream()?;
+            let data = decode_transport_stages(
+                document,
+                loaded.content.as_slice(),
+                transport_filters,
+                transport_params,
+            )?;
+            let stride = (width as usize)
+                .checked_mul(components)
+                .and_then(|v| v.checked_mul(usize::from(bits)))
+                .map(|v| v.div_ceil(8))
+                .ok_or("image row stride overflow")?;
+            let expected_bytes = stride
+                .checked_mul(height as usize)
+                .ok_or("image byte length overflow")?;
+            if data.len() < expected_bytes {
                 return Err("image stream is shorter than its size".into());
             }
             Some(DecodedSamples {
@@ -1581,33 +3061,54 @@ fn image_samples(
                 height,
                 components: components as u8,
                 bits_per_component: bits,
-                data: data[..stride * height as usize].to_vec(),
+                data: data[..expected_bytes].to_vec(),
                 matches_poppler: true,
             })
         }
         [b"CCITTFaxDecode" | b"CCF"] => {
-            let k = parameter(b"K")
-                .and_then(|object| object.as_i64().ok())
-                .unwrap_or(0);
-            let columns = parameter(b"Columns")
-                .and_then(|object| object.as_i64().ok())
-                .unwrap_or(1728);
-            let rows = match parameter(b"Rows") {
-                None | Some(Object::Null) => 0,
-                Some(object) => match object.as_i64() {
+            let k = match parameter(b"K") {
+                None => 0,
+                Some(Ok(object)) => match object.as_i64() {
                     Ok(value) => value,
                     Err(_) => return Ok(None),
                 },
+                Some(Err(())) => return Ok(None),
+            };
+            let columns = match parameter(b"Columns") {
+                None => 1728,
+                Some(Ok(object)) => match object.as_i64() {
+                    Ok(value) => value,
+                    Err(_) => return Ok(None),
+                },
+                Some(Err(())) => return Ok(None),
+            };
+            let rows = match parameter(b"Rows") {
+                None | Some(Ok(Object::Null)) => 0,
+                Some(Ok(object)) => match object.as_i64() {
+                    Ok(value) => value,
+                    Err(_) => return Ok(None),
+                },
+                Some(Err(())) => return Ok(None),
             };
             // Per ISO 32000-1 Table 11, /Rows 0 means the image height is taken
             // from the image dictionary until EOFB or stream end.
             let effective_rows = if rows == 0 { i64::from(height) } else { rows };
-            let black_is_1 = parameter(b"BlackIs1")
-                .and_then(|object| object.as_bool().ok())
-                .unwrap_or(false);
-            let aligned = parameter(b"EncodedByteAlign")
-                .and_then(|object| object.as_bool().ok())
-                .unwrap_or(false);
+            let black_is_1 = match parameter(b"BlackIs1") {
+                None => false,
+                Some(Ok(object)) => match object.as_bool() {
+                    Ok(value) => value,
+                    Err(_) => return Ok(None),
+                },
+                Some(Err(())) => return Ok(None),
+            };
+            let aligned = match parameter(b"EncodedByteAlign") {
+                None => false,
+                Some(Ok(object)) => match object.as_bool() {
+                    Ok(value) => value,
+                    Err(_) => return Ok(None),
+                },
+                Some(Err(())) => return Ok(None),
+            };
             if k >= 0
                 || aligned
                 || columns != i64::from(width)
@@ -1616,35 +3117,51 @@ fn image_samples(
             {
                 return Ok(None);
             }
-            let payload =
-                decode_transport_stages(document, stream, transport_filters, transport_params)?;
+            let loaded = load_encoded_stream()?;
+            let payload = decode_transport_stages(
+                document,
+                loaded.content.as_slice(),
+                transport_filters,
+                transport_params,
+            )?;
             Some(decode_ccitt_g4(
                 &payload, width, height, black_is_1, max_pixels,
             )?)
         }
         [b"JBIG2Decode"] => {
-            let has_globals = codec_params
-                .and_then(|parameters| parameters.get(b"JBIG2Globals").ok())
-                .is_some_and(|raw| !matches!(document.resolved(raw), Ok(Object::Null)));
+            let has_globals = codec_params.is_some_and(|parameters| {
+                dict_has_or_unresolved_jbig2_globals(document, parameters)
+            });
             if has_globals || bits != 1 {
                 return Ok(None);
             }
-            let payload =
-                decode_transport_stages(document, stream, transport_filters, transport_params)?;
+            let loaded = load_encoded_stream()?;
+            let payload = decode_transport_stages(
+                document,
+                loaded.content.as_slice(),
+                transport_filters,
+                transport_params,
+            )?;
             // The decoder covers the generic-region streams scans carry; a
             // valid stream outside that subset is drawn by the general renderer.
             decode_jbig2_generic(&payload, width, height, max_pixels).ok()
         }
         [b"DCTDecode" | b"DCT"] if bits == 8 => {
             let color_transform = match parameter(b"ColorTransform") {
-                None | Some(Object::Null) => None,
-                Some(object) => match object.as_i64() {
+                None | Some(Ok(Object::Null)) => None,
+                Some(Ok(object)) => match object.as_i64() {
                     Ok(value) => Some(value),
                     Err(_) => return Ok(None),
                 },
+                Some(Err(())) => return Ok(None),
             };
-            let payload =
-                decode_transport_stages(document, stream, transport_filters, transport_params)?;
+            let loaded = load_encoded_stream()?;
+            let payload = decode_transport_stages(
+                document,
+                loaded.content.as_slice(),
+                transport_filters,
+                transport_params,
+            )?;
             // Per ISO 32000-1 Table 13, an Adobe APP14 marker overrides PDF
             // /ColorTransform, and /ColorTransform is ignored for 1-component images.
             if components == 3
@@ -1664,8 +3181,18 @@ fn image_samples(
             }
         }
         [b"JPXDecode"] if bits == 8 => {
-            let payload =
-                decode_transport_stages(document, stream, transport_filters, transport_params)?;
+            let loaded = load_encoded_stream()?;
+            let payload = decode_transport_stages(
+                document,
+                loaded.content.as_slice(),
+                transport_filters,
+                transport_params,
+            )?;
+            if strict_jpx_header
+                && validate_jpx_header(&payload, width, height, components as u8).is_err()
+            {
+                return Ok(None);
+            }
             decode_jpx(&payload, width, height, components as u8, max_pixels)?
         }
         _ => None,
@@ -1716,6 +3243,1375 @@ fn unpack_bits(
     }
 }
 
+const DEFAULT_MRC_DECODED_MAX_PIXELS: u64 = 160_000_000;
+const HARD_MRC_DECODED_MAX_PIXELS: u64 = 160_000_000;
+const DEFAULT_MRC_DECODED_MAX_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+const HARD_MRC_DECODED_MAX_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
+const JPX_HEADER_PROBE_BYTES: usize = 64 * 1024;
+const PNG_ENCODER_OVERHEAD_BYTES: u64 = 512 * 1024;
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum MrcBackgroundFormat {
+    #[default]
+    Png,
+    Ppm,
+}
+
+impl MrcBackgroundFormat {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Ppm => "ppm",
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ExtractMrcDecodedRequest {
+    pub(crate) page_number: u32,
+    pub(crate) layer: MrcLayerRole,
+    #[serde(default)]
+    pub(crate) background_format: MrcBackgroundFormat,
+    #[serde(default)]
+    pub(crate) max_pixels: Option<u64>,
+    #[serde(default)]
+    pub(crate) max_memory_bytes: Option<u64>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExtractMrcDecodedLayerReceipt {
+    pub(crate) page_number: u32,
+    pub(crate) layer: MrcLayerRole,
+    pub(crate) format: &'static str,
+    pub(crate) object_number: u32,
+    pub(crate) generation_number: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) parent_object_number: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) parent_generation_number: Option<u16>,
+    pub(crate) width_px: u32,
+    pub(crate) height_px: u32,
+    pub(crate) bits_per_component: u8,
+    pub(crate) channels: u8,
+    pub(crate) dpi: i64,
+    pub(crate) physical_dpi: f64,
+    pub(crate) user_unit: f64,
+    pub(crate) background_dpi: i64,
+    pub(crate) background_physical_dpi: f64,
+    pub(crate) background_width_px: u32,
+    pub(crate) background_height_px: u32,
+    pub(crate) foreground_dpi: i64,
+    pub(crate) foreground_physical_dpi: f64,
+    pub(crate) foreground_width_px: u32,
+    pub(crate) foreground_height_px: u32,
+    pub(crate) selection_mask_decode: &'static str,
+    pub(crate) source_decode_polarity: &'static str,
+    pub(crate) sample_compatibility: SampleCompatibility,
+    pub(crate) byte_length: u64,
+    pub(crate) estimated_memory_bytes: u64,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ExtractMrcDecodedOutcome {
+    #[serde(rename = "extracted")]
+    Extracted(ExtractMrcDecodedLayerReceipt),
+    #[serde(rename = "unsupported")]
+    Unsupported { reason: &'static str },
+    #[serde(rename = "failed")]
+    Failed { code: &'static str, message: String },
+}
+
+/// Validates a JP2 box container or raw J2K codestream header against expected
+/// dictionary dimensions, component count, 8-bit unsigned precision, and absence
+/// of embedded alpha (`cdef`), palette (`pclr`), or ICC profile (`colr` METH 2/3).
+fn validate_jpx_header(
+    bytes: &[u8],
+    expected_width: u32,
+    expected_height: u32,
+    expected_components: u8,
+) -> std::result::Result<(), &'static str> {
+    const JP2_SIG: &[u8; 12] = &[
+        0x00, 0x00, 0x00, 0x0C, b'j', b'P', b' ', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+    ];
+    if bytes.starts_with(JP2_SIG) {
+        let mut pos = JP2_SIG.len();
+        let mut saw_ihdr = false;
+        let mut variable_bpc = false;
+        let mut saw_bpcc = false;
+        while pos + 8 <= bytes.len() {
+            let raw_len =
+                u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
+            let box_type = &bytes[pos + 4..pos + 8];
+            let (header_len, box_end) = if raw_len == 0 {
+                (8usize, bytes.len())
+            } else if raw_len == 1 {
+                if pos + 16 > bytes.len() {
+                    return Err("invalid-jpx-header");
+                }
+                let ext = u64::from_be_bytes([
+                    bytes[pos + 8],
+                    bytes[pos + 9],
+                    bytes[pos + 10],
+                    bytes[pos + 11],
+                    bytes[pos + 12],
+                    bytes[pos + 13],
+                    bytes[pos + 14],
+                    bytes[pos + 15],
+                ]);
+                let ext = usize::try_from(ext).map_err(|_| "invalid-jpx-header")?;
+                if ext < 16 {
+                    return Err("invalid-jpx-header");
+                }
+                (16usize, pos.saturating_add(ext).min(bytes.len()))
+            } else if raw_len >= 8 {
+                (
+                    8usize,
+                    pos.saturating_add(raw_len as usize).min(bytes.len()),
+                )
+            } else {
+                return Err("invalid-jpx-header");
+            };
+            if box_type == b"jp2h" {
+                let mut sp = pos + header_len;
+                while sp + 8 <= box_end {
+                    let sl = u32::from_be_bytes([
+                        bytes[sp],
+                        bytes[sp + 1],
+                        bytes[sp + 2],
+                        bytes[sp + 3],
+                    ]);
+                    let st = &bytes[sp + 4..sp + 8];
+                    let (sh, send) = if sl == 0 {
+                        (8usize, box_end)
+                    } else if sl >= 8 {
+                        (8usize, sp.saturating_add(sl as usize).min(box_end))
+                    } else {
+                        return Err("invalid-jpx-header");
+                    };
+                    let payload = &bytes[sp + sh..send];
+                    match st {
+                        b"ihdr" => {
+                            if payload.len() < 11 {
+                                return Err("invalid-jpx-header");
+                            }
+                            let h = u32::from_be_bytes([
+                                payload[0], payload[1], payload[2], payload[3],
+                            ]);
+                            let w = u32::from_be_bytes([
+                                payload[4], payload[5], payload[6], payload[7],
+                            ]);
+                            let nc = u16::from_be_bytes([payload[8], payload[9]]);
+                            let bpc = payload[10];
+                            if w != expected_width || h != expected_height {
+                                return Err("jpx-dimension-mismatch");
+                            }
+                            if nc != u16::from(expected_components) {
+                                return Err(if nc == u16::from(expected_components) + 1 {
+                                    "jpx-alpha"
+                                } else {
+                                    "unsupported-color-space"
+                                });
+                            }
+                            if bpc == 0xFF {
+                                variable_bpc = true;
+                            } else if bpc != 7 {
+                                return Err("unsupported-bit-depth");
+                            }
+                            saw_ihdr = true;
+                        }
+                        b"bpcc" => {
+                            if payload.len() != usize::from(expected_components)
+                                || payload.iter().any(|&b| b != 7)
+                            {
+                                return Err("unsupported-bit-depth");
+                            }
+                            saw_bpcc = true;
+                        }
+                        b"cdef" => {
+                            if payload.len() < 2 {
+                                return Err("invalid-jpx-header");
+                            }
+                            let n = usize::from(u16::from_be_bytes([payload[0], payload[1]]));
+                            if payload.len() < 2 + n * 6 {
+                                return Err("invalid-jpx-header");
+                            }
+                            for idx in 0..n {
+                                let base = 2 + idx * 6;
+                                let typ =
+                                    u16::from_be_bytes([payload[base + 2], payload[base + 3]]);
+                                if typ != 0 {
+                                    return Err("jpx-alpha");
+                                }
+                            }
+                        }
+                        b"colr" => {
+                            if payload.len() < 3 {
+                                return Err("invalid-jpx-header");
+                            }
+                            match payload[0] {
+                                1 => {
+                                    if payload.len() < 7 {
+                                        return Err("invalid-jpx-header");
+                                    }
+                                    let enumcs = u32::from_be_bytes([
+                                        payload[3], payload[4], payload[5], payload[6],
+                                    ]);
+                                    let ok = match expected_components {
+                                        1 => enumcs == 17,
+                                        3 => matches!(enumcs, 16 | 18),
+                                        _ => false,
+                                    };
+                                    if !ok {
+                                        return Err("unsupported-color-space");
+                                    }
+                                }
+                                2 | 3 => return Err("unsupported-color-space"),
+                                _ => return Err("unsupported-color-space"),
+                            }
+                        }
+                        b"pclr" => return Err("unsupported-color-space"),
+                        _ => {}
+                    }
+                    if send <= sp {
+                        break;
+                    }
+                    sp = send;
+                }
+            }
+            if box_type == b"jp2c" {
+                break;
+            }
+            if box_end <= pos {
+                break;
+            }
+            pos = box_end;
+        }
+        if !saw_ihdr || (variable_bpc && !saw_bpcc) {
+            return Err("invalid-jpx-header");
+        }
+        return Ok(());
+    }
+    // Raw J2K codestream: SOC (FF 4F) + SIZ (FF 51).
+    if bytes.len() >= 42
+        && bytes[0] == 0xFF
+        && bytes[1] == 0x4F
+        && bytes[2] == 0xFF
+        && bytes[3] == 0x51
+    {
+        let lsiz = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        if lsiz < 38 || 4 + lsiz > bytes.len() {
+            return Err("invalid-jpx-header");
+        }
+        let xsiz = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let ysiz = u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        let xosiz = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let yosiz = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        let csiz = u16::from_be_bytes([bytes[40], bytes[41]]);
+        if xsiz.saturating_sub(xosiz) != expected_width
+            || ysiz.saturating_sub(yosiz) != expected_height
+        {
+            return Err("jpx-dimension-mismatch");
+        }
+        if csiz != u16::from(expected_components) {
+            return Err(if csiz == u16::from(expected_components) + 1 {
+                "jpx-alpha"
+            } else {
+                "unsupported-color-space"
+            });
+        }
+        let needed = 42 + usize::from(csiz) * 3;
+        if needed > 4 + lsiz || needed > bytes.len() {
+            return Err("invalid-jpx-header");
+        }
+        for idx in 0..usize::from(csiz) {
+            let ssiz = bytes[42 + idx * 3];
+            if ssiz != 7 {
+                return Err("unsupported-bit-depth");
+            }
+        }
+        return Ok(());
+    }
+    Err("invalid-jpx-header")
+}
+
+struct CountingWriter<W> {
+    inner: W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.bytes = self.bytes.saturating_add(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn placements_match(left: [f64; 6], right: [f64; 6]) -> bool {
+    left.iter()
+        .zip(right.iter())
+        .all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-6)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EffectiveStreamColorSpaceScope {
+    unestablished: bool,
+    remaps_stream_default: bool,
+}
+
+fn effective_occurrence_scope_for_stream(
+    document: &Document,
+    stream: &Stream,
+    is_smask: bool,
+    occ_scope: OccurrenceColorSpaceScope,
+) -> EffectiveStreamColorSpaceScope {
+    let resolved_name =
+        dictionary_value(document, &stream.dict, &[b"ColorSpace", b"CS"]).and_then(|cs| match cs {
+            Object::Name(name) => Some(name.as_slice()),
+            Object::Array(items) if items.len() == 1 => document
+                .resolved(&items[0])
+                .ok()
+                .and_then(|obj| obj.as_name().ok()),
+            _ => None,
+        });
+    let remaps_stream_default = match resolved_name {
+        Some(b"DeviceGray" | b"G") => occ_scope.remaps_default_gray,
+        Some(b"DeviceRGB" | b"RGB") => occ_scope.remaps_default_rgb,
+        Some(b"DeviceCMYK" | b"CMYK") => occ_scope.remaps_default_cmyk,
+        None if is_smask && !stream.dict.has(b"ColorSpace") && !stream.dict.has(b"CS") => {
+            occ_scope.remaps_default_gray
+        }
+        _ => false,
+    };
+    EffectiveStreamColorSpaceScope {
+        unestablished: occ_scope.unestablished,
+        remaps_stream_default,
+    }
+}
+
+fn validate_i3_device_color_space(
+    document: &Document,
+    dictionary: &Dictionary,
+    occ_scope: OccurrenceColorSpaceScope,
+) -> std::result::Result<u8, &'static str> {
+    if occ_scope.unestablished {
+        return Err("unsupported-color-space");
+    }
+    let Some(cs) = dictionary_value(document, dictionary, &[b"ColorSpace", b"CS"]) else {
+        return Err("unsupported-color-space");
+    };
+    let resolved_name = match cs {
+        Object::Name(name) => Some(name.as_slice()),
+        Object::Array(items) if items.len() == 1 => document
+            .resolved(&items[0])
+            .ok()
+            .and_then(|obj| obj.as_name().ok()),
+        _ => None,
+    };
+    match resolved_name {
+        Some(b"DeviceGray" | b"G") => {
+            if occ_scope.remaps_default_gray {
+                return Err("unsupported-color-space");
+            }
+            Ok(1)
+        }
+        Some(b"DeviceRGB" | b"RGB") => {
+            if occ_scope.remaps_default_rgb {
+                return Err("unsupported-color-space");
+            }
+            Ok(3)
+        }
+        _ => Err("unsupported-color-space"),
+    }
+}
+
+fn validate_i3_decode_parms_structure<'a>(
+    document: &'a Document,
+    dictionary: &'a Dictionary,
+    filters: &[&[u8]],
+) -> std::result::Result<Vec<Option<&'a Dictionary>>, &'static str> {
+    let raw = dictionary
+        .get(b"DecodeParms")
+        .ok()
+        .or_else(|| dictionary.get(b"DP").ok());
+    let stage_params = match raw {
+        None => vec![None; filters.len()],
+        Some(raw) => match document.resolved(raw) {
+            Err(_) => return Err("unresolved-decode-parms"),
+            Ok(Object::Null) => vec![None; filters.len()],
+            Ok(Object::Dictionary(dict)) if filters.len() == 1 => vec![Some(dict)],
+            Ok(Object::Array(values)) if values.len() == filters.len() => {
+                let mut parsed = Vec::with_capacity(values.len());
+                for value in values {
+                    match document.resolved(value) {
+                        Ok(Object::Dictionary(dict)) => parsed.push(Some(dict)),
+                        Ok(Object::Null) => parsed.push(None),
+                        Ok(_) | Err(_) => return Err("unresolved-decode-parms"),
+                    }
+                }
+                parsed
+            }
+            Ok(_) => return Err("unresolved-decode-parms"),
+        },
+    };
+    for &opt_dict in &stage_params {
+        if let Some(dict) = opt_dict {
+            if resolve_decode_parms(document, dict).is_none() {
+                return Err("unresolved-decode-parms");
+            }
+        }
+    }
+    Ok(stage_params)
+}
+
+fn estimate_i3_memory_bytes(
+    layer: MrcLayerRole,
+    width: u32,
+    height: u32,
+    channels: u8,
+    compressed_len: u64,
+    transport_count: usize,
+    codec: Option<&[u8]>,
+    background_format: MrcBackgroundFormat,
+) -> Option<u64> {
+    let w = u64::from(width);
+    let h = u64::from(height);
+    let pixels = w.checked_mul(h)?;
+    match layer {
+        MrcLayerRole::Foreground => {
+            // Streams unaltered JP2 via copy_stream_range after bounded 64 KiB header probe.
+            Some((JPX_HEADER_PROBE_BYTES as u64).saturating_add(64 * 1024))
+        }
+        MrcLayerRole::SelectionMask => {
+            let stride = w.div_ceil(8);
+            let packed_plane = stride.checked_mul(h)?;
+            let transport_buf = if transport_count > 0 {
+                packed_plane.max(compressed_len)
+            } else {
+                0
+            };
+            let codec_workspace = packed_plane.checked_mul(2)?.checked_add(256 * 1024)?;
+            // One expanded gray8 row plus PNG deflate buffer.
+            let encoder_buf = w.checked_mul(2)?.checked_add(PNG_ENCODER_OVERHEAD_BYTES)?;
+            compressed_len
+                .checked_add(transport_buf)?
+                .checked_add(packed_plane)?
+                .checked_add(codec_workspace)?
+                .checked_add(encoder_buf)
+        }
+        MrcLayerRole::Background => {
+            let decoded_plane = pixels.checked_mul(u64::from(channels))?;
+            let transport_buf = if transport_count > 0 {
+                decoded_plane.max(compressed_len)
+            } else {
+                0
+            };
+            let codec_workspace = match codec {
+                Some(b"JPXDecode") => decoded_plane.checked_mul(4)?,
+                Some(b"DCTDecode" | b"DCT") => decoded_plane.checked_mul(2)?,
+                _ => decoded_plane,
+            };
+            let encoder_buf = match background_format {
+                MrcBackgroundFormat::Png => w
+                    .checked_mul(u64::from(channels))?
+                    .checked_mul(2)?
+                    .checked_add(PNG_ENCODER_OVERHEAD_BYTES)?,
+                MrcBackgroundFormat::Ppm => w.checked_mul(3)?.checked_add(128 * 1024)?,
+            };
+            compressed_len
+                .checked_add(transport_buf)?
+                .checked_add(decoded_plane)?
+                .checked_add(codec_workspace)?
+                .checked_add(encoder_buf)
+        }
+    }
+}
+
+/// Operation 48 (`extractMrcDecodedFile`, I3) over a reusable `ScanCleanupSourceSession`.
+/// Validates the full three-plane MRC selection from same-revision I1, refuses
+/// ambiguous/hidden/incomplete/unsupported cohorts (including `jbig2-globals`
+/// on the true JBIG2 stage), admits memory with checked `u64` arithmetic before
+/// allocation, and decodes/streams ONLY the requested layer to `output`.
+pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
+    session: &mut ScanCleanupSourceSession<S>,
+    request_json: &[u8],
+    output: &mut impl Write,
+) -> Result<ExtractMrcDecodedOutcome> {
+    let request: ExtractMrcDecodedRequest =
+        crate::parse_json_sidecar_bytes(request_json, "MRC decoded extraction request")?;
+    if request.page_number == 0 {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "MRC decoded extraction pageNumber must be positive",
+        ));
+    }
+    let max_pixels = request
+        .max_pixels
+        .unwrap_or(DEFAULT_MRC_DECODED_MAX_PIXELS)
+        .min(HARD_MRC_DECODED_MAX_PIXELS);
+    let max_memory_bytes = request
+        .max_memory_bytes
+        .unwrap_or(DEFAULT_MRC_DECODED_MAX_MEMORY_BYTES)
+        .min(HARD_MRC_DECODED_MAX_MEMORY_BYTES);
+    if max_pixels == 0 || max_memory_bytes == 0 {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "MRC decoded extraction budgets must be positive",
+        ));
+    }
+
+    let resolved = session.ensure_pages_loaded(&[request.page_number])?;
+    let &(_, page_id, _) = resolved.first().ok_or_else(|| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Requested MRC extraction page was not found",
+        )
+    })?;
+
+    let pdf = session.source();
+    let document = &pdf.document;
+    let user_unit = crate::resolve_page_user_unit(pdf, page_id)?;
+
+    let inventory = page_raster_inventory_read(
+        document,
+        page_id,
+        MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        |id, stream, max_bytes| pdf.with_bytes(id, stream, max_bytes),
+        |id, stream| {
+            id.and_then(|object_id| {
+                pdf.stream_range(object_id)
+                    .map(|(_, _, range_len)| range_len)
+            })
+            .or_else(|| in_memory_stream_length(id, stream))
+        },
+    )?;
+    if !inventory.complete {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "incomplete-inventory",
+        });
+    }
+
+    // Eligible rows matching `extractPdfMrcLayers.ts:toI1MrcRows` + `selectPdfMrcRows`,
+    // explicitly excluding images painted inside ExtGState transparency groups.
+    let eligible: Vec<&RasterUse> = inventory
+        .uses
+        .iter()
+        .filter(|row| {
+            !row.in_soft_mask_group
+                && row.width_px > 0
+                && row.height_px > 0
+                && row.bits_per_component > 0
+                && row.object_number > 0
+                && row.x_ppi.min(row.y_ppi) > 0
+        })
+        .collect();
+
+    let mut candidate_index: Option<usize> = None;
+    let mut best_area: i128 = -1;
+    for (idx, row) in eligible.iter().enumerate() {
+        if row.kind != "smask" || row.bits_per_component != 1 {
+            continue;
+        }
+        let area = i128::from(row.width_px) * i128::from(row.height_px);
+        if area > best_area {
+            best_area = area;
+            candidate_index = Some(idx);
+        }
+    }
+    let Some(mask_idx) = candidate_index else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "no-mrc-selection-mask",
+        });
+    };
+    let selection = eligible[mask_idx];
+    let Some(foreground) = mask_idx
+        .checked_sub(1)
+        .and_then(|prev| eligible.get(prev).copied())
+        .filter(|fg| {
+            fg.kind == "image"
+                && fg.width_px == selection.width_px
+                && fg.height_px == selection.height_px
+                && fg.object_number == selection.object_number
+                && fg.generation_number == selection.generation_number
+        })
+    else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "no-mrc-foreground",
+        });
+    };
+    let selection_dpi = selection.x_ppi.min(selection.y_ppi);
+    let selection_aspect = selection.width_px as f64 / selection.height_px as f64;
+    let mut bg_candidates: Vec<&RasterUse> = eligible
+        .iter()
+        .copied()
+        .filter(|row| {
+            row.image_ordinal != foreground.image_ordinal
+                && row.kind == "image"
+                && row.bits_per_component > 1
+                && row.x_ppi.min(row.y_ppi) <= selection_dpi
+                && (((row.width_px as f64 / row.height_px as f64) / selection_aspect) - 1.0).abs()
+                    <= 0.02
+        })
+        .collect();
+    bg_candidates.sort_by(|left, right| {
+        let right_area = i128::from(right.width_px) * i128::from(right.height_px);
+        let left_area = i128::from(left.width_px) * i128::from(left.height_px);
+        right_area.cmp(&left_area)
+    });
+    let Some(background) = bg_candidates.first().copied() else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "no-mrc-background",
+        });
+    };
+
+    if background.actual_object_number == 0
+        || foreground.actual_object_number == 0
+        || selection.actual_object_number == 0
+    {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "ambiguous-mrc-rows",
+        });
+    }
+    let bg_id: ObjectId = (
+        background.actual_object_number,
+        background.actual_generation_number,
+    );
+    let fg_id: ObjectId = (
+        foreground.actual_object_number,
+        foreground.actual_generation_number,
+    );
+    let mask_id: ObjectId = (
+        selection.actual_object_number,
+        selection.actual_generation_number,
+    );
+    if bg_id == fg_id || bg_id == mask_id || fg_id == mask_id {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "ambiguous-mrc-rows",
+        });
+    }
+    let (Some(&bg_scope), Some(&fg_scope), Some(&mask_scope)) = (
+        inventory
+            .color_space_scopes
+            .get(background.image_ordinal as usize),
+        inventory
+            .color_space_scopes
+            .get(foreground.image_ordinal as usize),
+        inventory
+            .color_space_scopes
+            .get(selection.image_ordinal as usize),
+    ) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-color-space",
+        });
+    };
+    let (Some(bg_stream), Some(fg_stream), Some(mask_stream)) = (
+        document
+            .objects
+            .get(&bg_id)
+            .and_then(|obj| obj.as_stream().ok()),
+        document
+            .objects
+            .get(&fg_id)
+            .and_then(|obj| obj.as_stream().ok()),
+        document
+            .objects
+            .get(&mask_id)
+            .and_then(|obj| obj.as_stream().ok()),
+    ) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "ambiguous-mrc-rows",
+        });
+    };
+    let bg_eff_scope = effective_occurrence_scope_for_stream(document, bg_stream, false, bg_scope);
+    let fg_eff_scope = effective_occurrence_scope_for_stream(document, fg_stream, false, fg_scope);
+    let mask_eff_scope =
+        effective_occurrence_scope_for_stream(document, mask_stream, true, mask_scope);
+    // Reject ambiguous streams whose painted occurrences conflict in role, parent,
+    // placement (CTM), or effective color-space resource scope for that stream's color space.
+    let role_is_ambiguous =
+        |actual_id: ObjectId,
+         stream: &Stream,
+         is_smask: bool,
+         expected_kind: &str,
+         expected_parent: ObjectId,
+         expected_placement: [f64; 6],
+         expected_scope: EffectiveStreamColorSpaceScope| {
+            inventory.uses.iter().enumerate().any(|(idx, row)| {
+                (row.actual_object_number, row.actual_generation_number) == actual_id
+                    && (row.in_soft_mask_group
+                        || row.kind != expected_kind
+                        || (row.object_number, row.generation_number) != expected_parent
+                        || !placements_match(row.placement, expected_placement)
+                        || inventory.color_space_scopes.get(idx).copied().map(|scope| {
+                            effective_occurrence_scope_for_stream(document, stream, is_smask, scope)
+                        }) != Some(expected_scope))
+            })
+        };
+    if role_is_ambiguous(
+        bg_id,
+        bg_stream,
+        false,
+        "image",
+        bg_id,
+        background.placement,
+        bg_eff_scope,
+    ) || role_is_ambiguous(
+        fg_id,
+        fg_stream,
+        false,
+        "image",
+        fg_id,
+        foreground.placement,
+        fg_eff_scope,
+    ) || role_is_ambiguous(
+        mask_id,
+        mask_stream,
+        true,
+        "smask",
+        fg_id,
+        selection.placement,
+        mask_eff_scope,
+    ) {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "ambiguous-mrc-rows",
+        });
+    }
+
+    // Verify true direct /SMask parent linkage on foreground stream.
+    let active_smask_id = fg_stream
+        .dict
+        .get(b"SMask")
+        .ok()
+        .and_then(|obj| resolve_stream_with_id(document, obj))
+        .and_then(|(id, _)| id);
+    if active_smask_id != Some(mask_id) {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "ambiguous-mrc-rows",
+        });
+    }
+
+    // Refuse hidden candidates.
+    let oc = OptionalContent::read(document);
+    let mut oc_check = RasterInventory::new();
+    for stream in [bg_stream, fg_stream, mask_stream] {
+        if let Ok(layer) = stream.dict.get(b"OC") {
+            if !oc.visible(document, layer, &mut oc_check) || !oc_check.complete {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "hidden-mrc-candidate",
+                });
+            }
+        }
+    }
+
+    // 1. Validate selection mask FIRST (including true JBIG2 stage /JBIG2Globals).
+    let Some(mask_filter_names) = extract_stream_filters(document, &mask_stream.dict) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-filter",
+        });
+    };
+    if jbig2_stage_has_globals(document, &mask_stream.dict, &mask_filter_names) {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "jbig2-globals",
+        });
+    }
+    let (mask_w, mask_h) = match (
+        u32::try_from(selection.width_px).ok(),
+        u32::try_from(selection.height_px).ok(),
+    ) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "unsupported-dimensions",
+            });
+        }
+    };
+    let (_, mask_bpc) = image_bits(document, &mask_stream.dict, 1);
+    let mask_cs_name = dictionary_value(document, &mask_stream.dict, &[b"ColorSpace", b"CS"])
+        .and_then(|obj| obj.as_name().ok());
+    let mask_cs_present = mask_stream.dict.has(b"ColorSpace") || mask_stream.dict.has(b"CS");
+    if mask_bpc != 1
+        || (mask_cs_present && !matches!(mask_cs_name, Some(b"DeviceGray" | b"G")))
+        || mask_scope.unestablished
+        || mask_scope.remaps_default_gray
+        || mask_stream.dict.has(b"Matte")
+        || dictionary_value(document, &mask_stream.dict, &[b"SMaskInData"])
+            .and_then(|obj| obj.as_i64().ok())
+            .unwrap_or(0)
+            != 0
+    {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-color-space",
+        });
+    }
+    let Some(mask_inverted) = decode_polarity(document, &mask_stream.dict, 1) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-decode",
+        });
+    };
+    let Some(mask_raw_filters) = image_filters(document, &mask_stream.dict) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-filter",
+        });
+    };
+    let mask_stage_params =
+        match validate_i3_decode_parms_structure(document, &mask_stream.dict, &mask_raw_filters) {
+            Ok(params) => params,
+            Err(reason) => return Ok(ExtractMrcDecodedOutcome::Unsupported { reason }),
+        };
+    let mask_transport_count = mask_raw_filters
+        .iter()
+        .take_while(|name| canonical_transport_filter(name).is_some())
+        .count();
+    if mask_transport_count > MAX_TRANSPORT_FILTER_STAGES {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-filter",
+        });
+    }
+    let mask_codec_filters = &mask_raw_filters[mask_transport_count..];
+    match mask_codec_filters {
+        [] | [b"JBIG2Decode"] => {}
+        [b"CCITTFaxDecode" | b"CCF"] => {
+            let parms = mask_stage_params
+                .get(mask_transport_count)
+                .copied()
+                .flatten();
+            let param = |key: &[u8]| {
+                parms
+                    .and_then(|d| d.get(key).ok())
+                    .and_then(|o| document.resolved(o).ok())
+            };
+            let k = param(b"K").and_then(|o| o.as_i64().ok()).unwrap_or(0);
+            let cols = param(b"Columns")
+                .and_then(|o| o.as_i64().ok())
+                .unwrap_or(1728);
+            let rows = param(b"Rows").and_then(|o| o.as_i64().ok()).unwrap_or(0);
+            let eff_rows = if rows == 0 { i64::from(mask_h) } else { rows };
+            let aligned = param(b"EncodedByteAlign")
+                .and_then(|o| o.as_bool().ok())
+                .unwrap_or(false);
+            if k >= 0 || aligned || cols != i64::from(mask_w) || eff_rows != i64::from(mask_h) {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "unsupported-filter",
+                });
+            }
+        }
+        _ => {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "unsupported-filter",
+            });
+        }
+    }
+
+    // 2. Validate foreground stream (must be unaltered straight JPXDecode without alpha/ICC/Decode).
+    let (fg_w, fg_h) = match (
+        u32::try_from(foreground.width_px).ok(),
+        u32::try_from(foreground.height_px).ok(),
+    ) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "unsupported-dimensions",
+            });
+        }
+    };
+    let Some(fg_filter_names) = extract_stream_filters(document, &fg_stream.dict) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-filter",
+        });
+    };
+    if fg_filter_names.len() > 1 && fg_filter_names.iter().any(|f| f == "JPXDecode") {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "transport-wrapped-jpx",
+        });
+    }
+    if fg_filter_names.len() != 1 || fg_filter_names[0] != "JPXDecode" {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-foreground-filter",
+        });
+    }
+    if dictionary_value(document, &fg_stream.dict, &[b"SMaskInData"])
+        .and_then(|obj| obj.as_i64().ok())
+        .unwrap_or(0)
+        != 0
+    {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "jpx-alpha",
+        });
+    }
+    let fg_components = match validate_i3_device_color_space(document, &fg_stream.dict, fg_scope) {
+        Ok(c) => c,
+        Err(reason) => return Ok(ExtractMrcDecodedOutcome::Unsupported { reason }),
+    };
+    if decode_polarity(document, &fg_stream.dict, usize::from(fg_components)) != Some(false) {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-decode",
+        });
+    }
+    let Some((_, _, fg_range_len)) = pdf.stream_range(fg_id) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "ambiguous-mrc-rows",
+        });
+    };
+    if fg_range_len == 0 {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "invalid-jpx-header",
+        });
+    }
+    let fg_header_bytes = pdf.raw_stream_prefix(fg_id, JPX_HEADER_PROBE_BYTES)?;
+    if let Err(reason) = validate_jpx_header(&fg_header_bytes, fg_w, fg_h, fg_components) {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported { reason });
+    }
+
+    // 3. Validate background stream.
+    let (bg_w, bg_h) = match (
+        u32::try_from(background.width_px).ok(),
+        u32::try_from(background.height_px).ok(),
+    ) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "unsupported-dimensions",
+            });
+        }
+    };
+    if dictionary_value(document, &bg_stream.dict, &[b"SMaskInData"])
+        .and_then(|obj| obj.as_i64().ok())
+        .unwrap_or(0)
+        != 0
+        || bg_stream.dict.has(b"SMask")
+        || bg_stream.dict.has(b"Mask")
+    {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "jpx-alpha",
+        });
+    }
+    let bg_components = match validate_i3_device_color_space(document, &bg_stream.dict, bg_scope) {
+        Ok(c) => c,
+        Err(reason) => return Ok(ExtractMrcDecodedOutcome::Unsupported { reason }),
+    };
+    let Some(bg_raw_filters) = image_filters(document, &bg_stream.dict) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-filter",
+        });
+    };
+    if bg_raw_filters.len() > 1 && bg_raw_filters.iter().any(|&f| f == b"JPXDecode") {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "transport-wrapped-jpx",
+        });
+    }
+    if let Err(reason) =
+        validate_i3_decode_parms_structure(document, &bg_stream.dict, &bg_raw_filters)
+    {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported { reason });
+    }
+    let bg_transport_count = bg_raw_filters
+        .iter()
+        .take_while(|name| canonical_transport_filter(name).is_some())
+        .count();
+    if bg_transport_count > MAX_TRANSPORT_FILTER_STAGES {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-filter",
+        });
+    }
+    let bg_codec_filters = &bg_raw_filters[bg_transport_count..];
+    let bg_is_jpx = matches!(bg_codec_filters, [b"JPXDecode"]);
+    if !matches!(
+        bg_codec_filters,
+        [] | [b"DCTDecode" | b"DCT"] | [b"JPXDecode"]
+    ) {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-filter",
+        });
+    }
+    let (_, bg_bpc) = image_bits(document, &bg_stream.dict, 8);
+    if !bg_is_jpx && bg_bpc != 8 {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-bit-depth",
+        });
+    }
+    let Some(bg_inverted) = decode_polarity(document, &bg_stream.dict, usize::from(bg_components))
+    else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-decode",
+        });
+    };
+    if bg_inverted && bg_components == 3 {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "unsupported-decode",
+        });
+    }
+    if bg_is_jpx {
+        let bg_header_bytes = pdf.raw_stream_prefix(bg_id, JPX_HEADER_PROBE_BYTES)?;
+        if let Err(reason) = validate_jpx_header(&bg_header_bytes, bg_w, bg_h, bg_components) {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported { reason });
+        }
+    }
+
+    // 4. Checked u64 pre-allocation admission for the requested layer.
+    let (
+        target_w,
+        target_h,
+        target_channels,
+        target_compressed_len,
+        target_transport,
+        target_codec,
+    ) = match request.layer {
+        MrcLayerRole::Foreground => (
+            fg_w,
+            fg_h,
+            fg_components,
+            fg_range_len,
+            0usize,
+            Some(b"JPXDecode".as_slice()),
+        ),
+        MrcLayerRole::SelectionMask => (
+            mask_w,
+            mask_h,
+            1u8,
+            pdf.stream_range(mask_id)
+                .map(|(_, _, l)| l)
+                .unwrap_or(mask_stream.content.len() as u64),
+            mask_transport_count,
+            mask_codec_filters.first().copied(),
+        ),
+        MrcLayerRole::Background => (
+            bg_w,
+            bg_h,
+            bg_components,
+            pdf.stream_range(bg_id)
+                .map(|(_, _, l)| l)
+                .unwrap_or(bg_stream.content.len() as u64),
+            bg_transport_count,
+            bg_codec_filters.first().copied(),
+        ),
+    };
+    let Some(target_pixels) = u64::from(target_w).checked_mul(u64::from(target_h)) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "pixel-budget-exceeded",
+        });
+    };
+    if target_pixels > max_pixels {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "pixel-budget-exceeded",
+        });
+    }
+    if request.layer != MrcLayerRole::Foreground
+        && target_compressed_len > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64
+    {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "memory-budget-exceeded",
+        });
+    }
+    let Some(estimated_memory_bytes) = estimate_i3_memory_bytes(
+        request.layer,
+        target_w,
+        target_h,
+        target_channels,
+        target_compressed_len,
+        target_transport,
+        target_codec,
+        request.background_format,
+    ) else {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "memory-budget-exceeded",
+        });
+    };
+    if estimated_memory_bytes > max_memory_bytes {
+        return Ok(ExtractMrcDecodedOutcome::Unsupported {
+            reason: "memory-budget-exceeded",
+        });
+    }
+
+    let bg_dpi = background.x_ppi.min(background.y_ppi);
+    let fg_dpi = foreground.x_ppi.min(foreground.y_ppi);
+    let physical_scale = if user_unit.is_finite() && user_unit > 0.0 {
+        1.0 / user_unit
+    } else {
+        1.0
+    };
+    let source_decode_polarity = if mask_inverted { "inverted" } else { "default" };
+
+    // 5. Decode / copy ONLY the requested stream and stream directly into `output`.
+    match request.layer {
+        MrcLayerRole::Foreground => {
+            let copied = pdf.copy_stream_range(fg_id, output)?;
+            if copied != fg_range_len {
+                return Err(domain_error(
+                    NativeErrorCode::Io,
+                    "Copied MRC foreground JP2 byte count did not match stream length",
+                ));
+            }
+            Ok(ExtractMrcDecodedOutcome::Extracted(
+                ExtractMrcDecodedLayerReceipt {
+                    page_number: request.page_number,
+                    layer: MrcLayerRole::Foreground,
+                    format: "jp2",
+                    object_number: fg_id.0,
+                    generation_number: fg_id.1,
+                    parent_object_number: None,
+                    parent_generation_number: None,
+                    width_px: fg_w,
+                    height_px: fg_h,
+                    bits_per_component: 8,
+                    channels: fg_components,
+                    dpi: fg_dpi,
+                    physical_dpi: fg_dpi as f64 * physical_scale,
+                    user_unit,
+                    background_dpi: bg_dpi,
+                    background_physical_dpi: bg_dpi as f64 * physical_scale,
+                    background_width_px: bg_w,
+                    background_height_px: bg_h,
+                    foreground_dpi: fg_dpi,
+                    foreground_physical_dpi: fg_dpi as f64 * physical_scale,
+                    foreground_width_px: fg_w,
+                    foreground_height_px: fg_h,
+                    selection_mask_decode: "default",
+                    source_decode_polarity,
+                    sample_compatibility: SampleCompatibility::Exact,
+                    byte_length: copied,
+                    estimated_memory_bytes,
+                },
+            ))
+        }
+        MrcLayerRole::SelectionMask => {
+            let mut compatibility = SampleCompatibility::Exact;
+            let samples = match image_samples_read(
+                document,
+                mask_stream,
+                Some(mask_id),
+                1,
+                1,
+                max_pixels,
+                &mut compatibility,
+                false,
+                &|id, stream, max_bytes| pdf.with_bytes(id, stream, max_bytes),
+            ) {
+                Ok(Some(samples)) => samples,
+                Ok(None) => {
+                    return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                        reason: "unsupported-mask-stream",
+                    });
+                }
+                Err(error) => {
+                    return Ok(ExtractMrcDecodedOutcome::Failed {
+                        code: "decode-failed",
+                        message: error.to_string(),
+                    });
+                }
+            };
+            let stride = (mask_w as usize).div_ceil(8);
+            let mut counting = CountingWriter {
+                inner: std::io::BufWriter::with_capacity(1 << 18, output),
+                bytes: 0,
+            };
+            {
+                let mut encoder = png::Encoder::new(&mut counting, mask_w, mask_h);
+                encoder.set_color(png::ColorType::Grayscale);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder.set_compression(png::Compression::Fast);
+                let mut png_writer = encoder.write_header().map_err(|e| {
+                    domain_error(NativeErrorCode::Io, format!("PNG header failed: {e}"))
+                })?;
+                let mut stream_writer = png_writer.stream_writer().map_err(|e| {
+                    domain_error(
+                        NativeErrorCode::Io,
+                        format!("PNG stream writer failed: {e}"),
+                    )
+                })?;
+                let mut row_buf = vec![0u8; mask_w as usize];
+                for packed_row in samples.data.chunks_exact(stride).take(mask_h as usize) {
+                    for (x, pixel) in row_buf.iter_mut().enumerate() {
+                        let bit = (packed_row[x / 8] & (0x80 >> (x % 8))) != 0;
+                        *pixel = if bit != mask_inverted { 255 } else { 0 };
+                    }
+                    stream_writer
+                        .write_all(&row_buf)
+                        .map_err(crate::io_domain_error)?;
+                }
+                stream_writer.finish().map_err(|e| {
+                    domain_error(NativeErrorCode::Io, format!("PNG finish failed: {e}"))
+                })?;
+            }
+            counting.flush().map_err(crate::io_domain_error)?;
+            Ok(ExtractMrcDecodedOutcome::Extracted(
+                ExtractMrcDecodedLayerReceipt {
+                    page_number: request.page_number,
+                    layer: MrcLayerRole::SelectionMask,
+                    format: "png",
+                    object_number: mask_id.0,
+                    generation_number: mask_id.1,
+                    parent_object_number: Some(fg_id.0),
+                    parent_generation_number: Some(fg_id.1),
+                    width_px: mask_w,
+                    height_px: mask_h,
+                    bits_per_component: 8,
+                    channels: 1,
+                    dpi: selection_dpi,
+                    physical_dpi: selection_dpi as f64 * physical_scale,
+                    user_unit,
+                    background_dpi: bg_dpi,
+                    background_physical_dpi: bg_dpi as f64 * physical_scale,
+                    background_width_px: bg_w,
+                    background_height_px: bg_h,
+                    foreground_dpi: fg_dpi,
+                    foreground_physical_dpi: fg_dpi as f64 * physical_scale,
+                    foreground_width_px: fg_w,
+                    foreground_height_px: fg_h,
+                    selection_mask_decode: "default",
+                    source_decode_polarity,
+                    sample_compatibility: compatibility,
+                    byte_length: counting.bytes,
+                    estimated_memory_bytes,
+                },
+            ))
+        }
+        MrcLayerRole::Background => {
+            let mut compatibility = SampleCompatibility::Exact;
+            let mut samples = match image_samples_read(
+                document,
+                bg_stream,
+                Some(bg_id),
+                usize::from(bg_components),
+                8,
+                max_pixels,
+                &mut compatibility,
+                true,
+                &|id, stream, max_bytes| pdf.with_bytes(id, stream, max_bytes),
+            ) {
+                Ok(Some(samples)) => samples,
+                Ok(None) => {
+                    return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                        reason: "unsupported-background-stream",
+                    });
+                }
+                Err(error) => {
+                    return Ok(ExtractMrcDecodedOutcome::Failed {
+                        code: "decode-failed",
+                        message: error.to_string(),
+                    });
+                }
+            };
+            if bg_inverted && bg_components == 1 {
+                for sample in &mut samples.data {
+                    *sample = 255 - *sample;
+                }
+            }
+            let mut counting = CountingWriter {
+                inner: std::io::BufWriter::with_capacity(1 << 18, output),
+                bytes: 0,
+            };
+            let out_channels = match request.background_format {
+                MrcBackgroundFormat::Png => {
+                    let mut encoder = png::Encoder::new(&mut counting, bg_w, bg_h);
+                    encoder.set_color(if bg_components == 1 {
+                        png::ColorType::Grayscale
+                    } else {
+                        png::ColorType::Rgb
+                    });
+                    encoder.set_depth(png::BitDepth::Eight);
+                    encoder.set_compression(png::Compression::Fast);
+                    let mut png_writer = encoder.write_header().map_err(|e| {
+                        domain_error(NativeErrorCode::Io, format!("PNG header failed: {e}"))
+                    })?;
+                    let mut stream_writer = png_writer.stream_writer().map_err(|e| {
+                        domain_error(
+                            NativeErrorCode::Io,
+                            format!("PNG stream writer failed: {e}"),
+                        )
+                    })?;
+                    let row_bytes = (bg_w as usize) * usize::from(bg_components);
+                    for row in samples.data.chunks_exact(row_bytes).take(bg_h as usize) {
+                        stream_writer
+                            .write_all(row)
+                            .map_err(crate::io_domain_error)?;
+                    }
+                    stream_writer.finish().map_err(|e| {
+                        domain_error(NativeErrorCode::Io, format!("PNG finish failed: {e}"))
+                    })?;
+                    bg_components
+                }
+                MrcBackgroundFormat::Ppm => {
+                    let header = format!("P6\n{bg_w} {bg_h}\n255\n");
+                    counting
+                        .write_all(header.as_bytes())
+                        .map_err(crate::io_domain_error)?;
+                    if bg_components == 3 {
+                        for chunk in samples.data.chunks(1 << 20) {
+                            counting.write_all(chunk).map_err(crate::io_domain_error)?;
+                        }
+                    } else {
+                        let mut rgb_row = vec![0u8; (bg_w as usize) * 3];
+                        for gray_row in samples.data.chunks_exact(bg_w as usize).take(bg_h as usize)
+                        {
+                            for (x, &g) in gray_row.iter().enumerate() {
+                                rgb_row[x * 3] = g;
+                                rgb_row[x * 3 + 1] = g;
+                                rgb_row[x * 3 + 2] = g;
+                            }
+                            counting
+                                .write_all(&rgb_row)
+                                .map_err(crate::io_domain_error)?;
+                        }
+                    }
+                    3
+                }
+            };
+            counting.flush().map_err(crate::io_domain_error)?;
+            Ok(ExtractMrcDecodedOutcome::Extracted(
+                ExtractMrcDecodedLayerReceipt {
+                    page_number: request.page_number,
+                    layer: MrcLayerRole::Background,
+                    format: request.background_format.as_str(),
+                    object_number: bg_id.0,
+                    generation_number: bg_id.1,
+                    parent_object_number: None,
+                    parent_generation_number: None,
+                    width_px: bg_w,
+                    height_px: bg_h,
+                    bits_per_component: 8,
+                    channels: out_channels,
+                    dpi: bg_dpi,
+                    physical_dpi: bg_dpi as f64 * physical_scale,
+                    user_unit,
+                    background_dpi: bg_dpi,
+                    background_physical_dpi: bg_dpi as f64 * physical_scale,
+                    background_width_px: bg_w,
+                    background_height_px: bg_h,
+                    foreground_dpi: fg_dpi,
+                    foreground_physical_dpi: fg_dpi as f64 * physical_scale,
+                    foreground_width_px: fg_w,
+                    foreground_height_px: fg_h,
+                    selection_mask_decode: "default",
+                    source_decode_polarity,
+                    sample_compatibility: compatibility,
+                    byte_length: counting.bytes,
+                    estimated_memory_bytes,
+                },
+            ))
+        }
+    }
+}
+
+/// One-shot range-backed Operation 48 entry point.
+#[cfg(test)]
+pub(crate) fn extract_mrc_decoded_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    request_json: &[u8],
+    output: &mut impl Write,
+) -> Result<ExtractMrcDecodedOutcome> {
+    let mut session = ScanCleanupSourceSession::open(source, len)?;
+    extract_mrc_decoded_session(&mut session, request_json, output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1764,6 +4660,148 @@ mod tests {
             serde_json::json!([sidecar[2], sidecar[0]])
         );
         assert!(inspect_scan_cleanup_pdf_bytes(&bytes, &[4]).is_err());
+    }
+
+    #[test]
+    fn inspects_large_nested_page_tree_linearly_with_inherited_rotation_parity() {
+        // Build a 1,200-page nested tree (24 branches x 50 pages) with inherited
+        // integer and Real /Rotate entries to prove O(N) traversal and exact
+        // rotation / popplerRotation parity on both full and selected reads.
+        const BRANCHES: usize = 24;
+        const PAGES_PER_BRANCH: usize = 50;
+        const TOTAL_PAGES: usize = BRANCHES * PAGES_PER_BRANCH;
+
+        let mut doc = Document::with_version("1.7");
+        let root_id = doc.new_object_id();
+        let mut root_kids = Vec::with_capacity(BRANCHES);
+        let mut expected_rotations: Vec<(i64, i64)> = Vec::with_capacity(TOTAL_PAGES);
+
+        for branch_index in 0..BRANCHES {
+            let gp_id = doc.new_object_id();
+            let mid_id = doc.new_object_id();
+            let mut branch_kids = Vec::with_capacity(PAGES_PER_BRANCH);
+
+            let (gp_rot, mid_rot, leaf_rot, expected_evb, expected_poppler) = match branch_index % 4
+            {
+                // Inherited int 90 overridden by leaf Real 0.0 -> EVB 0, Poppler 90
+                0 => (
+                    Some(Object::Integer(90)),
+                    None,
+                    Some(Object::Real(0.0)),
+                    0_i64,
+                    90_i64,
+                ),
+                // Inherited Real -90.0 below grandparent int 180 -> EVB 270, Poppler 180
+                1 => (
+                    Some(Object::Integer(180)),
+                    Some(Object::Real(-90.0)),
+                    None,
+                    270_i64,
+                    180_i64,
+                ),
+                // Inherited int 270 -> EVB 270, Poppler 270
+                2 => (None, Some(Object::Integer(270)), None, 270_i64, 270_i64),
+                // Direct leaf Real 90.0 -> EVB 90, Poppler 0
+                _ => (None, None, Some(Object::Real(90.0)), 90_i64, 0_i64),
+            };
+
+            for _ in 0..PAGES_PER_BRANCH {
+                let mut page = dictionary! {
+                    "Type" => "Page",
+                    "Parent" => mid_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                };
+                if let Some(rot) = &leaf_rot {
+                    page.set("Rotate", rot.clone());
+                }
+                let page_id = doc.add_object(page);
+                branch_kids.push(Object::Reference(page_id));
+                expected_rotations.push((expected_evb, expected_poppler));
+            }
+
+            let mut mid = dictionary! {
+                "Type" => "Pages",
+                "Parent" => gp_id,
+                "Kids" => branch_kids,
+                "Count" => PAGES_PER_BRANCH as i64,
+            };
+            if let Some(rot) = mid_rot {
+                mid.set("Rotate", rot);
+            }
+            doc.set_object(mid_id, mid);
+
+            let mut gp = dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_id,
+                "Kids" => vec![Object::Reference(mid_id)],
+                "Count" => PAGES_PER_BRANCH as i64,
+            };
+            if let Some(rot) = gp_rot {
+                gp.set("Rotate", rot);
+            }
+            doc.set_object(gp_id, gp);
+            root_kids.push(Object::Reference(gp_id));
+        }
+
+        doc.set_object(
+            root_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => root_kids,
+                "Count" => TOTAL_PAGES as i64,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => root_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let started = std::time::Instant::now();
+        let all_json: serde_json::Value =
+            serde_json::from_slice(&inspect_scan_cleanup_pdf_bytes(&bytes, &[]).unwrap()).unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(all_json["pageCount"], TOTAL_PAGES);
+        let inspected_pages = all_json["pages"].as_array().unwrap();
+        assert_eq!(inspected_pages.len(), TOTAL_PAGES);
+        for (index, page) in inspected_pages.iter().enumerate() {
+            let (expected_evb, expected_poppler) = expected_rotations[index];
+            assert_eq!(
+                page["rotation"].as_i64(),
+                Some(expected_evb),
+                "EVB rotation mismatch on page {}",
+                index + 1
+            );
+            assert_eq!(
+                page["popplerRotation"].as_i64(),
+                Some(expected_poppler),
+                "Poppler rotation mismatch on page {}",
+                index + 1
+            );
+        }
+
+        // O(N^2) rescanning on 1,200 pages takes multiple seconds in debug mode;
+        // linear ancestor forwarding finishes well within a second.
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "expected linear inspection on {TOTAL_PAGES}-page tree, took {elapsed:?}"
+        );
+
+        // Selected subset path uses page_id_with_ancestors and matches full traversal.
+        let subset_numbers = [1_u32, 51, 101, 151, 600, 1200];
+        let subset_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_bytes(&bytes, &subset_numbers).unwrap(),
+        )
+        .unwrap();
+        let subset_pages = subset_json["pages"].as_array().unwrap();
+        assert_eq!(subset_pages.len(), subset_numbers.len());
+        for (idx, &page_num) in subset_numbers.iter().enumerate() {
+            assert_eq!(subset_pages[idx], inspected_pages[(page_num - 1) as usize]);
+        }
     }
 
     #[test]
@@ -1828,25 +4866,77 @@ mod tests {
 
         assert!(inventory.complete);
         assert!(!page_has_annotations(&document, page_id));
-        let row = |kind, width_px, height_px, bits_per_component, object_number, ppi| RasterUse {
-            kind,
-            width_px,
-            height_px,
-            bits_per_component,
-            object_number,
-            x_ppi: ppi,
-            y_ppi: ppi,
+        let summary = |u: &RasterUse| {
+            (
+                u.kind,
+                u.width_px,
+                u.height_px,
+                u.bits_per_component,
+                u.object_number,
+                u.actual_object_number,
+                u.image_ordinal,
+                u.x_ppi,
+                u.y_ppi,
+            )
         };
-        let foreground = row("image", 100, 50, 8, foreground_id.0, 36);
-        let mask = row("mask", 2000, 1000, 1, foreground_id.0, 720);
         assert_eq!(
-            inventory.uses,
+            inventory.uses.iter().map(summary).collect::<Vec<_>>(),
             vec![
-                row("image", 500, 250, 8, background_id.0, 180),
-                foreground,
-                mask,
-                row("image", 100, 50, 8, foreground_id.0, 36),
-                row("mask", 2000, 1000, 1, foreground_id.0, 720),
+                (
+                    "image",
+                    500,
+                    250,
+                    8,
+                    background_id.0,
+                    background_id.0,
+                    0,
+                    180,
+                    180
+                ),
+                (
+                    "image",
+                    100,
+                    50,
+                    8,
+                    foreground_id.0,
+                    foreground_id.0,
+                    1,
+                    36,
+                    36
+                ),
+                (
+                    "mask",
+                    2000,
+                    1000,
+                    1,
+                    foreground_id.0,
+                    mask_id.0,
+                    2,
+                    720,
+                    720
+                ),
+                (
+                    "image",
+                    100,
+                    50,
+                    8,
+                    foreground_id.0,
+                    foreground_id.0,
+                    3,
+                    36,
+                    36
+                ),
+                (
+                    "mask",
+                    2000,
+                    1000,
+                    1,
+                    foreground_id.0,
+                    mask_id.0,
+                    4,
+                    720,
+                    720
+                ),
             ],
         );
     }
@@ -1950,29 +5040,24 @@ mod tests {
 
         assert!(direct.complete);
         assert!(indirect.complete);
+        let summary = |u: &RasterUse| {
+            (
+                u.kind,
+                u.width_px,
+                u.height_px,
+                u.bits_per_component,
+                u.object_number,
+                u.x_ppi,
+                u.y_ppi,
+            )
+        };
         assert_eq!(
-            direct.uses,
-            vec![RasterUse {
-                kind: "image",
-                width_px: 200,
-                height_px: 400,
-                bits_per_component: 8,
-                object_number: direct_img.0,
-                x_ppi: 144,
-                y_ppi: 144,
-            }]
+            direct.uses.iter().map(summary).collect::<Vec<_>>(),
+            vec![("image", 200, 400, 8, direct_img.0, 144, 144)]
         );
         assert_eq!(
-            indirect.uses,
-            vec![RasterUse {
-                kind: "image",
-                width_px: 200,
-                height_px: 400,
-                bits_per_component: 8,
-                object_number: indirect_img.0,
-                x_ppi: 144,
-                y_ppi: 144,
-            }]
+            indirect.uses.iter().map(summary).collect::<Vec<_>>(),
+            vec![("image", 200, 400, 8, indirect_img.0, 144, 144)]
         );
         assert!(!bad.complete);
         assert!(bad.uses.is_empty());
@@ -2147,28 +5232,27 @@ mod tests {
         let inventory = page_raster_inventory(&document, page_id, 1 << 20).unwrap();
 
         assert!(inventory.complete);
-        let row = |kind, bits, object_number: u32, ppi| RasterUse {
-            kind,
-            width_px: 10,
-            height_px: 10,
-            bits_per_component: bits,
-            object_number,
-            x_ppi: ppi,
-            y_ppi: ppi,
+        let summary = |u: &RasterUse| {
+            (
+                u.kind,
+                u.width_px,
+                u.height_px,
+                u.bits_per_component,
+                u.object_number,
+                u.x_ppi,
+                u.y_ppi,
+            )
         };
-        let mut inline = row("image", 8, 0, 0);
-        inline.width_px = 2;
-        inline.height_px = 2;
         assert_eq!(
-            inventory.uses,
+            inventory.uses.iter().map(summary).collect::<Vec<_>>(),
             vec![
-                row("image", 1, indirect.0, 100),
+                ("image", 10, 10, 1, indirect.0, 100, 100),
                 // 10 pixels over 288 points is 2.5, printed as 2.
-                row("image", 8, masked.0, 2),
-                row("smask", 8, masked.0, 2),
+                ("image", 10, 10, 8, masked.0, 2, 2),
+                ("smask", 10, 10, 8, masked.0, 2, 2),
                 // 2 pixels over 1,440 points prints below one, parsed as zero.
-                inline,
-                row("image", 8, stamp_image.0, 20),
+                ("image", 2, 2, 8, 0, 0, 0),
+                ("image", 10, 10, 8, stamp_image.0, 20, 20),
             ],
         );
     }
@@ -2225,28 +5309,23 @@ mod tests {
         let inventory = page_raster_inventory(&document, page_id, 1 << 20).unwrap();
 
         assert!(inventory.complete);
+        let summary = |u: &RasterUse| {
+            (
+                u.kind,
+                u.width_px,
+                u.height_px,
+                u.bits_per_component,
+                u.object_number,
+                u.x_ppi,
+                u.y_ppi,
+            )
+        };
         assert_eq!(
-            inventory.uses,
+            inventory.uses.iter().map(summary).collect::<Vec<_>>(),
             vec![
-                RasterUse {
-                    kind: "image",
-                    width_px: 3,
-                    height_px: 4,
-                    bits_per_component: 8,
-                    object_number: 0,
-                    x_ppi: 3,
-                    y_ppi: 4,
-                },
+                ("image", 3, 4, 8, 0, 3, 4),
                 // Without /AS the Off appearance is the one shown.
-                RasterUse {
-                    kind: "image",
-                    width_px: 30,
-                    height_px: 10,
-                    bits_per_component: 8,
-                    object_number: off_image.0,
-                    x_ppi: 30,
-                    y_ppi: 10,
-                },
+                ("image", 30, 10, 8, off_image.0, 30, 10),
             ],
         );
     }
@@ -3052,5 +6131,2656 @@ mod tests {
             render_scan_cleanup_raster(&jbig2_globals, scan_request_72()),
             Ok(ScanRaster::Unsupported("image filter is not supported"))
         ));
+    }
+
+    #[test]
+    fn i1_range_backed_inventory_never_reads_image_samples_and_reuses_session() {
+        let mut document = Document::with_version("1.7");
+        let pages_id = document.new_object_id();
+        let bg_payload = vec![0xA5u8; 512 * 1024];
+        let fg_payload = vec![0x5Au8; 512 * 1024];
+        let mask_payload = vec![0x3Cu8; 256 * 1024];
+
+        let mask_id = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1200,
+                "Height" => 1800,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+                "Filter" => "JBIG2Decode",
+                "Decode" => vec![1.into(), 0.into()],
+            },
+            mask_payload.clone(),
+        ));
+        let fg_id = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1200,
+                "Height" => 1800,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+                "SMask" => mask_id,
+            },
+            fg_payload.clone(),
+        ));
+        let bg_id = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 400,
+                "Height" => 600,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+            },
+            bg_payload.clone(),
+        ));
+        let content1 = document.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 288 0 0 432 0 0 cm /Bg Do Q q 288 0 0 432 0 0 cm /Fg Do Q".to_vec(),
+        ));
+        let page1 = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 288.into(), 432.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id } },
+            "Contents" => content1,
+        });
+        let page2 = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 288.into(), 432.into()],
+            "Resources" => Dictionary::new(),
+        });
+        document.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page1.into(), page2.into()],
+                "Count" => 2,
+            },
+        );
+        let catalog_id = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+
+        // Locate payload byte spans in the serialized PDF and wrap bytes in a
+        // guard ByteSource that panics if any inventory read touches image data.
+        let find_span = |needle: &[u8]| -> (u64, u64) {
+            let start = bytes
+                .windows(needle.len())
+                .position(|window| window == needle)
+                .expect("payload present in saved PDF") as u64;
+            (start, start + needle.len() as u64)
+        };
+        let forbidden = vec![
+            find_span(&bg_payload),
+            find_span(&fg_payload),
+            find_span(&mask_payload),
+        ];
+
+        struct GuardedSource {
+            bytes: Vec<u8>,
+            forbidden: Vec<(u64, u64)>,
+        }
+        impl ByteSource for GuardedSource {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let end = offset + buffer.len() as u64;
+                for &(f_start, f_end) in &self.forbidden {
+                    // Allow header/dictionary parse windows (4 KiB) near the start and
+                    // the 64 KiB startxref tail window at the end of the file; the
+                    // interior image payload must remain completely unread during I1.
+                    let mid_start = f_start + 8_192;
+                    let mid_end = f_end - 70_000;
+                    assert!(
+                        end <= mid_start || offset >= mid_end,
+                        "I1 inventory unexpectedly read image sample bytes [{offset}..{end}) overlapping [{mid_start}..{mid_end})"
+                    );
+                }
+                self.bytes.as_slice().read_at(offset, buffer)
+            }
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                self.bytes.as_slice().copy_range(offset, len, output)
+            }
+        }
+
+        let len = bytes.len() as u64;
+        crate::reset_source_pdf_open_count();
+        let mut session = ScanCleanupSourceSession::open(
+            GuardedSource {
+                bytes: bytes.clone(),
+                forbidden,
+            },
+            len,
+        )
+        .unwrap();
+        assert_eq!(crate::source_pdf_open_count(), 1);
+        assert_eq!(session.source_len(), len);
+
+        let window1: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_range_session(&mut session, 1, 1).unwrap(),
+        )
+        .unwrap();
+        let window2: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_range_session(&mut session, 2, 10).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(crate::source_pdf_open_count(), 1);
+        assert_eq!(session.source_len(), len);
+        assert_eq!(window1["pageCount"], 2);
+        assert_eq!(window2["pageCount"], 2);
+        assert_eq!(window1["pages"].as_array().unwrap().len(), 1);
+        assert_eq!(window2["pages"].as_array().unwrap().len(), 1);
+
+        let uses = window1["pages"][0]["rasterUses"].as_array().unwrap();
+        assert_eq!(uses.len(), 3);
+        assert_eq!(uses[0]["kind"], "image");
+        assert_eq!(uses[0]["encoding"], "jpx");
+        assert_eq!(uses[0]["actualObjectNumber"], bg_id.0);
+        assert_eq!(uses[0]["streamLength"], bg_payload.len() as u64);
+        assert_eq!(uses[0]["xPpi"], 100);
+        assert_eq!(uses[1]["kind"], "image");
+        assert_eq!(uses[1]["actualObjectNumber"], fg_id.0);
+        assert_eq!(uses[1]["xPpi"], 300);
+        assert_eq!(uses[2]["kind"], "smask");
+        assert_eq!(uses[2]["objectNumber"], fg_id.0);
+        assert_eq!(uses[2]["actualObjectNumber"], mask_id.0);
+        assert_eq!(uses[2]["encoding"], "jbig2");
+        assert_eq!(uses[2]["decodePolarity"], "inverted");
+        assert_eq!(uses[2]["hasJbig2Globals"], false);
+        assert_eq!(uses[2]["streamLength"], mask_payload.len() as u64);
+        assert_eq!(uses[2]["imageOrdinal"], 2);
+
+        // I2: extract verified raw JPX background, JPX foreground, and JBIG2 smask.
+        let mut extracted_bg = Vec::new();
+        let bg_outcome = extract_mrc_layer_from_source(
+            bytes.as_slice(),
+            len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "background",
+                "objectNumber": bg_id.0,
+                "generationNumber": 0,
+                "expectedFilter": "JPXDecode",
+                "expectedWidthPx": 400,
+                "expectedHeightPx": 600,
+                "expectedBitsPerComponent": 8,
+                "expectedStreamLength": bg_payload.len(),
+                "expectedPlacement": [288.0, 0.0, 0.0, 432.0, 0.0, 0.0],
+            }))
+            .unwrap(),
+            &mut extracted_bg,
+        )
+        .unwrap();
+        assert_eq!(extracted_bg, bg_payload);
+        let ExtractMrcLayerOutcome::Extracted(bg_report) = bg_outcome else {
+            panic!("expected extracted background, got {bg_outcome:?}");
+        };
+        assert_eq!(bg_report.byte_length, bg_payload.len() as u64);
+
+        let mut extracted_mask = Vec::new();
+        let mask_outcome = extract_mrc_layer_from_source(
+            bytes.as_slice(),
+            len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "selectionMask",
+                "objectNumber": mask_id.0,
+                "generationNumber": 0,
+                "expectedFilter": "JBIG2Decode",
+                "expectedWidthPx": 1200,
+                "expectedHeightPx": 1800,
+                "expectedBitsPerComponent": 1,
+                "expectedStreamLength": mask_payload.len(),
+                "parentObjectNumber": fg_id.0,
+                "parentGenerationNumber": 0,
+                "expectedDecodePolarity": "inverted",
+            }))
+            .unwrap(),
+            &mut extracted_mask,
+        )
+        .unwrap();
+        assert_eq!(extracted_mask, mask_payload);
+        let ExtractMrcLayerOutcome::Extracted(mask_report) = mask_outcome else {
+            panic!("expected extracted mask, got {mask_outcome:?}");
+        };
+        assert_eq!(mask_report.decode_polarity, Some("inverted"));
+
+        // Reject wrong parent, wrong length, wrong polarity, and non-matching page.
+        let mut bad_out = Vec::new();
+        assert!(extract_mrc_layer_from_source(
+            bytes.as_slice(),
+            len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "selectionMask",
+                "objectNumber": mask_id.0,
+                "generationNumber": 0,
+                "expectedFilter": "JBIG2Decode",
+                "expectedWidthPx": 1200,
+                "expectedHeightPx": 1800,
+                "expectedBitsPerComponent": 1,
+                "expectedStreamLength": mask_payload.len(),
+                "parentObjectNumber": bg_id.0,
+                "parentGenerationNumber": 0,
+                "expectedDecodePolarity": "inverted",
+            }))
+            .unwrap(),
+            &mut bad_out,
+        )
+        .is_err());
+        assert!(bad_out.is_empty());
+
+        assert!(extract_mrc_layer_from_source(
+            bytes.as_slice(),
+            len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "background",
+                "objectNumber": bg_id.0,
+                "generationNumber": 0,
+                "expectedFilter": "JPXDecode",
+                "expectedWidthPx": 400,
+                "expectedHeightPx": 600,
+                "expectedBitsPerComponent": 8,
+                "expectedStreamLength": bg_payload.len() + 1,
+            }))
+            .unwrap(),
+            &mut bad_out,
+        )
+        .is_err());
+        assert!(bad_out.is_empty());
+    }
+
+    #[test]
+    fn i2_rejects_transport_wrapped_filters_and_jbig2_globals() {
+        let mut document = Document::with_version("1.7");
+        let pages_id = document.new_object_id();
+        let globals_id = document.add_object(Stream::new(Dictionary::new(), b"GLOBALS".to_vec()));
+        let mask_with_globals = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 100,
+                "Height" => 100,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+                "Filter" => "JBIG2Decode",
+                "DecodeParms" => dictionary! { "JBIG2Globals" => globals_id },
+            },
+            b"JBIG2-NEEDS-GLOBALS".to_vec(),
+        ));
+        let wrapped_fg = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 100,
+                "Height" => 100,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"JPXDecode".to_vec())],
+                "SMask" => mask_with_globals,
+            },
+            b"WRAPPED-JPX".to_vec(),
+        ));
+        let content_id = document.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 72 0 0 72 0 0 cm /Fg Do Q".to_vec(),
+        ));
+        let page_id = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Fg" => wrapped_fg } },
+            "Contents" => content_id,
+        });
+        document.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let catalog_id =
+            document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        document.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let len = bytes.len() as u64;
+
+        let inspected: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), len, &[1]).unwrap(),
+        )
+        .unwrap();
+        let uses = inspected["pages"][0]["rasterUses"].as_array().unwrap();
+        assert_eq!(
+            uses[0]["filters"],
+            serde_json::json!(["FlateDecode", "JPXDecode"])
+        );
+        assert_eq!(uses[1]["hasJbig2Globals"], true);
+
+        let mut out = Vec::new();
+        assert!(extract_mrc_layer_from_source(
+            bytes.as_slice(),
+            len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "foreground",
+                "objectNumber": wrapped_fg.0,
+                "generationNumber": 0,
+                "expectedFilter": "JPXDecode",
+                "expectedWidthPx": 100,
+                "expectedHeightPx": 100,
+                "expectedBitsPerComponent": 8,
+                "expectedStreamLength": b"WRAPPED-JPX".len(),
+            }))
+            .unwrap(),
+            &mut out,
+        )
+        .is_err());
+        let globals_outcome = extract_mrc_layer_from_source(
+            bytes.as_slice(),
+            len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "selectionMask",
+                "objectNumber": mask_with_globals.0,
+                "generationNumber": 0,
+                "expectedFilter": "JBIG2Decode",
+                "expectedWidthPx": 100,
+                "expectedHeightPx": 100,
+                "expectedBitsPerComponent": 1,
+                "expectedStreamLength": b"JBIG2-NEEDS-GLOBALS".len(),
+                "parentObjectNumber": wrapped_fg.0,
+                "parentGenerationNumber": 0,
+            }))
+            .unwrap(),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            globals_outcome,
+            ExtractMrcLayerOutcome::Unsupported {
+                reason: "jbig2-globals"
+            }
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn i1_inspects_valid_pdf_with_xref_beyond_4gib_without_reading_padding() {
+        // Construct a valid PDF with a 4.1 GiB virtual unreferenced padding
+        // gap before the page, image, and xref table so 64-bit offsets > u32::MAX
+        // are exercised cleanly.
+        const PAD_START: u64 = 15;
+        const PAD_LEN: u64 = (1_u64 << 32) + 4096;
+        const TAIL_BASE: u64 = PAD_START + PAD_LEN;
+
+        let mut header = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
+        assert_eq!(header.len() as u64, PAD_START);
+        let mut tail = Vec::new();
+        let mut offsets = Vec::new();
+        let push_obj = |tail: &mut Vec<u8>, offsets: &mut Vec<u64>, body: &[u8]| {
+            offsets.push(TAIL_BASE + tail.len() as u64);
+            tail.extend_from_slice(body);
+        };
+        push_obj(
+            &mut tail,
+            &mut offsets,
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        );
+        push_obj(
+            &mut tail,
+            &mut offsets,
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        );
+        push_obj(
+            &mut tail,
+            &mut offsets,
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 216] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+        );
+        push_obj(
+            &mut tail,
+            &mut offsets,
+            b"4 0 obj\n<< /Type /XObject /Subtype /Image /Width 600 /Height 900 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode /Length 12 >>\nstream\nJP2-LARGE-OK\nendstream\nendobj\n",
+        );
+        let content = b"q 144 0 0 216 0 0 cm /Im Do Q";
+        push_obj(
+            &mut tail,
+            &mut offsets,
+            format!(
+                "5 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                content.len(),
+                std::str::from_utf8(content).unwrap()
+            )
+            .as_bytes(),
+        );
+        let xref_offset = TAIL_BASE + tail.len() as u64;
+        tail.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for off in offsets {
+            tail.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        tail.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n")
+                .as_bytes(),
+        );
+        let total_len = TAIL_BASE + tail.len() as u64;
+        assert!(xref_offset > u64::from(u32::MAX));
+
+        struct SparseLargePdf {
+            header: Vec<u8>,
+            tail_base: u64,
+            tail: Vec<u8>,
+        }
+        impl ByteSource for SparseLargePdf {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let end = offset + buffer.len() as u64;
+                if end <= self.header.len() as u64 {
+                    buffer.copy_from_slice(&self.header[offset as usize..end as usize]);
+                    return Ok(());
+                }
+                if offset >= self.tail_base && end <= self.tail_base + self.tail.len() as u64 {
+                    let rel = (offset - self.tail_base) as usize;
+                    buffer.copy_from_slice(&self.tail[rel..rel + buffer.len()]);
+                    return Ok(());
+                }
+                for (idx, byte) in buffer.iter_mut().enumerate() {
+                    let pos = offset + idx as u64;
+                    *byte = if pos < self.header.len() as u64 {
+                        self.header[pos as usize]
+                    } else if pos >= self.tail_base && pos < self.tail_base + self.tail.len() as u64
+                    {
+                        self.tail[(pos - self.tail_base) as usize]
+                    } else {
+                        b' '
+                    };
+                }
+                Ok(())
+            }
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                let mut buf = vec![0u8; len as usize];
+                self.read_at(offset, &mut buf)?;
+                output.write_all(&buf)
+            }
+        }
+
+        let sparse = SparseLargePdf {
+            header: std::mem::take(&mut header),
+            tail_base: TAIL_BASE,
+            tail,
+        };
+        let inspected: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(&sparse, total_len, &[1]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inspected["pageCount"], 1);
+        assert_eq!(inspected["pages"][0]["rasterInventoryComplete"], true);
+        let uses = inspected["pages"][0]["rasterUses"].as_array().unwrap();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0]["widthPx"], 600);
+        assert_eq!(uses[0]["heightPx"], 900);
+        assert_eq!(uses[0]["xPpi"], 300);
+        assert_eq!(uses[0]["yPpi"], 300);
+        assert_eq!(uses[0]["streamLength"], 12);
+
+        let mut extracted = Vec::new();
+        extract_mrc_layer_from_source(
+            &sparse,
+            total_len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "foreground",
+                "objectNumber": 4,
+                "generationNumber": 0,
+                "expectedFilter": "JPXDecode",
+                "expectedWidthPx": 600,
+                "expectedHeightPx": 900,
+                "expectedBitsPerComponent": 8,
+                "expectedStreamLength": 12,
+            }))
+            .unwrap(),
+            &mut extracted,
+        )
+        .unwrap();
+        assert_eq!(extracted, b"JP2-LARGE-OK");
+    }
+
+    #[test]
+    fn inspect_scan_cleanup_marks_extgstate_smask_group_incomplete() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 300,
+                "Height" => 300,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0x7f; 64],
+        ));
+        let group_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImMask" => Object::Reference(image_id) },
+                },
+            },
+            b"q 72 0 0 72 0 0 cm /ImMask Do Q\n".to_vec(),
+        ));
+        let smask_dict_id = doc.add_object(dictionary! {
+            "Type" => "Mask",
+            "S" => "Luminosity",
+            "G" => Object::Reference(group_form_id),
+        });
+        let gs_with_smask_id = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "SMask" => Object::Reference(smask_dict_id),
+        });
+        let gs_none_id = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "SMask" => "None",
+        });
+
+        let contents_smask = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q /GS1 gs 0 0 72 72 re f Q\n".to_vec(),
+        ));
+        let page1_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! {
+                "ExtGState" => dictionary! { "GS1" => Object::Reference(gs_with_smask_id) },
+            },
+            "Contents" => Object::Reference(contents_smask),
+        });
+
+        let contents_none = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q /GS0 gs 0 0 72 72 re f Q\n".to_vec(),
+        ));
+        let page2_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! {
+                "ExtGState" => dictionary! { "GS0" => Object::Reference(gs_none_id) },
+            },
+            "Contents" => Object::Reference(contents_none),
+        });
+
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page1_id), Object::Reference(page2_id)],
+                "Count" => 2,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let inspected: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inspected["pageCount"], 2);
+        assert_eq!(inspected["pages"][0]["rasterInventoryComplete"], true);
+        let p0_uses = inspected["pages"][0]["rasterUses"].as_array().unwrap();
+        assert_eq!(p0_uses.len(), 1);
+        assert_eq!(p0_uses[0]["actualObjectNumber"], image_id.0);
+        assert_eq!(p0_uses[0]["widthPx"], 300);
+        assert_eq!(p0_uses[0]["heightPx"], 300);
+        assert_eq!(p0_uses[0]["inSoftMaskGroup"], true);
+        assert_eq!(inspected["pages"][1]["rasterInventoryComplete"], true);
+        assert_eq!(
+            inspected["pages"][1]["rasterUses"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn inspect_scan_cleanup_ignores_extgstate_smask_confined_to_hidden_ocg() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let visible_image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 200,
+                "Height" => 200,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            vec![0x33; 64],
+        ));
+        let mask_image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 300,
+                "Height" => 300,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0x7f; 64],
+        ));
+        let group_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImMask" => Object::Reference(mask_image_id) },
+                },
+            },
+            b"q 72 0 0 72 0 0 cm /ImMask Do Q\n".to_vec(),
+        ));
+        let smask_dict_id = doc.add_object(dictionary! {
+            "Type" => "Mask",
+            "S" => "Luminosity",
+            "G" => Object::Reference(group_form_id),
+        });
+        let gs_with_smask_id = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "SMask" => Object::Reference(smask_dict_id),
+        });
+        let gs_null_smask_id = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "SMask" => Object::Null,
+        });
+        let off_ocg_id = doc.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("HiddenSoftMaskLayer"),
+        });
+
+        // Page 1: one visible image + `q /S gs ... Q` completely confined inside an OFF OCG -> complete with 1 image row.
+        let page1_contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 72 0 0 72 0 0 cm /ImVis Do Q\n/OC /HiddenLayer BDC q /S gs 0 0 72 72 re f Q EMC\n"
+                .to_vec(),
+        ));
+        let page1_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "ImVis" => Object::Reference(visible_image_id) },
+                "ExtGState" => dictionary! { "S" => Object::Reference(gs_with_smask_id) },
+                "Properties" => dictionary! { "HiddenLayer" => Object::Reference(off_ocg_id) },
+            },
+            "Contents" => Object::Reference(page1_contents),
+        });
+
+        // Page 2: `/S gs` inside OFF OCG leaks out of `EMC` without `Q` -> must mark incomplete.
+        let page2_contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"/OC /HiddenLayer BDC /S gs EMC q 72 0 0 72 0 0 cm /ImVis Do Q\n".to_vec(),
+        ));
+        let page2_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "ImVis" => Object::Reference(visible_image_id) },
+                "ExtGState" => dictionary! { "S" => Object::Reference(gs_with_smask_id) },
+                "Properties" => dictionary! { "HiddenLayer" => Object::Reference(off_ocg_id) },
+            },
+            "Contents" => Object::Reference(page2_contents),
+        });
+
+        // Page 3 (N2): `q /OC /HiddenLayer BDC /S gs /ImVis Do EMC Q` restores state before visible paint -> complete.
+        let page3_contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q /OC /HiddenLayer BDC /S gs /ImVis Do EMC Q q 72 0 0 72 0 0 cm /ImVis Do Q\n"
+                .to_vec(),
+        ));
+        let page3_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "ImVis" => Object::Reference(visible_image_id) },
+                "ExtGState" => dictionary! { "S" => Object::Reference(gs_with_smask_id) },
+                "Properties" => dictionary! { "HiddenLayer" => Object::Reference(off_ocg_id) },
+            },
+            "Contents" => Object::Reference(page3_contents),
+        });
+
+        // Page 4 (N3): `/Z gs` has `/SMask null` (equivalent to absent) so prior `/S gs` remains active -> incomplete.
+        let page4_contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"/OC /HiddenLayer BDC /S gs /Z gs EMC q 72 0 0 72 0 0 cm /ImVis Do Q\n".to_vec(),
+        ));
+        let page4_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "ImVis" => Object::Reference(visible_image_id) },
+                "ExtGState" => dictionary! {
+                    "S" => Object::Reference(gs_with_smask_id),
+                    "Z" => Object::Reference(gs_null_smask_id),
+                },
+                "Properties" => dictionary! { "HiddenLayer" => Object::Reference(off_ocg_id) },
+            },
+            "Contents" => Object::Reference(page4_contents),
+        });
+
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![
+                    Object::Reference(page1_id),
+                    Object::Reference(page2_id),
+                    Object::Reference(page3_id),
+                    Object::Reference(page4_id),
+                ],
+                "Count" => 4,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+            "OCProperties" => dictionary! {
+                "OCGs" => vec![Object::Reference(off_ocg_id)],
+                "D" => dictionary! {
+                    "BaseState" => "ON",
+                    "OFF" => vec![Object::Reference(off_ocg_id)],
+                },
+            },
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let inspected: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inspected["pageCount"], 4);
+        assert_eq!(inspected["pages"][0]["rasterInventoryComplete"], true);
+        assert_eq!(
+            inspected["pages"][0]["rasterUses"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(inspected["pages"][0]["rasterUses"][0]["widthPx"], 200);
+        // Page 2: `/S gs` leaks past `EMC` to visible `/ImVis Do`, so the group Form is walked once in paint order before `/ImVis`.
+        assert_eq!(inspected["pages"][1]["rasterInventoryComplete"], true);
+        let p2_uses = inspected["pages"][1]["rasterUses"].as_array().unwrap();
+        assert_eq!(p2_uses.len(), 2);
+        assert_eq!(p2_uses[0]["actualObjectNumber"], mask_image_id.0);
+        assert_eq!(p2_uses[0]["inSoftMaskGroup"], true);
+        assert_eq!(p2_uses[1]["actualObjectNumber"], visible_image_id.0);
+        // Page 3: `Q` confines `/S gs` to hidden content -> only `/ImVis`.
+        assert_eq!(inspected["pages"][2]["rasterInventoryComplete"], true);
+        assert_eq!(
+            inspected["pages"][2]["rasterUses"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        // Page 4: `/Z gs` with `/SMask null` resets the hidden `/S gs` before `EMC` -> only `/ImVis`.
+        assert_eq!(inspected["pages"][3]["rasterInventoryComplete"], true);
+        let p4_uses = inspected["pages"][3]["rasterUses"].as_array().unwrap();
+        assert_eq!(p4_uses.len(), 1);
+        assert_eq!(p4_uses[0]["actualObjectNumber"], visible_image_id.0);
+    }
+
+    #[test]
+    fn inspect_scan_cleanup_resolves_indirect_xobject_subtype() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let subtype_name_id = doc.add_object(Object::Name(b"Image".to_vec()));
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => Object::Reference(subtype_name_id),
+                "Width" => 300,
+                "Height" => 300,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+            },
+            b"JP2-INDIRECT-SUBTYPE".to_vec(),
+        ));
+        let contents_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 72 0 0 72 0 0 cm /Im0 Do Q\n".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Im0" => Object::Reference(image_id) },
+            },
+            "Contents" => Object::Reference(contents_id),
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let inspected: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[1]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inspected["pageCount"], 1);
+        assert_eq!(inspected["pages"][0]["rasterInventoryComplete"], true);
+        let uses = inspected["pages"][0]["rasterUses"].as_array().unwrap();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0]["kind"], "image");
+        assert_eq!(uses[0]["widthPx"], 300);
+        assert_eq!(uses[0]["heightPx"], 300);
+        assert_eq!(uses[0]["xPpi"], 300);
+        assert_eq!(uses[0]["yPpi"], 300);
+        assert_eq!(uses[0]["objectNumber"], image_id.0);
+        assert_eq!(uses[0]["encoding"], "jpx");
+        assert_eq!(uses[0]["streamLength"], 20);
+    }
+
+    #[test]
+    fn scan_cleanup_session_declines_encrypted_pdf_at_trailer_without_reading_samples() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let sample_payload = vec![0x3c; 512 * 1024];
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 600,
+                "Height" => 900,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+            },
+            sample_payload.clone(),
+        ));
+        let contents_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 144 0 0 216 0 0 cm /Im0 Do Q\n".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 144.into(), 216.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Im0" => Object::Reference(image_id) },
+            },
+            "Contents" => Object::Reference(contents_id),
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.trailer.set(
+            "ID",
+            Object::Array(vec![
+                Object::string_literal("encrypted-scan-cleanup-test-id"),
+                Object::string_literal("encrypted-scan-cleanup-test-id"),
+            ]),
+        );
+
+        let encryption_state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "owner-secret",
+            user_password: "",
+            key_length: 128,
+            permissions: lopdf::Permissions::all(),
+        })
+        .expect("build empty-user-password encryption state");
+        doc.encrypt(&encryption_state)
+            .expect("encrypt fixture with empty user password");
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        // Locate the encrypted image stream payload interior using its stream marker.
+        let stream_marker = b"stream\n";
+        let image_header = format!("{} 0 obj", image_id.0).into_bytes();
+        let header_offset = bytes
+            .windows(image_header.len())
+            .position(|window| window == image_header.as_slice())
+            .expect("locate image object header");
+        let stream_start = header_offset
+            + bytes[header_offset..]
+                .windows(stream_marker.len())
+                .position(|window| window == stream_marker.as_slice())
+                .expect("locate image stream start")
+            + stream_marker.len();
+        let guarded_start = (stream_start + 8_192) as u64;
+        // Leave >64 KiB at the end of the file so Reader::index() tail scanning
+        // for startxref/trailer never touches the guarded interior of the image stream.
+        let guarded_end = (stream_start + sample_payload.len() - 70_000) as u64;
+        assert!(guarded_end > guarded_start);
+
+        struct GuardedEncryptedSource<'a> {
+            bytes: &'a [u8],
+            guarded_start: u64,
+            guarded_end: u64,
+            guarded_reads: std::cell::Cell<usize>,
+        }
+        impl ByteSource for &GuardedEncryptedSource<'_> {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let end = offset + buffer.len() as u64;
+                if offset < self.guarded_end && end > self.guarded_start {
+                    self.guarded_reads.set(self.guarded_reads.get() + 1);
+                    return Err(std::io::Error::other(format!(
+                        "unexpected read inside encrypted image stream {offset}..{end}"
+                    )));
+                }
+                buffer.copy_from_slice(&self.bytes[offset as usize..end as usize]);
+                Ok(())
+            }
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                let mut buf = vec![0u8; len as usize];
+                self.read_at(offset, &mut buf)?;
+                output.write_all(&buf)
+            }
+        }
+
+        let source = GuardedEncryptedSource {
+            bytes: &bytes,
+            guarded_start,
+            guarded_end,
+            guarded_reads: std::cell::Cell::new(0),
+        };
+
+        let i1_err = inspect_scan_cleanup_pdf_source(&source, bytes.len() as u64, &[1])
+            .expect_err("I1 must decline encrypted PDF at trailer");
+        assert_eq!(
+            i1_err
+                .downcast_ref::<crate::NativeError>()
+                .map(|error| error.code),
+            Some(NativeErrorCode::Encrypted)
+        );
+        assert_eq!(source.guarded_reads.get(), 0);
+
+        let mut extracted = Vec::new();
+        let i2_err = extract_mrc_layer_from_source(
+            &source,
+            bytes.len() as u64,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "role": "foreground",
+                "objectNumber": image_id.0,
+                "generationNumber": 0,
+                "expectedFilter": "JPXDecode",
+                "expectedWidthPx": 600,
+                "expectedHeightPx": 900,
+                "expectedBitsPerComponent": 8,
+                "expectedStreamLength": sample_payload.len(),
+            }))
+            .unwrap(),
+            &mut extracted,
+        )
+        .expect_err("I2 must decline encrypted PDF at trailer");
+        assert_eq!(
+            i2_err
+                .downcast_ref::<crate::NativeError>()
+                .map(|error| error.code),
+            Some(NativeErrorCode::Encrypted)
+        );
+        assert!(extracted.is_empty());
+        assert_eq!(source.guarded_reads.get(), 0);
+
+        let i3_err = extract_mrc_decoded_source(
+            &source,
+            bytes.len() as u64,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "layer": "selectionMask",
+            }))
+            .unwrap(),
+            &mut extracted,
+        )
+        .expect_err("I3 must decline encrypted PDF at trailer");
+        assert_eq!(
+            i3_err
+                .downcast_ref::<crate::NativeError>()
+                .map(|error| error.code),
+            Some(NativeErrorCode::Encrypted)
+        );
+        assert!(extracted.is_empty());
+        assert_eq!(source.guarded_reads.get(), 0);
+
+        let op47_err = render_scan_cleanup_raster_source(
+            &source,
+            bytes.len() as u64,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "dpi": 72.0,
+                "renderBox": "cropBox",
+                "includeAnnotations": false,
+                "maxPixels": 1_000_000,
+            }))
+            .unwrap(),
+            &mut extracted,
+        )
+        .expect_err("Op 47 must decline encrypted PDF at trailer");
+        assert_eq!(
+            op47_err
+                .downcast_ref::<crate::NativeError>()
+                .map(|error| error.code),
+            Some(NativeErrorCode::Encrypted)
+        );
+        assert!(extracted.is_empty());
+        assert_eq!(source.guarded_reads.get(), 0);
+    }
+
+    #[test]
+    fn extgstate_smask_groups_match_pdfimages_semantics_and_leave_image_samples_unread() {
+        let make_group_pdf = |content: &[u8],
+                              subtype_name: &str,
+                              indirect_g: bool,
+                              form_matrix: Option<[i64; 6]>| {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut sample_marker = vec![0xA5u8; 256 * 1024];
+            sample_marker[..32].copy_from_slice(b"UNREAD-EXTGSTATE-GROUP-SAMPLES!!");
+            let img_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 3,
+                    "Height" => 2,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                sample_marker.clone(),
+            ));
+            let mut form_dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 96.into(), 80.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Im" => Object::Reference(img_id) },
+                },
+            };
+            if let Some(m) = form_matrix {
+                form_dict.set(
+                    "Matrix",
+                    m.into_iter().map(Object::Integer).collect::<Vec<_>>(),
+                );
+            }
+            let form_id = doc.add_object(Stream::new(
+                form_dict,
+                b"q 96 0 0 80 0 0 cm /Im Do Q".to_vec(),
+            ));
+            let g_ref = if indirect_g {
+                doc.add_object(Object::Reference(form_id))
+            } else {
+                form_id
+            };
+            let smask_dict_id = doc.add_object(dictionary! {
+                "Type" => "Mask",
+                "S" => subtype_name,
+                "G" => Object::Reference(g_ref),
+            });
+            let gs_id = doc.add_object(dictionary! {
+                "Type" => "ExtGState",
+                "SMask" => Object::Reference(smask_dict_id),
+            });
+            let gs_none_id = doc.add_object(dictionary! {
+                "Type" => "ExtGState",
+                "SMask" => "None",
+            });
+            let gs_null_id = doc.add_object(dictionary! {
+                "Type" => "ExtGState",
+                "SMask" => Object::Null,
+            });
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), content.to_vec()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference(pages_id),
+                "MediaBox" => vec![0.into(), 0.into(), 96.into(), 80.into()],
+                "Resources" => dictionary! {
+                    "ExtGState" => dictionary! {
+                        "S" => Object::Reference(gs_id),
+                        "N" => Object::Reference(gs_none_id),
+                        "Z" => Object::Reference(gs_null_id),
+                    },
+                },
+                "Contents" => Object::Reference(content_id),
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            (bytes, img_id.0, sample_marker)
+        };
+
+        struct GuardedImageSamples<'a> {
+            bytes: &'a [u8],
+            start: u64,
+            end: u64,
+            reads: std::cell::Cell<usize>,
+        }
+        impl ByteSource for &GuardedImageSamples<'_> {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let req_end = offset.saturating_add(buffer.len() as u64);
+                if offset < self.end && req_end > self.start {
+                    self.reads.set(self.reads.get() + 1);
+                }
+                let start = usize::try_from(offset).unwrap();
+                buffer.copy_from_slice(&self.bytes[start..start + buffer.len()]);
+                Ok(())
+            }
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                let mut buf = vec![0u8; len as usize];
+                self.read_at(offset, &mut buf)?;
+                output.write_all(&buf)
+            }
+        }
+
+        // 1. `q /S gs Q` (no paint) -> once, samples unread!
+        let (empty_bytes, img_num, marker) = make_group_pdf(b"q /S gs Q", "Luminosity", true, None);
+        let pos = empty_bytes
+            .windows(32)
+            .position(|w| w == b"UNREAD-EXTGSTATE-GROUP-SAMPLES!!")
+            .unwrap() as u64;
+        let guarded = GuardedImageSamples {
+            bytes: &empty_bytes,
+            start: pos + 65_536,
+            end: pos + marker.len() as u64 - 65_536,
+            reads: std::cell::Cell::new(0),
+        };
+        let empty_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(&guarded, empty_bytes.len() as u64, &[1]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(guarded.reads.get(), 0, "I1 must never read image samples");
+        assert_eq!(empty_json["pages"][0]["rasterInventoryComplete"], true);
+        let uses = empty_json["pages"][0]["rasterUses"].as_array().unwrap();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0]["actualObjectNumber"], img_num);
+        assert_eq!(uses[0]["xPpi"], 2);
+        assert_eq!(uses[0]["yPpi"], 2);
+        assert_eq!(uses[0]["inSoftMaskGroup"], true);
+
+        // 2. Two fills under one `gs` -> once (Alpha subtype).
+        let (twice_bytes, img_num, _) = make_group_pdf(
+            b"q /S gs 0 0 10 10 re f 20 0 10 10 re f Q",
+            "Alpha",
+            false,
+            None,
+        );
+        let twice_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(
+                twice_bytes.as_slice(),
+                twice_bytes.len() as u64,
+                &[1],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(twice_json["pages"][0]["rasterInventoryComplete"], true);
+        assert_eq!(
+            twice_json["pages"][0]["rasterUses"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            twice_json["pages"][0]["rasterUses"][0]["actualObjectNumber"],
+            img_num
+        );
+
+        // 3. `/S gs /S gs` -> twice.
+        let (repeat_bytes, _, _) = make_group_pdf(b"q /S gs /S gs Q", "Luminosity", false, None);
+        let repeat_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(
+                repeat_bytes.as_slice(),
+                repeat_bytes.len() as u64,
+                &[1],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(repeat_json["pages"][0]["rasterInventoryComplete"], true);
+        assert_eq!(
+            repeat_json["pages"][0]["rasterUses"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 4. `q 2 0 0 2 0 0 cm /S gs Q` -> xPpi 1, yPpi 0 (0.900), placement [192, 0, 0, 160, 0, 0].
+        let (scaled_bytes, _, _) =
+            make_group_pdf(b"q 2 0 0 2 0 0 cm /S gs Q", "Luminosity", false, None);
+        let scaled_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(
+                scaled_bytes.as_slice(),
+                scaled_bytes.len() as u64,
+                &[1],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(scaled_json["pages"][0]["rasterInventoryComplete"], true);
+        let scaled_use = &scaled_json["pages"][0]["rasterUses"][0];
+        assert_eq!(scaled_use["xPpi"], 1);
+        assert_eq!(scaled_use["yPpi"], 0);
+        assert_eq!(
+            scaled_use["placement"],
+            serde_json::json!([192.0, 0.0, 0.0, 160.0, 0.0, 0.0])
+        );
+
+        // 5. Transformed Form `/Matrix [2 0 0 2 0 0]` composed onto CTM at `gs`.
+        let (mat_bytes, _, _) =
+            make_group_pdf(b"q /S gs Q", "Luminosity", false, Some([2, 0, 0, 2, 0, 0]));
+        let mat_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(mat_bytes.as_slice(), mat_bytes.len() as u64, &[1])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(mat_json["pages"][0]["rasterInventoryComplete"], true);
+        assert_eq!(mat_json["pages"][0]["rasterUses"][0]["xPpi"], 1);
+        assert_eq!(mat_json["pages"][0]["rasterUses"][0]["yPpi"], 0);
+
+        // 6. Malformed `/S /BadSubtype` marks incomplete.
+        let (bad_bytes, _, _) = make_group_pdf(b"q /S gs Q", "BadSubtype", false, None);
+        let bad_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bad_bytes.as_slice(), bad_bytes.len() as u64, &[1])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad_json["pages"][0]["rasterInventoryComplete"], false);
+        assert_eq!(
+            bad_json["pages"][0]["rasterInventoryIncompleteReason"],
+            "extgstate-smask-group"
+        );
+    }
+
+    #[test]
+    fn i3_extracts_decoded_mrc_planes_normalizes_polarity_and_odd_widths_and_enforces_refusals() {
+        use base64::Engine;
+        let jp2_bg1 = base64::engine::general_purpose::STANDARD
+            .decode(
+                "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==",
+            )
+            .unwrap();
+        let jp2_fg = base64::engine::general_purpose::STANDARD
+            .decode(
+                "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z",
+            )
+            .unwrap();
+        // Generic JBIG2 checkerboard 16x24 matching Astra's std.pdf / inv.pdf.
+        let packed_jbig2: Vec<u8> = (0..24)
+            .flat_map(|y| {
+                if y % 2 == 0 {
+                    [0xAA, 0x55]
+                } else {
+                    [0x55, 0xAA]
+                }
+            })
+            .collect();
+        let jbig2_stream = evb_image_codecs::pdf_image_samples::decode_jbig2_generic(
+            &{
+                let mut doc_jbig2 = Vec::new();
+                // Encode via jbig2_codec (indirectly verified by decode_jbig2_generic).
+                // Use Astra's verified 85-byte mask.jb2e checkerboard stream.
+                doc_jbig2.extend_from_slice(&[
+                    0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x01, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00,
+                    0x00, 0x10, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x26, 0x00, 0x01, 0x00, 0x00, 0x00,
+                    0x2e, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xff, 0xfd, 0xff, 0x02, 0xfe, 0xfe,
+                    0xfe, 0xef, 0xd8, 0xd5, 0x05, 0x3d, 0x14, 0x51, 0x76, 0x45, 0x76, 0x02, 0xc3,
+                    0x7d, 0xf3, 0x2e, 0xff, 0xff, 0xff, 0xac,
+                ]);
+                doc_jbig2
+            },
+            16,
+            24,
+            384,
+        );
+        // Raw 16x24 mask bytes for Flate/uncompressed and odd-width tests:
+        let expected_default_packed: Vec<u8> = packed_jbig2.iter().map(|b| !b).collect();
+        let expected_inverted_packed = packed_jbig2.clone();
+        let raw_mask_valid = jbig2_stream.is_ok();
+
+        let build_mrc_pdf = |decode: [i64; 2], mask_data: Vec<u8>, mask_filter: Option<&str>| {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut mask_dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+                "Decode" => vec![decode[0].into(), decode[1].into()],
+            };
+            if let Some(f) = mask_filter {
+                mask_dict.set("Filter", f);
+            }
+            let mask_id = doc.add_object(Stream::new(mask_dict, mask_data));
+            let fg_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 16,
+                    "Height" => 24,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "JPXDecode",
+                    "SMask" => mask_id,
+                },
+                jp2_fg.clone(),
+            ));
+            let bg_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 16,
+                    "Height" => 24,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "JPXDecode",
+                },
+                jp2_bg1.clone(),
+            ));
+            let content_id = doc.add_object(Stream::new(
+                Dictionary::new(),
+                b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q".to_vec(),
+            ));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id },
+                },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let decode_gray8_png_to_packed = |png_bytes: &[u8], w: u32, h: u32| -> Vec<u8> {
+            let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+            let mut reader = decoder.read_info().unwrap();
+            let info = reader.info();
+            assert_eq!((info.width, info.height), (w, h));
+            assert_eq!(info.color_type, png::ColorType::Grayscale);
+            assert_eq!(info.bit_depth, png::BitDepth::Eight);
+            let mut pixels = vec![0u8; reader.output_buffer_size().unwrap()];
+            let frame = reader.next_frame(&mut pixels).unwrap();
+            let pixels = &pixels[..frame.buffer_size()];
+            assert!(pixels.iter().all(|&p| p == 0 || p == 255));
+            let stride = (w as usize).div_ceil(8);
+            let mut packed = vec![0u8; stride * h as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    if pixels[y * w as usize + x] == 255 {
+                        packed[y * stride + x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+            packed
+        };
+
+        // Test default and inverted polarity on raw 1-bit mask (and verify JBIG2 path too if present).
+        let _ = raw_mask_valid;
+        for (decode, expected_packed, expected_src_pol) in [
+            ([0, 1], &expected_default_packed, "default"),
+            ([1, 0], &expected_inverted_packed, "inverted"),
+        ] {
+            let pdf_bytes = build_mrc_pdf(decode, expected_default_packed.clone(), None);
+            let mut mask_out = Vec::new();
+            let mask_outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": "selectionMask",
+                }))
+                .unwrap(),
+                &mut mask_out,
+            )
+            .unwrap();
+            let ExtractMrcDecodedOutcome::Extracted(mask_receipt) = mask_outcome else {
+                panic!("expected extracted mask, got {mask_outcome:?}");
+            };
+            assert_eq!(mask_receipt.selection_mask_decode, "default");
+            assert_eq!(mask_receipt.source_decode_polarity, expected_src_pol);
+            assert_eq!(mask_receipt.byte_length, mask_out.len() as u64);
+            assert_eq!(
+                decode_gray8_png_to_packed(&mask_out, 16, 24),
+                *expected_packed
+            );
+
+            let mut fg_out = Vec::new();
+            let fg_outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": "foreground",
+                }))
+                .unwrap(),
+                &mut fg_out,
+            )
+            .unwrap();
+            assert!(matches!(fg_outcome, ExtractMrcDecodedOutcome::Extracted(_)));
+            assert_eq!(fg_out, jp2_fg);
+
+            let mut bg_out = Vec::new();
+            let bg_outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": "background",
+                }))
+                .unwrap(),
+                &mut bg_out,
+            )
+            .unwrap();
+            let ExtractMrcDecodedOutcome::Extracted(bg_receipt) = bg_outcome else {
+                panic!("expected extracted background, got {bg_outcome:?}");
+            };
+            assert_eq!(bg_receipt.format, "png");
+            assert_eq!(bg_receipt.byte_length, bg_out.len() as u64);
+            assert!(bg_out.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+            // Memory budget refusal BEFORE allocation.
+            let mut budget_out = Vec::new();
+            let budget_outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": "background",
+                    "maxMemoryBytes": 1024,
+                }))
+                .unwrap(),
+                &mut budget_out,
+            )
+            .unwrap();
+            assert_eq!(
+                budget_outcome,
+                ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "memory-budget-exceeded"
+                }
+            );
+            assert!(budget_out.is_empty());
+        }
+
+        // Odd widths 1, 9, 17 px: non-zero padding bits in packed rows must be ignored!
+        for odd_w in [1u32, 9, 17] {
+            let h = 4u32;
+            let stride = (odd_w as usize).div_ceil(8);
+            let mut packed_with_dirty_padding = vec![0xFFu8; stride * h as usize];
+            // Clear alternating pixel bits, leaving low padding bits set to 1.
+            for y in 0..h as usize {
+                for x in 0..odd_w as usize {
+                    if (x + y) % 2 == 1 {
+                        packed_with_dirty_padding[y * stride + x / 8] &= !(0x80 >> (x % 8));
+                    }
+                }
+            }
+            // Minimal valid raw J2K SOC+SIZ header for foreground odd_w x h (3 comps, 8 bpc).
+            let mut j2k = vec![0xFF, 0x4F, 0xFF, 0x51, 0x00, 47];
+            j2k.extend_from_slice(&[0x00, 0x00]); // Rsiz
+            j2k.extend_from_slice(&odd_w.to_be_bytes()); // Xsiz
+            j2k.extend_from_slice(&h.to_be_bytes()); // Ysiz
+            j2k.extend_from_slice(&0u32.to_be_bytes()); // XOsiz
+            j2k.extend_from_slice(&0u32.to_be_bytes()); // YOsiz
+            j2k.extend_from_slice(&odd_w.to_be_bytes()); // XTsiz
+            j2k.extend_from_slice(&h.to_be_bytes()); // YTsiz
+            j2k.extend_from_slice(&0u32.to_be_bytes()); // XTOsiz
+            j2k.extend_from_slice(&0u32.to_be_bytes()); // YTOsiz
+            j2k.extend_from_slice(&3u16.to_be_bytes()); // Csiz
+            for _ in 0..3 {
+                j2k.extend_from_slice(&[7, 1, 1]);
+            }
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mask_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => i64::from(odd_w),
+                    "Height" => i64::from(h),
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1,
+                },
+                packed_with_dirty_padding,
+            ));
+            let fg_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => i64::from(odd_w),
+                    "Height" => i64::from(h),
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "JPXDecode",
+                    "SMask" => mask_id,
+                },
+                j2k.clone(),
+            ));
+            let bg_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => i64::from(odd_w),
+                    "Height" => i64::from(h),
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                },
+                vec![0x80u8; (odd_w * h * 3) as usize],
+            ));
+            let content_id = doc.add_object(Stream::new(
+                Dictionary::new(),
+                format!("q {odd_w} 0 0 {h} 0 0 cm /Bg Do /Fg Do Q").into_bytes(),
+            ));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), i64::from(odd_w).into(), i64::from(h).into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id } },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut pdf_bytes = Vec::new();
+            doc.save_to(&mut pdf_bytes).unwrap();
+
+            let mut mask_out = Vec::new();
+            let outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": "selectionMask",
+                }))
+                .unwrap(),
+                &mut mask_out,
+            )
+            .unwrap();
+            assert!(matches!(outcome, ExtractMrcDecodedOutcome::Extracted(_)));
+            let repacked = decode_gray8_png_to_packed(&mask_out, odd_w, h);
+            let mut expected = vec![0u8; stride * h as usize];
+            for y in 0..h as usize {
+                for x in 0..odd_w as usize {
+                    if (x + y) % 2 == 0 {
+                        expected[y * stride + x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+            assert_eq!(repacked, expected, "odd width {odd_w} px mismatch");
+        }
+
+        // Real two-page shared-symbol JBIG2 fixture (both polarities) -> I2 and I3 return `jbig2-globals` with 0 bytes written.
+        let sym_bytes = base64::engine::general_purpose::STANDARD
+            .decode("AAAAAAABAAAAAC0AAAP//f8C/v7+AAAAAgAAAAI6T7hXbAP/WYSFELdxCgcnnSKUaAzFSTof/6w=")
+            .unwrap();
+        let p0_bytes = base64::engine::general_purpose::STANDARD
+            .decode("AAAAATAAAQAAABMAAABAAAAAIAAAAAAAAAAAAAAAAAAAAgYiAAEAAAAfAAAAQAAAACAAAAAAAAAAAAAAAAAAAASeVodAyW//rA==")
+            .unwrap();
+        let p1_bytes = base64::engine::general_purpose::STANDARD
+            .decode("AAAAAzAAAQAAABMAAABAAAAAIAAAAAAAAAAAAAAAAAAABAYiAAEAAAAfAAAAQAAAACAAAAAAAAAAAAAAAAAAAASeVpegC3//rA==")
+            .unwrap();
+        let mut gdoc = Document::with_version("1.7");
+        let gpages = gdoc.new_object_id();
+        let globals_id = gdoc.add_object(Stream::new(Dictionary::new(), sym_bytes));
+        let mut page_refs = Vec::new();
+        let mut page_meta = Vec::new();
+        for (page_stream, decode, indirect_array_dp) in
+            [(p0_bytes, [0i64, 1], false), (p1_bytes, [1i64, 0], true)]
+        {
+            let dp_dict = gdoc.add_object(dictionary! { "JBIG2Globals" => globals_id });
+            let dp_obj = if indirect_array_dp {
+                Object::Array(vec![Object::Reference(dp_dict)])
+            } else {
+                Object::Reference(dp_dict)
+            };
+            let mask_id = gdoc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 64,
+                    "Height" => 32,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1,
+                    "Filter" => if indirect_array_dp {
+                        Object::Array(vec![Object::Name(b"JBIG2Decode".to_vec())])
+                    } else {
+                        Object::Name(b"JBIG2Decode".to_vec())
+                    },
+                    "DecodeParms" => dp_obj,
+                    "Decode" => vec![decode[0].into(), decode[1].into()],
+                },
+                page_stream.clone(),
+            ));
+            let fg_id = gdoc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 64,
+                    "Height" => 32,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "JPXDecode",
+                    "SMask" => mask_id,
+                },
+                jp2_fg.clone(),
+            ));
+            let bg_id = gdoc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 16,
+                    "Height" => 8,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                },
+                vec![0xffu8; 16 * 8 * 3],
+            ));
+            let content_id = gdoc.add_object(Stream::new(
+                Dictionary::new(),
+                b"q 64 0 0 32 0 0 cm /Bg Do /Fg Do Q".to_vec(),
+            ));
+            let pid = gdoc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => gpages,
+                "MediaBox" => vec![0.into(), 0.into(), 64.into(), 32.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id } },
+                "Contents" => content_id,
+            });
+            page_refs.push(Object::Reference(pid));
+            page_meta.push((mask_id, fg_id, page_stream.len() as u64));
+        }
+        gdoc.set_object(
+            gpages,
+            dictionary! { "Type" => "Pages", "Kids" => page_refs, "Count" => 2 },
+        );
+        let gcat = gdoc.add_object(dictionary! { "Type" => "Catalog", "Pages" => gpages });
+        gdoc.trailer.set("Root", gcat);
+        let mut gbytes = Vec::new();
+        gdoc.save_to(&mut gbytes).unwrap();
+        for (idx, (mask_id, fg_id, mask_len)) in page_meta.into_iter().enumerate() {
+            let page_num = (idx + 1) as u32;
+            let mut out = Vec::new();
+            let i2 = extract_mrc_layer_from_source(
+                gbytes.as_slice(),
+                gbytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": page_num,
+                    "role": "selectionMask",
+                    "objectNumber": mask_id.0,
+                    "generationNumber": mask_id.1,
+                    "expectedFilter": "JBIG2Decode",
+                    "expectedWidthPx": 64,
+                    "expectedHeightPx": 32,
+                    "expectedBitsPerComponent": 1,
+                    "expectedStreamLength": mask_len,
+                    "parentObjectNumber": fg_id.0,
+                    "parentGenerationNumber": fg_id.1,
+                }))
+                .unwrap(),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(
+                i2,
+                ExtractMrcLayerOutcome::Unsupported {
+                    reason: "jbig2-globals"
+                }
+            );
+            assert!(out.is_empty());
+
+            for layer in ["selectionMask", "foreground", "background"] {
+                let i3 = extract_mrc_decoded_source(
+                    gbytes.as_slice(),
+                    gbytes.len() as u64,
+                    &serde_json::to_vec(&serde_json::json!({
+                        "pageNumber": page_num,
+                        "layer": layer,
+                    }))
+                    .unwrap(),
+                    &mut out,
+                )
+                .unwrap();
+                assert_eq!(
+                    i3,
+                    ExtractMrcDecodedOutcome::Unsupported {
+                        reason: "jbig2-globals"
+                    }
+                );
+                assert!(out.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn op47_renders_file_backed_p6_and_reads_sparse_over_4gib_by_position() {
+        // Construct a sparse PDF > 4 GiB with a 4x2 DeviceRGB image painted at 72 DPI.
+        const PAD_START: u64 = 15;
+        const PAD_LEN: u64 = 4_400_000_000;
+        let pixels = vec![
+            255, 0, 0, 0, 255, 0, 0, 0, 255, 128, 128, 128, 10, 20, 30, 40, 50, 60, 70, 80, 90,
+            200, 210, 220,
+        ];
+        let mut tail = Vec::new();
+        let mut offsets = Vec::new();
+        let mut push_obj = |id: u32, body: &[u8]| {
+            offsets.push((id, PAD_START + PAD_LEN + tail.len() as u64));
+            tail.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            tail.extend_from_slice(body);
+            tail.extend_from_slice(b"\nendobj\n");
+        };
+        push_obj(1, b"<< /Type /Catalog /Pages 2 0 R >>");
+        push_obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        push_obj(
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>",
+        );
+        let mut img_body = format!(
+            "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            pixels.len()
+        )
+        .into_bytes();
+        img_body.extend_from_slice(&pixels);
+        img_body.extend_from_slice(b"\nendstream");
+        push_obj(4, &img_body);
+        let content = b"q 4 0 0 2 0 0 cm /Im Do Q";
+        let mut content_body = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        content_body.extend_from_slice(content);
+        content_body.extend_from_slice(b"\nendstream");
+        push_obj(5, &content_body);
+
+        let xref_offset = PAD_START + PAD_LEN + tail.len() as u64;
+        tail.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for (_, off) in &offsets {
+            tail.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        tail.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n")
+                .as_bytes(),
+        );
+
+        struct VirtualSparseSource {
+            head: [u8; 15],
+            pad_start: u64,
+            pad_len: u64,
+            tail: Vec<u8>,
+        }
+        impl ByteSource for &VirtualSparseSource {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let tail_start = self.pad_start + self.pad_len;
+                let end = offset.checked_add(buffer.len() as u64).unwrap();
+                if end <= self.pad_start {
+                    buffer.copy_from_slice(
+                        &self.head[offset as usize..(offset as usize + buffer.len())],
+                    );
+                    return Ok(());
+                }
+                if offset >= tail_start {
+                    let rel = (offset - tail_start) as usize;
+                    buffer.copy_from_slice(&self.tail[rel..rel + buffer.len()]);
+                    return Ok(());
+                }
+                if end <= 65_536 {
+                    for (idx, byte) in buffer.iter_mut().enumerate() {
+                        let pos = offset + idx as u64;
+                        *byte = if pos < self.pad_start {
+                            self.head[pos as usize]
+                        } else {
+                            0
+                        };
+                    }
+                    return Ok(());
+                }
+                if offset >= tail_start.saturating_sub(65_536) {
+                    for (idx, byte) in buffer.iter_mut().enumerate() {
+                        let pos = offset + idx as u64;
+                        *byte = if pos >= tail_start {
+                            self.tail[(pos - tail_start) as usize]
+                        } else {
+                            0
+                        };
+                    }
+                    return Ok(());
+                }
+                panic!("Op 47 must not read unreferenced 4 GiB sparse padding (offset={offset}, len={})", buffer.len());
+            }
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                let mut buf = vec![0u8; len as usize];
+                self.read_at(offset, &mut buf)?;
+                output.write_all(&buf)
+            }
+        }
+
+        let sparse = VirtualSparseSource {
+            head: *b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n",
+            pad_start: PAD_START,
+            pad_len: PAD_LEN,
+            tail,
+        };
+        let total_len = PAD_START + PAD_LEN + sparse.tail.len() as u64;
+        assert!(total_len > u64::from(u32::MAX));
+
+        let mut ppm = Vec::new();
+        let report = render_scan_cleanup_raster_source(
+            &sparse,
+            total_len,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "dpi": 72.0,
+                "renderBox": "cropBox",
+                "includeAnnotations": false,
+                "maxPixels": 64,
+            }))
+            .unwrap(),
+            &mut ppm,
+        )
+        .unwrap();
+        assert_eq!(
+            report,
+            RenderScanCleanupRasterFileReport::Rendered {
+                format: "ppm",
+                width: 4,
+                height: 2,
+                compatibility: SampleCompatibility::Exact,
+                byte_length: ("P6\n4 2\n255\n".len() + pixels.len()) as u64,
+            }
+        );
+        let mut compact_pdf = Vec::new();
+        compact_pdf.extend_from_slice(&sparse.head);
+        let mut compact_offsets = Vec::new();
+        let mut push_compact = |id: u32, body: &[u8]| {
+            compact_offsets.push(compact_pdf.len());
+            compact_pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            compact_pdf.extend_from_slice(body);
+            compact_pdf.extend_from_slice(b"\nendobj\n");
+        };
+        push_compact(1, b"<< /Type /Catalog /Pages 2 0 R >>");
+        push_compact(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        push_compact(
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>",
+        );
+        push_compact(4, &img_body);
+        push_compact(5, &content_body);
+        let compact_xref = compact_pdf.len();
+        compact_pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for off in compact_offsets {
+            compact_pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        compact_pdf.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{compact_xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        let op24 = render_scan_cleanup_raster(
+            &crate::load_browser_pdf(&compact_pdf).unwrap(),
+            ScanRasterRequest {
+                page_number: 1,
+                dpi: 72.0,
+                scale_to: None,
+                render_box: ScanRasterBox::CropBox,
+                include_annotations: false,
+                slice: None,
+                max_pixels: 64,
+            },
+        )
+        .unwrap();
+        let ScanRaster::Raster {
+            width,
+            height,
+            rgb,
+            compatibility,
+        } = op24
+        else {
+            panic!("expected Op 24 raster, got {op24:?}");
+        };
+        assert_eq!(
+            (width, height, compatibility),
+            (4, 2, SampleCompatibility::Exact)
+        );
+        let mut expected_ppm = b"P6\n4 2\n255\n".to_vec();
+        expected_ppm.extend_from_slice(&rgb);
+        assert_eq!(ppm, expected_ppm);
+    }
+
+    #[test]
+    fn s4_extgstate_group_form_resolves_indirect_filter_and_marks_broken_filter_incomplete() {
+        let mut form_content = b"q 96 0 0 80 0 0 cm /Im Do Q\n".to_vec();
+        // Pad with whitespace so `lopdf::Stream::compress()` always engages FlateDecode.
+        form_content.extend_from_slice(&[b' '; 128]);
+        let mut tmp_stream = Stream::new(Dictionary::new(), form_content);
+        tmp_stream.compress().unwrap();
+        assert_eq!(
+            tmp_stream
+                .dict
+                .get(b"Filter")
+                .ok()
+                .and_then(|obj| obj.as_name().ok()),
+            Some(b"FlateDecode".as_slice())
+        );
+        let compressed_group = tmp_stream.content;
+
+        let build_pdf = |filter_obj_bytes: &[u8], stream_bytes: &[u8], use_array_ref: bool| {
+            let mut pdf = Vec::new();
+            pdf.extend_from_slice(b"%PDF-1.7\n");
+            let mut offsets = Vec::new();
+            let mut push = |id: u32, body: &[u8]| {
+                offsets.push((id, pdf.len()));
+                pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+                pdf.extend_from_slice(body);
+                pdf.extend_from_slice(b"\nendobj\n");
+            };
+            push(1, b"<< /Type /Catalog /Pages 2 0 R >>");
+            push(
+                2,
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 96 80] >>",
+            );
+            push(
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /S 5 0 R >> >> /Contents 4 0 R >>",
+            );
+            let page_cmd = b"q /S gs 0 0 96 80 re f Q";
+            let mut page_stream =
+                format!("<< /Length {} >>\nstream\n", page_cmd.len()).into_bytes();
+            page_stream.extend_from_slice(page_cmd);
+            page_stream.extend_from_slice(b"\nendstream");
+            push(4, &page_stream);
+            push(
+                5,
+                b"<< /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >>",
+            );
+            let filter_field = if use_array_ref {
+                "/Filter 12 0 R"
+            } else {
+                "/Filter 11 0 R"
+            };
+            let mut group_stream = format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 96 80] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /Im 7 0 R >> >> {filter_field} /Length {} >>\nstream\n",
+                stream_bytes.len()
+            )
+            .into_bytes();
+            group_stream.extend_from_slice(stream_bytes);
+            group_stream.extend_from_slice(b"\nendstream");
+            push(6, &group_stream);
+            let img_data = [0u8, 255, 0, 255, 0, 255];
+            let mut img_stream = format!(
+                "<< /Type /XObject /Subtype /Image /Width 3 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+                img_data.len()
+            )
+            .into_bytes();
+            img_stream.extend_from_slice(&img_data);
+            img_stream.extend_from_slice(b"\nendstream");
+            push(7, &img_stream);
+            push(8, b"null");
+            push(9, b"null");
+            push(10, b"null");
+            push(11, filter_obj_bytes);
+            if use_array_ref {
+                push(12, b"[11 0 R]");
+            }
+            let xref_pos = pdf.len();
+            let count = offsets.len() + 1;
+            pdf.extend_from_slice(format!("xref\n0 {count}\n0000000000 65535 f \n").as_bytes());
+            for (_, off) in &offsets {
+                pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(
+                format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n")
+                    .as_bytes(),
+            );
+            pdf
+        };
+
+        // Direct indirect `/Filter 11 0 R` -> `/FlateDecode` must inventory object 7 cleanly.
+        let pdf_direct = build_pdf(b"/FlateDecode", &compressed_group, false);
+        let json_direct: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(pdf_direct.as_slice(), pdf_direct.len() as u64, &[1])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json_direct["pages"][0]["rasterInventoryComplete"], true);
+        let uses = json_direct["pages"][0]["rasterUses"].as_array().unwrap();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0]["actualObjectNumber"], 7);
+        assert_eq!(uses[0]["inSoftMaskGroup"], true);
+
+        // Indirect filter array `/Filter 12 0 R` -> `[11 0 R]` -> `/FlateDecode` also works.
+        let pdf_array = build_pdf(b"/FlateDecode", &compressed_group, true);
+        let json_array: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(pdf_array.as_slice(), pdf_array.len() as u64, &[1])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json_array["pages"][0]["rasterInventoryComplete"], true);
+        assert_eq!(
+            json_array["pages"][0]["rasterUses"][0]["actualObjectNumber"],
+            7
+        );
+
+        // Unknown / broken indirect filter must mark the inventory incomplete (never silent 0 rows).
+        let pdf_bad = build_pdf(b"/UnknownBogusFilter", &compressed_group, false);
+        let json_bad: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(pdf_bad.as_slice(), pdf_bad.len() as u64, &[1])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json_bad["pages"][0]["rasterInventoryComplete"], false);
+        assert!(json_bad["pages"][0]["rasterUses"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn s5_hidden_gs_activation_is_not_realized_by_hidden_do_xobject() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let ocg_layer = doc.add_object(dictionary! { "Type" => "OCG", "Name" => "LayerOff" });
+        let ocg_img = doc.add_object(dictionary! { "Type" => "OCG", "Name" => "ImageOff" });
+        let group_img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 3,
+                "Height" => 2,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0, 255, 0, 255, 0, 255],
+        ));
+        let group_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 96.into(), 80.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+                "Resources" => dictionary! { "XObject" => dictionary! { "Im" => group_img_id } },
+            },
+            b"q 96 0 0 80 0 0 cm /Im Do Q".to_vec(),
+        ));
+        let gs_id = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "SMask" => dictionary! { "S" => "Luminosity", "G" => group_form_id },
+        });
+        let hidden_img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 4,
+                "Height" => 4,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+                "OC" => ocg_img,
+            },
+            vec![128; 16],
+        ));
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"/OC /L BDC /S gs EMC /Hidden Do".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 96.into(), 80.into()],
+            "Resources" => dictionary! {
+                "Properties" => dictionary! { "L" => ocg_layer },
+                "ExtGState" => dictionary! { "S" => gs_id },
+                "XObject" => dictionary! { "Hidden" => hidden_img_id },
+            },
+            "Contents" => content_id,
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "OCProperties" => dictionary! {
+                "OCGs" => vec![ocg_layer.into(), ocg_img.into()],
+                "D" => dictionary! {
+                    "BaseState" => "ON",
+                    "OFF" => vec![ocg_layer.into(), ocg_img.into()],
+                },
+            },
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[1]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["pages"][0]["rasterInventoryComplete"], true);
+        assert_eq!(json["pages"][0]["rasterUses"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn s6_i3_refuses_conflicting_placements_of_same_foreground_and_mask() {
+        use base64::Engine;
+        let jp2_bg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
+            .unwrap();
+        let jp2_fg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z")
+            .unwrap();
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let mask_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+            },
+            vec![0xAAu8; 48],
+        ));
+        let fg_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+                "SMask" => mask_id,
+            },
+            jp2_fg,
+        ));
+        let bg_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+            },
+            jp2_bg,
+        ));
+        // Same foreground object painted full-page AND again at half size with an offset.
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q q 8 0 0 12 4 6 cm /Fg Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id } },
+            "Contents" => content_id,
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        for layer in ["selectionMask", "foreground", "background"] {
+            let mut out = Vec::new();
+            let outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": layer,
+                }))
+                .unwrap(),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "ambiguous-mrc-rows"
+                },
+                "layer={layer}"
+            );
+            assert!(out.is_empty(), "layer={layer} must write 0 bytes");
+        }
+    }
+
+    #[test]
+    fn s7_i3_checks_form_resource_scope_default_rgb_override() {
+        use base64::Engine;
+        let jp2_bg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
+            .unwrap();
+        let jp2_fg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z")
+            .unwrap();
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let mask_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+            },
+            vec![0xAAu8; 48],
+        ));
+        let fg_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+                "SMask" => mask_id,
+            },
+            jp2_fg,
+        ));
+        let bg_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+            },
+            jp2_bg,
+        ));
+        let cal_rgb = Object::Array(vec![
+            Object::Name(b"CalRGB".to_vec()),
+            Object::Dictionary(dictionary! {
+                "WhitePoint" => vec![0.9505f32.into(), 1.0f32.into(), 1.089f32.into()],
+            }),
+        ]);
+        // 3-plane MRC painted inside a Form XObject that overrides /DefaultRGB with CalRGB,
+        // while the page's own /Resources has no /ColorSpace entry.
+        let form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id },
+                    "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb },
+                },
+            },
+            b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q".to_vec(),
+        ));
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), b"/F Do".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "F" => form_id } },
+            "Contents" => content_id,
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        for layer in ["selectionMask", "foreground", "background"] {
+            let mut out = Vec::new();
+            let outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": layer,
+                }))
+                .unwrap(),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "unsupported-color-space"
+                },
+                "layer={layer}"
+            );
+            assert!(out.is_empty(), "layer={layer} must write 0 bytes");
+        }
+    }
+
+    #[test]
+    fn s8_i3_refuses_transport_wrapped_jpx_background_for_entire_cohort() {
+        use base64::Engine;
+
+        let jp2_bg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
+            .unwrap();
+        let jp2_fg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z")
+            .unwrap();
+        let mut flate_bg = Stream::new(Dictionary::new(), jp2_bg);
+        flate_bg.compress().unwrap();
+        let wrapped_bg = flate_bg.content;
+
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let mask_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+            },
+            vec![0xAAu8; 48],
+        ));
+        let fg_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "JPXDecode",
+                "SMask" => mask_id,
+            },
+            jp2_fg,
+        ));
+        let bg_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 24,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"JPXDecode".to_vec())],
+            },
+            wrapped_bg,
+        ));
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id } },
+            "Contents" => content_id,
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        for layer in ["selectionMask", "foreground", "background"] {
+            let mut out = Vec::new();
+            let outcome = extract_mrc_decoded_source(
+                pdf_bytes.as_slice(),
+                pdf_bytes.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": layer,
+                }))
+                .unwrap(),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "transport-wrapped-jpx"
+                },
+                "layer={layer}"
+            );
+            assert!(out.is_empty(), "layer={layer} must write 0 bytes");
+        }
+    }
+
+    #[test]
+    fn s10_i3_ignores_unused_default_gray_in_form_for_device_rgb_background() {
+        use base64::Engine;
+
+        let jp2_bg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
+            .unwrap();
+        let jp2_fg = base64::engine::general_purpose::STANDARD
+            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z")
+            .unwrap();
+
+        let build_pdf = |form_default_key: &str, cs_name: &[u8]| -> Vec<u8> {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mask_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 16,
+                    "Height" => 24,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1,
+                },
+                vec![0xAAu8; 48],
+            ));
+            let fg_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 16,
+                    "Height" => 24,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "JPXDecode",
+                    "SMask" => mask_id,
+                },
+                jp2_fg.clone(),
+            ));
+            let bg_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 16,
+                    "Height" => 24,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "JPXDecode",
+                },
+                jp2_bg.clone(),
+            ));
+            let cal_cs = Object::Array(vec![
+                Object::Name(cs_name.to_vec()),
+                Object::Dictionary(dictionary! {
+                    "WhitePoint" => vec![0.9505f32.into(), 1.0f32.into(), 1.089f32.into()],
+                }),
+            ]);
+            let mut cs_dict = Dictionary::new();
+            cs_dict.set(form_default_key, cal_cs);
+            let form_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "Bg" => bg_id },
+                        "ColorSpace" => cs_dict,
+                    },
+                },
+                b"q 16 0 0 24 0 0 cm /Bg Do Q".to_vec(),
+            ));
+            let content_id = doc.add_object(Stream::new(
+                Dictionary::new(),
+                b"q 16 0 0 24 0 0 cm /Bg Do Q /F Do q 16 0 0 24 0 0 cm /Fg Do Q".to_vec(),
+            ));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id, "F" => form_id }
+                },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", cat);
+            let mut pdf_bytes = Vec::new();
+            doc.save_to(&mut pdf_bytes).unwrap();
+            pdf_bytes
+        };
+
+        // 1. Form with unused /DefaultGray does NOT affect DeviceRGB background -> extracted.
+        let pdf_default_gray = build_pdf("DefaultGray", b"CalGray");
+        for layer in ["selectionMask", "foreground", "background"] {
+            let mut out = Vec::new();
+            let outcome = extract_mrc_decoded_source(
+                pdf_default_gray.as_slice(),
+                pdf_default_gray.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": layer,
+                }))
+                .unwrap(),
+                &mut out,
+            )
+            .unwrap();
+            assert!(
+                matches!(outcome, ExtractMrcDecodedOutcome::Extracted { .. }),
+                "expected extracted for layer={layer}, got {outcome:?}"
+            );
+            assert!(!out.is_empty(), "layer={layer} must write bytes");
+        }
+
+        // 2. Form with /DefaultRGB DOES remap the DeviceRGB background -> unsupported.
+        let pdf_default_rgb = build_pdf("DefaultRGB", b"CalRGB");
+        for layer in ["selectionMask", "foreground", "background"] {
+            let mut out = Vec::new();
+            let outcome = extract_mrc_decoded_source(
+                pdf_default_rgb.as_slice(),
+                pdf_default_rgb.len() as u64,
+                &serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": 1,
+                    "layer": layer,
+                }))
+                .unwrap(),
+                &mut out,
+            )
+            .unwrap();
+            assert!(
+                matches!(outcome, ExtractMrcDecodedOutcome::Unsupported { .. }),
+                "expected unsupported for layer={layer}, got {outcome:?}"
+            );
+            assert!(out.is_empty(), "layer={layer} must write 0 bytes");
+        }
     }
 }

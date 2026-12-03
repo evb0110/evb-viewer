@@ -1,28 +1,39 @@
 import {randomUUID} from 'node:crypto';
 import {rm} from 'node:fs/promises';
-import {basename, dirname, join} from 'node:path';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {isAbortError} from '@contracts/isAbortError';
+import {join} from 'node:path';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {
+    getScanCleanupHostRendererExtensions,
+    SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     scaleScanCleanupDpiForPoppler,
     type IPdfPageSize,
     type IScanCleanupRasterRenderLimits,
+    type IScanCleanupRasterRenderResult,
+    type IScanCleanupSourceWitness,
     type TScanCleanupLog,
+    type TScanCleanupProbePageGeometry,
+    type TScanCleanupRasterLimitPreset,
     type TScanCleanupRenderPage,
+    type TScanCleanupRenderPageStructured,
     type TScanCleanupRunCommand,
 } from '@evb/scan-cleanup/core/types';
 import {readPngDimensions, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import {resolveScanCleanupPhysicalPageSize, SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {
+    composeScanCleanupHostRasterRoi,
+    resolveScanCleanupHostPageGeometry,
+    resolveScanCleanupPhysicalPageSize,
+    SCAN_CLEANUP_RASTER_MAX_PIXELS,
+    type IScanCleanupHostPageGeometryPlan,
+} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
+
+export {composeScanCleanupHostRasterRoi, resolveScanCleanupHostPageGeometry, type IScanCleanupHostPageGeometryPlan};
 
 const BOX_EQUALITY_EPSILON = 1e-4;
 const INTEGER_PIXEL_OFFSET_EPSILON = 1e-3;
 const QPDF_OUTPUT_SUCCESS_EXIT_CODES = [0, 3] as const;
-/** Max page-number span per `pdfinfo` probe so stdout stays under the native runner cap. */
-const SCAN_CLEANUP_ROTATION_PROBE_MAX_SPAN = 1_000;
 
 type TQuarterRotation = 0 | 90 | 180 | 270;
 
@@ -30,20 +41,12 @@ function normalizeQuarterRotation(rotation: number): TQuarterRotation {
     return ((((Math.round(rotation / 90) % 4) + 4) % 4) * 90) as TQuarterRotation;
 }
 
-function parsePdfInfoRotations(stdout: string): Map<number, TQuarterRotation> {
-    const rotations = new Map<number, TQuarterRotation>();
-    for (const line of stdout.split(/\r?\n/u)) {
-        const match = /^(?:Page\s+(\d+)\s+)?rot:\s*(-?\d+)\s*$/iu.exec(line.trim());
-        if (!match) {
-            continue;
-        }
-        const pageNumber = match[1] === undefined ? 1 : Number.parseInt(match[1], 10);
-        const rawRotation = Number.parseInt(match[2] ?? '', 10);
-        if (Number.isSafeInteger(pageNumber) && pageNumber >= 1 && Number.isFinite(rawRotation)) {
-            rotations.set(pageNumber, normalizeQuarterRotation(rawRotation));
-        }
+function normalizePopplerRotation(rotation: number): TQuarterRotation {
+    if (!Number.isFinite(rotation)) {
+        return 0;
     }
-    return rotations;
+    const mod = ((Math.trunc(rotation) % 360) + 360) % 360;
+    return mod === 90 || mod === 180 || mod === 270 ? mod : 0;
 }
 
 function formatPageRanges(pageNumbers: readonly number[]): string {
@@ -69,21 +72,24 @@ function formatPageRanges(pageNumbers: readonly number[]): string {
     return ranges.join(',');
 }
 
-function buildCanonicalRotationArgs(
-    pages: ReadonlyArray<{pageNumber: number; rotation: TQuarterRotation}>,
-    popplerRotations: ReadonlyMap<number, TQuarterRotation>,
+function buildCanonicalRotationArgsFromGeometry(
+    pages: ReadonlyArray<{pageNumber: number; rotation: number; popplerRotation?: number | null | undefined}>,
 ): string[] {
     const pagesByRotation = new Map<TQuarterRotation, number[]>();
     for (const page of pages) {
-        const popplerRotation = popplerRotations.get(page.pageNumber);
-        if (popplerRotation === undefined || popplerRotation === page.rotation) {
+        if (page.popplerRotation === undefined) {
             continue;
         }
-        const existing = pagesByRotation.get(page.rotation);
+        const expected = normalizeQuarterRotation(page.rotation);
+        const matchesPoppler = page.popplerRotation !== null && normalizePopplerRotation(page.popplerRotation) === expected;
+        if (matchesPoppler) {
+            continue;
+        }
+        const existing = pagesByRotation.get(expected);
         if (existing !== undefined) {
             existing.push(page.pageNumber);
         } else {
-            pagesByRotation.set(page.rotation, [page.pageNumber]);
+            pagesByRotation.set(expected, [page.pageNumber]);
         }
     }
     const args: string[] = [];
@@ -138,26 +144,17 @@ function boxesEqual(ax0: number, ay0: number, ax1: number, ay1: number, bx0: num
     );
 }
 
-/** Resolves the sibling `pdfinfo` executable next to `pdftoppmBinary`. */
-export function resolveSiblingPopplerPdfinfoBinary(pdftoppmBinary: string): string {
-    const base = basename(pdftoppmBinary);
-    const exeSuffix = base.toLowerCase().endsWith('.exe') ? '.exe' : '';
-    const pdfinfoName = `pdfinfo${exeSuffix}`;
-    const dir = dirname(pdftoppmBinary);
-    return dir === '.' && base === pdftoppmBinary ? pdfinfoName : join(dir, pdfinfoName);
-}
-
 /**
- * Probes Poppler's `pdfinfo` rotation for `pages` against native page geometry
- * and stages a `qpdf --rotate` copy only when Poppler disagrees (such as Real
- * `/Rotate 90.0` or Real `/Rotate 0.0` overriding an inherited `/Rotate 90`).
+ * Stages a `qpdf --rotate` copy only when `evb-pdf-page-ops` geometry reports
+ * that Poppler 26.02.0's effective integer `/Rotate` disagrees with canonical
+ * rotation or is statically unknown (`null`) — such as Real `/Rotate 90.0` or
+ * Real `/Rotate 0.0` overriding an inherited `/Rotate 90`.
  */
 export async function prepareScanCleanupPopplerRotationPdf(input: {
     sourcePdfPath: string;
     scratchDir: string;
-    pages: ReadonlyArray<{pageNumber: number; rotation: number}>;
-    pdftoppmBinary: string;
-    pdfinfoBinary?: string | undefined;
+    pages: ReadonlyArray<{pageNumber: number; rotation: number; popplerRotation?: number | null | undefined}>;
+    pdftoppmBinary?: string | undefined;
     qpdfBinary: string;
     runCommand: TScanCleanupRunCommand;
     signal: AbortSignal;
@@ -166,46 +163,7 @@ export async function prepareScanCleanupPopplerRotationPdf(input: {
     if (input.pages.length === 0) {
         return input.sourcePdfPath;
     }
-    const pdfinfoBinary = input.pdfinfoBinary ?? resolveSiblingPopplerPdfinfoBinary(input.pdftoppmBinary);
-    const normalizedPages = input.pages
-        .map((page) => ({
-            pageNumber: page.pageNumber,
-            rotation: normalizeQuarterRotation(page.rotation),
-        }))
-        .sort((left, right) => left.pageNumber - right.pageNumber);
-    const chunks: Array<typeof normalizedPages> = [];
-    for (const page of normalizedPages) {
-        const current = chunks.at(-1);
-        if (current !== undefined && page.pageNumber - current[0]!.pageNumber < SCAN_CLEANUP_ROTATION_PROBE_MAX_SPAN) {
-            current.push(page);
-        } else {
-            chunks.push([page]);
-        }
-    }
-    let rotationArgs: string[];
-    try {
-        const popplerRotations = new Map<number, TQuarterRotation>();
-        for (const chunk of chunks) {
-            const {stdout} = await input.runCommand(
-                pdfinfoBinary,
-                ['-f', String(chunk[0]!.pageNumber), '-l', String(chunk.at(-1)!.pageNumber), input.sourcePdfPath],
-                {
-                    signal: input.signal,
-                    commandLabel: 'pdfinfo(scan-cleanup-rotation-probe)',
-                },
-            );
-            for (const [pageNumber, rotation] of parsePdfInfoRotations(stdout)) {
-                popplerRotations.set(pageNumber, rotation);
-            }
-        }
-        rotationArgs = buildCanonicalRotationArgs(normalizedPages, popplerRotations);
-    } catch (error) {
-        if (input.signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
-        input.log('debug', `Scan cleanup skipped Poppler rotation canonicalization: ${getErrorMessage(error)}`);
-        return input.sourcePdfPath;
-    }
+    const rotationArgs = buildCanonicalRotationArgsFromGeometry(input.pages);
     if (rotationArgs.length === 0) {
         return input.sourcePdfPath;
     }
@@ -230,28 +188,26 @@ export async function prepareScanCleanupBatchPopplerPdf(input: {
     scratchDir: string;
     pageNumbers: TScanCleanupPageScope;
     pageSizeStore: IPdfPageSizeStore;
-    pdftoppmBinary: string;
-    pdfinfoBinary?: string | undefined;
+    pdftoppmBinary?: string | undefined;
+    skipPopplerRotationCorrection?: boolean | undefined;
     qpdfBinary: string;
     runCommand: TScanCleanupRunCommand;
     signal: AbortSignal;
     log: TScanCleanupLog;
 }): Promise<string> {
-    if (input.pdfinfoBinary === undefined) {
+    if (input.skipPopplerRotationCorrection === true || input.pdftoppmBinary === SCAN_CLEANUP_HOST_RASTER_SENTINEL) {
         return input.sourcePdfPath;
     }
-    const pages: Array<{pageNumber: number; rotation: number}> = [];
+    const pages: Array<{pageNumber: number; rotation: number; popplerRotation?: number | null | undefined}> = [];
     for (const pageNumber of input.pageNumbers) {
         input.signal.throwIfAborted();
         const page = await input.pageSizeStore.getPage(pageNumber);
-        pages.push({pageNumber: page.pageNumber, rotation: page.rotation});
+        pages.push({pageNumber: page.pageNumber, rotation: page.rotation, popplerRotation: page.popplerRotation});
     }
     return prepareScanCleanupPopplerRotationPdf({
         sourcePdfPath: input.sourcePdfPath,
         scratchDir: input.scratchDir,
         pages,
-        pdftoppmBinary: input.pdftoppmBinary,
-        pdfinfoBinary: input.pdfinfoBinary,
         qpdfBinary: input.qpdfBinary,
         runCommand: input.runCommand,
         signal: input.signal,
@@ -429,23 +385,51 @@ export function resolveScanCleanupStreamingRenderLimits(
     };
 }
 
-export function renderScanCleanupPageWithPoppler(
+export async function renderScanCleanupPageWithPoppler(
     renderer: TScanCleanupRenderPage,
     input: {
         paths: Parameters<TScanCleanupRenderPage>[0];
         log: TScanCleanupLog;
         pageNumber: number;
         sourcePdfPath: string;
+        sourceRevision?: string | undefined;
+        sourceWitness?: IScanCleanupSourceWitness | undefined;
         outputPath: string;
+        format?: 'ppm' | 'png' | undefined;
         physicalDpi: number;
         pageGeometry: IPdfPageSize | undefined;
         signal: AbortSignal;
         limits?: IScanCleanupRasterRenderLimits | undefined;
+        limitPreset?: TScanCleanupRasterLimitPreset | undefined;
+        renderScanPage?: TScanCleanupRenderPageStructured | undefined;
         onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
     },
-) {
+): Promise<IScanCleanupRasterRenderResult | undefined> {
+    const structuredRenderer = input.renderScanPage ?? getScanCleanupHostRendererExtensions(renderer)?.renderStructured;
+    if (structuredRenderer !== undefined) {
+        const format = input.format ?? (input.outputPath.toLowerCase().endsWith('.ppm') ? 'ppm' : 'png');
+        const renderBox = input.pageGeometry?.renderBox === 'mediabox' ? ('mediabox' as const) : ('cropbox' as const);
+        return structuredRenderer({
+            sourcePdfPath: input.sourcePdfPath,
+            ...(input.sourceRevision === undefined ? {} : {sourceRevision: input.sourceRevision}),
+            ...(input.sourceWitness === undefined ? {} : {sourceWitness: input.sourceWitness}),
+            pageNumber: input.pageNumber,
+            outputPath: input.outputPath,
+            format,
+            physicalDpi: input.physicalDpi,
+            renderBox,
+            ...(input.pageGeometry === undefined ? {} : {pageGeometry: input.pageGeometry}),
+            ...(input.limits === undefined ? {} : {limits: input.limits}),
+            ...(input.limitPreset === undefined ? {} : {limitPreset: input.limitPreset}),
+            whiteRgb: [255, 255, 255],
+            annotations: 'exclude',
+            signal: input.signal,
+            log: input.log,
+            ...(input.onRecoveryPending === undefined ? {} : {onTerminationProof: input.onRecoveryPending}),
+        });
+    }
     const render = resolveScanCleanupPopplerPageRender(input.pageGeometry, input.physicalDpi);
-    return renderer(
+    await renderer(
         input.paths,
         input.log,
         input.pageNumber,
@@ -460,6 +444,7 @@ export function renderScanCleanupPageWithPoppler(
         'exclude',
         input.onRecoveryPending,
     );
+    return undefined;
 }
 
 export async function probeScanCleanupPopplerPageGuardrail(
@@ -469,26 +454,70 @@ export async function probeScanCleanupPopplerPageGuardrail(
         log: TScanCleanupLog;
         pageNumber: number;
         sourcePdfPath: string;
+        sourceRevision?: string | undefined;
+        sourceWitness?: IScanCleanupSourceWitness | undefined;
         scratchDir: string;
         probeDpi: number;
         pageGeometry: IPdfPageSize | undefined;
         signal: AbortSignal;
+        renderScanPage?: TScanCleanupRenderPageStructured | undefined;
+        probeScanPageGeometry?: TScanCleanupProbePageGeometry | undefined;
         onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
     },
 ) {
+    const structuredRenderer = input.renderScanPage ?? getScanCleanupHostRendererExtensions(renderer)?.renderStructured;
+    const probeGeometry = input.probeScanPageGeometry ?? getScanCleanupHostRendererExtensions(renderer)?.probePageGeometry;
+    if (structuredRenderer !== undefined) {
+        if (input.pageGeometry !== undefined) {
+            const plan = resolveScanCleanupHostPageGeometry(input.pageGeometry, input.probeDpi);
+            return {
+                dpi: input.probeDpi,
+                width: plan.expectedWidthPx,
+                height: plan.expectedHeightPx,
+            };
+        }
+        if (probeGeometry !== undefined) {
+            const probed = await probeGeometry({
+                sourcePdfPath: input.sourcePdfPath,
+                ...(input.sourceRevision === undefined ? {} : {sourceRevision: input.sourceRevision}),
+                ...(input.sourceWitness === undefined ? {} : {sourceWitness: input.sourceWitness}),
+                pageNumber: input.pageNumber,
+                signal: input.signal,
+                log: input.log,
+            });
+            const physical = resolveScanCleanupPhysicalPageSize({
+                widthPoints: probed.box.widthPoints,
+                heightPoints: probed.box.heightPoints,
+                rotation: probed.rotation,
+                userUnit: probed.userUnit,
+            });
+            return {
+                dpi: input.probeDpi,
+                width: Math.max(1, Math.ceil((physical.widthPoints * input.probeDpi) / 72)),
+                height: Math.max(1, Math.ceil((physical.heightPoints * input.probeDpi) / 72)),
+            };
+        }
+    }
     const probePath = join(input.scratchDir, `size-probe-${input.pageNumber}.png`);
-    await renderScanCleanupPageWithPoppler(renderer, {
+    const rendered = await renderScanCleanupPageWithPoppler(renderer, {
         paths: input.paths,
         log: input.log,
         pageNumber: input.pageNumber,
         sourcePdfPath: input.sourcePdfPath,
+        ...(input.sourceRevision === undefined ? {} : {sourceRevision: input.sourceRevision}),
+        ...(input.sourceWitness === undefined ? {} : {sourceWitness: input.sourceWitness}),
         outputPath: probePath,
+        format: 'png',
         physicalDpi: input.probeDpi,
         pageGeometry: input.pageGeometry,
         signal: input.signal,
+        ...(input.renderScanPage === undefined ? {} : {renderScanPage: input.renderScanPage}),
         onRecoveryPending: input.onRecoveryPending,
     });
-    const guardrail = {dpi: input.probeDpi, ...(await readPngDimensions(probePath))};
+    const guardrail =
+        rendered !== undefined
+            ? {dpi: input.probeDpi, width: rendered.width, height: rendered.height}
+            : {dpi: input.probeDpi, ...(await readPngDimensions(probePath))};
     await rm(probePath, {force: true}).catch(() => undefined);
     return guardrail;
 }
@@ -500,9 +529,13 @@ export async function renderScanCleanupConversionPageRasters(
         log: TScanCleanupLog;
         pageNumber: number;
         sourcePdfPath: string;
+        sourceRevision?: string | undefined;
+        sourceWitness?: IScanCleanupSourceWitness | undefined;
         pageGeometry: IPdfPageSize | undefined;
         signal: AbortSignal;
         onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
+        renderScanPage?: TScanCleanupRenderPageStructured | undefined;
+        limitPreset?: TScanCleanupRasterLimitPreset | undefined;
         inputPath: string;
         analysisInputPath: string;
         planDpi: number;
@@ -511,21 +544,31 @@ export async function renderScanCleanupConversionPageRasters(
         analysisLimits: IScanCleanupRasterRenderLimits;
         format: 'ppm' | 'png';
     },
-) {
+): Promise<{
+    primaryResult?: IScanCleanupRasterRenderResult | undefined;
+    analysisResult?: IScanCleanupRasterRenderResult | undefined;
+    analysisRenderedSeparately: boolean;
+    analysisInputPath: string;
+}> {
     const renderInput = {
         paths: input.paths,
         log: input.log,
         pageNumber: input.pageNumber,
         sourcePdfPath: input.sourcePdfPath,
+        ...(input.sourceRevision === undefined ? {} : {sourceRevision: input.sourceRevision}),
+        ...(input.sourceWitness === undefined ? {} : {sourceWitness: input.sourceWitness}),
         pageGeometry: input.pageGeometry,
         signal: input.signal,
         onRecoveryPending: input.onRecoveryPending,
+        ...(input.renderScanPage === undefined ? {} : {renderScanPage: input.renderScanPage}),
     };
-    await renderScanCleanupPageWithPoppler(renderer, {
+    const primaryResult = await renderScanCleanupPageWithPoppler(renderer, {
         ...renderInput,
         outputPath: input.inputPath,
+        format: input.format,
         physicalDpi: input.planDpi,
         limits: input.limits,
+        ...(input.limitPreset === undefined ? {} : {limitPreset: input.limitPreset}),
     });
     const dimensions = input.format === 'ppm' ? await readPpmDimensions(input.inputPath) : await readPngDimensions(input.inputPath);
     if (
@@ -537,19 +580,31 @@ export async function renderScanCleanupConversionPageRasters(
             `Scan cleanup page ${String(input.pageNumber)} raster dimensions ${String(dimensions.width)}x${String(dimensions.height)} exceed limits`,
         );
     }
+    let analysisResult: IScanCleanupRasterRenderResult | undefined;
+    let analysisRenderedSeparately = false;
+    let analysisInputPath = input.inputPath;
     if (
         input.analysisDpi === input.planDpi &&
         dimensions.width <= input.analysisLimits.maxDimensionPx &&
         dimensions.height <= input.analysisLimits.maxDimensionPx &&
         dimensions.width * dimensions.height <= input.analysisLimits.maxPixels
     ) {
-        return input.inputPath;
+        analysisResult = primaryResult;
+    } else {
+        analysisRenderedSeparately = true;
+        analysisInputPath = input.analysisInputPath;
+        analysisResult = await renderScanCleanupPageWithPoppler(renderer, {
+            ...renderInput,
+            outputPath: input.analysisInputPath,
+            format: input.format,
+            physicalDpi: input.analysisDpi,
+            limits: input.analysisLimits,
+        });
     }
-    await renderScanCleanupPageWithPoppler(renderer, {
-        ...renderInput,
-        outputPath: input.analysisInputPath,
-        physicalDpi: input.analysisDpi,
-        limits: input.analysisLimits,
-    });
-    return input.analysisInputPath;
+    return {
+        primaryResult,
+        analysisResult,
+        analysisRenderedSeparately,
+        analysisInputPath,
+    };
 }

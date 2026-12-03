@@ -4,16 +4,19 @@
 import {getErrorMessage} from '@app/utils/error';
 import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {
+    BYTES_HEADER,
     FILE_REQUEST_HEADER,
     MAX_U32,
     OPERATION_CODES,
     REQUEST_MAGIC,
     REQUEST_VERSION_FILES,
+    RESPONSE_JSON,
     RESPONSE_WRITTEN,
     U32_BYTES,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
 import {
+    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
     isBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWorkerRequestMap,
@@ -551,6 +554,106 @@ export async function appendPdfMutationsToBytes(data: Uint8Array, request: IPdfA
         request,
     );
     return isBrowserPageOpsWasmFailure(result) ? result : {...result, data: buffer.slice(0, result.length)};
+}
+
+const READ_ONLY_NO_SINK = {
+    write: () => {
+        throw new Error('A scan-cleanup inspection writes nothing');
+    },
+    read: () => {
+        throw new Error('A scan-cleanup inspection writes nothing');
+    },
+};
+
+export interface IInspectScanCleanupPdfFileRequest {
+    source?: Blob;
+    pages?: readonly number[];
+    pageRange?: {
+        firstPage: number;
+        lastPage: number;
+    };
+    sessionId?: number;
+    closeSession?: number;
+}
+
+/**
+ * Range-backed I1 scan-cleanup inspection over a Blob (sync range slices in a
+ * worker, never buffering the full PDF in JS or WASM linear memory).
+ */
+export async function inspectScanCleanupPdfFile(
+    request: IInspectScanCleanupPdfFileRequest,
+): Promise<IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf']> {
+    let exports: IPdfPageOpsWasmExports;
+    try {
+        exports = await loadPdfPageOpsWasm();
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    if (request.closeSession !== undefined) {
+        const closeSessionId = request.closeSession;
+        const output = await withOpenFiles(
+            {
+                sources: [],
+                sink: READ_ONLY_NO_SINK,
+                copy: () => Promise.reject(new Error('A scan-cleanup inspection copies nothing')),
+            },
+            async () =>
+                runFileRequest(exports, {
+                    operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+                    sourceCount: 0,
+                    afterPage: closeSessionId,
+                    payload: new TextEncoder().encode('close'),
+                }),
+        );
+        return isBrowserPageOpsWasmFailure(output) ? output : {pageCount: 0, pages: []};
+    }
+    if (request.source === undefined) {
+        return createWasmFailure('invalid-request', 'inspectScanCleanupPdfFile requires a source Blob');
+    }
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => ISyncBlobReader};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'Range-backed scan cleanup inspection requires FileReaderSync inside a worker');
+    }
+    const source = createSyncBlobSource(request.source, new FileReaderSync());
+    const payload =
+        request.pageRange === undefined
+            ? undefined
+            : new TextEncoder().encode(`range:${String(request.pageRange.firstPage)}:${String(request.pageRange.lastPage)}`);
+    const output = await withOpenFiles(
+        {
+            sources: [source],
+            sink: READ_ONLY_NO_SINK,
+            copy: () => Promise.reject(new Error('A scan-cleanup inspection copies nothing')),
+        },
+        async () =>
+            runFileRequest(exports, {
+                operation: OPERATION_CODES.inspectScanCleanupPdfFile,
+                sourceCount: 1,
+                ...(request.sessionId === undefined ? {} : {afterPage: request.sessionId}),
+                ...(request.pages !== undefined && request.pages.length > 0 ? {pages: request.pages} : {}),
+                ...(payload === undefined ? {} : {payload}),
+            }),
+    );
+    if (isBrowserPageOpsWasmFailure(output)) {
+        return output;
+    }
+    if (output.byteLength < BYTES_HEADER.bytes) {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+    const kind = view.getUint32(BYTES_HEADER.kind, true);
+    const dataLength = view.getUint32(BYTES_HEADER.dataLength, true);
+    if (kind !== RESPONSE_JSON || dataLength !== output.byteLength - BYTES_HEADER.bytes) {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    let decoded: unknown;
+    try {
+        decoded = JSON.parse(new TextDecoder().decode(output.slice(BYTES_HEADER.bytes)));
+    } catch {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed JSON');
+    }
+    const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.inspectScanCleanupPdf, decoded, {abortEarly: true});
+    return parsed.success ? parsed.output : createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
 }
 
 export type TPageStructureSink = IPageStructureFiles['sink'] & {

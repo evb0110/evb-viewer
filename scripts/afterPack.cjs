@@ -262,8 +262,8 @@ function moveMacNativeToolResources(context) {
             continue;
         }
 
-        // Only code belongs below Contents/MacOS. Fontconfig and Poppler's
-        // CMaps stay in Resources so codesign seals them as data.
+        // Only code belongs below Contents/MacOS. Any non-code data stays in
+        // Resources so codesign seals it as data.
         const codeDirectories = ['bin', 'lib'].filter((directory) => fs.existsSync(path.join(src, directory)));
         if (codeDirectories.length === 0) {
             continue;

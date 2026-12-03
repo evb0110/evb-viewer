@@ -163,8 +163,9 @@ function assertArchiveMetadata(
 
 export function validateRuntimeBinaryManifest(manifest: IRuntimeBinaryManifest) {
     assertSha256(manifest.manifestSha256, 'Runtime manifest');
-    if (manifest.entries.length === 0) {
-        throw new Error('Runtime manifest must contain at least one target.');
+    const dataEntries = manifest.dataEntries ?? [];
+    if (manifest.entries.length === 0 && dataEntries.length === 0) {
+        throw new Error('Runtime manifest must contain at least one target or data resource.');
     }
 
     const targetIds = new Set<string>();

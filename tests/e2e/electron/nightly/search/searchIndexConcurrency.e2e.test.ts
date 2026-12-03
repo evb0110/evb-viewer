@@ -23,8 +23,8 @@ interface IFallbackSearchWindow extends Window {
     __e2eFallbackProgress?: (progress: IPdfSearchProgress) => Promise<void>;
 }
 
-// More documents than native commands may run at once (eight), each long
-// enough to need several pdftotext windows.
+// More documents than concurrent text workers may run at once, each long
+// enough to need several bounded extraction windows.
 const DOCUMENT_COUNT = 10;
 const PAGE_COUNT = 1500;
 const RESULT_TIMEOUT_MS = 180_000;

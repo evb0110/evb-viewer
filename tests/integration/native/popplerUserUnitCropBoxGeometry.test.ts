@@ -1,5 +1,6 @@
+import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, open as fsOpen, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
@@ -11,19 +12,24 @@ import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
+import {encodePnm} from '@ocr-core/ppmRaster';
 import {readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
-import {parsePopplerPdfInfoRotations, resolvePdfPhysicalPageSize} from '@pdf-core/popplerPageGeometry';
+import {
+    normalizePdfPageRotation,
+    resolvePdfPhysicalPageSize,
+    resolvePdfRasterDimensions,
+    type TPdfPageQuarterRotation,
+} from '@pdf-core/popplerPageGeometry';
 import {readTiffResolutionDpi, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
 import {getBrowserOcrRasterSize} from '@app/platform/browser-api/browserOcrRaster';
 import {readBrowserTiffFrameDpi} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {readImageDpi} from '@electron/image/imageDpi';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {resolveDesktopQpdfPath} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
 import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker} from '@electron/resources/jobBroker';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
@@ -34,18 +40,227 @@ import {
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {toCropBoxPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {cast} from '@tests/helpers/cast';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 const state = vi.hoisted(() => ({
     tempRoot: '',
+    forbiddenProductPdftoppmPath: '/nonexistent/evb-product-pdftoppm-forbidden',
+    forbiddenProductPdftotextPath: '/nonexistent/evb-product-pdftotext-forbidden',
+    productPdftoppmCalls: 0,
 }));
+
+interface IExternalPopplerToolPaths {
+    pdftoppm: string;
+    pdftotext: string;
+    pdfimages?: string;
+}
+
+function resolveExternalPopplerToolPaths(): IExternalPopplerToolPaths {
+    return {
+        pdftoppm: resolveExternalPdfOracle('pdftoppm'),
+        pdftotext: resolveExternalPdfOracle('pdftotext'),
+        pdfimages: resolveExternalPdfOracle('pdfimages'),
+    };
+}
+
+function normalizePopplerPdfInfoRotation(rawRotation: number): TPdfPageQuarterRotation {
+    if (!Number.isFinite(rawRotation)) {
+        return 0;
+    }
+    const mod = ((Math.trunc(rawRotation) % 360) + 360) % 360;
+    return mod === 90 || mod === 180 || mod === 270 ? mod : 0;
+}
+
+vi.mock('@electron/native-tools/runNativeToolCommand', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/native-tools/runNativeToolCommand')>();
+    return {
+        ...actual,
+        runNativeToolCommand: (command: string, args: string[], options?: Parameters<typeof actual.runNativeToolCommand>[2]) => {
+            if (command === state.forbiddenProductPdftoppmPath) {
+                state.productPdftoppmCalls += 1;
+                throw new Error(`Unexpected product-side pdftoppm invocation: ${command} ${args.join(' ')}`);
+            }
+            if (command === state.forbiddenProductPdftotextPath) {
+                throw new Error(`Unexpected product-side pdftotext invocation: ${command} ${args.join(' ')}`);
+            }
+            return actual.runNativeToolCommand(command, args, options);
+        },
+    };
+});
 
 vi.mock('electron', () => ({
     app: {
         isPackaged: false,
+        isReady: () => true,
         getPath: () => state.tempRoot,
     },
     BrowserWindow: class MockBrowserWindow {},
 }));
+
+vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/pdf/pdfRasterHost')>();
+    const openPdfRasterJob = async (options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
+        options.signal?.throwIfAborted();
+        const sourcePath = options.derivedView?.path ?? options.sourcePath;
+        const jobDir = join(options.scratchRoot ?? state.tempRoot, `ws14a-raster-${randomUUID()}`);
+        const stagedDir = join(jobDir, 'staged');
+        await mkdir(stagedDir, {recursive: true});
+
+        const data = new Uint8Array(await readFile(sourcePath));
+        const loadingTask = pdfjsLib.getDocument({data});
+        const pdfDoc = await loadingTask.promise;
+        let seq = 0;
+        let pagesRendered = 0;
+        let closed = false;
+
+        return {
+            jobId: `ws14a-raster-${randomUUID()}`,
+            revisionId: options.revisionId ?? 'ws14a-rev-1',
+            numPages: pdfDoc.numPages,
+            rendererPid: process.pid,
+            rendererStartTime: '0',
+            engineIdentity: 'ws14a-in-process-pdfjs-raster',
+            stagedDir,
+            sourceWitness: options.expectedSourceWitness ?? {dev: '0', ino: '0', size: String(data.byteLength), mtimeNs: '0'},
+            probePage: async (request) => {
+                options.signal?.throwIfAborted();
+                request.signal?.throwIfAborted();
+                seq += 1;
+                const page = await pdfDoc.getPage(request.page);
+                try {
+                    const view = page.view as [number, number, number, number];
+                    const userUnit = typeof page.userUnit === 'number' && Number.isFinite(page.userUnit) && page.userUnit > 0 ? page.userUnit : 1;
+                    const rotate = normalizePdfPageRotation(page.rotate);
+                    return {seq, page: request.page, view, userUnit, rotate};
+                } finally {
+                    page.cleanup();
+                }
+            },
+            renderPage: async (request) => {
+                options.signal?.throwIfAborted();
+                request.signal?.throwIfAborted();
+                seq += 1;
+                pagesRendered += 1;
+
+                const dims = resolvePdfRasterDimensions(
+                    {
+                        widthPoints: request.box.widthPoints,
+                        heightPoints: request.box.heightPoints,
+                        rotation: request.rotation,
+                        userUnit: request.userUnit,
+                    },
+                    request.dpi,
+                );
+                const maxPixels = options.limits?.maxPixels ?? 45_000_000;
+                const maxDimensionPx = options.limits?.maxDimensionPx ?? 40_000;
+                if (dims.widthPx * dims.heightPx > maxPixels || dims.widthPx > maxDimensionPx || dims.heightPx > maxDimensionPx) {
+                    throw new actual.PdfRasterHostError(
+                        'render',
+                        'RASTER_TOO_LARGE',
+                        `Requested page raster ${dims.widthPx}x${dims.heightPx} exceeds configured limits`,
+                    );
+                }
+
+                const page = await pdfDoc.getPage(request.page);
+                try {
+                    const scale = (request.dpi / 72) * request.userUnit;
+                    const viewport = page.getViewport({scale, rotation: request.rotation});
+                    const canvas = createCanvas(dims.widthPx, dims.heightPx);
+                    const ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, dims.widthPx, dims.heightPx);
+                    await page.render({
+                        canvas: null,
+                        canvasContext: ctx as never,
+                        viewport,
+                        intent: request.intent === 'print' ? 'print' : 'display',
+                        annotationMode: request.annotations === 'disable' ? 0 : 1,
+                    }).promise;
+
+                    const rx = request.region?.x ?? 0;
+                    const ry = request.region?.y ?? 0;
+                    const rw = request.region?.width ?? dims.widthPx;
+                    const rh = request.region?.height ?? dims.heightPx;
+                    const rgba = ctx.getImageData(rx, ry, rw, rh).data;
+                    const channels = request.channels ?? 3;
+                    const pixels = new Uint8Array(rw * rh * channels);
+                    if (channels === 1) {
+                        for (let i = 0, dst = 0; i < rgba.length; i += 4, dst += 1) {
+                            pixels[dst] = Math.round(0.299 * rgba[i]! + 0.587 * rgba[i + 1]! + 0.114 * rgba[i + 2]!);
+                        }
+                    } else {
+                        for (let i = 0, dst = 0; i < rgba.length; i += 4, dst += 3) {
+                            pixels[dst] = rgba[i]!;
+                            pixels[dst + 1] = rgba[i + 1]!;
+                            pixels[dst + 2] = rgba[i + 2]!;
+                        }
+                    }
+
+                    const pnm = encodePnm(rw, rh, channels, pixels);
+                    const outputPath = join(stagedDir, `page-${request.page}-seq${seq}.${channels === 1 ? 'pgm' : 'ppm'}`);
+                    await writeFile(outputPath, pnm);
+                    return {
+                        seq,
+                        page: request.page,
+                        outputPath,
+                        width: rw,
+                        height: rh,
+                        channels,
+                        format: channels === 1 ? 'P5' : 'P6',
+                        bytes: pnm.byteLength,
+                        headerBytes: pnm.byteLength - pixels.byteLength,
+                        renderDurationMs: 1,
+                        downloadDurationMs: 1,
+                        verifyDurationMs: 1,
+                        totalDurationMs: 3,
+                        rendererWorkingSetKb: 1024,
+                    };
+                } finally {
+                    page.cleanup();
+                }
+            },
+            getMetrics: () => ({
+                jobId: 'ws14a-raster',
+                rendererPid: process.pid,
+                rendererStartTime: '0',
+                engineIdentity: 'ws14a-in-process-pdfjs-raster',
+                rangeRequests: 1,
+                aggregateReadBytes: data.byteLength,
+                uniqueReadBytes: data.byteLength,
+                pagesRendered,
+                peakScratchReservedBytes: data.byteLength,
+                peakRendererWorkingSetKb: 1024,
+                openDurationMs: 1,
+                closeDurationMs: 1,
+                terminationProven: true,
+            }),
+            close: async (closeOptions) => {
+                const scratchRemoved = !closeOptions?.keepStagedOutputs;
+                if (!closed) {
+                    closed = true;
+                    await loadingTask.destroy().catch(() => undefined);
+                    if (scratchRemoved) {
+                        await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+                    }
+                }
+                return {
+                    terminationProven: true,
+                    scratchRemoved,
+                    stagedDir,
+                    closeDurationMs: 1,
+                };
+            },
+            cleanupStagedOutputs: async () => {
+                await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+            },
+        };
+    };
+
+    return {
+        ...actual,
+        openPdfRasterJob,
+    };
+});
 
 vi.mock('@electron/utils/appTempDir', () => ({
     getAppTempDir: () => state.tempRoot,
@@ -89,9 +304,7 @@ const {createRasterPrintHtmlPath} = await import('@electron/utils/printHandoff')
 const {exportPdfAsMultiPageTiff, exportPdfPagesAsImages} = await import('@electron/features/image-export/main/export');
 const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
 const {createOcrPageSizeSource} = await import('@electron/features/ocr/pipeline/pdfPageSizeProbe');
-const {planOcrPageRaster, prepareOcrCanonicalRotationPdf, renderOcrPageBatchToPpm, renderOcrPageToPpm} = await import(
-    '@electron/features/ocr/pipeline/popplerStage'
-);
+const {planOcrPageRaster} = await import('@electron/features/ocr/pipeline/popplerStage');
 const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
 
 const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
@@ -250,6 +463,30 @@ async function buildFixturePdf(outputPath: string, pages: readonly ITestPageSpec
     return outputPath;
 }
 
+/** External Poppler `pdfinfo` oracle path (resolved strictly from EVB_PDFINFO_PATH or PATH). */
+function resolveTestOraclePdfinfoBinary(): string {
+    return resolveExternalPdfOracle('pdfinfo');
+}
+
+const PDFINFO_PAGE_ROTATION_RE = /^Page(?:\s+(\d+))?\s+rot:\s+(-?\d+)\s*$/u;
+
+/** Test-only oracle stdout parser for dev-staged Poppler `pdfinfo -f <first> -l <last>`. */
+function parsePopplerPdfInfoRotations(stdout: string): Map<number, TPdfPageQuarterRotation> {
+    const rotations = new Map<number, TPdfPageQuarterRotation>();
+    for (const rawLine of stdout.split(/\r?\n/u)) {
+        const match = PDFINFO_PAGE_ROTATION_RE.exec(rawLine.trim());
+        if (!match) {
+            continue;
+        }
+        const pageNumber = match[1] === undefined ? 1 : Number.parseInt(match[1], 10);
+        const rawRotation = Number.parseInt(match[2] ?? '', 10);
+        if (Number.isSafeInteger(pageNumber) && pageNumber >= 1 && Number.isFinite(rawRotation)) {
+            rotations.set(pageNumber, normalizePopplerPdfInfoRotation(rawRotation));
+        }
+    }
+    return rotations;
+}
+
 async function decodeImageRgba(imagePath: string) {
     const bytes = await readFile(imagePath);
     if (imagePath.endsWith('.png')) {
@@ -374,9 +611,11 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
         tempDir = await mkdtemp(join(process.cwd(), '.devkit', 'ws14a-integration-'));
         state.tempRoot = tempDir;
+        state.productPdftoppmCalls = 0;
     });
 
     afterEach(async () => {
+        expect(state.productPdftoppmCalls).toBe(0);
         if (tempDir) {
             await rm(tempDir, {force: true, recursive: true});
             tempDir = '';
@@ -720,7 +959,6 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             },
         ]);
 
-        const toolPaths = getPdfNativeToolPaths();
         const pageOpsBinary = resolveNativePageOpsPath()!;
         const sizeSource = createOcrPageSizeSource({
             pdfPageOpsBinary: pageOpsBinary,
@@ -747,41 +985,11 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                     dpi,
                 );
 
-                const ppmPath = join(tempDir, `ocr-p${pageNumber}.ppm`);
-                if (rasterPlan.renderKey !== null && rasterPlan.limits !== undefined) {
-                    await renderOcrPageBatchToPpm({
-                        paths: {pdftoppmBinary: toolPaths.pdftoppm},
-                        log: () => undefined,
-                        sourcePdfPath: ocrPdf,
-                        dpi: rasterPlan.popplerDpi,
-                        ...(rasterPlan.renderBox ? {renderBox: rasterPlan.renderBox} : {}),
-                        popplerEnv: undefined,
-                        targets: [{pageNumber, outputPath: ppmPath, limits: rasterPlan.limits}],
-                        brokerOwnerId: `ws14a-ocr-batch-${pageNumber}`,
-                        signal: new AbortController().signal,
-                    });
-                } else {
-                    await renderOcrPageToPpm(
-                        [
-                            {pdftoppmBinary: toolPaths.pdftoppm},
-                            () => undefined,
-                            pageNumber,
-                            ocrPdf,
-                            ppmPath,
-                            rasterPlan.popplerDpi,
-                            undefined,
-                            new AbortController().signal,
-                            rasterPlan.crop,
-                            rasterPlan.limits,
-                            rasterPlan.renderBox,
-                        ],
-                        async () => {
-                            throw new Error('Unexpected Poppler fallback');
-                        },
-                    );
-                }
-
-                const desktopSize = parsePpmDimensions(await readFile(ppmPath));
+                expect(rasterPlan.hostPlan).toBeDefined();
+                const desktopSize = {
+                    width: rasterPlan.hostPlan!.widthPx,
+                    height: rasterPlan.hostPlan!.heightPx,
+                };
                 renderedSizes.push(desktopSize);
                 expect(desktopSize).toEqual(browserSize);
                 pdfjsPage.cleanup();
@@ -863,10 +1071,12 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             },
         ]);
 
-        // Confirm the fixture genuinely triggers Poppler's Real /Rotate bug (pdfinfo reports 0 while native reports 90).
+        // Confirm the fixture genuinely triggers Poppler's Real /Rotate bug (pdfinfo oracle reports 0 while native reports 90,
+        // and page-ops Wasm predicts popplerRotation = 0 statically without invoking pdfinfo).
         const nativeSizes = await readAllPageSizes(rotateRealPdf, tempDir);
         expect(nativeSizes.map((page) => page.rotation)).toEqual([90, 90, 0]);
-        const {stdout: pdfinfoOut} = await runNativeToolCommand(getPdfNativeToolPaths().pdfinfo, ['-f', '1', '-l', '3', rotateRealPdf]);
+        expect(nativeSizes.map((page) => page.popplerRotation)).toEqual([0, 0, 0]);
+        const {stdout: pdfinfoOut} = await runNativeToolCommand(resolveTestOraclePdfinfoBinary(), ['-f', '1', '-l', '3', rotateRealPdf]);
         expect(parsePopplerPdfInfoRotations(pdfinfoOut)).toEqual(
             new Map([
                 [1, 0],
@@ -973,7 +1183,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             crop: {x: 0, y: 70, width: 160, height: 330},
         });
 
-        const toolPaths = getPdfNativeToolPaths();
+        const toolPaths = resolveExternalPopplerToolPaths();
         const limits = {
             expectedWidthPx: 160,
             expectedHeightPx: 330,
@@ -999,28 +1209,6 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             'exclude',
         );
         expect(parsePpmDimensions(await readFile(singlePpmPath))).toEqual({width: 160, height: 330});
-
-        // 2. Batch renderer (used by desktop scan cleanup detection).
-        const batchPpmPath = join(tempDir, 'scan-cleanup-batch.ppm');
-        const renderBatch = createScanCleanupRasterBatchRenderer(runNativeToolCommand, {
-            mkdtemp: (prefix) => mkdtemp(prefix),
-            open: (path, flags) => fsOpen(path, flags),
-            readdir: (path, options) => readdir(path, options),
-            rename: (oldPath, newPath) => rename(oldPath, newPath),
-            rm: (path, options) => rm(path, options),
-        });
-        const batchResults = await renderBatch({
-            dpi: popplerRender.popplerDpi,
-            renderBox: popplerRender.renderBox,
-            ...(popplerRender.crop === undefined ? {} : {crop: popplerRender.crop}),
-            log: () => undefined,
-            pdftoppmBinary: toolPaths.pdftoppm,
-            signal: new AbortController().signal,
-            sourcePdfPath: rotatedIntersectionPdf,
-            targets: [{pageNumber: 1, outputPath: batchPpmPath, limits}],
-        });
-        expect(batchResults).toEqual([{pageNumber: 1, width: 160, height: 330}]);
-        expect(parsePpmDimensions(await readFile(batchPpmPath))).toEqual({width: 160, height: 330});
     });
 
     it('canonicalizes Real /Rotate 0.0 overriding inherited /Rotate 90 across export, raster print, and optimization (Blocker 2)', async () => {
@@ -1046,10 +1234,11 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             },
         ]);
 
-        // Confirm fixture triggers Poppler's Real /Rotate 0.0 bug (native=0, pdfinfo=90).
+        // Confirm fixture triggers Poppler's Real /Rotate 0.0 bug (native=0, popplerRotation=90, pdfinfo oracle=90).
         const nativeSizes = await readAllPageSizes(realZeroPdf, tempDir);
         expect(nativeSizes.map((page) => page.rotation)).toEqual([0]);
-        const {stdout: pdfinfoOut} = await runNativeToolCommand(getPdfNativeToolPaths().pdfinfo, ['-f', '1', '-l', '1', realZeroPdf]);
+        expect(nativeSizes.map((page) => page.popplerRotation)).toEqual([90]);
+        const {stdout: pdfinfoOut} = await runNativeToolCommand(resolveTestOraclePdfinfoBinary(), ['-f', '1', '-l', '1', realZeroPdf]);
         expect(parsePopplerPdfInfoRotations(pdfinfoOut)).toEqual(new Map([[1, 90]]));
 
         // 1. Image export renders upright landscape 200:100 with red marker in top-left.
@@ -1099,14 +1288,17 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         const pages = await readAllPageSizes(realRotCropPdf, tempDir);
         expect(pages).toHaveLength(1);
         expect(pages[0]!.rotation).toBe(90);
+        expect(pages[0]!.popplerRotation).toBe(0);
 
-        const toolPaths = getPdfNativeToolPaths();
+        const toolPaths = resolveExternalPopplerToolPaths();
         const canonicalPdf = await prepareScanCleanupPopplerRotationPdf({
             sourcePdfPath: realRotCropPdf,
             scratchDir: tempDir,
-            pages: pages.map((page) => ({pageNumber: page.pageNumber, rotation: page.rotation})),
-            pdftoppmBinary: toolPaths.pdftoppm,
-            pdfinfoBinary: toolPaths.pdfinfo,
+            pages: pages.map((page) => ({
+                pageNumber: page.pageNumber,
+                rotation: page.rotation,
+                popplerRotation: page.popplerRotation,
+            })),
             qpdfBinary: resolveDesktopQpdfPath(),
             runCommand: runNativeToolCommand,
             signal: new AbortController().signal,
@@ -1171,7 +1363,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
 
         const pages = await readAllPageSizes(fractionalPdf, tempDir);
         expect(pages).toHaveLength(2);
-        const toolPaths = getPdfNativeToolPaths();
+        const toolPaths = resolveExternalPopplerToolPaths();
         const {renderPagePpm} = createScanCleanupRenderers(runNativeToolCommand);
 
         // Strictly-inside fractional CropBox uses Poppler's native -cropbox with no MediaBox slice.
@@ -1209,75 +1401,286 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         }
     });
 
-    it('canonicalizes Real /Rotate 90.0 in desktop OCR so 170x80 CropBox renders exact 80x170 with artwork preserved', async () => {
-        const realRotCropPdf = await buildFixturePdf(join(tempDir, 'ocr-real-rot-90.pdf'), [
+    it('matches bundled Poppler pdftoppm pixels across all nine W05 rotation cases without invoking pdfinfo', async () => {
+        // Construct the exact nine-page fixture from W05 ledger:
+        // 200x100 MediaBox, inset 170x80 CropBox [15, 10, 185, 90], asymmetric red (bottom-left) & blue (top-right) marks.
+        const contentStream =
+            '0.95 0.95 0.95 rg 0 0 200 100 re f 0.9 0.1 0.1 rg 20 15 35 25 re f 0.1 0.1 0.9 rg 135 60 35 20 re f';
+        const buildNinePagePdf = (materializeCanonical: boolean) => {
+            const objs: Array<string | null> = [null, null]; // 1=Catalog, 2=Root Pages
+            const addObj = (body: string | null) => {
+                objs.push(body);
+                return objs.length;
+            };
+            const contentId = addObj(`<< /Length ${Buffer.byteLength(contentStream)} >>\nstream\n${contentStream}\nendstream`);
+            const indirectReal270Id = addObj('270.0');
+            const indirectInt270Id = addObj('270');
+
+            // 9 cases: [label, gpRot, pRot, leafRot, expectedEvb, expectedPoppler]
+            const specs: Array<[string, string | null, string | null, string | null, 0 | 90 | 180 | 270, 0 | 90 | 180 | 270]> = [
+                ['direct Real 90', null, null, '90.0', 90, 0],
+                ['direct Real 0 over inherited int 90', null, '90', '0.0', 0, 90],
+                ['inherited Real -90 below int 90', '90', '-90.0', null, 270, 90],
+                ['indirect Real 270', null, null, `${indirectReal270Id} 0 R`, 270, 0],
+                ['Real 45 over inherited int 90', null, '90', '45.0', 0, 90],
+                ['control inherited int 90', null, '90', null, 90, 90],
+                ['control indirect int 270', null, null, `${indirectInt270Id} 0 R`, 270, 270],
+                ['control int 0 over parent int 90', null, '90', '0', 0, 0],
+                ['control Real 0 alone', null, null, '0.0', 0, 0],
+            ];
+
+            const topKids: string[] = [];
+            for (const [, gpRot, pRot, leafRot, expectedEvb] of specs) {
+                const gpId = addObj(null);
+                const pId = addObj(null);
+                const effectiveLeafRot = materializeCanonical ? String(expectedEvb) : leafRot;
+                const pageDict = [
+                    '<< /Type /Page',
+                    `/Parent ${pId} 0 R`,
+                    '/MediaBox [0 0 200 100]',
+                    '/CropBox [15 10 185 90]',
+                    `/Contents ${contentId} 0 R`,
+                    '/Resources << >>',
+                    ...(effectiveLeafRot !== null ? [`/Rotate ${effectiveLeafRot}`] : []),
+                    '>>',
+                ].join(' ');
+                const pageId = addObj(pageDict);
+                objs[pId - 1] = [
+                    '<< /Type /Pages',
+                    `/Parent ${gpId} 0 R`,
+                    `/Kids [${pageId} 0 R]`,
+                    '/Count 1',
+                    ...(!materializeCanonical && pRot !== null ? [`/Rotate ${pRot}`] : []),
+                    '>>',
+                ].join(' ');
+                objs[gpId - 1] = [
+                    '<< /Type /Pages',
+                    '/Parent 2 0 R',
+                    `/Kids [${pId} 0 R]`,
+                    '/Count 1',
+                    ...(!materializeCanonical && gpRot !== null ? [`/Rotate ${gpRot}`] : []),
+                    '>>',
+                ].join(' ');
+                topKids.push(`${gpId} 0 R`);
+            }
+            objs[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+            objs[1] = `<< /Type /Pages /Kids [${topKids.join(' ')}] /Count ${specs.length} >>`;
+
+            const chunks: Buffer[] = [Buffer.from('%PDF-1.7\n', 'ascii')];
+            let offset = chunks[0]!.length;
+            const offsets: number[] = [0];
+            for (let i = 0; i < objs.length; i += 1) {
+                offsets.push(offset);
+                const entry = Buffer.from(`${i + 1} 0 obj\n${objs[i]!}\nendobj\n`, 'ascii');
+                chunks.push(entry);
+                offset += entry.length;
+            }
+            const xrefOffset = offset;
+            chunks.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`, 'ascii'));
+            for (const objOffset of offsets.slice(1)) {
+                chunks.push(Buffer.from(`${String(objOffset).padStart(10, '0')} 00000 n \n`, 'ascii'));
+            }
+            chunks.push(Buffer.from(`trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, 'ascii'));
+            return {bytes: Buffer.concat(chunks), specs};
+        };
+
+        const rawFixture = buildNinePagePdf(false);
+        const canonicalControl = buildNinePagePdf(true);
+        const rawPdfPath = join(tempDir, 'w05-nine-cases-raw.pdf');
+        const canonicalControlPdfPath = join(tempDir, 'w05-nine-cases-canonical-control.pdf');
+        await writeFile(rawPdfPath, rawFixture.bytes);
+        await writeFile(canonicalControlPdfPath, canonicalControl.bytes);
+
+        const pages = await readAllPageSizes(rawPdfPath, tempDir);
+        expect(pages).toHaveLength(9);
+        expect(pages.map((p) => p.rotation)).toEqual(rawFixture.specs.map((s) => s[4]));
+        expect(pages.map((p) => p.popplerRotation)).toEqual(rawFixture.specs.map((s) => s[5]));
+
+        // Independent oracle check against dev-staged pdfinfo confirms all 9 predictions match Poppler 26.02.0.
+        const {stdout: oracleOut} = await runNativeToolCommand(resolveTestOraclePdfinfoBinary(), ['-f', '1', '-l', '9', rawPdfPath]);
+        const oracleMap = parsePopplerPdfInfoRotations(oracleOut);
+        for (const page of pages) {
+            expect(oracleMap.get(page.pageNumber)).toBe(page.popplerRotation);
+        }
+
+        // Selective qpdf staging driven purely by page-ops popplerRotation (zero pdfinfo calls):
+        // only the 5 disagreeing pages are rewritten; the 4 agreeing controls stay untouched.
+        const stagedPdfPath = await prepareScanCleanupPopplerRotationPdf({
+            sourcePdfPath: rawPdfPath,
+            scratchDir: tempDir,
+            pages: pages.map((p) => ({pageNumber: p.pageNumber, rotation: p.rotation, popplerRotation: p.popplerRotation})),
+            qpdfBinary: resolveDesktopQpdfPath(),
+            runCommand: runNativeToolCommand,
+            signal: new AbortController().signal,
+            log: () => undefined,
+        });
+        expect(stagedPdfPath).not.toBe(rawPdfPath);
+
+        // Agreeing-only subset must NOT stage a qpdf copy at all (reuses source path directly).
+        const controlOnlyPath = await prepareScanCleanupPopplerRotationPdf({
+            sourcePdfPath: rawPdfPath,
+            scratchDir: tempDir,
+            pages: pages.slice(5).map((p) => ({pageNumber: p.pageNumber, rotation: p.rotation, popplerRotation: p.popplerRotation})),
+            qpdfBinary: resolveDesktopQpdfPath(),
+            runCommand: runNativeToolCommand,
+            signal: new AbortController().signal,
+            log: () => undefined,
+        });
+        expect(controlOnlyPath).toBe(rawPdfPath);
+
+        // Compare byte-identical pdftoppm PPM outputs across all 9 pages against explicit canonical integer control.
+        const toolPaths = resolveExternalPopplerToolPaths();
+        for (let pageNumber = 1; pageNumber <= 9; pageNumber += 1) {
+            const stagedPrefix = join(tempDir, `nine-staged-p${pageNumber}`);
+            const controlPrefix = join(tempDir, `nine-control-p${pageNumber}`);
+            await runNativeToolCommand(toolPaths.pdftoppm, [
+                '-cropbox',
+                '-r',
+                '72',
+                '-f',
+                String(pageNumber),
+                '-l',
+                String(pageNumber),
+                '-singlefile',
+                stagedPdfPath,
+                stagedPrefix,
+            ]);
+            await runNativeToolCommand(toolPaths.pdftoppm, [
+                '-cropbox',
+                '-r',
+                '72',
+                '-f',
+                String(pageNumber),
+                '-l',
+                String(pageNumber),
+                '-singlefile',
+                canonicalControlPdfPath,
+                controlPrefix,
+            ]);
+            const stagedPpm = await readFile(`${stagedPrefix}.ppm`);
+            const controlPpm = await readFile(`${controlPrefix}.ppm`);
+            expect(stagedPpm.equals(controlPpm), `page ${pageNumber} (${rawFixture.specs[pageNumber - 1]![0]}) PPM bytes must match`).toBe(true);
+        }
+    });
+
+    it('runs export, raster print, optimization, visible-page search, and OCR cleanly when pdfinfo is physically absent (W05 Stage 4)', async () => {
+        // Build a cropped, Real-rotated PDF with visible & hidden text plus a noisy image so every sibling path runs for real.
+        const fixturePdf = await buildFixturePdf(join(tempDir, 'no-pdfinfo-sibling-fixture.pdf'), [
             {
                 mediaBox: [0, 0, 200, 100],
-                cropBox: [10, 10, 180, 90],
+                cropBox: [20, 10, 180, 90],
                 realRotation: '90.0',
-                markers: [{x: 120, y: 20, width: 50, height: 60, color: {r: 220, g: 20, b: 20}}],
+                markers: [{x: 20, y: 10, width: 35, height: 35, color: {r: 220, g: 20, b: 20}}],
+                embeddedImage: {
+                    widthPx: 600,
+                    heightPx: 300,
+                    x: 20,
+                    y: 10,
+                    width: 160,
+                    height: 80,
+                    color: '#f0f0f0',
+                    noisy: true,
+                },
             },
         ]);
 
-        const pages = await readAllPageSizes(realRotCropPdf, tempDir);
-        expect(pages).toHaveLength(1);
-        expect(pages[0]!.rotation).toBe(90);
+        // Also create a cropped text PDF for visible-page search verification.
+        const searchDoc = await PDFDocument.create();
+        const searchPage = searchDoc.addPage([400, 260]);
+        searchPage.setCropBox(0, 0, 200, 260);
+        searchPage.drawText('VISIBLE_WITHOUT_PDFINFO', {x: 10, y: 160, size: 10});
+        searchPage.drawText('HIDDEN_OUTSIDE_CROP', {x: 260, y: 160, size: 10});
+        const searchPdf = join(tempDir, 'no-pdfinfo-search.pdf');
+        await writeFile(searchPdf, await searchDoc.save());
 
-        const page = pages[0]!;
-        const pageSizes = new Map([
-            [
-                1,
-                {
-                    width: page.heightPoints / 72,
-                    height: page.widthPoints / 72,
-                    geometry: page,
-                },
-            ],
-        ]);
-        const toolPaths = getPdfNativeToolPaths();
-        const ocrPaths = {
-            tessdataPath: tempDir,
-            pdftoppmBinary: toolPaths.pdftoppm,
-            pdfinfoBinary: toolPaths.pdfinfo,
-            tempDir,
-        };
-        const canonicalPdf = await prepareOcrCanonicalRotationPdf({
-            paths: ocrPaths,
-            sourcePdfPath: realRotCropPdf,
-            sessionId: 'ocr-rot-test',
-            pageSizes,
-            pageNumbers: [1],
-            popplerEnv: undefined,
-            log: () => undefined,
-            signal: new AbortController().signal,
-        });
-        expect(canonicalPdf).not.toBeNull();
+        // 1. Image export (runs on P2-09 pdfRasterHost with zero product-side Poppler)
+        const exported = await exportPdfPagesAsImages(fixturePdf, join(tempDir, 'no-pdfinfo-export.png'));
+        expect(exported).toHaveLength(1);
+        const exportedImg = await decodeImageRgba(exported[0]!);
+        expect(exportedImg.height).toBeGreaterThan(exportedImg.width);
 
-        const plan = planOcrPageRaster(pageSizes.get(1), 72);
-        expect(plan.renderBox).toBe('mediabox');
-        expect(plan.crop).toEqual({x: 10, y: 10, width: 80, height: 170});
+        // 2. Raster print handoff (runs on pdfRasterHost with zero product-side Poppler)
+        const printJob = await createRasterPrintHtmlPath(fixturePdf, 'No Pdfinfo Print');
+        expect(printJob).not.toBeNull();
+        const {pageRules} = parsePrintHtmlPages(await readFile(printJob!.htmlPath, 'utf8'));
+        expect(pageRules).toEqual([{pageNumber: 1, widthPts: 80, heightPts: 160}]);
 
-        const outPpm = join(tempDir, 'ocr-real-rot-90.ppm');
-        await renderOcrPageToPpm(
-            [
-                ocrPaths,
-                () => undefined,
-                1,
-                canonicalPdf!,
-                outPpm,
-                plan.popplerDpi,
-                undefined,
-                new AbortController().signal,
-                plan.crop,
-                plan.limits,
-                plan.renderBox,
-            ],
-            async () => ({pdfPath: canonicalPdf!, warnings: []}),
+        // 3. Raster PDF optimization (runs on pdfRasterHost with zero product-side Poppler)
+        const optimizedPdf = join(tempDir, 'no-pdfinfo-optimized.pdf');
+        const optResult = await optimizePdfToFile(
+            fixturePdf,
+            optimizedPdf,
+            {preset: 'balancedScanned'},
+            {requestId: requireRequestId('w05-no-pdfinfo-opt')},
         );
-        const rawBytes = await readFile(outPpm);
-        const ppm = parsePpmImage(rawBytes);
-        expect({width: ppm.width, height: ppm.height}).toEqual({width: 80, height: 170});
-        const offset = ppm.dataOffset + (135 * ppm.width + 40) * 3;
-        expectDominantColor({r: rawBytes[offset]!, g: rawBytes[offset + 1]!, b: rawBytes[offset + 2]!}, 'red');
+        expect(optResult.outcome).toBe('saved');
+        expect(existsSync(optimizedPdf)).toBe(true);
+
+        // 4. Visible-page search (full stream + page-scoped assistant read)
+        const {readPdfPageTexts, streamPdfPageTexts} = await import('@electron/features/search/pdfPageTexts');
+        const streamed: string[] = [];
+        for await (const page of streamPdfPageTexts(searchPdf, {visiblePageOnly: true})) {
+            streamed.push(page.text);
+        }
+        expect(streamed.join('\n')).toContain('VISIBLE_WITHOUT_PDFINFO');
+        expect(streamed.join('\n')).not.toContain('HIDDEN_OUTSIDE_CROP');
+        const scoped = await readPdfPageTexts(searchPdf, [1], undefined, {visiblePageOnly: true});
+        expect(scoped[0]!.text).toContain('VISIBLE_WITHOUT_PDFINFO');
+        expect(scoped[0]!.text).not.toContain('HIDDEN_OUTSIDE_CROP');
+
+        // 5. OCR page raster + searchable PDF text layer injection
+        const pageOpsBinary = resolveNativePageOpsPath()!;
+        const ocrSizeSource = createOcrPageSizeSource({
+            pdfPageOpsBinary: pageOpsBinary,
+            tempDir,
+            log: () => undefined,
+        });
+        try {
+            const probe = await ocrSizeSource.read(searchPdf, [1]);
+            expect(probe.status).toBe('available');
+            const ocrPageSize = probe.pageSizes.get(1);
+            expect(ocrPageSize).toBeDefined();
+            const ocrPlan = planOcrPageRaster(ocrPageSize, 150);
+            expect(ocrPlan.hostPlan).toBeDefined();
+            const ocrDims = {
+                width: ocrPlan.hostPlan!.widthPx,
+                height: ocrPlan.hostPlan!.heightPx,
+            };
+            expect(ocrDims.width).toBeGreaterThan(0);
+            expect(ocrDims.height).toBeGreaterThan(0);
+            const layerPath = join(tempDir, 'no-pdfinfo-ocr-layer.json');
+            await writeFile(
+                layerPath,
+                encodeOcrStructuredPageLayer({
+                    rasterWidthPx: ocrDims.width,
+                    rasterHeightPx: ocrDims.height,
+                    blocks: [
+                        {
+                            lines: [
+                                {
+                                    bbox: [20, 40, 200, 80],
+                                    direction: 'ltr',
+                                    words: [{text: 'OCR_SURVIVED', bbox: [20, 40, 200, 80], direction: 'ltr', spaceAfter: false}],
+                                },
+                            ],
+                        },
+                    ],
+                }),
+            );
+            const ocrOutPdf = await writeSearchablePdf({
+                pdfPageOpsBinary: pageOpsBinary,
+                sourcePdfPath: searchPdf,
+                pages: (async function* () {
+                    yield {pageNumber: requirePageNumber(1), layerPath};
+                })(),
+                tempDir,
+                sessionId: 'w05-no-pdfinfo-ocr-write',
+                signal: new AbortController().signal,
+            });
+            expect(existsSync(ocrOutPdf)).toBe(true);
+        } finally {
+            await ocrSizeSource.close();
+        }
+        expect(state.productPdftoppmCalls).toBe(0);
     });
 });

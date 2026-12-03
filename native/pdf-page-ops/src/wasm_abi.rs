@@ -213,6 +213,30 @@ abi! {
         // replacement preflight. `pages` optionally selects one-based page
         // numbers (empty classifies every page). Answers RESPONSE_JSON.
         OP_CLASSIFY_PAGE_IMAGES = 45 => "classifyPageImages";
+        // FILE_REQUEST_HEADER framing over source 0: range-backed I1 scan-cleanup
+        // page geometry and image inventory. `after_page != 0` caches a reusable
+        // session (closed by `source_count == 0` and `tail == "close"`). `pages`
+        // selects 1-based pages, or `tail == "range:<first>:<last>"` selects a
+        // clamped inclusive window. Answers RESPONSE_JSON.
+        OP_INSPECT_SCAN_CLEANUP_PDF_FILE = 46 => "inspectScanCleanupPdfFile";
+        // FILE_REQUEST_HEADER framing over source 0 with JSON descriptor in
+        // `tail`: validates selected raw JPX/JBIG2 MRC layer against source 0
+        // and copies only its verified byte range to host sink. Answers
+        // WRITTEN_HEADER followed by JSON metadata report.
+        OP_EXTRACT_MRC_LAYER_FILE = 47 => "extractMrcLayerFile";
+        // FILE_REQUEST_HEADER framing over source 0 with JSON ScanRasterRequest
+        // in `tail`: reads targeted page objects and painted image streams by
+        // range and writes P6 binary PPM rows to host sink. `after_page != 0`
+        // reuses a cached scan-cleanup session. Answers WRITTEN_HEADER followed
+        // by JSON report (`rendered` or `unsupported`).
+        OP_RENDER_SCAN_CLEANUP_RASTER_FILE = 48 => "renderScanCleanupRasterFile";
+        // FILE_REQUEST_HEADER framing over source 0 with JSON I3 descriptor in
+        // `tail`: validates three-plane MRC selection from same-revision I1 and
+        // streams the requested layer (`background` PNG/PPM, `foreground` raw
+        // JP2, or `selectionMask` normalized gray8 PNG) to host sink.
+        // `after_page != 0` reuses a cached scan-cleanup session. Answers
+        // WRITTEN_HEADER followed by discriminated JSON (`extracted | unsupported | failed`).
+        OP_EXTRACT_MRC_DECODED_FILE = 49 => "extractMrcDecodedFile";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {

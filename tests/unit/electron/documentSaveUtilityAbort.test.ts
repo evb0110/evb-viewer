@@ -23,9 +23,6 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: mocks.runNativeToolCommand,
 }));
-vi.mock('@electron/pdf/nativeToolPaths', () => ({
-    getPdfNativeToolPaths: () => ({qpdf: '/mock/qpdf'}),
-}));
 
 const {fingerprintFileWithUtilityProcess, validateDocumentSaveStagingFile} =
     await import('@electron/features/documents/main/fingerprintFileWithUtilityProcess');

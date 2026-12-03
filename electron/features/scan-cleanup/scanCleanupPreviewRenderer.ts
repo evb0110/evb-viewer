@@ -15,6 +15,7 @@ import type {
     TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IPdfPageSize, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import {createPdfJobDecryptScope} from '@electron/pdf/sourceDpiDetection';
 import {
     PREVIEW_DPI,
     resolvePagePreviewDpi,
@@ -129,6 +130,14 @@ export async function scanCleanupPreviewRenderer(
         }));
     let pinned: IBasePreviewAnalysis | null = null;
     let unprovenTermination = false;
+    const previewPageOpsBinary = dependencies.resolvePageOpsBinary();
+    const previewDecryptScope = createPdfJobDecryptScope({
+        sourcePath: document.sourcePdfPath,
+        scratchRoot: scratch,
+        ownerId: `scan-cleanup-preview:${request.requestId}`,
+        ...(previewPageOpsBinary === null ? {} : {pageOpsBinaryPath: previewPageOpsBinary}),
+        log: logScanCleanupMessage,
+    });
     const claimedRasterPages = new Map<string, [number, number]>();
     // Every raster this preview renders shares its page view, so the view is
     // kept once beside the claims it qualifies.
@@ -140,8 +149,12 @@ export async function scanCleanupPreviewRenderer(
     };
     try {
         if (base !== undefined) {
-            // Evicted while the document opened: its artifacts are already gone.
-            if (baseAnalysisCache.get(base.id) !== base || base.sourceStatIdentity !== document.sourceStatIdentity) {
+            // Evicted while the document opened or raster paint policy changed: its artifacts are stale.
+            if (
+                baseAnalysisCache.get(base.id) !== base ||
+                base.sourceStatIdentity !== document.sourceStatIdentity ||
+                base.rasterRecipeDigest !== document.rasterRecipeDigest
+            ) {
                 return STALE_BASE;
             }
             base.pins += 1;
@@ -189,7 +202,7 @@ export async function scanCleanupPreviewRenderer(
                 renderDpiByPageNumber,
             };
         } catch (error) {
-            if (isScanCleanupSignalAborted(signal)) {
+            if (getUnprovenNativeTerminationDetail(error) !== undefined || isScanCleanupSignalAborted(signal)) {
                 throw error;
             }
             if (request.options.matchPageSize) {
@@ -207,7 +220,7 @@ export async function scanCleanupPreviewRenderer(
         let boundedRasterPage: IDetectedPageRaster | undefined;
         let boundedRasterizedByMatching = false;
         if (pageSizeStore !== null) {
-            boundedRasterSource = await retention.rasterPageSource(document, signal);
+            boundedRasterSource = await retention.rasterPageSource(document, signal, undefined, previewDecryptScope);
             if (!request.options.matchPageSize) {
                 boundedRasterPage = await boundedRasterSource.getPageRaster(request.pageNumber);
             }
@@ -219,7 +232,7 @@ export async function scanCleanupPreviewRenderer(
             if (boundedRasterSource?.detected === true) {
                 return null;
             }
-            const detected = await retention.sourceDpi(document, request.pageNumber, signal);
+            const detected = await retention.sourceDpi(document, request.pageNumber, signal, undefined, previewDecryptScope);
             return detected === null ? null : scaleScanCleanupSourceDpiForUserUnit(detected, pageSize?.userUnit);
         };
         let sourceDpiCandidate: number | null | undefined;
@@ -400,6 +413,7 @@ export async function scanCleanupPreviewRenderer(
                     dependencies,
                     rasterMaxPixels,
                     pageSize?.userUnit,
+                    pageSize,
                 );
             }
             fallbackDetail = true;
@@ -518,6 +532,8 @@ export async function scanCleanupPreviewRenderer(
                     join(scratch, 'source-mrc-background.png'),
                     signal,
                     logScanCleanupMessage,
+                    undefined,
+                    previewDecryptScope,
                 );
                 trustedMrcLayers =
                     extracted !== null && resolveSourceMrcLayerRejection(pageSize, extracted) === undefined ? extracted : null;
@@ -527,6 +543,12 @@ export async function scanCleanupPreviewRenderer(
                         `durationMs=${(performance.now() - extractionStartedAt).toFixed(0)}`,
                 );
             } catch (error) {
+                if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                    throw error;
+                }
+                if ((error as {code?: unknown})?.code === 'SOURCE_REPLACED') {
+                    throw error;
+                }
                 signal.throwIfAborted();
                 logger.warn(
                     `Scan cleanup preview could not reuse page ${String(request.pageNumber)}'s ` +
@@ -657,6 +679,7 @@ export async function scanCleanupPreviewRenderer(
             documentCanvas,
             pins: 0,
             sourceStatIdentity: baseRaw.document.sourceStatIdentity,
+            ...(baseRaw.document.rasterRecipeDigest === undefined ? {} : {rasterRecipeDigest: baseRaw.document.rasterRecipeDigest}),
             ...(result.outputs[0]?.metadata.outputMode === undefined ? {} : {outputMode: result.outputs[0].metadata.outputMode}),
             pageMetadata: result.pageMetadata,
             outputs: nativeOutputs,
@@ -672,6 +695,15 @@ export async function scanCleanupPreviewRenderer(
         unprovenTermination = getUnprovenNativeTerminationDetail(error) !== undefined;
         throw error;
     } finally {
+        let decryptDisposeError: unknown;
+        try {
+            await previewDecryptScope.dispose();
+        } catch (disposeError) {
+            if (getUnprovenNativeTerminationDetail(disposeError) !== undefined) {
+                unprovenTermination = true;
+                decryptDisposeError = disposeError;
+            }
+        }
         // An analysis evicted while this detail read it is removed by its last reader.
         if (pinned !== null && !unprovenTermination) {
             pinned.pins -= 1;
@@ -695,6 +727,9 @@ export async function scanCleanupPreviewRenderer(
                     force: true,
                 });
             }
+        }
+        if (decryptDisposeError !== undefined) {
+            await Promise.reject(decryptDisposeError);
         }
     }
 }

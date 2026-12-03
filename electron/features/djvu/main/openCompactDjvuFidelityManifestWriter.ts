@@ -14,7 +14,7 @@ interface ICompactDjvuFidelityPage {
 export interface ICompactDjvuFidelityManifestWriter {
     append(pages: readonly ICompactDjvuFidelityPage[]): Promise<void>;
     close(): Promise<void>;
-    abort(): Promise<void>;
+    abort(options?: {remove?: boolean}): Promise<void>;
 }
 
 function serializePage(page: ICompactDjvuFidelityPage) {
@@ -65,13 +65,15 @@ export async function openCompactDjvuFidelityManifestWriter(
                     throw error;
                 }
             },
-            async abort() {
+            async abort(options?: {remove?: boolean}) {
                 if (closed) {
                     return;
                 }
                 closed = true;
                 await handle.close().catch(() => undefined);
-                await rm(temporary, {force: true});
+                if (options?.remove !== false) {
+                    await rm(temporary, {force: true});
+                }
             },
         };
     } catch (error) {

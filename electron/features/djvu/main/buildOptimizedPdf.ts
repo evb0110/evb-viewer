@@ -16,7 +16,7 @@ function throwIfAborted(signal: AbortSignal | undefined) {
     throw signal.reason instanceof Error ? signal.reason : new DOMException('Operation aborted', 'AbortError');
 }
 
-/** Build an optimized PDF from Netpbm image files through the native writer. */
+/** Build an optimized PDF from Netpbm image files through the host-I/O Wasm combiner. */
 export async function buildOptimizedPdf(
     imagePaths: string[],
     dpi: number,

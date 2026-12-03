@@ -1,5 +1,4 @@
 import {join} from 'node:path';
-import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
 
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
@@ -30,7 +29,6 @@ const mocks = vi.hoisted(() => {
         }),
     );
     const resolveNativePageOpsPath = vi.fn((): string | null => '/native/evb-pdf-page-ops');
-    const getPdfNativeToolPaths = vi.fn(() => ({qpdf: '/native/qpdf'}));
     const debug = vi.fn();
 
     return {
@@ -43,7 +41,6 @@ const mocks = vi.hoisted(() => {
         load,
         runNativeToolCommand,
         resolveNativePageOpsPath,
-        getPdfNativeToolPaths,
         debug,
     };
 });
@@ -92,11 +89,6 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
 
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: mocks.resolveNativePageOpsPath}));
 
-vi.mock('@electron/pdf/nativeToolPaths', async (importOriginal) => ({
-    ...(await importOriginal<typeof TViMockOriginalModule>()),
-    getPdfNativeToolPaths: mocks.getPdfNativeToolPaths,
-}));
-
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
         debug: mocks.debug,
@@ -124,7 +116,6 @@ describe('embedBookmarksIntoPdfFile native path', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.resolveNativePageOpsPath.mockReturnValue('/native/evb-pdf-page-ops');
-        mocks.getPdfNativeToolPaths.mockReturnValue({qpdf: '/native/qpdf'});
         mocks.runNativeToolCommand.mockImplementation(
             async (
                 _command: string,

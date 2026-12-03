@@ -1,3 +1,6 @@
+#[path = "../../test-support/external_tool.rs"]
+mod external_tool;
+
 use lopdf::{dictionary, Document, Object, Stream};
 use std::fs::remove_file;
 use std::path::{Path, PathBuf};
@@ -113,7 +116,7 @@ fn parse_ppm(data: &[u8]) -> PpmImage {
 }
 
 fn render_pdftoppm(pdf: &Path, dpi: &str) -> PpmImage {
-    let bin = std::env::var("PDFTOPPM_PATH").unwrap_or_else(|_| "pdftoppm".to_string());
+    let bin = external_tool::tool_path("PDFTOPPM_PATH", "poppler", "pdftoppm");
     let output = Command::new(bin)
         .args([
             "-r",
@@ -770,11 +773,15 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
         "Text widget must paint"
     );
 
-    let text_out = Command::new("pdftotext")
-        .arg(&out)
-        .arg("-")
-        .output()
-        .unwrap();
+    let text_out = Command::new(external_tool::tool_path(
+        "PDFTOTEXT_PATH",
+        "poppler",
+        "pdftotext",
+    ))
+    .arg(&out)
+    .arg("-")
+    .output()
+    .unwrap();
     assert!(text_out.status.success());
     let extracted = String::from_utf8_lossy(&text_out.stdout);
     assert!(
@@ -943,12 +950,16 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
 
     // Password field must not leak plaintext; asterisks must be printed instead.
     let txt = String::from_utf8_lossy(
-        &Command::new("pdftotext")
-            .arg(&out)
-            .arg("-")
-            .output()
-            .unwrap()
-            .stdout,
+        &Command::new(external_tool::tool_path(
+            "PDFTOTEXT_PATH",
+            "poppler",
+            "pdftotext",
+        ))
+        .arg(&out)
+        .arg("-")
+        .output()
+        .unwrap()
+        .stdout,
     )
     .into_owned();
     assert!(!txt.contains("TopSecret"), "Password value leaked: {txt:?}");

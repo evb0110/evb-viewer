@@ -1,5 +1,3 @@
-import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
-
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync} from 'fs';
 import {chmod, copyFile, stat, unlink, writeFile} from 'fs/promises';
@@ -19,10 +17,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@electron/features/documents/main/pdfConformance', () => ({
     analyzePdfConformanceFile: (...args: unknown[]) => mocks.analyzePdfConformanceFile(...args),
     validatePdfFile: (...args: unknown[]) => mocks.validatePdfFile(...args),
-}));
-vi.mock('@electron/pdf/nativeToolPaths', async (importOriginal) => ({
-    ...(await importOriginal<typeof TViMockOriginalModule>()),
-    getPdfNativeToolPaths: () => ({qpdf: '/native/qpdf'}),
 }));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),

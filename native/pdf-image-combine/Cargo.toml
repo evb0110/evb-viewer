@@ -17,6 +17,9 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["wasm-exports"]
 wasm-exports = []
+# Desktop host-file streaming ABI (`evb_host` positional input/output imports).
+# Kept opt-in so the default browser/CLI artifact stays zero-import.
+wasm-host-io = ["wasm-exports"]
 
 [dependencies]
 evb-image-codecs = { version = "0.1.0", path = "../evb-image-codecs" }

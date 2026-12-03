@@ -1,0 +1,32 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /BaseState /OFF /AS [<< /Event /View /Category [/View] /OCGs [5 0 R] >> << /Event /Print /Category [/Print] /OCGs [5 0 R] >>] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10]  >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Resources << /Properties << /L 5 0 R >> >> /Contents 4 0 R  >>
+endobj
+4 0 obj
+<<  /Length 38 >>
+stream
+/OC /L BDC 0 0 1 rg 0 0 10 10 re f EMC
+endstream
+endobj
+5 0 obj
+<< /Type /OCG /Name (usage) /Usage << /View << /ViewState /ON >> /Print << /PrintState /OFF >> >> >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000227 00000 n 
+0000000307 00000 n 
+0000000415 00000 n 
+0000000504 00000 n 
+trailer
+<< /Root 1 0 R /Size 6 >>
+startxref
+620
+%%EOF

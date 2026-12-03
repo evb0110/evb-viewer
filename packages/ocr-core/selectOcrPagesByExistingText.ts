@@ -3,9 +3,6 @@ import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/p
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
 
-/** Stands for a page whose text could not be extracted; it is never read as a page without text. */
-export const OCR_TEXT_PROBE_UNAVAILABLE = '[text-probe-unavailable]';
-
 interface IOcrSelectablePage {
     pageNumber: number;
     languages: readonly string[];
@@ -40,10 +37,10 @@ function resolveHybridPaintedTextBoxes(
 
 /**
  * Which requested pages OCR recognizes, given what each already shows: the
- * writer's visibility report and the page's extracted text (absent, or
- * `OCR_TEXT_PROBE_UNAVAILABLE`, when extraction failed). A page whose text the
- * writer cannot replace safely is skipped rather than failing the run after
- * recognition.
+ * writer's visibility report and the page's extracted text (absent from
+ * `texts` when extraction failed; any present string — including `""` — is
+ * treated as available text verbatim). A page whose text the writer cannot
+ * replace safely is skipped rather than failing the run after recognition.
  */
 export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(input: {
     pages: readonly TPage[];
@@ -72,8 +69,8 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
     for (const page of input.pages) {
         const pageVisibility = input.visibility.get(page.pageNumber);
         const unsupported = pageVisibility?.unsupported ?? null;
-        const extractedText = input.texts.get(page.pageNumber) ?? OCR_TEXT_PROBE_UNAVAILABLE;
-        if (extractedText === OCR_TEXT_PROBE_UNAVAILABLE) {
+        const extractedText = input.texts.get(page.pageNumber);
+        if (extractedText === undefined) {
             const canReplaceWithoutTextProbe =
                 input.supersessionPolicy === 'replace-all' ||
                 (input.supersessionPolicy === 'replace-evb' && pageVisibility?.evbOcrLayer === true);

@@ -6,8 +6,7 @@ import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
 import {renderPdfCanvasFidelityMetrics} from '@tests/helpers/renderPdfCanvasFidelityMetrics';
 import {afterEach, describe, expect, it} from 'vitest';
 import type {Page} from 'puppeteer-core';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
-import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {readPdfMetadataWithQpdf} from '@tests/e2e/electron/helpers/fixtures';
 import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
@@ -209,13 +208,8 @@ describe('Optimize PDF saves only smaller copies', () => {
         async () => {
             const {page, inputPath, outputPath} = await openFixture(SCAN_FIXTURE);
             const original = readFileSync(inputPath);
-            const tools = getPdfNativeToolPaths();
-            const {stdout: text} = await execFileAsync(tools.pdftotext, [inputPath, '-'], {
-                env: {
-                    ...process.env,
-                    ...buildPopplerEnv(tools),
-                },
-            });
+            const pdftotext = resolveExternalPdfOracle('pdftotext');
+            const {stdout: text} = await execFileAsync(pdftotext, [inputPath, '-']);
             for (const number of [1, 2, 3]) {
                 expect(text).toContain(`Synthetic searchable scan page ${number}`);
             }
@@ -249,12 +243,7 @@ describe('Optimize PDF saves only smaller copies', () => {
             expect(await page.$eval('.app-toast', (element) => element.textContent ?? '')).toContain('Optimized PDF saved');
             expect(existsSync(outputPath), 'the Black and white copy is written').toBe(true);
             expect(statSync(outputPath).size).toBeLessThan(original.length);
-            const {stdout: optimizedText} = await execFileAsync(tools.pdftotext, [outputPath, '-'], {
-                env: {
-                    ...process.env,
-                    ...buildPopplerEnv(tools),
-                },
-            });
+            const {stdout: optimizedText} = await execFileAsync(pdftotext, [outputPath, '-']);
             for (const number of [1, 2, 3]) {
                 expect(optimizedText).toContain(`Synthetic searchable scan page ${number}`);
             }
@@ -272,16 +261,12 @@ describe('Optimize PDF saves only smaller copies', () => {
         async () => {
             const {page, inputPath, outputPath} = await openFixture(TYPESET_PHOTO_FIXTURE);
             const original = readFileSync(inputPath);
-            const tools = getPdfNativeToolPaths();
-            const env = {
-                ...process.env,
-                ...buildPopplerEnv(tools),
-            };
-            const {stdout: originalText} = await execFileAsync(tools.pdftotext, [inputPath, '-'], {env});
+            const pdftotext = resolveExternalPdfOracle('pdftotext');
+            const pdfimages = resolveExternalPdfOracle('pdfimages');
+            const {stdout: originalText} = await execFileAsync(pdftotext, [inputPath, '-']);
             expect(originalText).toContain('A typeset book with a photograph');
-            expect(tools.pdfimages, 'the PDF image inspector must run').toBeTruthy();
             const imageDimensions = async (path: string) => {
-                const {stdout} = await execFileAsync(tools.pdfimages!, ['-list', path], {env});
+                const {stdout} = await execFileAsync(pdfimages, ['-list', path]);
                 return stdout
                     .split('\n')
                     .filter((line) => /^\s*\d+\s+\d+\s+image\s/u.test(line))
@@ -307,7 +292,7 @@ describe('Optimize PDF saves only smaller copies', () => {
             expect(existsSync(outputPath), `Balanced scanned PDF must save a smaller typeset-photo copy; UI: ${notice}`).toBe(true);
             const optimized = readFileSync(outputPath);
             expect(optimized.length).toBeLessThanOrEqual(original.length * 0.6);
-            const {stdout: optimizedText} = await execFileAsync(tools.pdftotext, [outputPath, '-'], {env});
+            const {stdout: optimizedText} = await execFileAsync(pdftotext, [outputPath, '-']);
             expect(optimizedText).toBe(originalText);
             expect(await imageDimensions(outputPath)).toEqual([[400, 300]]);
             await readPdfMetadataWithQpdf(outputPath);
@@ -343,14 +328,8 @@ describe('Optimize PDF saves only smaller copies', () => {
             expect(optimized.length).toBeLessThan(original.length);
             expect((await PDFDocument.load(optimized)).getPageCount()).toBe(4);
             await readPdfMetadataWithQpdf(outputPath);
-            const tools = getPdfNativeToolPaths();
-            expect(tools.pdfimages, 'the PDF image inspector must run').toBeTruthy();
-            const {stdout} = await execFileAsync(tools.pdfimages!, ['-list', outputPath], {
-                env: {
-                    ...process.env,
-                    ...buildPopplerEnv(tools),
-                },
-            });
+            const pdfimages = resolveExternalPdfOracle('pdfimages');
+            const {stdout} = await execFileAsync(pdfimages, ['-list', outputPath]);
             const images = stdout
                 .split('\n')
                 .filter((line) => /^\s*\d+\s+\d+\s+image\s/u.test(line))

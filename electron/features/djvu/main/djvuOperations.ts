@@ -407,9 +407,9 @@ async function runCoalescedPreviewRequest<TResult>(
                 perOwnerLimit: maxInFlight,
                 resources: {
                     cpuTokens: 1,
-                    // The PNG encoder runs under this lease, on up to a 45 MP page.
+                    // Both the DjVu Wasm renderer and the PNG encoder run under this lease, on up to a 45 MP page.
                     estimatedResidentBytes: resolveDjvuPreviewResidentBytes(mainJobBroker.getSnapshot().capacity),
-                    nativeProcesses: 1,
+                    nativeProcesses: 0,
                     ioWeight: 1,
                 },
                 signal: abortController.signal,

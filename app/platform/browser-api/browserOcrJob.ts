@@ -6,6 +6,7 @@ import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browser
 import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi, renderBrowserOcrRaster} from '@app/platform/browser-api/browserOcrRaster';
 import {
+    isRepeatHybridVisibility,
     openBrowserEvbStrippedPdfForPages,
     readBrowserOcrVisibility,
     resolveBrowserPagePaintedBoxes,
@@ -48,7 +49,8 @@ import {canReadEarlyPrintForSelection} from '@ocr-core/multilingualFusion';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {OcrFatalJobError, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
-import {OCR_TEXT_PROBE_UNAVAILABLE, selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
+import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
+import {readPdfjsPageText, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
 
 type TBrowserOcrImage = TBrowserOcrRecognizeRequest['payload']['image'];
 
@@ -227,6 +229,23 @@ async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: Ab
 }
 
 /**
+ * Reads whole-page text (`textBox: 'media'` + opt-in `/ActualText`) through
+ * the shared PDF.js OCR-probe owner so browser and extension OCR follow the
+ * desktop whole-page baseline. Cropped-only authored text now keeps its page
+ * out of browser/extension OCR across all supersession policies (including
+ * `replace-all`), matching desktop. Failure is returned as a discriminated
+ * `unavailable` status and never treated as an empty page.
+ */
+function probePageTextForOcr(page: IPdfPage, signal: AbortSignal): Promise<TPdfjsPageTextResult> {
+    return awaitWithAbort(
+        readPdfjsPageText(page, {
+            purpose: 'ocr-probe',
+            signal,
+        }),
+        signal,
+    );
+}
+/**
  * A copy of a page raster for one engine request, which takes what it is
  * sent: the page keeps its own raster for its next pass. A copy that fails
  * closes every tile it already copied.
@@ -385,13 +404,21 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         await runBounded(codes, prepConcurrency, downloadSignal, (code, _index, laneSignal) => ensureSingleModelBounded(code, laneSignal));
     };
 
-    const pdf = await loadBrowserPdfjsDocument(input.sourceRef);
+    // Scope `stopAtErrors: true` strictly to existing-text probing so damaged
+    // Form/content streams fail closed during selection without truncating
+    // tolerant operator-list DPI inspection or page rasterization.
+    const probePdf = await loadBrowserPdfjsDocument(input.sourceRef, {stopAtErrors: true});
     let stagedLease: string | null = null;
     let outcome: TBrowserOcrJobOutcome;
+    const renderDpi = input.options.renderDpi;
+    const sourceDpiByPage = new Map<number, number>();
+    const queue: Array<IOcrSearchablePdfPage & {paintedTextBoxes?: readonly TPdfOcrNormalizedBox[]}> = [];
+    let finestSourceDpi: number | null = null;
+    const pageAreas = new Map<number, number>();
     try {
         // A page past the document's end is refused before the selection expands
         // or any model downloads for it.
-        assertOcrPageSelectionWithinDocument(input.selection, pdf.numPages);
+        assertOcrPageSelectionWithinDocument(input.selection, probePdf.numPages);
         const pages = [...iterateOcrPageRequestBatches(input.selection)].flat();
 
         stage('pdf-prep');
@@ -404,15 +431,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             errors.push(visibility.warning);
         }
         const strippedPdf = await openBrowserEvbStrippedPdfForPages(source, pages, visibility.visibility, signal);
-        // Probe selected pages once with bounded concurrency; all lanes receive the same DPI.
-        const renderDpi = input.options.renderDpi;
-        const sourceDpiByPage = new Map<number, number>();
-        const queue: Array<IOcrSearchablePdfPage & {paintedTextBoxes?: readonly TPdfOcrNormalizedBox[]}> = [];
-        let finestSourceDpi: number | null = null;
-        const pageAreas = new Map<number, number>();
-        if (renderDpi === undefined) {
-            stage('dpi-inspection');
-        }
         let probedPages;
         try {
             probedPages = await runBounded(pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
@@ -420,42 +438,55 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 // A page PDF.js cannot open reads as unknown text, never as an empty page.
                 let page: IPdfPage | null = null;
                 try {
-                    page = await getPdfPageWithAbort(pdf, request.pageNumber, probeSignal);
+                    page = await getPdfPageWithAbort(probePdf, request.pageNumber, probeSignal);
                 } catch {
                     throwIfAborted(probeSignal);
                 }
                 try {
                     throwIfAborted(probeSignal);
-                    const textProbe = await awaitWithAbort(probePdfjsPageTextAndBoxes(page, OCR_TEXT_PROBE_UNAVAILABLE), probeSignal);
+                    const textProbe: TPdfjsPageTextResult = page
+                        ? await probePageTextForOcr(page, probeSignal)
+                        : {
+                              status: 'unavailable',
+                              reason: 'extraction-failed',
+                              message: 'Page could not be opened by PDF.js',
+                          };
                     throwIfAborted(probeSignal);
-                    const paintedBoxes = await resolveBrowserPagePaintedBoxes(
-                        visibility.visibility.get(request.pageNumber),
-                        strippedPdf,
-                        request.pageNumber,
-                        textProbe.boxes,
-                        probeSignal,
-                    );
+                    const pageTexts = new Map<number, string>();
+                    if (textProbe.status === 'available') {
+                        pageTexts.set(request.pageNumber, textProbe.text);
+                    }
+                    const pageVisibility = visibility.visibility.get(request.pageNumber);
+                    let paintedBoxes: TPdfOcrNormalizedBox[] | undefined;
+                    if (pageVisibility?.paintedText === true && pageVisibility.unsupported === null) {
+                        const fallbackBoxes =
+                            page !== null && !isRepeatHybridVisibility(pageVisibility)
+                                ? (await awaitWithAbort(probePdfjsPageTextAndBoxes(page, ''), probeSignal)).boxes
+                                : undefined;
+                        paintedBoxes = await resolveBrowserPagePaintedBoxes(
+                            pageVisibility,
+                            strippedPdf,
+                            request.pageNumber,
+                            fallbackBoxes,
+                            probeSignal,
+                        );
+                    }
                     const selection = selectOcrPagesByExistingText({
                         pages: [request],
                         supersessionPolicy: input.options.supersessionPolicy ?? 'missing-only',
                         visibility: visibility.visibility,
-                        texts: new Map([[request.pageNumber, textProbe.text]]),
+                        texts: pageTexts,
                         textBoxes: new Map([[request.pageNumber, paintedBoxes]]),
                     });
                     let pageArea = 0;
-                    let sourceDpi: number | undefined;
                     if (page && selection.pages.length > 0) {
                         const viewport = page.getViewport({scale: 1});
                         pageArea = viewport.width * viewport.height;
-                        if (renderDpi === undefined) {
-                            sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal, viewport.userUnit);
-                        }
                     }
                     return {
                         pageNumber: request.pageNumber,
                         selection,
                         pageArea,
-                        sourceDpi,
                     };
                 } finally {
                     page?.cleanup();
@@ -472,15 +503,50 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 continue;
             }
             pageAreas.set(probed.pageNumber, probed.pageArea);
-            if (probed.sourceDpi !== undefined) {
-                sourceDpiByPage.set(probed.pageNumber, probed.sourceDpi);
-                finestSourceDpi = Math.max(finestSourceDpi ?? 0, probed.sourceDpi);
-            }
         }
-        // Progress counts the pages being recognized, perhaps none: a kept page is not one.
-        if (totalPages !== queue.length) {
-            totalPages = queue.length;
-            stage(lastPhase);
+    } finally {
+        await probePdf.loadingTask.destroy().catch(() => {});
+    }
+
+    // Progress counts the pages being recognized, perhaps none: a kept page is not one.
+    if (totalPages !== queue.length) {
+        totalPages = queue.length;
+        stage(lastPhase);
+    }
+    throwIfAborted(signal);
+    const renderPdf = queue.length > 0 ? await loadBrowserPdfjsDocument(input.sourceRef) : null;
+    try {
+        // Inspect queued pages' dominant image DPI on the tolerant document so
+        // non-fatal Form/shading errors do not truncate operator lists before
+        // calculating render resolution and lane sizing.
+        if (renderPdf !== null && renderDpi === undefined) {
+            stage('dpi-inspection');
+            const inspectedDpis = await runBounded(queue, prepConcurrency, signal, async (request, _index, probeSignal) => {
+                throwIfAborted(probeSignal);
+                let page: IPdfPage | null = null;
+                try {
+                    page = await getPdfPageWithAbort(renderPdf, request.pageNumber, probeSignal);
+                } catch {
+                    throwIfAborted(probeSignal);
+                }
+                try {
+                    throwIfAborted(probeSignal);
+                    if (!page) {
+                        return {pageNumber: request.pageNumber, sourceDpi: undefined};
+                    }
+                    const viewport = page.getViewport({scale: 1});
+                    const sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal, viewport.userUnit);
+                    return {pageNumber: request.pageNumber, sourceDpi};
+                } finally {
+                    page?.cleanup();
+                }
+            });
+            for (const inspected of inspectedDpis) {
+                if (inspected.sourceDpi !== undefined) {
+                    sourceDpiByPage.set(inspected.pageNumber, inspected.sourceDpi);
+                    finestSourceDpi = Math.max(finestSourceDpi ?? 0, inspected.sourceDpi);
+                }
+            }
         }
         // Only the pages left to recognize need models; none, and nothing downloads.
         const modelCodes = withOcrModelSublanguages(queue.flatMap((page) => page.languages) as TOcrModelCode[]);
@@ -493,6 +559,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 getErrorMessage(error),
             );
         }
+        throwIfAborted(signal);
         const extractionDpi = resolveOcrExtractionDpi(renderDpi ?? finestSourceDpi);
         const cleanupMode =
             input.options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(input.options.preprocessingMode);
@@ -532,7 +599,10 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
          */
         const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal): Promise<IOcrPageRaster<TBrowserOcrImage>> => {
             throwIfAborted(pageSignal);
-            const page = await getPdfPageWithAbort(pdf, pageNumber, pageSignal);
+            if (!renderPdf) {
+                throw new Error('OCR render document is unavailable');
+            }
+            const page = await getPdfPageWithAbort(renderPdf, pageNumber, pageSignal);
             try {
                 const size = getBrowserOcrRasterSize(page, dpi);
                 const rendered = {
@@ -732,7 +802,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             });
         }
     } finally {
-        await pdf.loadingTask.destroy().catch(() => {});
+        await renderPdf?.loadingTask.destroy().catch(() => {});
     }
     if (signal.aborted) {
         if (stagedLease !== null) {

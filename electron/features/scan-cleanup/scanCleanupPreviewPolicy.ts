@@ -1,5 +1,3 @@
-import {dirname} from 'path';
-import {fileURLToPath} from 'url';
 import type {
     TScanCleanupErrorCode,
     IScanCleanupErrorEnvelope,
@@ -11,8 +9,11 @@ import {isRecord} from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 import type {IJobBrokerRequest, IJobResourceVector} from '@electron/resources/jobBroker';
 import {mainJobBroker} from '@electron/resources/jobBroker';
-import {resolveNativeToolPath} from '@electron/native-tools/resolveNativeToolPath';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import {
+    getScanCleanupEngineIdentitySync,
+    isScanCleanupEngineError,
+    resolveScanCleanupSingleWasmPath,
+} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {SCAN_CLEANUP_PAGE_SCOPE_ERROR_CODE, ScanCleanupPageScopeError} from '@evb/scan-cleanup/core/pageScope';
 import {ScanCleanupInsufficientScratchError, ScanCleanupNativeToolUnavailableError} from '@evb/scan-cleanup/core/errors';
@@ -23,21 +24,28 @@ import {
     resolveScanCleanupMatchedCanvasMaxPixels,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
 
-const currentDir = dirname(fileURLToPath(import.meta.url));
-
 export function resolveScanCleanupPreviewPath() {
-    return resolveNativeToolPath({
-        binaryName: process.platform === 'win32' ? 'evb-scan-cleanup.exe' : 'evb-scan-cleanup',
-        crateName: 'scan-cleanup',
-        currentDir,
-        envOverridePath: runtimeConfig.scanCleanupPath,
-        isPackaged: currentDir.includes('app.asar'),
-    });
+    return getScanCleanupEngineIdentitySync() === null ? null : resolveScanCleanupSingleWasmPath();
 }
 
 export function classifyScanCleanupPreviewError(error: unknown, aborted: boolean): TScanCleanupErrorCode {
     if (aborted) {
         return 'canceled';
+    }
+    if (isScanCleanupEngineError(error)) {
+        if (error.nativeErrorCode !== undefined) {
+            return error.nativeErrorCode;
+        }
+        if (error.code === 'ENGINE_UNAVAILABLE') {
+            return 'tools-unavailable';
+        }
+        if (error.code === 'ENGINE_MEMORY_BOUND') {
+            return 'too-large';
+        }
+        if (error.code === 'ENGINE_INVALID_REQUEST') {
+            return 'invalid-request';
+        }
+        return 'native-failure';
     }
     const errorCode = error && typeof error === 'object' && 'code' in error ? (error as {code?: unknown}).code : undefined;
     if (typeof errorCode === 'string' && SCAN_CLEANUP_ERROR_CODES.includes(errorCode as TScanCleanupErrorCode)) {
@@ -163,7 +171,7 @@ export function createScanCleanupPreviewBrokerRequest(input: {
 
 export interface IScanCleanupRasterAdmissionPolicy {
     rasterConcurrency: number;
-    /** Partitioned Rayon thread cap for `evb-scan-cleanup` sidecar work. */
+    /** Partitioned Rayon thread cap for Wasm scan-cleanup worker execution. */
     sidecarThreads?: number;
     /** Total broker CPU tokens admitted for the bulk Scan Cleanup lease. */
     cpuTokens?: number;

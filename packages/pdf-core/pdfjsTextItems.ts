@@ -164,6 +164,66 @@ export function restorePdfjsRtlItemTexts(items: readonly IPdfjsTextItem[]) {
     });
 }
 
+export interface IPositionedPdfjsGlyphMerger<TItem extends IPdfjsTextItem = IPdfjsTextItem> {
+    push(item: TItem, restoredText: string): void;
+    finish(): void;
+}
+
+/**
+ * Shared stateful merger for positioned single-glyph runs. Both the mapped
+ * array helper (`mergePositionedPdfjsGlyphItems`) and bounded streaming visible
+ * text accumulation feed restored items through this single owner so glyph
+ * adjacency and mark-advance drop rules never diverge.
+ */
+export function createPositionedPdfjsGlyphMerger<TItem extends IPdfjsTextItem>(
+    onEmit: (item: TItem) => void,
+): IPositionedPdfjsGlyphMerger<TItem> {
+    let pending: TItem | undefined;
+    let pendingIsGlyphRun = false;
+
+    return {
+        push(item, restoredText) {
+            if (restoredText === '' && item.text !== '') {
+                return;
+            }
+            const isGlyphRun = isPdfjsGlyphRun(restoredText);
+            if (
+                pending !== undefined &&
+                pendingIsGlyphRun &&
+                isGlyphRun &&
+                !/^\s/u.test(restoredText) &&
+                hasGlyphGeometry(pending) &&
+                hasGlyphGeometry(item) &&
+                areAdjacentPdfjsGlyphs(pending, pending.text, item)
+            ) {
+                pending = {
+                    ...pending,
+                    text: pending.text + restoredText,
+                    separatorAfter: item.separatorAfter,
+                    transform: item.transform,
+                    width: item.width,
+                };
+                return;
+            }
+            if (pending !== undefined) {
+                onEmit(pending);
+            }
+            pending = {
+                ...item,
+                text: restoredText,
+            };
+            pendingIsGlyphRun = isGlyphRun;
+        },
+        finish() {
+            if (pending !== undefined) {
+                onEmit(pending);
+                pending = undefined;
+                pendingIsGlyphRun = false;
+            }
+        },
+    };
+}
+
 /**
  * The items with PDF.js's right-to-left changes undone and each word's
  * positioned glyphs joined into one item, so a search assembler's item
@@ -172,38 +232,13 @@ export function restorePdfjsRtlItemTexts(items: readonly IPdfjsTextItem[]) {
 export function mergePositionedPdfjsGlyphItems<TItem extends IPdfjsTextItem>(items: readonly TItem[]) {
     const texts = restorePdfjsRtlItemTexts(items);
     const merged: TItem[] = [];
-    let previousIsGlyphRun = false;
-    items.forEach((item, index) => {
-        const text = texts[index]!;
-        if (text === '' && item.text !== '') {
-            return;
-        }
-        const isGlyphRun = isPdfjsGlyphRun(text);
-        const previous = merged.at(-1);
-        if (
-            previous !== undefined &&
-            previousIsGlyphRun &&
-            isGlyphRun &&
-            !/^\s/u.test(text) &&
-            hasGlyphGeometry(previous) &&
-            hasGlyphGeometry(item) &&
-            areAdjacentPdfjsGlyphs(previous, previous.text, item)
-        ) {
-            merged[merged.length - 1] = {
-                ...previous,
-                text: previous.text + text,
-                separatorAfter: item.separatorAfter,
-                transform: item.transform,
-                width: item.width,
-            };
-            return;
-        }
-        merged.push({
-            ...item,
-            text,
-        });
-        previousIsGlyphRun = isGlyphRun;
+    const merger = createPositionedPdfjsGlyphMerger<TItem>((item) => {
+        merged.push(item);
     });
+    for (let index = 0; index < items.length; index += 1) {
+        merger.push(items[index]!, texts[index]!);
+    }
+    merger.finish();
     return merged;
 }
 

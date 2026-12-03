@@ -14,6 +14,7 @@ import type {
 import type {TJobId} from '@contracts/shared';
 import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
 import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import {getScanCleanupHostRendererExtensions} from '@evb/scan-cleanup/core/types';
 import {
     runScanCleanupDetection,
     type IScanCleanupDetectionDependencies,
@@ -34,6 +35,8 @@ import {
 import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {getErrorMessage} from '@electron/utils/error';
 import {createStableJobBrokerOwnerId} from '@electron/resources/jobBroker';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
+import {createPdfJobDecryptScope, runWithOwnedDecryptScope} from '@electron/pdf/sourceDpiDetection';
 import {
     releaseScanCleanupDetectionResultStoreOwner,
     releaseScanCleanupDetectionResultStoreForOwner,
@@ -67,6 +70,8 @@ import {registerMainOperation, type IRegisteredMainOperation} from '@electron/op
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {createScanCleanupPlacementAnchorCalibrations} from '@evb/scan-cleanup/core/createScanCleanupPlacementAnchorCalibrations';
+import {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import {createScanCleanupHostRenderers} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
 
 const logger = createLogger('scan-cleanup-detection');
 function logScanCleanupMessage(level: 'debug' | 'error' | 'info' | 'warn', message: string) {
@@ -439,6 +444,36 @@ export function scanCleanupDetectionOwner(
                                 if (fileSystem === undefined) {
                                     throw new Error('Scan cleanup detection requires injected filesystem capabilities');
                                 }
+                                let activeDocument: IRetainedDocument | null = null;
+                                const usesHostRaster =
+                                    dependencies.renderScanPage !== undefined ||
+                                    getScanCleanupHostRendererExtensions(dependencies.renderPage)?.renderStructured !== undefined;
+                                const resolvePageGeometry = async (_sourcePath: string, pageNumber: number, sig?: AbortSignal) => {
+                                    if (activeDocument === null) {
+                                        return undefined;
+                                    }
+                                    try {
+                                        const store = await rawRasterRetention.pageSizeStore(activeDocument, sig ?? job.signal);
+                                        return await store.getPage(pageNumber);
+                                    } catch {
+                                        return undefined;
+                                    }
+                                };
+                                const hostDetectionRenderers = usesHostRaster
+                                    ? createScanCleanupHostRenderers({
+                                          getBrokerRun: () => brokerRun,
+                                          resolvePageGeometry,
+                                          legacyPositionalDpiIncludesUserUnit: true,
+                                      })
+                                    : null;
+                                const hostDetectionBatchRenderer =
+                                    usesHostRaster && dependencies.renderPageBatch !== undefined
+                                        ? createScanCleanupHostRasterBatchRenderer({
+                                              fileSystem,
+                                              resolvePageGeometry,
+                                              legacyDpiIncludesUserUnit: true,
+                                          })
+                                        : dependencies.renderPageBatch;
                                 const detectionDependencies: IScanCleanupDetectionDependencies = bindScanCleanupTerminationProof(
                                     {
                                         evidenceDirectory: runtimeConfig.test.scanCleanupEvidenceDirectory,
@@ -448,30 +483,43 @@ export function scanCleanupDetectionOwner(
                                             : {getAvailableScratchBytes: dependencies.getAvailableScratchBytes}),
                                         getTempDir: dependencies.getTempDir,
                                         getPdftoppmBinary: dependencies.getPdftoppmBinary,
-                                        ...(dependencies.getPdfinfoBinary === undefined
-                                            ? {}
-                                            : {getPdfinfoBinary: dependencies.getPdfinfoBinary}),
-                                        ...(dependencies.getQpdfBinary === undefined ? {} : {getQpdfBinary: dependencies.getQpdfBinary}),
+                                        ...(!usesHostRaster && dependencies.getQpdfBinary !== undefined
+                                            ? {getQpdfBinary: dependencies.getQpdfBinary}
+                                            : {}),
                                         ...(dependencies.runCommand === undefined ? {} : {runCommand: dependencies.runCommand}),
                                         resolveBinary: dependencies.resolveBinary,
-                                        renderPage: dependencies.renderPage,
-                                        renderPagePpm: dependencies.renderPagePpm,
-                                        ...(dependencies.renderPageBatch === undefined
+                                        renderPage: hostDetectionRenderers?.renderPage ?? dependencies.renderPage,
+                                        renderPagePpm: hostDetectionRenderers?.renderPagePpm ?? dependencies.renderPagePpm,
+                                        ...(hostDetectionBatchRenderer === undefined ? {} : {renderPageBatch: hostDetectionBatchRenderer}),
+                                        ...(dependencies.isPreviewPending === undefined
                                             ? {}
-                                            : {renderPageBatch: dependencies.renderPageBatch}),
+                                            : {isPreviewPending: dependencies.isPreviewPending}),
                                         runSidecar: dependencies.runSidecar,
                                     },
                                     brokerRun,
                                 );
+                                const pageOpsBinaryPath = resolveNativePageOpsPath();
+                                const detectDecryptScope = createPdfJobDecryptScope({
+                                    sourcePath: materializedRequest.sourcePdfPath,
+                                    scratchRoot: dependencies.getTempDir(),
+                                    ownerId: `scan-cleanup-detect:${jobId}`,
+                                    ...(brokerRun === undefined ? {} : {brokerRun}),
+                                    ...(pageOpsBinaryPath === null ? {} : {pageOpsBinaryPath}),
+                                    log: logScanCleanupMessage,
+                                });
                                 // Preview and detection share the retained document's
                                 // bounded stores. Keep this view narrow so detection
                                 // reuses their ownership without taking a
                                 // document-sized snapshot.
                                 const detectionRetention: IScanCleanupDetectionRetention<IRetainedDocument> = {
-                                    openDocument: (request) => rawRasterRetention.openDocument(request, ownerId),
+                                    openDocument: async (openReq) => {
+                                        const opened = await rawRasterRetention.openDocument(openReq, ownerId);
+                                        activeDocument = opened;
+                                        return opened;
+                                    },
                                     pageCount: rawRasterRetention.pageCount,
                                     pageSizeStore: rawRasterRetention.pageSizeStore,
-                                    rasterPages: (doc, sig) => rawRasterRetention.rasterPageSource(doc, sig, brokerRun),
+                                    rasterPages: (doc, sig) => rawRasterRetention.rasterPageSource(doc, sig, brokerRun, detectDecryptScope),
                                     retainedPaths: rawRasterRetention.retainedPaths,
                                     claimRaster: (document, pageNumber, dpi) =>
                                         rawRasterRetention.claimRaster(document, pageNumber, dpi, ownerId),
@@ -482,32 +530,46 @@ export function scanCleanupDetectionOwner(
                                         rawRasterRetention.evictRaster(document, pageNumber, dpi, ownerId),
                                     release: (document) => rawRasterRetention.release(document, ownerId),
                                 };
-                                const detection = await runScanCleanupDetection(
-                                    materializedRequest,
-                                    job.signal,
-                                    detectionRetention,
-                                    {
-                                        ...detectionDependencies,
-                                        onResultStoreReady: (store) => detectionLifecycle.ownResultStore(jobId, store),
-                                    },
-                                    {
-                                        rasterConcurrency: rasterPolicy.rasterConcurrency,
-                                        ...(rasterPolicy.sidecarThreads === undefined ? {} : {sidecarThreads: rasterPolicy.sidecarThreads}),
-                                        ...(rasterPolicy.cpuTokens === undefined ? {} : {cpuTokens: rasterPolicy.cpuTokens}),
-                                        ...(rasterPolicy.serializeStages === undefined
-                                            ? {}
-                                            : {serializeStages: rasterPolicy.serializeStages}),
-                                        ...(rasterPolicy.rasterMaxPixels === undefined
-                                            ? {}
-                                            : {rasterMaxPixels: rasterPolicy.rasterMaxPixels}),
-                                        ...(rasterPolicy.totalRamBytes === undefined ? {} : {totalRamBytes: rasterPolicy.totalRamBytes}),
-                                    },
-                                    (nextResults, progress, documentCanvasSignature) => {
-                                        job.publish(
-                                            runningScanCleanupDetectionJobState(jobId, nextResults, progress, documentCanvasSignature),
-                                        );
-                                    },
-                                    logScanCleanupMessage,
+                                const detection = await runWithOwnedDecryptScope(
+                                    detectDecryptScope,
+                                    () =>
+                                        runScanCleanupDetection(
+                                            materializedRequest,
+                                            job.signal,
+                                            detectionRetention,
+                                            {
+                                                ...detectionDependencies,
+                                                onResultStoreReady: (store) => detectionLifecycle.ownResultStore(jobId, store),
+                                            },
+                                            {
+                                                rasterConcurrency: rasterPolicy.rasterConcurrency,
+                                                ...(rasterPolicy.sidecarThreads === undefined
+                                                    ? {}
+                                                    : {sidecarThreads: rasterPolicy.sidecarThreads}),
+                                                ...(rasterPolicy.cpuTokens === undefined ? {} : {cpuTokens: rasterPolicy.cpuTokens}),
+                                                ...(rasterPolicy.serializeStages === undefined
+                                                    ? {}
+                                                    : {serializeStages: rasterPolicy.serializeStages}),
+                                                ...(rasterPolicy.rasterMaxPixels === undefined
+                                                    ? {}
+                                                    : {rasterMaxPixels: rasterPolicy.rasterMaxPixels}),
+                                                ...(rasterPolicy.totalRamBytes === undefined
+                                                    ? {}
+                                                    : {totalRamBytes: rasterPolicy.totalRamBytes}),
+                                            },
+                                            (nextResults, progress, documentCanvasSignature) => {
+                                                job.publish(
+                                                    runningScanCleanupDetectionJobState(
+                                                        jobId,
+                                                        nextResults,
+                                                        progress,
+                                                        documentCanvasSignature,
+                                                    ),
+                                                );
+                                            },
+                                            logScanCleanupMessage,
+                                        ),
+                                    'Scan cleanup detection decrypt derived view disposal reported unproven termination',
                                 );
                                 if (detection.resultStore.pageCount > SCAN_CLEANUP_STREAMING_BATCH_PAGES) {
                                     if (job.signal.aborted || detectionLifecycle.activeJob(ownerId)?.jobId !== jobId) {

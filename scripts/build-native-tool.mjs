@@ -74,12 +74,37 @@ export function parseNativeToolBuildRequest(argv) {
     };
 }
 
+// Dev/benchmark/oracle-only native binaries that are retired from desktop packaging
+// (`--all`) but remain buildable on demand via `node scripts/build-native-tool.mjs <tool>`.
+const DEV_ONLY_NATIVE_TOOLS = new Map([
+    [
+        'pdf-image-combine',
+        {
+            binaryName: 'evb-pdf-image-combine',
+            crateName: 'pdf-image-combine',
+            familyId: 'pdf-image-combine',
+            stagingName: 'pdf-image-combine',
+        },
+    ],
+    [
+        'scan-cleanup',
+        {
+            binaryName: 'evb-scan-cleanup',
+            crateName: 'scan-cleanup',
+            familyId: 'scan-cleanup',
+            stagingName: 'scan-cleanup',
+        },
+    ],
+]);
+
 async function resolveTools(request) {
     const {GENERATED_NATIVE_TOOL_RESOURCES, getGeneratedNativeToolResource} = await tsImport(
         './nativeResourceManifest.ts',
         import.meta.url,
     );
-    return request.all ? [...GENERATED_NATIVE_TOOL_RESOURCES] : request.toolIds.map((toolId) => getGeneratedNativeToolResource(toolId));
+    return request.all
+        ? [...GENERATED_NATIVE_TOOL_RESOURCES]
+        : request.toolIds.map((toolId) => DEV_ONLY_NATIVE_TOOLS.get(toolId) ?? getGeneratedNativeToolResource(toolId));
 }
 
 function commandVersion(command) {

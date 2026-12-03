@@ -47,7 +47,7 @@ function layerPage(pageNumber: number) {
         pageNumber,
         evbOcrLayer: true,
         paintedText: false,
-        hiddenText: true,
+        hiddenText: false,
         uncertain: null,
         unsupported: null,
         evbOcrLines: engine.lines,

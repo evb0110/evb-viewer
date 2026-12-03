@@ -6,6 +6,7 @@ import {mkdtemp, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises
 import {dirname, basename, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tsImport} from 'tsx/esm/api';
+import {isExternalPdfOracleTool, resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
 import {runDiagnosticCommand} from './scan-cleanup-command.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -14,22 +15,18 @@ const {sha256ScanCleanupFile, verifyScanCleanupProvenanceStampHex} = await tsImp
     import.meta.url,
 );
 const {resolveCliNativeToolPath} = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
-const AUDIT_TOOL_CRATES = {
-    qpdf: 'qpdf',
-    pdftoppm: 'poppler',
-    pdfinfo: 'poppler',
-    pdfimages: 'poppler',
-};
 const auditToolPaths = new Map();
 function resolveAuditTool(command) {
-    const crate = AUDIT_TOOL_CRATES[command];
-    if (crate === undefined) {
+    if (!isExternalPdfOracleTool(command) && command !== 'qpdf') {
         return command;
     }
     let resolved = auditToolPaths.get(command);
     if (resolved === undefined) {
-        const envOverride = command === 'pdfimages' ? process.env.EVB_PDFIMAGES_PATH : undefined;
-        resolved = resolveCliNativeToolPath(command, crate, projectRoot, envOverride) ?? command;
+        if (isExternalPdfOracleTool(command)) {
+            resolved = resolveExternalPdfOracle(command);
+        } else {
+            resolved = resolveCliNativeToolPath('qpdf', 'qpdf', projectRoot, process.env.EVB_QPDF_PATH) ?? command;
+        }
         if (process.platform === 'win32' && command === 'pdfimages' && resolved.toLowerCase().endsWith('.mjs')) {
             // CreateProcess does not dispatch .mjs files when shell execution is disabled.
             resolved = {

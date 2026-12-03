@@ -9,6 +9,8 @@ import {
     type IScanCleanupWorkerPaths,
 } from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
 import {reclaimScanCleanupCheckpointOwner} from '@evb/scan-cleanup/core/conversionCheckpoint';
+import {SCAN_CLEANUP_HOST_RASTER_SENTINEL} from '@evb/scan-cleanup/core/types';
+import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
 import {getWorkerTaskFailureReceipt, rememberWorkerTaskFailureReceipt} from '@electron/utils/workerTask';
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
@@ -63,13 +65,12 @@ export async function runScanCleanupWorkerTask(
     },
 ): Promise<TScanCleanupSummary> {
     const checkpointOwnerId = `${jobId}-${randomUUID()}`;
-    const workerPaths: IScanCleanupWorkerPaths =
-        paths.checkpointDir === undefined
-            ? paths
-            : {
-                  ...paths,
-                  checkpointOwnerId,
-              };
+    const workerPaths: IScanCleanupWorkerPaths = {
+        ...paths,
+        rasterBackend: 'host',
+        pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+        ...(paths.checkpointDir === undefined ? {} : {checkpointOwnerId}),
+    };
     const startedAt = performance.now();
     let lastProgressStage: TScanCleanupProgress['stage'] | null = null;
     let lastProgressStageStartedAt = startedAt;
@@ -125,6 +126,7 @@ export async function runScanCleanupWorkerTask(
         const detail = error instanceof Error ? (error.stack ?? getErrorMessage(error)) : String(error);
         const unprovenTermination = getUnprovenNativeTerminationDetail(error);
         if (unprovenTermination !== undefined) {
+            quarantineWorkingCopy(request.sourcePdfPath, unprovenTermination);
             logger.warn('Scan cleanup run stopped without proving native termination', {
                 jobId,
                 elapsedMs,

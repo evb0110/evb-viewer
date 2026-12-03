@@ -7,7 +7,7 @@ import {promisify} from 'node:util';
 import {decode, encode} from 'fast-png';
 import {PDFBool, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream} from 'pdf-lib';
 import {describe, expect, it, onTestFinished} from 'vitest';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
@@ -251,10 +251,7 @@ interface IInkRaster {
  * columns, which can cut a one-pixel hairline the page itself keeps.
  */
 async function readPageInk(pdfPath: string, directory: string, pageNumber: number): Promise<IInkRaster> {
-    const {pdfimages} = getPdfNativeToolPaths();
-    if (!pdfimages) {
-        throw new Error('The bundled Poppler tools have no pdfimages.');
-    }
+    const pdfimages = resolveExternalPdfOracle('pdfimages');
     const prefix = join(directory, `cleaned-page-${pageNumber}`);
     await execFileAsync(pdfimages, ['-png', '-f', String(pageNumber), '-l', String(pageNumber), pdfPath, prefix], {timeout: 60_000});
     const image = decode(readFileSync(`${prefix}-000.png`));

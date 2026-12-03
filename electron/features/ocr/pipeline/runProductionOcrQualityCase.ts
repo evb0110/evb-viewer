@@ -15,7 +15,6 @@ export interface IOcrProductionQualityCase {
     language: string;
     outputDirectory: string;
     recognitionOptions: IOcrSearchablePdfOptions;
-    scanCleanupBinary?: string;
     tessdataDirectory: string;
     runEngine: (request: IOcrEngineRequest, signal: AbortSignal) => Promise<IOcrEngineResult>;
 }
@@ -58,7 +57,6 @@ export async function runProductionOcrQualityCase(testCase: IOcrProductionQualit
                 pageNumber,
                 dpi,
                 cleanupMode,
-                scanCleanupBinary: testCase.scanCleanupBinary,
                 log: (level, message) => logMessages.push(`${level}: ${message}`),
                 signal,
             });

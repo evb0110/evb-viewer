@@ -92,14 +92,14 @@ describe('native tool smoke policy', () => {
         {
             branch: 'family binary name',
             error: 'Invalid family binary',
-            path: ['families', 3, 'binaryName'],
+            path: ['families', 1, 'binaryName'],
             value: 42,
         },
         {
             branch: 'package filters',
             error: 'Invalid package filters',
-            path: ['families', 0, 'packageFiltersByPlatform', 'win32'],
-            value: [''],
+            path: ['families', 0, 'packageFiltersByPlatform'],
+            value: {win32: ['']},
         },
         {
             branch: 'entry identity',
@@ -215,21 +215,30 @@ describe('native tool smoke policy', () => {
     });
 
     it('requires both an allowed exit code and recognizable output', () => {
-        expect(() => assertPackagedToolSmoke('pdfinfo', 0, 'pdfinfo version 25.0.0')).not.toThrow();
-        expect(() => assertPackagedToolSmoke('pdftoppm', 0, 'pdftoppm version 25.0.0')).not.toThrow();
-        expect(() => assertPackagedToolSmoke('pdftotext', 0, 'pdftotext version 25.0.0')).not.toThrow();
-        expect(() => assertPackagedToolSmoke('evb-scan-cleanup', 0, 'evb-scan-cleanup 0.1.0')).not.toThrow();
-        expect(() =>
-            assertPackagedToolSmoke('evb-pdf-image-combine-compact-manifest', 1, 'Missing --compact-manifest value'),
-        ).not.toThrow();
-        expect(() => assertPackagedToolSmoke('pdfinfo', 2, 'pdfinfo version 25.0.0')).toThrow(
-            'Packaged tool smoke test failed (pdfinfo) with exit code 2',
+        expect(() => assertPackagedToolSmoke('pdf-print-dialog', 0, 'evb-pdf-print-dialog 1.0.0')).not.toThrow();
+        expect(() => assertPackagedToolSmoke('pdftoppm', 0, 'pdftoppm version 25.0.0')).toThrow(
+            'Unsupported packaged tool smoke policy "pdftoppm"',
         );
-        expect(() => assertPackagedToolSmoke('pdfinfo', 0, 'unexpected output')).toThrow(
-            'Packaged tool smoke test output for pdfinfo did not match any expected signature',
+        expect(() => assertPackagedToolSmoke('pdftotext', 0, 'pdftotext version 25.0.0')).toThrow(
+            'Unsupported packaged tool smoke policy "pdftotext"',
         );
-        expect(() => assertPackagedToolSmoke('evb-pdf-image-combine-compact-manifest', 1, 'Unknown argument: --compact-manifest')).toThrow(
-            'Packaged tool smoke test output for evb-pdf-image-combine-compact-manifest did not match any expected signature',
+        expect(() => assertPackagedToolSmoke('evb-scan-cleanup', 0, 'evb-scan-cleanup 0.1.0')).toThrow(
+            'Unsupported packaged tool smoke policy "evb-scan-cleanup"',
+        );
+        expect(() => assertPackagedToolSmoke('pdfinfo', 0, 'pdfinfo version 25.0.0')).toThrow(
+            'Unsupported packaged tool smoke policy "pdfinfo"',
+        );
+        expect(() => assertPackagedToolSmoke('evb-pdf-image-combine', 0, 'evb-pdf-image-combine 0.1.0')).toThrow(
+            'Unsupported packaged tool smoke policy "evb-pdf-image-combine"',
+        );
+        expect(() => assertPackagedToolSmoke('evb-pdf-image-combine-compact-manifest', 1, 'Missing --compact-manifest value')).toThrow(
+            'Unsupported packaged tool smoke policy "evb-pdf-image-combine-compact-manifest"',
+        );
+        expect(() => assertPackagedToolSmoke('pdf-print-dialog', 2, 'evb-pdf-print-dialog 1.0.0')).toThrow(
+            'Packaged tool smoke test failed (pdf-print-dialog) with exit code 2',
+        );
+        expect(() => assertPackagedToolSmoke('pdf-print-dialog', 0, 'unexpected output')).toThrow(
+            'Packaged tool smoke test output for pdf-print-dialog did not match any expected signature',
         );
     });
 });

@@ -17,7 +17,34 @@ import {
 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {INativeScanCleanupSplitDiagnosticsV3, TScanCleanupWarningEvent} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {describe, expect, it} from 'vitest';
+import {
+    decodeScanCleanupWasmReduceInkPriorResult,
+    decodeScanCleanupWasmSampleInkResult,
+    encodeScanCleanupWasmReduceInkPriorRequest,
+    encodeScanCleanupWasmRenderPageRequest,
+    encodeScanCleanupWasmSampleInkRequest,
+    InvalidScanCleanupWasmResultError,
+    type TScanCleanupWasmDocumentInkPrior,
+    type TScanCleanupWasmDocumentInkSample,
+} from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import {
+    SCAN_CLEANUP_WASM_ATTACHMENT_HEADER_BYTES,
+    SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_FOREGROUND_SELECTION,
+    SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND,
+    SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
+    SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
+    SCAN_CLEANUP_WASM_OP_SAMPLE_INK,
+    SCAN_CLEANUP_WASM_PLANES_RAW,
+    SCAN_CLEANUP_WASM_REQUEST_HEADER_BYTES,
+    SCAN_CLEANUP_WASM_REQUEST_VERSION,
+} from '@contracts/scan-cleanup/browserScanCleanupWasm.generated';
+import {
+    isScanCleanupInkSampleEligible,
+    resolveScanCleanupInkCalibration,
+    type IScanCleanupInkCalibrationTarget,
+    type IScanCleanupInkPlanningPage,
+} from '@contracts/scan-cleanup/scanCleanupInkCalibration';
+import {describe, expect, it, vi} from 'vitest';
 
 const rect = {
     xPx: 0,
@@ -938,5 +965,519 @@ describe('scan-cleanup native artifact codecs', () => {
         expect(() => decodeNativeScanCleanupPreviewOutputMetadataJson(JSON.stringify(output))).toThrow(
             'sourceRegion is required for preview',
         );
+    });
+});
+
+function buildWasmResultFrame(pageJson: string, detailsJson: string): Uint8Array<ArrayBuffer> {
+    const encoder = new TextEncoder();
+    const page = encoder.encode(pageJson);
+    const details = encoder.encode(detailsJson);
+    const frame = new Uint8Array(12 + page.byteLength + details.byteLength);
+    const view = new DataView(frame.buffer);
+    view.setUint32(0, page.byteLength, true);
+    view.setUint32(4, details.byteLength, true);
+    view.setUint32(8, 0, true);
+    frame.set(page, 12);
+    frame.set(details, 12 + page.byteLength);
+    return frame;
+}
+
+function readWasmRequestHeader(frame: Uint8Array) {
+    const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+    const magic = new TextDecoder().decode(frame.subarray(0, 4));
+    const version = view.getUint32(4, true);
+    const operation = view.getUint32(8, true);
+    const planes = view.getUint32(12, true);
+    const jsonLen = view.getUint32(16, true);
+    const attachmentCount = view.getUint32(20, true);
+    const attachments: Array<{role: number; length: number}> = [];
+    let offset = SCAN_CLEANUP_WASM_REQUEST_HEADER_BYTES;
+    for (let index = 0; index < attachmentCount; index += 1) {
+        attachments.push({
+            role: view.getUint32(offset, true),
+            length: view.getUint32(offset + 4, true),
+        });
+        offset += SCAN_CLEANUP_WASM_ATTACHMENT_HEADER_BYTES;
+    }
+    const json = JSON.parse(new TextDecoder().decode(frame.subarray(offset, offset + jsonLen))) as Record<string, unknown>;
+    return {
+        magic,
+        version,
+        operation,
+        planes,
+        attachments,
+        json,
+    };
+}
+
+describe('scan-cleanup WASM ink calibration codec and host-neutral orchestration', () => {
+    const sampleA: TScanCleanupWasmDocumentInkSample = {
+        metrics: {
+            inkFraction: 0.16,
+            erosionSurvival: 0.45,
+        },
+        width: 120,
+        height: 100,
+    };
+    const calibratedPrior: TScanCleanupWasmDocumentInkPrior = {
+        status: 'calibrated',
+        sampleCount: 12,
+        survivalP10: 0.525,
+        survivalMedian: 0.525,
+        survivalP90: 0.525,
+        referenceWidth: 120,
+        referenceHeight: 100,
+    };
+
+    it('encodes and decodes op 4 (sample ink) and op 5 (reduce ink prior) frames', () => {
+        const selection = new Uint8Array([1, 2, 3, 4]);
+        const background = new Uint8Array([5, 6, 7]);
+        const sampleFrame = encodeScanCleanupWasmSampleInkRequest({
+            page: {
+                sourcePageIndex: 2,
+                outputMode: 'bw',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+                maxPixels: 160_000_000,
+                maxDimensionPx: 40_000,
+            },
+            trustedMrc: {
+                selection,
+                selectionEncoding: 'jbig2',
+                background,
+            },
+        });
+        const sampleHeader = readWasmRequestHeader(sampleFrame);
+        expect(sampleHeader).toMatchObject({
+            magic: 'ESCW',
+            version: SCAN_CLEANUP_WASM_REQUEST_VERSION,
+            operation: SCAN_CLEANUP_WASM_OP_SAMPLE_INK,
+            planes: SCAN_CLEANUP_WASM_PLANES_RAW,
+            attachments: [
+                {
+                    role: SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_FOREGROUND_SELECTION,
+                    length: 4,
+                },
+                {
+                    role: SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND,
+                    length: 3,
+                },
+            ],
+            json: {
+                sourcePageIndex: 2,
+                outputMode: 'bw',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+                maxPixels: 160_000_000,
+                maxDimensionPx: 40_000,
+                trustedForegroundJbig2: true,
+            },
+        });
+
+        expect(decodeScanCleanupWasmSampleInkResult(buildWasmResultFrame('', JSON.stringify({sample: sampleA})))).toEqual({
+            sample: sampleA,
+        });
+        expect(decodeScanCleanupWasmSampleInkResult(buildWasmResultFrame('', JSON.stringify({sample: null})))).toEqual({
+            sample: null,
+        });
+        expect(() =>
+            decodeScanCleanupWasmSampleInkResult(
+                buildWasmResultFrame(
+                    '',
+                    JSON.stringify({
+                        sample: {
+                            ...sampleA,
+                            width: 0,
+                        },
+                    }),
+                ),
+            ),
+        ).toThrow(InvalidScanCleanupWasmResultError);
+        expect(() =>
+            decodeScanCleanupWasmSampleInkResult(buildWasmResultFrame('{"unexpected":1}', JSON.stringify({sample: null}))),
+        ).toThrow(InvalidScanCleanupWasmResultError);
+
+        const reduceFrame = encodeScanCleanupWasmReduceInkPriorRequest({samples: [sampleA, null]});
+        expect(readWasmRequestHeader(reduceFrame)).toMatchObject({
+            version: SCAN_CLEANUP_WASM_REQUEST_VERSION,
+            operation: SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
+            planes: SCAN_CLEANUP_WASM_PLANES_RAW,
+            attachments: [],
+            json: {samples: [sampleA, null]},
+        });
+        expect(
+            decodeScanCleanupWasmReduceInkPriorResult(buildWasmResultFrame('', JSON.stringify({documentInkPrior: calibratedPrior}))),
+        ).toEqual({documentInkPrior: calibratedPrior});
+        expect(
+            decodeScanCleanupWasmReduceInkPriorResult(buildWasmResultFrame('', JSON.stringify({documentInkPrior: {status: 'none'}}))),
+        ).toEqual({documentInkPrior: {status: 'none'}});
+        expect(() =>
+            decodeScanCleanupWasmReduceInkPriorResult(
+                buildWasmResultFrame(
+                    '',
+                    JSON.stringify({
+                        documentInkPrior: {
+                            ...calibratedPrior,
+                            sampleCount: 4,
+                        },
+                    }),
+                ),
+            ),
+        ).toThrow(InvalidScanCleanupWasmResultError);
+    });
+
+    it('passes inkConsistency through op 1 render requests only when supplied', () => {
+        const baseOptions = {
+            dpi: 150,
+            binarization: 'auto' as const,
+            thickness: 0,
+            normalizeIllumination: false,
+            despeckle: false,
+            outputMode: 'bw' as const,
+            ocrMode: false,
+            layout: 'force-single' as const,
+            manualContentBoxes: {},
+            cropContent: false,
+            matchPageSize: false,
+            pageAlignment: 'top-center' as const,
+            placementOverrides: {},
+            experimental: {autoDewarp: false},
+            rotationDegrees: 0 as const,
+            excluded: false,
+            skipBlankPages: false,
+            maxPixels: 160_000_000,
+            maxDimensionPx: 40_000,
+        };
+        const withoutInk = encodeScanCleanupWasmRenderPageRequest({
+            input: new Uint8Array([1, 2]),
+            page: {
+                options: baseOptions,
+                sourcePageIndex: 0,
+                canvasScope: 'document',
+                renderMode: 'final',
+            },
+            planes: 'encoded',
+        });
+        const withoutInkHeader = readWasmRequestHeader(withoutInk);
+        expect(withoutInkHeader.operation).toBe(SCAN_CLEANUP_WASM_OP_RENDER_PAGE);
+        expect('inkConsistency' in withoutInkHeader.json).toBe(false);
+
+        const withInk = encodeScanCleanupWasmRenderPageRequest({
+            input: new Uint8Array([1, 2]),
+            page: {
+                options: baseOptions,
+                sourcePageIndex: 0,
+                canvasScope: 'document',
+                renderMode: 'final',
+                inkConsistency: {
+                    documentInkPrior: calibratedPrior,
+                    sourceSample: sampleA,
+                },
+            },
+            planes: 'encoded',
+        });
+        expect(readWasmRequestHeader(withInk).json.inkConsistency).toEqual({
+            documentInkPrior: calibratedPrior,
+            sourceSample: sampleA,
+        });
+    });
+
+    it('mirrors all three batch_cli ink calibration branches and preserves none vs absent', async () => {
+        expect(
+            isScanCleanupInkSampleEligible({
+                outputMode: 'bw',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+            }),
+        ).toBe(true);
+        expect(
+            isScanCleanupInkSampleEligible({
+                outputMode: 'grayscale',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+            }),
+        ).toBe(false);
+
+        const dummyMrc = {
+            selection: new Uint8Array([1]),
+            selectionEncoding: 'raster' as const,
+            background: new Uint8Array([2]),
+        };
+
+        // Branch (a) with status='none': zero engine calls, zero loads, returns status='none'.
+        const loadSkipped = vi.fn(() => dummyMrc);
+        const engineSkipped = vi.fn(() => buildWasmResultFrame('', JSON.stringify({sample: sampleA})));
+        const branchANone = await resolveScanCleanupInkCalibration({
+            pages: [
+                {
+                    sourcePageIndex: 0,
+                    outputMode: 'bw',
+                    sourceHasBilevelLayer: true,
+                    thickness: 0,
+                    maxPixels: 1_000_000,
+                    maxDimensionPx: 4_000,
+                    trustedMrc: {
+                        selectionKey: 'sel-0',
+                        backgroundKey: 'bg-0',
+                        loadTrustedMrc: loadSkipped,
+                    },
+                },
+            ],
+            documentInkPrior: {status: 'none'},
+            runEngine: engineSkipped,
+        });
+        expect(loadSkipped).not.toHaveBeenCalled();
+        expect(engineSkipped).not.toHaveBeenCalled();
+        expect(branchANone).toEqual({
+            pageInkConsistencies: [undefined],
+            resolvedDocumentInkPrior: {status: 'none'},
+        });
+
+        // Branch (a) with calibrated prior: samples only eligible planning pages.
+        const loadIneligible = vi.fn(() => dummyMrc);
+        const loadEligible = vi.fn(() => dummyMrc);
+        const branchACalibrated = await resolveScanCleanupInkCalibration({
+            pages: [
+                {
+                    sourcePageIndex: 0,
+                    outputMode: 'bw',
+                    sourceHasBilevelLayer: true,
+                    thickness: 0,
+                    maxPixels: 1_000_000,
+                    maxDimensionPx: 4_000,
+                    trustedMrc: {
+                        selectionKey: 'sel-0',
+                        backgroundKey: 'bg-0',
+                        loadTrustedMrc: loadEligible,
+                    },
+                },
+                {
+                    sourcePageIndex: 1,
+                    outputMode: 'grayscale',
+                    sourceHasBilevelLayer: true,
+                    thickness: 0,
+                    maxPixels: 1_000_000,
+                    maxDimensionPx: 4_000,
+                    trustedMrc: {
+                        selectionKey: 'sel-1',
+                        backgroundKey: 'bg-1',
+                        loadTrustedMrc: loadIneligible,
+                    },
+                },
+            ],
+            documentInkPrior: calibratedPrior,
+            runEngine: (frame) => {
+                const header = readWasmRequestHeader(frame);
+                expect(header.operation).toBe(SCAN_CLEANUP_WASM_OP_SAMPLE_INK);
+                return buildWasmResultFrame('', JSON.stringify({sample: sampleA}));
+            },
+        });
+        expect(loadEligible).toHaveBeenCalledTimes(1);
+        expect(loadIneligible).not.toHaveBeenCalled();
+        expect(branchACalibrated).toEqual({
+            pageInkConsistencies: [
+                {
+                    documentInkPrior: calibratedPrior,
+                    sourceSample: sampleA,
+                },
+                undefined,
+            ],
+            resolvedDocumentInkPrior: calibratedPrior,
+        });
+
+        // Branch (b): calibration list reuses cached samples (including cached null) and samples cache misses.
+        const planningCachedHitLoad = vi.fn(() => dummyMrc);
+        const planningCachedNullLoad = vi.fn(() => dummyMrc);
+        const planningCacheMissLoad = vi.fn(() => dummyMrc);
+        const sampledPages: number[] = [];
+        const calTargets: IScanCleanupInkCalibrationTarget[] = [
+            {
+                sourcePageIndex: 0,
+                selectionKey: 'sel-0',
+                backgroundKey: 'bg-0',
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                loadTrustedMrc: () => dummyMrc,
+            },
+            {
+                sourcePageIndex: 1,
+                selectionKey: 'sel-1',
+                backgroundKey: 'bg-1',
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                loadTrustedMrc: () => dummyMrc,
+            },
+        ];
+        const branchBPages: IScanCleanupInkPlanningPage[] = [
+            {
+                sourcePageIndex: 0,
+                outputMode: 'bw',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                trustedMrc: {
+                    selectionKey: 'sel-0',
+                    backgroundKey: 'bg-0',
+                    loadTrustedMrc: planningCachedHitLoad,
+                },
+            },
+            {
+                sourcePageIndex: 1,
+                outputMode: 'bw',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                trustedMrc: {
+                    selectionKey: 'sel-1',
+                    backgroundKey: 'bg-1',
+                    loadTrustedMrc: planningCachedNullLoad,
+                },
+            },
+            {
+                sourcePageIndex: 2,
+                outputMode: 'bw',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                trustedMrc: {
+                    selectionKey: 'sel-2',
+                    backgroundKey: 'bg-2',
+                    loadTrustedMrc: planningCacheMissLoad,
+                },
+            },
+        ];
+        const branchB = await resolveScanCleanupInkCalibration({
+            pages: branchBPages,
+            inkCalibrationPages: calTargets,
+            runEngine: (frame) => {
+                const header = readWasmRequestHeader(frame);
+                if (header.operation === SCAN_CLEANUP_WASM_OP_SAMPLE_INK) {
+                    const pageIndex = Number(header.json.sourcePageIndex);
+                    sampledPages.push(pageIndex);
+                    return buildWasmResultFrame('', JSON.stringify({sample: pageIndex === 1 ? null : sampleA}));
+                }
+                expect(header.operation).toBe(SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR);
+                return buildWasmResultFrame('', JSON.stringify({documentInkPrior: calibratedPrior}));
+            },
+        });
+        expect(planningCachedHitLoad).not.toHaveBeenCalled();
+        expect(planningCachedNullLoad).not.toHaveBeenCalled();
+        expect(planningCacheMissLoad).toHaveBeenCalledTimes(1);
+        expect(sampledPages).toEqual([0, 1, 2]);
+        expect(branchB).toEqual({
+            pageInkConsistencies: [
+                {
+                    documentInkPrior: calibratedPrior,
+                    sourceSample: sampleA,
+                },
+                undefined,
+                {
+                    documentInkPrior: calibratedPrior,
+                    sourceSample: sampleA,
+                },
+            ],
+            resolvedDocumentInkPrior: calibratedPrior,
+        });
+
+        // Branch (c): neither prior nor calibration list -> resolvedDocumentInkPrior is absent (undefined).
+        const branchC = await resolveScanCleanupInkCalibration({
+            pages: [branchBPages[0]!],
+            runEngine: (frame) => {
+                const header = readWasmRequestHeader(frame);
+                if (header.operation === SCAN_CLEANUP_WASM_OP_SAMPLE_INK) {
+                    return buildWasmResultFrame('', JSON.stringify({sample: sampleA}));
+                }
+                return buildWasmResultFrame('', JSON.stringify({documentInkPrior: calibratedPrior}));
+            },
+        });
+        expect('resolvedDocumentInkPrior' in branchC).toBe(false);
+        expect(branchC.resolvedDocumentInkPrior).toBeUndefined();
+        expect(branchC.pageInkConsistencies).toEqual([
+            {
+                documentInkPrior: calibratedPrior,
+                sourceSample: sampleA,
+            },
+        ]);
+    });
+
+    it('stops dispatching, drains active workers, and avoids entering runEngine after a concurrent calibration read failure', async () => {
+        const secondRead = Promise.withResolvers<{selection: Uint8Array; selectionEncoding: 'raster'; background: Uint8Array}>();
+        let secondSettled = false;
+        let thirdStarted = false;
+        let engineCalls = 0;
+
+        const targets: IScanCleanupInkCalibrationTarget[] = [
+            {
+                sourcePageIndex: 0,
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                selectionKey: 'sel-0',
+                backgroundKey: 'bg-0',
+                loadTrustedMrc: async () => {
+                    throw new Error('EIO: simulated mask read failure');
+                },
+            },
+            {
+                sourcePageIndex: 1,
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                selectionKey: 'sel-1',
+                backgroundKey: 'bg-1',
+                loadTrustedMrc: async () => {
+                    try {
+                        return await secondRead.promise;
+                    } finally {
+                        secondSettled = true;
+                    }
+                },
+            },
+            {
+                sourcePageIndex: 2,
+                maxPixels: 1_000_000,
+                maxDimensionPx: 4_000,
+                selectionKey: 'sel-2',
+                backgroundKey: 'bg-2',
+                loadTrustedMrc: async () => {
+                    thirdStarted = true;
+                    return {selection: new Uint8Array([1]), selectionEncoding: 'raster' as const, background: new Uint8Array([2])};
+                },
+            },
+        ];
+
+        let settled = false;
+        const pending = resolveScanCleanupInkCalibration({
+            pages: [],
+            inkCalibrationPages: targets,
+            concurrency: 2,
+            runEngine: () => {
+                engineCalls += 1;
+                return buildWasmResultFrame('', JSON.stringify({sample: null}));
+            },
+        }).then(
+            () => {
+                settled = true;
+                return null;
+            },
+            (error: unknown) => {
+                settled = true;
+                return error;
+            },
+        );
+
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        expect(secondSettled).toBe(false);
+
+        secondRead.resolve({selection: new Uint8Array([1]), selectionEncoding: 'raster', background: new Uint8Array([2])});
+        const error = await pending;
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toContain('EIO: simulated mask read failure');
+        expect(secondSettled).toBe(true);
+        expect(engineCalls).toBe(0);
+        expect(thirdStarted).toBe(false);
     });
 });

@@ -18,30 +18,49 @@ pub(crate) fn walk_page_tree<F>(
 where
     F: FnMut(ObjectId) -> Result<()>,
 {
+    walk_page_tree_with_ancestors(document, root_pages_id, mode, |page_id, _| visit(page_id))
+}
+
+/// Same bounded page-tree walk as `walk_page_tree`, passing each leaf page its
+/// root-to-parent `/Kids` ancestor chain so inheritable attributes resolve in
+/// one pass without consulting `/Parent`.
+pub(crate) fn walk_page_tree_with_ancestors<F>(
+    document: &impl PdfObjectSource,
+    root_pages_id: ObjectId,
+    mode: PageTreeWalkMode,
+    mut visit: F,
+) -> Result<u64>
+where
+    F: FnMut(ObjectId, &[ObjectId]) -> Result<()>,
+{
     let mut in_path = HashSet::new();
     let mut visited = HashSet::new();
+    let mut ancestors = Vec::new();
     walk_page_tree_node(
         document,
         root_pages_id,
         mode,
         &mut in_path,
         &mut visited,
+        &mut ancestors,
         0,
         &mut visit,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_page_tree_node<F>(
     document: &impl PdfObjectSource,
     node_id: ObjectId,
     mode: PageTreeWalkMode,
     in_path: &mut HashSet<ObjectId>,
     visited: &mut HashSet<ObjectId>,
+    ancestors: &mut Vec<ObjectId>,
     depth: usize,
     visit: &mut F,
 ) -> Result<u64>
 where
-    F: FnMut(ObjectId) -> Result<()>,
+    F: FnMut(ObjectId, &[ObjectId]) -> Result<()>,
 {
     if depth >= PAGE_TREE_DEPTH_LIMIT {
         return Err("PDF page tree exceeded the structural depth limit".into());
@@ -57,7 +76,7 @@ where
     let dictionary = page_tree_dictionary(document, node_id)?;
     let result = match page_tree_node_kind(dictionary)? {
         PageTreeNodeKind::Page => {
-            visit(node_id)?;
+            visit(node_id, ancestors)?;
             Ok(1)
         }
         PageTreeNodeKind::Pages => {
@@ -68,38 +87,63 @@ where
             };
             let flat_candidate = strict_declared
                 .is_some_and(|declared| declared == u64::try_from(kids.len()).unwrap_or(u64::MAX));
+            ancestors.push(node_id);
             let mut actual_count = 0_u64;
+            let mut kids_result = Ok(());
             for (kid_index, kid) in kids.iter().enumerate() {
-                let kid_id = page_tree_child_id(kid)?;
+                let kid_id = match page_tree_child_id(kid) {
+                    Ok(kid_id) => kid_id,
+                    Err(error) => {
+                        kids_result = Err(error);
+                        break;
+                    }
+                };
                 let running_before = actual_count;
-                let kid_count = walk_page_tree_node(
+                let kid_count = match walk_page_tree_node(
                     document,
                     kid_id,
                     mode,
                     in_path,
                     visited,
+                    ancestors,
                     depth + 1,
                     visit,
-                )?;
+                ) {
+                    Ok(kid_count) => kid_count,
+                    Err(error) => {
+                        kids_result = Err(error);
+                        break;
+                    }
+                };
                 if flat_candidate && kid_count == 1 && running_before != kid_index as u64 {
-                    return Err(
-                        format!("its counts place another page at {}", running_before + 1).into(),
-                    );
-                }
-                actual_count = actual_count
-                    .checked_add(kid_count)
-                    .ok_or("PDF page tree page count overflow")?;
-            }
-            if let Some(declared_count) = strict_declared {
-                if actual_count != declared_count {
-                    return Err(format!(
-                        "PDF page tree node {} {} R declared {declared_count} pages but contains {actual_count}",
-                        node_id.0, node_id.1
+                    kids_result = Err(format!(
+                        "its counts place another page at {}",
+                        running_before + 1
                     )
                     .into());
+                    break;
+                }
+                match actual_count.checked_add(kid_count) {
+                    Some(next) => actual_count = next,
+                    None => {
+                        kids_result = Err("PDF page tree page count overflow".into());
+                        break;
+                    }
                 }
             }
-            Ok(actual_count)
+            ancestors.pop();
+            kids_result.and_then(|()| {
+                if let Some(declared_count) = strict_declared {
+                    if actual_count != declared_count {
+                        return Err(format!(
+                            "PDF page tree node {} {} R declared {declared_count} pages but contains {actual_count}",
+                            node_id.0, node_id.1
+                        )
+                        .into());
+                    }
+                }
+                Ok(actual_count)
+            })
         }
     };
     in_path.remove(&node_id);

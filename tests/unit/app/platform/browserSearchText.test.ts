@@ -1,7 +1,7 @@
 import type * as PdfCore from '@pdf-core';
 import {findPdfSearchMatches, normalizeSearchText} from '@pdf-core';
 import type {IPdfTextContent, IPdfTextItem} from '@app/types/pdfDocument';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {extractBrowserSearchPageData, extractBrowserSearchPageText} from '@app/platform/browser-api/extractBrowserSearchPageText';
 
 const mocks = vi.hoisted(() => ({
@@ -53,6 +53,7 @@ describe('extractBrowserSearchPageText', () => {
         expect(page.getTextContent).toHaveBeenCalledWith({
             includeMarkedContent: true,
             disableNormalization: true,
+            textBox: 'view',
         });
         expect(cleanup).toHaveBeenCalledOnce();
     });
@@ -291,6 +292,127 @@ describe('extractBrowserSearchPageText', () => {
 
         expect(page.getTextContent).toHaveBeenCalledOnce();
         expect(page.cleanup).toHaveBeenCalledOnce();
+    });
+
+    it('forwards streamTextContent, getStructTree, abort signal, and maxOutputBytes without requesting getOperatorList for text-only reads', async () => {
+        const chunkStream = new ReadableStream({
+            start(controller) {
+                controller.enqueue({
+                    items: [
+                        {
+                            str: 'streamed alpha',
+                            dir: 'ltr',
+                            transform: [10, 0, 0, 10, 10, 100],
+                            width: 60,
+                            height: 10,
+                            fontName: 'f1',
+                            hasEOL: true,
+                        },
+                    ],
+                    styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                    lang: null,
+                });
+                controller.enqueue({
+                    items: [
+                        {
+                            str: 'streamed beta',
+                            dir: 'ltr',
+                            transform: [10, 0, 0, 10, 10, 80],
+                            width: 60,
+                            height: 10,
+                            fontName: 'f1',
+                            hasEOL: false,
+                        },
+                    ],
+                    styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                    lang: null,
+                });
+                controller.close();
+            },
+        });
+        const getTextContent = vi.fn(async (): Promise<IPdfTextContent> => ({items: [], styles: {}, lang: null}));
+        const streamTextContent = vi.fn(() => chunkStream);
+        const getOperatorList = vi.fn(async () => ({fnArray: [], argsArray: []}));
+        const cleanup = vi.fn();
+
+        const data = await extractBrowserSearchPageData(
+            {
+                view: [0, 0, 300, 200],
+                getTextContent,
+                streamTextContent,
+                getOperatorList,
+                cleanup,
+            },
+            undefined,
+            {maxOutputBytes: 1024},
+        );
+        expect(data).toEqual({text: 'streamed alpha\nstreamed beta'});
+        expect(streamTextContent).toHaveBeenCalledOnce();
+        expect(getTextContent).not.toHaveBeenCalled();
+        expect(getOperatorList).not.toHaveBeenCalled();
+        expect(cleanup).toHaveBeenCalledOnce();
+
+        // Output budget exceeded aborts streaming and returns an overBudget record instead of throwing.
+        let canceledOverBudgetStream = false;
+        const overBudgetStream = new ReadableStream({
+            pull(controller) {
+                controller.enqueue({
+                    items: [
+                        {
+                            str: 'x'.repeat(200),
+                            dir: 'ltr',
+                            transform: [10, 0, 0, 10, 10, 100],
+                            width: 60,
+                            height: 10,
+                            fontName: 'f1',
+                            hasEOL: false,
+                        },
+                    ],
+                    styles: {},
+                    lang: null,
+                });
+            },
+            cancel() {
+                canceledOverBudgetStream = true;
+            },
+        });
+        await expect(
+            extractBrowserSearchPageData(
+                {
+                    view: [0, 0, 300, 200],
+                    getTextContent,
+                    streamTextContent: () => overBudgetStream,
+                    getOperatorList,
+                },
+                undefined,
+                {maxOutputBytes: 32},
+            ),
+        ).resolves.toEqual({text: '', overBudget: true});
+        expect(canceledOverBudgetStream).toBe(true);
+
+        // Pre-aborted signal rejects immediately without starting extraction.
+        const aborted = new AbortController();
+        aborted.abort();
+        const neverCalledStream = vi.fn(
+            () =>
+                new ReadableStream({
+                    start(c) {
+                        c.close();
+                    },
+                }),
+        );
+        await expect(
+            extractBrowserSearchPageText(
+                {
+                    getTextContent,
+                    streamTextContent: neverCalledStream,
+                    getOperatorList,
+                },
+                {signal: aborted.signal},
+            ),
+        ).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
+        expect(neverCalledStream).not.toHaveBeenCalled();
+        expect(getOperatorList).not.toHaveBeenCalled();
     });
 });
 
@@ -664,6 +786,80 @@ describe('word boxes from real PDF operators', () => {
         expect(pageData.text).toBe('SK');
         expect(pageData.words).toBeUndefined();
     });
+
+    it('matches desktop canonical visible text on forms.pdf (D14), generated-text.pdf (D13/D14), and S2 crop boundary (D15)', async () => {
+        const {readFileSync} = await import('node:fs');
+        const {resolve} = await import('node:path');
+        const {extractTextWithPdfjs, createPdfjsNodeDocumentOptions} = await import('@electron/features/search/pdfjsPageTexts');
+        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const {readPdfjsPageText} = await import('@pdf-core/pdfjsPageText');
+
+        const readAllPages = async (relativePath: string, withOps: boolean) => {
+            const fullPath = resolve(relativePath);
+            const task = pdfjs.getDocument({
+                data: new Uint8Array(readFileSync(fullPath)),
+                ...createPdfjsNodeDocumentOptions(),
+            });
+            try {
+                const doc = await task.promise;
+                const pages: string[] = [];
+                for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+                    const page = await doc.getPage(pageNumber);
+                    const data = await extractBrowserSearchPageData(page, withOps ? pdfjs.OPS : undefined);
+                    pages.push(data.text);
+                }
+                return pages;
+            } finally {
+                await task.destroy();
+            }
+        };
+
+        // D14: forms.pdf widget appearances (VISIBLE, REMOVED-SECRET) are excluded on both hosts.
+        const formsDesktop = (await extractTextWithPdfjs(resolve('tests/fixtures/electron/pdf-preservation/forms.pdf'))).map(
+            (page) => page.text,
+        );
+        const formsBrowserTextOnly = await readAllPages('tests/fixtures/electron/pdf-preservation/forms.pdf', false);
+        const formsBrowserWithOps = await readAllPages('tests/fixtures/electron/pdf-preservation/forms.pdf', true);
+        expect(formsDesktop).toEqual(['', '']);
+        expect(formsBrowserTextOnly).toEqual(formsDesktop);
+        expect(formsBrowserWithOps).toEqual(formsDesktop);
+        for (const pageText of formsBrowserWithOps) {
+            expect(findPdfSearchMatches(pageText, 'VISIBLE')).toEqual([]);
+            expect(findPdfSearchMatches(pageText, 'REMOVED-SECRET')).toEqual([]);
+        }
+
+        // D13/D14: generated-text.pdf visible search matches desktop body text; catalog keeps intact Первый\nFirst text box.
+        const genPath = resolve('tests/fixtures/electron/generated-text.pdf');
+        const genDesktop = (await extractTextWithPdfjs(genPath)).map((page) => page.text);
+        const genBrowserTextOnly = await readAllPages('tests/fixtures/electron/generated-text.pdf', false);
+        const genBrowserWithOps = await readAllPages('tests/fixtures/electron/generated-text.pdf', true);
+        expect(genDesktop).toEqual(['Hello Arabic world\nOther\nSome more text\nПервый']);
+        expect(genBrowserTextOnly).toEqual(genDesktop);
+        expect(genBrowserWithOps).toEqual(genDesktop);
+        expect(findPdfSearchMatches(genBrowserTextOnly[0]!, 'Arabic')).toEqual(findPdfSearchMatches(genDesktop[0]!, 'Arabic'));
+        const genTask = pdfjs.getDocument({data: new Uint8Array(readFileSync(genPath)), ...createPdfjsNodeDocumentOptions()});
+        try {
+            const genPage = await (await genTask.promise).getPage(1);
+            const catalog = await readPdfjsPageText(genPage, {purpose: 'catalog'});
+            expect(catalog.status).toBe('available');
+            if (catalog.status === 'available') {
+                expect(catalog.text).toContain('Первый\nFirst text box');
+            }
+        } finally {
+            await genTask.destroy();
+        }
+
+        // D15: S2 crop boundary literals match desktop exactly.
+        const s2Path = resolve('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
+        const s2Desktop = (await extractTextWithPdfjs(s2Path)).map((page) => page.text);
+        const s2BrowserTextOnly = await readAllPages('tests/fixtures/pdf-text/s2-crop-boundary.pdf', false);
+        const s2BrowserWithOps = await readAllPages('tests/fixtures/pdf-text/s2-crop-boundary.pdf', true);
+        expect(s2Desktop).toEqual(['INSIDE_100\nX', 'T VISIBLE_275']);
+        expect(s2BrowserTextOnly).toEqual(s2Desktop);
+        expect(s2BrowserWithOps).toEqual(s2Desktop);
+        expect(findPdfSearchMatches(s2BrowserTextOnly[0]!, 'OUTSIDE_100')).toEqual([]);
+        expect(findPdfSearchMatches(s2BrowserTextOnly[1]!, 'LEFT')).toEqual([]);
+    });
 });
 
 describe('fallback search CropBox intersections', () => {
@@ -788,5 +984,141 @@ describe('fallback search CropBox intersections', () => {
                 {},
             ),
         ).resolves.toEqual({text: 'UNKNOWN'});
+    });
+});
+
+describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser search', () => {
+    const mockedModules = [
+        '@app/platform/browser-api/browserPageOpsWorkerClient',
+        '@app/platform/browser-api/loadBrowserPdfjsDocument',
+        '@app/platform/browserDocumentStore',
+        '@app/utils/yieldToBrowser',
+    ] as const;
+
+    afterEach(() => {
+        for (const modulePath of mockedModules) {
+            vi.doUnmock(modulePath);
+        }
+        vi.resetModules();
+    });
+
+    it('bypasses PDF.js getTextContent/getOperatorList on pure-EVB uncropped pages, batches geometry per window, and retains positioned extraction on cropped pages', async () => {
+        const getTextContent = vi.fn(async (): Promise<IPdfTextContent> => ({
+            items: [
+                {
+                    str: 'CLIPPED VISIBLE',
+                    dir: 'ltr',
+                    transform: [10, 0, 0, 10, 10, 50],
+                    width: 60,
+                    height: 10,
+                    fontName: 'f1',
+                    hasEOL: false,
+                },
+            ],
+            styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+            lang: null,
+        }));
+        const getOperatorList = vi.fn(async () => ({fnArray: [], argsArray: []}));
+        const getPage = vi.fn(async () => ({
+            view: [0, 0, 200, 200],
+            getTextContent,
+            getOperatorList,
+            cleanup: vi.fn(),
+        }));
+        const pageOps = vi.fn(async (type: string, payload: {pages?: number[]}) => {
+            if (type === 'ocrTextVisibility') {
+                return {
+                    format: 'evb-pdf-ocr-text-visibility',
+                    schemaVersion: 3,
+                    pages: (payload.pages ?? []).map((pageNumber) => ({
+                        pageNumber,
+                        evbOcrLayer: true,
+                        paintedText: false,
+                        // Page 5 carries a mixed non-EVB hidden text stream and MUST NOT bypass PDF.js.
+                        hiddenText: pageNumber === 5,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: [
+                            {
+                                block: 0,
+                                text: pageNumber === 4 ? 'CROPPED EVB FULL LINE' : `שלום ${pageNumber}`,
+                                left: 0,
+                                right: 100,
+                                baseline: 100,
+                                size: 12,
+                            },
+                        ],
+                    })),
+                };
+            }
+            if (type === 'readPageCropStatuses') {
+                return {
+                    pages: (payload.pages ?? []).map((pageNumber) => ({
+                        pageNumber,
+                        cropStatus: pageNumber === 4 ? 'cropped' : 'uncropped',
+                    })),
+                };
+            }
+            throw new Error(`Unexpected page-ops request: ${type}`);
+        });
+
+        vi.resetModules();
+        vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+            runBrowserPageOpsWorkerRequest: pageOps,
+        }));
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
+            loadBrowserPdfjsDocument: vi.fn(async () => ({
+                numPages: 5,
+                getPage,
+                loadingTask: {destroy: vi.fn(async () => undefined)},
+            })),
+        }));
+        vi.doMock('@app/platform/browserDocumentStore', () => ({
+            browserDocumentStore: {
+                readableBlob: vi.fn(async () => new Blob([Uint8Array.of(1)])),
+            },
+        }));
+        vi.doMock('@app/utils/yieldToBrowser', () => ({
+            yieldToBrowser: vi.fn(async () => undefined),
+        }));
+
+        const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+        const extracted = [];
+        for await (const page of streamBrowserSearchDocumentPages('/tmp/rtl-book.pdf')) {
+            extracted.push({
+                pageNumber: page.pageNumber,
+                text: page.text,
+                words: page.words,
+            });
+        }
+
+        // (a) Pages 1-3 are pure-EVB uncropped: bypassed PDF.js getPage/getTextContent/getOperatorList directly.
+        expect(extracted.slice(0, 3)).toEqual([
+            {pageNumber: 1, text: 'שלום 1', words: undefined},
+            {pageNumber: 2, text: 'שלום 2', words: undefined},
+            {pageNumber: 3, text: 'שלום 3', words: undefined},
+        ]);
+        // (b) Crop geometry was queried once for the document, never once per page or per window.
+        expect(pageOps.mock.calls.filter(([type]) => type === 'readPageCropStatuses')).toHaveLength(1);
+        expect(pageOps.mock.calls.filter(([type]) => type === 'getPageGeometry')).toHaveLength(0);
+        // (c) Page 4 (cropped pure-EVB) and page 5 (uncropped mixed hiddenText: true) both ran positioned PDF.js extraction
+        //     without requesting getOperatorList during background text-only streaming.
+        expect(extracted[3]).toEqual({pageNumber: 4, text: 'CLIPPED VISIBLE', words: undefined});
+        expect(extracted[4]).toEqual({pageNumber: 5, text: 'CLIPPED VISIBLE', words: undefined});
+        expect(getPage).toHaveBeenCalledTimes(2);
+        expect(getPage).toHaveBeenNthCalledWith(1, 4);
+        expect(getPage).toHaveBeenNthCalledWith(2, 5);
+        expect(getOperatorList).not.toHaveBeenCalled();
+        expect(getTextContent).toHaveBeenCalledTimes(2);
+
+        // (d) Requesting word boxes explicitly via `loadBrowserSearchDocument` invokes `getOperatorList` only on demand.
+        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const doc = await loadBrowserSearchDocument('/tmp/rtl-book.pdf');
+        try {
+            await doc.extractPage(4, {includeWordBoxes: true});
+        } finally {
+            await doc.destroy();
+        }
+        expect(getOperatorList).toHaveBeenCalledTimes(1);
     });
 });

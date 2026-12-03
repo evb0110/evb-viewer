@@ -17,11 +17,15 @@ import {
     getBrowserFileExtension,
     buildBrowserByteLimitError,
 } from '@app/platform/browser-api/browserPlatformHelpers';
-import {readPdfImageCombineEngineDigest, tryCombineImageInputsWithWasm} from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
+import {
+    readPdfImageCombineEngineDigest,
+    tryCombineImageInputsWithWasm,
+    type ITryCombineImageInputsWasmOptions,
+} from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
-import {readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';
@@ -151,10 +155,37 @@ function buildExifRotationPreprocessing(inputs: IBrowserPdfCombineInput[]): IBro
     };
 }
 
-async function prepareWorkerInput(input: IBrowserPdfCombineInput): Promise<IBrowserPdfCombineInput> {
+function buildFlatBmpPageSizePreprocessing(inputs: IBrowserPdfCombineInput[]): ITryCombineImageInputsWasmOptions | undefined {
+    let hasOverride = false;
+    const flatPageSizes = inputs.map((input) => {
+        const extension = getBrowserFileExtension(input.fileName);
+        if (extension !== '.bmp') {
+            return null;
+        }
+        const classification = classifyBrowserDirectWasmImage(input.data, extension);
+        if (!classification.canDirectDecode || !classification.needsExplicit72DpiPageSize) {
+            return null;
+        }
+        const metadata = readBrowserRasterImageMetadata(input.data, extension);
+        if (!metadata) {
+            throw new Error(`ERR_BROWSER_PDF_COMBINE_UNREADABLE_IMAGE_HEADER:${input.fileName}`);
+        }
+        hasOverride = true;
+        return {
+            widthPoints: metadata.width,
+            heightPoints: metadata.height,
+        };
+    });
+    return hasOverride ? {flatPageSizes} : undefined;
+}
+
+async function prepareWorkerInput(input: IBrowserPdfCombineInput, allowDirectRaster = true): Promise<IBrowserPdfCombineInput> {
     validateWorkerInput(input);
     const extension = getBrowserFileExtension(input.fileName);
     if (extension !== '.bmp' && extension !== '.gif' && extension !== '.webp') {
+        return input;
+    }
+    if (allowDirectRaster && classifyBrowserDirectWasmImage(input.data, extension).canDirectDecode) {
         return input;
     }
 
@@ -167,13 +198,14 @@ async function prepareWorkerInput(input: IBrowserPdfCombineInput): Promise<IBrow
 async function preparePageSpec(spec: IBrowserPdfCombineWasmPageSpec): Promise<IBrowserPdfCombineWasmPageSpec> {
     const prepared: IBrowserPdfCombineWasmPageSpec = {...spec};
     if (spec.image) {
-        prepared.image = await prepareWorkerInput(spec.image);
+        const allowDirectRaster = spec.kind === 'image' && (spec.ppiCap ?? 0) === 0 && (spec.jpegQuality ?? 0) === 0;
+        prepared.image = await prepareWorkerInput(spec.image, allowDirectRaster);
     }
     if (spec.background) {
-        prepared.background = await prepareWorkerInput(spec.background);
+        prepared.background = await prepareWorkerInput(spec.background, false);
     }
     if (spec.mask) {
-        prepared.mask = await prepareWorkerInput(spec.mask);
+        prepared.mask = await prepareWorkerInput(spec.mask, false);
     }
     return prepared;
 }
@@ -221,10 +253,10 @@ async function handleCombinePdfsRequest(request: TBrowserPdfCombineWorkerRequest
     }
 
     // PDFs are merged by the page tool, which reads them in place; this worker builds PDFs from images.
-    let flatWasmPreprocessing = wasmImagePreprocessing;
+    let flatWasmPreprocessing: ITryCombineImageInputsWasmOptions | undefined = wasmImagePreprocessing;
     // Pages from manifest lines or page specs carry their own placement.
     if (!flatWasmPreprocessing?.pageSpecs && !flatWasmPreprocessing?.compactManifestLines) {
-        flatWasmPreprocessing = buildExifRotationPreprocessing(inputs);
+        flatWasmPreprocessing = buildExifRotationPreprocessing(inputs) ?? buildFlatBmpPageSizePreprocessing(inputs);
     }
     const wasmResult = await tryCombineImageInputsWithWasm(inputs, flatWasmPreprocessing);
     if (wasmResult.status === 'success') {

@@ -15,13 +15,13 @@ import type {
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
 } from '@djvu-core/djvuLibreTypes';
+import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
 import {buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex} from '@djvu-core/djvuOutline';
 import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {getErrorMessage} from '@app/utils/error';
 
 declare const self: DedicatedWorkerGlobalScope;
 
-const DJVU_WASM_REVISION = '3.5.30-r1';
 const DJVU_FETCH_STALL_TIMEOUT_MS = 30_000;
 const DJVU_WORKER_HIGH_WATER_HEAP_BYTES = 256 * 1024 * 1024;
 
@@ -136,7 +136,7 @@ function loadDjvuFactory(): Promise<TDjvuLibreModuleFactory> {
 
 function loadDjvuWasmModule(): Promise<WebAssembly.Module> {
     if (!cachedModulePromise) {
-        const wasmUrl = new URL(`/wasm/evb-djvulibre.wasm?revision=${DJVU_WASM_REVISION}`, self.location.href).href;
+        const wasmUrl = new URL(`/wasm/evb-djvulibre.wasm?revision=${DJVU_ENGINE_REVISION}`, self.location.href).href;
         const pending = compileWasmWithDeadline(wasmUrl, DJVU_FETCH_STALL_TIMEOUT_MS);
         pending.catch(() => {
             if (cachedModulePromise === pending) {
