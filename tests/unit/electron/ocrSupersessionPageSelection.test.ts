@@ -403,7 +403,7 @@ describe('OCR supersession page selection', () => {
         const contiguous = await runSelection(sourcePdfPath, [6, 1, 2, 3, 4, 5, 2], []);
         expect(probe.state.workerTaskCalls).toEqual([
             {
-                workerPath: '/fake/pdf-text-worker.js',
+                workerPath: expect.stringMatching(/pdf-text-worker\.js$/u),
                 timeoutMs: 120_000,
                 workerData: {
                     op: 'probe-ocr-batch',
