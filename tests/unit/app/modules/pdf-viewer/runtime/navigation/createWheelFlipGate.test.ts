@@ -105,15 +105,21 @@ describe('createWheelFlipGate', () => {
         expect(gate.consumeGestureJitter({timeStamp: 300, deltaY: 0})).toBe(false);
     });
 
-    it('turns pages rapidly on sustained full-strength notched-wheel spinning after the initial hold', () => {
+    it.each([180, -180])('accepts a sustained %ipx notch every 40ms after the initial hold', (deltaY) => {
         const gate = createWheelFlipGate();
+        const acceptedAt: number[] = [];
 
-        gate.recordFlip({timeStamp: 0, deltaY: 180, cancelable: true});
-        for (const timeStamp of [40, 80, 120, 160, 200, 240]) {
-            expect(gate.shouldBlockFlip({timeStamp, deltaY: 180, cancelable: true})).toBe(true);
+        for (let timeStamp = 0; timeStamp <= 920; timeStamp += 40) {
+            const sample = {timeStamp, deltaY, cancelable: true};
+            if (!gate.shouldBlockFlip(sample)) {
+                gate.recordFlip(sample);
+                acceptedAt.push(timeStamp);
+            }
         }
-        expect(gate.shouldBlockFlip({timeStamp: 280, deltaY: 180, cancelable: true})).toBe(false);
+        expect(acceptedAt).toEqual([0, 280, 320, 360, 400, 440, 480, 520, 560, 600, 640, 680, 720, 760, 800, 840, 880, 920]);
+    });
 
+    it('keeps accepting sustained 100px notches after the initial hold', () => {
         // Sustained 100px/40ms spinning over 2s turns at ~20+ pages/s instead of ~3.8 pages/s.
         const sustainedFlips = countFlips(
             Array.from({length: 50}, (_, index) => ({

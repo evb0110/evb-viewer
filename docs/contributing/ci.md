@@ -17,11 +17,18 @@ on manual dispatch. A push run on `main` always runs to completion. Jobs run in
 parallel and the verdict lands in about fifteen minutes; see
 [Runtime](#runtime).
 
-Draft PRs run changed-area detection, Publication Policy, Lint, Typecheck and
-Unit Tests, and Build Browser WASM. Their aggregate is `draft_gates`, so the
-required `gates_ok` check stays pending. Marking the PR ready for review starts
-a new run with the full matrix applicable to its changed areas and reports
-`gates_ok`.
+PRs run changed-area detection, Publication Policy, Lint, Typecheck and Unit
+Tests, and Build Browser WASM while they are drafts or lack the `land` label.
+These fast gates take about five minutes and report `draft_gates`. A non-draft
+PR can receive cubic and CodeRabbit reviews during this stage. Once the PR is
+non-draft, `gh pr edit --add-label land` starts the full applicable matrix and
+reports the required `gates_ok`. Marking an already labeled draft ready for
+review also starts the full matrix.
+
+Each PR run replaces the in-progress CI run for that PR. Adding `land` replaces
+an in-progress fast run. Adding an unrelated label to a non-draft PR that
+already carries `land` replaces an in-progress full run with another full run.
+See [landing a PR](./local-gates.md#landing-a-pr) for when to add the label.
 
 | Job | What it checks | Runs when |
 | --- | --- | --- |
@@ -38,7 +45,7 @@ a new run with the full matrix applicable to its changed areas and reports
 | `scan_cleanup_oracles`, Scan Cleanup Export Oracles | Preview, export and word-loss oracles against `strict_build`'s bundle | When `scan_cleanup_oracles` is in `selected` |
 | `landing`, Landing | Landing typecheck, build, and `landingBrowserEntry.test.ts` (root lint already lints it) | When `landing` is in `selected` |
 | `electron_e2e`, Electron E2E (lane) | One Electron E2E lane per selected matrix entry on Linux | When `electron_e2e` is in `selected` |
-| `gates_ok` (`draft_gates` on draft PRs) | Every job succeeded, or was skipped because its ID is absent from `selected` | Always |
+| `gates_ok` (`draft_gates` on draft PRs or PRs without `land`) | Every job succeeded, or was skipped because its ID is absent from `selected` | Always |
 
 A dispatched run has no pushed range, so `publication_policy` is omitted from
 `selected` and every gated job runs. `build_wasm` produces `browser-wasm` once
