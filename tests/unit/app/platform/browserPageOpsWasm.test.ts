@@ -835,14 +835,28 @@ describe('browser page-ops WASM fast path', () => {
             };
         };
 
-        // Multi-block prefix append produces byte-identical output and exact digest.
+        // Multi-block prefix append produces byte-identical output and exact digest under fixed trailer /ID entropy.
         const rotated = makeGrowableFile(input);
         const rotationRequest = {
             mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90 as const}]},
             modifiedAt: 'D:20261201000000Z',
         };
-        const first = await engine.appendPdfMutations(rotated.file, base, rotationRequest);
-        const second = await engine.appendPdfMutationsToBytes(input, rotationRequest);
+        const randomSpy = vi
+            .spyOn(globalThis.crypto, 'getRandomValues')
+            .mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
+                if (array instanceof Uint8Array) {
+                    array.fill(0x5a);
+                }
+                return array;
+            });
+        let first;
+        let second;
+        try {
+            first = await engine.appendPdfMutations(rotated.file, base, rotationRequest);
+            second = await engine.appendPdfMutationsToBytes(input, rotationRequest);
+        } finally {
+            randomSpy.mockRestore();
+        }
         if ('status' in first || 'status' in second) {
             throw new Error('Expected multi-block rotation append to succeed');
         }
