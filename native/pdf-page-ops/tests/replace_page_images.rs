@@ -1428,3 +1428,201 @@ fn multi_page_unreadable_contents_tree_skips_only_that_page_and_replaces_others(
         }
     }
 }
+
+fn run_classify(scratch: &Scratch, pages_spec: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
+    command
+        .args(["classify-page-images", "--input"])
+        .arg(scratch.path("source.pdf"));
+    if let Some(spec) = pages_spec {
+        let pages_path = scratch.path("pages.txt");
+        fs::write(&pages_path, spec).unwrap();
+        command.arg("--pages-file").arg(pages_path);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn classify_page_images_matches_writer_source_outcomes_for_all_categories() {
+    let scratch = Scratch::new("classify-matrix");
+    let source_path = scratch.path("source.pdf");
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let image = document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 200,
+            "Height" => 120, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        vec![220; 200 * 120],
+    ));
+    let form = document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+            "Resources" => dictionary! {},
+        },
+        b"0 0 1 1 re f\n".to_vec(),
+    ));
+    let layer = document
+        .add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Hidden") });
+
+    // 1: eligible searchable scan
+    // 2: visible-text
+    // 3: visible-drawing
+    // 4: form-xobject
+    // 5: no-images
+    // 6: tagged-content
+    // 7: optional-content
+    // 8: unsupported-text (hidden text referencing missing font /FMissing)
+    let page_specs: &[(&str, bool)] = &[
+        ("BT /F1 12 Tf 3 Tr 10 20 Td (OCR) Tj ET\nq 200 0 0 120 0 0 cm /Scan Do Q\n", false),
+        ("BT /F1 12 Tf 10 20 Td (Visible) Tj ET\n", false),
+        ("q 200 0 0 120 0 0 cm /Scan Do Q\n0 0 1 RG 10 60 m 190 60 l S\n", false),
+        ("q 200 0 0 120 0 0 cm /Form Do Q\n", false),
+        ("q Q\n", false),
+        ("/Figure <</MCID 0>> BDC\nq 200 0 0 120 0 0 cm /Scan Do Q\nEMC\n", false),
+        ("/OC /Hidden BDC\nq 200 0 0 120 0 0 cm /Scan Do Q\nEMC\n", false),
+        ("BT /FMissing 12 Tf 3 Tr 10 20 Td (MissingFont) Tj ET\nq 200 0 0 120 0 0 cm /Scan Do Q\n", false),
+    ];
+    let mut kids = Vec::new();
+    for &(content_text, _) in page_specs {
+        let contents = document.add_object(Stream::new(
+            dictionary! {},
+            content_text.as_bytes().to_vec(),
+        ));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font },
+                "XObject" => dictionary! { "Scan" => image, "Form" => form },
+                "Properties" => dictionary! { "Hidden" => layer },
+            },
+            "Contents" => contents,
+        });
+        kids.push(Object::Reference(page));
+    }
+    document.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids },
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    document.trailer.set("Root", catalog);
+    document.save(&source_path).unwrap();
+
+    let expected = [
+        "eligible",
+        "visible-text",
+        "visible-drawing",
+        "form-xobject",
+        "no-images",
+        "tagged-content",
+        "optional-content",
+        "unsupported-text",
+    ];
+
+    // Full document (no --pages-file)
+    let all_output = run_classify(&scratch, None);
+    assert!(
+        all_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&all_output.stderr)
+    );
+    let all_report: Value = serde_json::from_slice(&all_output.stdout).unwrap();
+    assert_eq!(all_report["format"], "evb-pdf-classify-page-images");
+    assert_eq!(all_report["pageCount"], 8);
+    let all_outcomes: Vec<&str> = all_report["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(all_outcomes, expected);
+
+    // Selected subset via --pages-file
+    let subset_output = run_classify(&scratch, Some("1\n4-6\n8\n"));
+    assert!(
+        subset_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&subset_output.stderr)
+    );
+    let subset_report: Value = serde_json::from_slice(&subset_output.stdout).unwrap();
+    assert_eq!(subset_report["pageCount"], 8);
+    let subset_pairs: Vec<(u64, &str)> = subset_report["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["pageNumber"].as_u64().unwrap(),
+                entry["outcome"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        subset_pairs,
+        vec![
+            (1, "eligible"),
+            (4, "form-xobject"),
+            (5, "no-images"),
+            (6, "tagged-content"),
+            (8, "unsupported-text"),
+        ]
+    );
+
+    // Verify exact parity with replace-page-images on all 8 pages
+    save_replacement(&scratch.path("replacement.pdf"), false, false);
+    let replacement_path = scratch.path("replacement.pdf");
+    let replace_output = run(
+        &scratch,
+        json!({
+            "maxByteRatio": 0.9,
+            "pages": (1..=8).map(|p| json!({
+                "pageNumber": p,
+                "replacement": replacement_path,
+                "replacementPageNumber": 1,
+            })).collect::<Vec<_>>(),
+        }),
+    );
+    assert!(
+        replace_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replace_output.stderr)
+    );
+    let replace_report: Value = serde_json::from_slice(&replace_output.stdout).unwrap();
+    let replace_outcomes: Vec<&str> = replace_report["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        replace_outcomes,
+        vec![
+            "replaced",
+            "visible-text",
+            "visible-drawing",
+            "form-xobject",
+            "no-images",
+            "tagged-content",
+            "optional-content",
+            "unsupported-text",
+        ]
+    );
+
+    // Rejects --output
+    let bad = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+        .args(["classify-page-images", "--input"])
+        .arg(&source_path)
+        .arg("--output")
+        .arg(scratch.path("nope.json"))
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    let err: Value = serde_json::from_slice(&bad.stderr).unwrap();
+    assert_eq!(err["code"], "invalid-request");
+}

@@ -500,11 +500,18 @@ const documentSessions = useWorkspaceDocumentSessions({
 });
 // Opening another file in a view of a shared document gives that tab a
 // document of its own; the open runs in the tab's new workspace.
-provide(documentViewDetachKey, async (tabId, open) => {
-    await rememberReadingView(documentSessions.getSession(tabId), tabId);
-    const workspace = documentSessions.detachView(tabId) ? await documentSessions.getView(tabId)?.whenMounted() : null;
-    if (workspace) {
-        await open(workspace);
+provide(documentViewDetachKey, async (tabId, open, handoffDjvuPaths) => {
+    const releases = (handoffDjvuPaths ?? []).map((path) => documentSessions.retainDjvuSource(path));
+    try {
+        await rememberReadingView(documentSessions.getSession(tabId), tabId);
+        const workspace = documentSessions.detachView(tabId) ? await documentSessions.getView(tabId)?.whenMounted() : null;
+        if (workspace) {
+            await open(workspace);
+        }
+    } finally {
+        for (const release of releases) {
+            release();
+        }
     }
 });
 const {

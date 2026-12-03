@@ -66,12 +66,11 @@ function compactPhotoTargetSize(width: number, height: number, dpi: number, ppiC
 }
 
 function toImageData(rgba: Uint8Array, width: number, height: number) {
-    const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
-    return new ImageData(
-        clamped.buffer instanceof ArrayBuffer ? new Uint8ClampedArray(clamped) : new Uint8ClampedArray(rgba),
-        width,
-        height,
-    );
+    const clamped: Uint8ClampedArray<ArrayBuffer> =
+        rgba.buffer instanceof ArrayBuffer
+            ? new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength)
+            : new Uint8ClampedArray(rgba);
+    return new ImageData(clamped, width, height);
 }
 
 /**

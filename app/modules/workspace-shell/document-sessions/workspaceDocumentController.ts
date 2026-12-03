@@ -149,6 +149,8 @@ export interface IWorkspaceDocumentController {
     attachWorkspace(tabId: string, workspace: IWorkspaceExpose): void;
     detachWorkspace(tabId: string, workspace: IWorkspaceExpose): void;
     close(request: IWorkspaceDocumentCloseRequest): Promise<boolean>;
+    /** Releases a DjVu source from a superseded open once no holder remains. */
+    releaseUnheldDjvuSource(path: TDocumentRef): void;
     dispose(): void;
     createCommandTarget(tabId: string, mode?: 'current' | 'active-transaction'): TWorkspaceCommandTarget;
     validateCommandTarget(target: TWorkspaceCommandTarget):
@@ -274,11 +276,25 @@ function createDocumentOperationLease(): IDocumentOperationLease {
     };
 }
 
+function collectDjvuPaths(snapshot: TReadonlyWorkspaceDocumentSnapshot): TDocumentRef[] {
+    const paths: TDocumentRef[] = [];
+    if (snapshot.identity.isDjvu && snapshot.identity.originalPath) {
+        paths.push(snapshot.identity.originalPath);
+    }
+    const targetPath = snapshot.activeTransaction?.target?.isDjvu ? snapshot.activeTransaction.target.originalPath : null;
+    if (targetPath && !paths.includes(targetPath)) {
+        paths.push(targetPath);
+    }
+    return paths;
+}
+
 export function createWorkspaceDocumentController(options: {
     tabId: string;
     assignment?: TWorkspaceDocumentAssignment | null | undefined;
     /** Tells the user why the document failed; the controller only records it. */
     reportFailure?: ((failure: IWorkspaceRecordedFailure) => void) | undefined;
+    /** Called when this controller stops holding a DjVu source (replacement, close, failed open, or disposal). */
+    onDjvuSourceReleased?: ((path: TDocumentRef) => void) | undefined;
 }): IWorkspaceDocumentController {
     const tabId = options.tabId;
     const sessionId = createSessionId('workspace-document-session');
@@ -321,7 +337,19 @@ export function createWorkspaceDocumentController(options: {
               };
     });
 
-    function update(patch: Partial<TReadonlyWorkspaceDocumentSnapshot>, bumpRevision = false) {
+    function notifyDroppedDjvuPaths(previous: TReadonlyWorkspaceDocumentSnapshot, next: TReadonlyWorkspaceDocumentSnapshot) {
+        if (!options.onDjvuSourceReleased) {
+            return;
+        }
+        const retained = new Set(collectDjvuPaths(next));
+        for (const path of collectDjvuPaths(previous)) {
+            if (!retained.has(path)) {
+                options.onDjvuSourceReleased(path);
+            }
+        }
+    }
+
+    function update(patch: Partial<TReadonlyWorkspaceDocumentSnapshot>, bumpRevision = false, releaseDjvu = true) {
         const current = state.value;
         const next = {
             ...current,
@@ -334,6 +362,9 @@ export function createWorkspaceDocumentController(options: {
             ...next,
             sessionRevision: current.sessionRevision + (bumpRevision ? 1 : 0),
         };
+        if (releaseDjvu) {
+            notifyDroppedDjvuPaths(current, state.value);
+        }
     }
 
     function settle(transaction: TReadonlyWorkspaceDocumentTransaction, finish: TWorkspaceOpenFinish) {
@@ -673,7 +704,7 @@ export function createWorkspaceDocumentController(options: {
         }
     }
 
-    function resetToEmpty() {
+    function resetToEmpty(releaseDjvu = true) {
         update(
             {
                 phase: 'empty',
@@ -685,19 +716,23 @@ export function createWorkspaceDocumentController(options: {
                 recoveryWorkingCopyPath: null,
             },
             true,
+            releaseDjvu,
         );
     }
 
-    function runClose(request: IWorkspaceDocumentCloseRequest, ownership: IDocumentOperationOwnership, persist: boolean) {
+    async function runClose(request: IWorkspaceDocumentCloseRequest, ownership: IDocumentOperationOwnership, persist: boolean) {
         // A document closes with its last view; that view's place is kept. An
         // accepted close resets what the document leaves behind; a move does not.
+        let deferredDjvuReleases: TDocumentRef[] = [];
         const onCloseCommit = async (retires = true) => {
             for (const tabId of views.value.keys()) {
                 await rememberReadingView(controller, tabId);
             }
+            const previous = state.value;
             supersedeActiveTransaction();
-            resetToEmpty();
+            resetToEmpty(false);
             if (retires) {
+                deferredDjvuReleases = collectDjvuPaths(previous);
                 mutationFrontier.value?.retire?.();
             }
         };
@@ -706,18 +741,22 @@ export function createWorkspaceDocumentController(options: {
             // The transfer already owns admission. Close through the document's
             // lifecycle, rather than waiting for this same lease to become idle.
             request.ownership.assertCurrent();
-            return frontier.close(request.assertCurrent ?? (() => undefined)).then(async () => {
-                await onCloseCommit(false);
-                return true;
-            });
+            await frontier.close(request.assertCurrent ?? (() => undefined));
+            await onCloseCommit(false);
+            return true;
         }
-        return (
-            getDocumentWorkspace({views})?.handleCloseFileFromUi({
-                persist,
-                ownership,
-                onCloseCommit,
-            }) ?? onCloseCommit().then(() => true)
-        );
+        const retiresOnClose = !request.ownership;
+        const closed = await (getDocumentWorkspace({views})?.handleCloseFileFromUi({
+            persist,
+            ownership,
+            onCloseCommit: () => onCloseCommit(retiresOnClose),
+        }) ?? onCloseCommit(retiresOnClose).then(() => true));
+        if (closed) {
+            for (const path of deferredDjvuReleases) {
+                options.onDjvuSourceReleased?.(path);
+            }
+        }
+        return closed;
     }
 
     // A user Close decides in its own lease turn, after the work requested
@@ -737,9 +776,19 @@ export function createWorkspaceDocumentController(options: {
         return activeClose;
     }
 
+    function releaseUnheldDjvuSource(path: TDocumentRef) {
+        if (!collectDjvuPaths(state.value).includes(path)) {
+            options.onDjvuSourceReleased?.(path);
+        }
+    }
+
     function dispose() {
+        const previous = state.value;
         supersedeActiveTransaction();
         settleMountWaiters(null);
+        for (const path of collectDjvuPaths(previous)) {
+            options.onDjvuSourceReleased?.(path);
+        }
     }
 
     function createCommandTarget(viewTabId: string, mode: 'current' | 'active-transaction' = 'current'): TWorkspaceCommandTarget {
@@ -845,6 +894,7 @@ export function createWorkspaceDocumentController(options: {
         attachWorkspace,
         detachWorkspace,
         close,
+        releaseUnheldDjvuSource,
         dispose,
         createCommandTarget,
         validateCommandTarget,

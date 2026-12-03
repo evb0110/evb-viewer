@@ -1,6 +1,9 @@
 import type {Ref} from 'vue';
+import type {TDocumentRef} from '@contracts/documentRef';
 import type {ITab} from '@app/types/tabs';
 import {useFailureToast} from '@app/composables/useFailureToast';
+import {isBrowserDocumentRef} from '@app/utils/documentRef';
+import {getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
 import type {IWorkspaceDocumentViewSeed} from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
 import {
     createWorkspaceDocumentController,
@@ -21,6 +24,7 @@ import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/creat
 export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string | null>; tabs: Ref<ITab[]>}) => {
     const sessionsByTabId = shallowRef(new Map<string, IWorkspaceDocumentController>());
     const pendingAssignments = new Map<string, TWorkspaceDocumentAssignment>();
+    const retainedDjvuSources = new Map<TDocumentRef, number>();
     const {t} = useTypedI18n();
     const {presentFailureToast, presentNoticeToast} = useFailureToast();
 
@@ -50,11 +54,65 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
         });
     }
 
+    function hasDjvuSourceHolder(path: TDocumentRef) {
+        if ((retainedDjvuSources.get(path) ?? 0) > 0) {
+            return true;
+        }
+        for (const session of new Set(sessionsByTabId.value.values())) {
+            const {identity, activeTransaction} = session.snapshot.value;
+            if (
+                (identity.isDjvu && identity.originalPath === path) ||
+                (activeTransaction?.target?.isDjvu && activeTransaction.target.originalPath === path)
+            ) {
+                return true;
+            }
+        }
+        for (const pending of pendingAssignments.values()) {
+            if (pending.isDjvu && pending.originalPath === path) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function releaseUnusedBrowserDjvuSource(path: TDocumentRef) {
+        if (!isBrowserDocumentRef(path) || hasDjvuSourceHolder(path)) {
+            return;
+        }
+        try {
+            void getDocumentWorkingCopyCapability()
+                .cleanupFile(path)
+                .catch(() => undefined);
+        } catch {
+            // Standalone unit tests may exercise sessions without a platform bridge.
+        }
+    }
+
+    /** Keeps a browser DjVu source pinned across an async view detach handoff until claimed or abandoned. */
+    function retainDjvuSource(path: TDocumentRef) {
+        retainedDjvuSources.set(path, (retainedDjvuSources.get(path) ?? 0) + 1);
+        let released = false;
+        return () => {
+            if (released) {
+                return;
+            }
+            released = true;
+            const remaining = (retainedDjvuSources.get(path) ?? 1) - 1;
+            if (remaining > 0) {
+                retainedDjvuSources.set(path, remaining);
+            } else {
+                retainedDjvuSources.delete(path);
+                releaseUnusedBrowserDjvuSource(path);
+            }
+        };
+    }
+
     function createController(tabId: string, assignment?: TWorkspaceDocumentAssignment) {
         return createWorkspaceDocumentController({
             tabId,
             assignment,
             reportFailure,
+            onDjvuSourceReleased: releaseUnusedBrowserDjvuSource,
         });
     }
 
@@ -73,16 +131,24 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
             session.assign(assignment);
             return;
         }
+        const previous = pendingAssignments.get(tabId);
         pendingAssignments.set(tabId, assignment);
+        if (previous?.isDjvu && previous.originalPath && previous.originalPath !== assignment.originalPath) {
+            releaseUnusedBrowserDjvuSource(previous.originalPath);
+        }
     }
 
     function replaceSession(tabId: string, next: IWorkspaceDocumentController) {
         const current = sessionsByTabId.value.get(tabId);
+        const pending = pendingAssignments.get(tabId);
+        pendingAssignments.delete(tabId);
+        sessionsByTabId.value.set(tabId, next);
         if (current && current !== next && current.removeView(tabId) === 0) {
             current.dispose();
         }
-        pendingAssignments.delete(tabId);
-        sessionsByTabId.value.set(tabId, next);
+        if (pending?.isDjvu && pending.originalPath) {
+            releaseUnusedBrowserDjvuSource(pending.originalPath);
+        }
         triggerRef(sessionsByTabId);
     }
 
@@ -150,11 +216,15 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
         }
         for (const [tabId, session] of [...sessionsByTabId.value]) {
             if (!liveTabIds.has(tabId)) {
+                const pending = pendingAssignments.get(tabId);
+                sessionsByTabId.value.delete(tabId);
+                pendingAssignments.delete(tabId);
                 if (session.removeView(tabId) === 0) {
                     session.dispose();
                 }
-                sessionsByTabId.value.delete(tabId);
-                pendingAssignments.delete(tabId);
+                if (pending?.isDjvu && pending.originalPath) {
+                    releaseUnusedBrowserDjvuSource(pending.originalPath);
+                }
                 changed = true;
             }
         }
@@ -213,6 +283,7 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
         getView,
         linkView,
         detachView,
+        retainDjvuSource,
         workspaceRefs,
     };
 };

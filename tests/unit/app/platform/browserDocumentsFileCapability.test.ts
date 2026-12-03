@@ -3560,6 +3560,75 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
         expect(adopted.memoryOnly).toBe(false);
         expect(store.getRecentFiles().map((entry) => entry.originalPath)).toContain(outputSource);
     });
+
+    it('releases memory-only sources on last cleanupFile while preserving shared tabs, concurrent opens and memory-only DjVu', async () => {
+        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability();
+        const {createMemoryStorePort} = await import('@app/platform/browser/browserStorePort');
+        const {browserPublication} = await import('@app/platform/browser/browserPublication');
+        const memory = {port: createMemoryStorePort(), publication: browserPublication};
+        vi.spyOn(store, 'stores').mockResolvedValue({durable: null, memory});
+        const pdfBytes = await createPdfBytes();
+
+        // Repeated open and close of distinct no-handle files releases each memory-only source.
+        for (let index = 1; index <= 3; index += 1) {
+            const source = await store.registerFile(new File([pdfBytes], `drop-${index}.pdf`, {type: 'application/pdf'}));
+            const opened = await capability.openDocumentDirect(source);
+            if (opened?.kind !== 'pdf') {
+                throw new Error('Expected opened PDF');
+            }
+            await capability.cleanupFile(opened.workingPath);
+            expect(store.openEntries()).toEqual([]);
+            expect(await memory.port.list('documents')).toEqual([]);
+            await expect(store.read(source)).rejects.toThrow();
+        }
+
+        // Two tabs sharing one memory-only source keep the second readable and saveable until it also closes.
+        const sharedSource = await store.registerFile(new File([pdfBytes], 'shared-memory.pdf', {type: 'application/pdf'}));
+        const tab1 = await capability.openDocumentDirect(sharedSource);
+        const tab2 = await capability.openDocumentDirect(sharedSource);
+        if (tab1?.kind !== 'pdf' || tab2?.kind !== 'pdf') {
+            throw new Error('Expected two opened PDFs');
+        }
+        await capability.cleanupFile(tab1.workingPath);
+        await expect(store.read(tab2.workingPath)).resolves.toEqual(pdfBytes);
+        await expect(store.read(sharedSource)).resolves.toEqual(pdfBytes);
+
+        // A concurrent openDocumentDirect overlapping cleanupFile of the last tab does not lose the source.
+        const ensureEntry = store.ensureEntry.bind(store);
+        const openGate = Promise.withResolvers<void>();
+        const openPaused = Promise.withResolvers<void>();
+        vi.spyOn(store, 'ensureEntry').mockImplementationOnce(async (ref) => {
+            openPaused.resolve();
+            await openGate.promise;
+            return ensureEntry(ref);
+        });
+        const concurrentTab = capability.openDocumentDirect(sharedSource);
+        await openPaused.promise;
+        await capability.cleanupFile(tab2.workingPath);
+        openGate.resolve();
+        const tab3 = await concurrentTab;
+        if (tab3?.kind !== 'pdf') {
+            throw new Error('Expected concurrent open to succeed');
+        }
+        await expect(store.read(tab3.workingPath)).resolves.toEqual(pdfBytes);
+
+        await capability.cleanupFile(tab3.workingPath);
+        expect(store.openEntries()).toEqual([]);
+        expect(await memory.port.list('documents')).toEqual([]);
+
+        // A memory-only DjVu source stays readable while open and releases when cleaned up.
+        const djvuBytes = Uint8Array.of(0x41, 0x54, 0x26, 0x54, 0x46, 0x4f, 0x52, 0x4d);
+        const djvuSource = await store.registerFile(new File([djvuBytes], 'scan.djvu', {type: 'image/vnd.djvu'}), {
+            kind: 'source',
+            saveKind: 'generic',
+        });
+        const djvuOpen = await capability.openDocumentDirect(djvuSource);
+        expect(djvuOpen).toMatchObject({kind: 'djvu', originalPath: djvuSource});
+        await expect(store.read(djvuSource)).resolves.toEqual(djvuBytes);
+        await capability.cleanupFile(djvuSource);
+        expect(store.openEntries()).toEqual([]);
+        expect(await memory.port.list('documents')).toEqual([]);
+    });
 });
 
 it.each(['save', 'save-as'] as const)(

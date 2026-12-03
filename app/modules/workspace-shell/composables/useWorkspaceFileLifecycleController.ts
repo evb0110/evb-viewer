@@ -26,7 +26,8 @@ interface IUseWorkspaceFileLifecycleControllerOptions extends IPdfFileOptions {
     getOpenSurface?: (() => IDocumentOpenSurfaceSession | null) | undefined;
     /** Runs an open as the document's open transaction, which ends when the viewer presents it. */
     runDocumentOpen: (request: IWorkspaceOpenRequest, run: () => Promise<TDocumentOpenOutcome>) => Promise<boolean>;
-    document: Pick<IWorkspaceDocumentController, 'assign' | 'file' | 'commitFile' | 'snapshot' | 'setOpeningLabel'>;
+    document: Pick<IWorkspaceDocumentController, 'assign' | 'file' | 'commitFile' | 'snapshot' | 'setOpeningLabel'> &
+        Partial<Pick<IWorkspaceDocumentController, 'releaseUnheldDjvuSource'>>;
 }
 
 function createWorkspaceFileSwitch(deps: {
@@ -38,6 +39,7 @@ function createWorkspaceFileSwitch(deps: {
     cancelActiveDjvuWork: () => Promise<void>;
     shouldReleaseActiveDjvu: (previousWorkingCopyPath: TDocumentRef | null) => boolean;
     onActiveDjvuSourceReleased: () => void;
+    onSupersededDjvuOpen?: ((path: TDocumentRef) => void) | undefined;
     openFile: (preSelected?: TOpenFileResult) => Promise<TDocumentOpenOutcome>;
     openFileDirect: (path: TDocumentRef, options?: IDocumentDirectOpenOptions) => Promise<TDocumentOpenOutcome>;
     openFileDirectBatch: (paths: TDocumentRef[]) => Promise<TDocumentOpenOutcome>;
@@ -45,6 +47,9 @@ function createWorkspaceFileSwitch(deps: {
     closeFile: () => void | Promise<void>;
 }) {
     function markOutcomeStale(outcome: TDocumentOpenOutcome): TDocumentOpenOutcome {
+        if ('result' in outcome && isDjvuOpenResult(outcome.result)) {
+            deps.onSupersededDjvuOpen?.(outcome.result.originalPath);
+        }
         return 'result' in outcome
             ? {
                   status: 'stale',
@@ -65,11 +70,11 @@ function createWorkspaceFileSwitch(deps: {
             return {status: 'cancelled'} satisfies TDocumentOpenOutcome;
         }
         const preparedOutcome = await openDocument();
-        if (!isCurrent()) {
+        if (!isCurrent() || preparedOutcome.status === 'stale') {
             return markOutcomeStale(preparedOutcome);
         }
         const outcome = await deps.finalizeOpen(preparedOutcome, claim);
-        if (!isCurrent()) {
+        if (!isCurrent() || outcome.status === 'stale') {
             return markOutcomeStale(outcome);
         }
         if (
@@ -320,6 +325,7 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
         cancelActiveDjvuWork: handleDjvuCancel,
         shouldReleaseActiveDjvu: (previousWorkingCopyPath) => isDjvuMode.value && workingCopyPath.value !== previousWorkingCopyPath,
         onActiveDjvuSourceReleased: releaseActiveDjvuSource,
+        onSupersededDjvuOpen: (path) => options.document.releaseUnheldDjvuSource?.(path),
         openFile,
         openFileDirect,
         openFileDirectBatch,

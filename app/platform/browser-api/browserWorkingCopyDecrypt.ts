@@ -63,13 +63,12 @@ function mapDecryptFailure(code: string, message: string) {
     throw new Error(message);
 }
 
-async function normalizeAppendBase(input: Uint8Array | Blob, fileName: string) {
-    const size = input instanceof Blob ? input.size : input.byteLength;
-    if (size === 0 || size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+async function normalizeAppendBase(input: Blob, fileName: string) {
+    if (input.size === 0 || input.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
         return null;
     }
     try {
-        const {output} = await normalizeBrowserPdfAppendBase(input instanceof Uint8Array ? input.slice() : input);
+        const {output} = await normalizeBrowserPdfAppendBase(input);
         if (output) {
             BrowserLogger.warn('working-copy', 'Rewrote a PDF whose base cannot take an edit');
         }
@@ -139,7 +138,12 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
             return mapDecryptFailure(res.error.code, res.error.message);
         }
     }
-    const unlocked = res.outcome === 'rewritten' ? new Uint8Array(res.data) : null;
+    const unlocked =
+        res.outcome === 'rewritten'
+            ? new Blob([res.data.buffer instanceof ArrayBuffer ? (res.data as Uint8Array<ArrayBuffer>) : new Uint8Array(res.data)], {
+                  type: 'application/pdf',
+              })
+            : null;
     if (unlocked !== null) {
         normalized = open?.fileName === undefined ? null : await normalizeAppendBase(unlocked, open.fileName);
     } else if (normalized === null && open?.fileName !== undefined) {

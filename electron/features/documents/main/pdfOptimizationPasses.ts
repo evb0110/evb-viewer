@@ -1,7 +1,7 @@
-import {writeFile} from 'fs/promises';
+import {rm, writeFile} from 'fs/promises';
 import {join} from 'path';
 import * as v from 'valibot';
-import {REPLACE_PAGE_IMAGES_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
+import {CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA, REPLACE_PAGE_IMAGES_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {MAX_BYTE_RATIO, PDF_OPTIMIZE_PASS_TIMEOUT_MS, type IPdfImageRecompression} from '@pdf-core/pdfOptimization';
@@ -71,11 +71,47 @@ async function runPageOpsPass(
 }
 
 /**
+ * Source-only preflight for `replace-page-images`: returns the one-based page
+ * numbers in `[firstPage, lastPage]` that pass the source-only eligibility
+ * checks. The final check in `replacePageImages` remains authoritative.
+ */
+export async function classifyPageImages(
+    input: string,
+    scratchDir: string,
+    firstPage: number,
+    lastPage: number,
+    cancellation: IPassCancellation,
+): Promise<Set<number>> {
+    const pageOpsPath = resolveNativePageOpsPath();
+    if (!pageOpsPath) {
+        throw new Error('Native PDF page tool is unavailable');
+    }
+    const pagesPath = join(scratchDir, `classify-pages-${firstPage}-${lastPage}.txt`);
+    await writeFile(pagesPath, `${firstPage}-${lastPage}\n`, 'utf8');
+    try {
+        const result = await runNativeToolCommand(pageOpsPath, ['classify-page-images', '--input', input, '--pages-file', pagesPath], {
+            commandLabel: 'evb-pdf-page-ops(classify-page-images)',
+            timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
+            maxStdoutBytes: PASS_MAX_STDOUT_BYTES,
+            rejectOnStdoutTruncation: true,
+            ...cancellation,
+        });
+        const report = v.parse(CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA, JSON.parse(result.stdout));
+        return new Set(report.pages.filter((page) => page.outcome === 'eligible').map((page) => page.pageNumber));
+    } finally {
+        await rm(pagesPath, {force: true}).catch(() => undefined);
+    }
+}
+
+/**
  * Puts each re-encoded page into its source page when that saves enough
  * bytes. A page keeps its own content otherwise, and when it shows text or
  * vector content that its image would flatten.
  */
 export async function replacePageImages(paths: IPassPaths, pages: IReplacementPage[], cancellation: IPassCancellation) {
+    if (pages.length === 0) {
+        return [];
+    }
     const report = v.parse(REPLACE_PAGE_IMAGES_REPORT_SCHEMA, await runPageOpsPass('replace-page-images', paths, {pages}, cancellation));
     return report.pages.filter((page) => page.outcome === 'replaced').map((page) => page.pageNumber);
 }

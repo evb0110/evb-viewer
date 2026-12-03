@@ -70,10 +70,9 @@ export function layoutPdfForPrint(
     );
 }
 
-type TWriterResult<K extends 'printLayout' | 'splitPages' | 'overlayText' | 'recompressImages' | 'replacePageImages'> = Exclude<
-    IBrowserPageOpsWorkerResultMap[K],
-    {status: 'failed'}
->;
+type TWriterResult<
+    K extends 'printLayout' | 'splitPages' | 'overlayText' | 'recompressImages' | 'replacePageImages' | 'classifyPageImages',
+> = Exclude<IBrowserPageOpsWorkerResultMap[K], {status: 'failed'}>;
 
 /**
  * Desktop's `split-pages`: the source rewritten to the instructed page tree.
@@ -140,6 +139,29 @@ export function recompressPdfImages(
             {
                 data,
                 instructions,
+            },
+            options,
+        ),
+    );
+}
+
+/**
+ * Desktop's `classify-page-images`: source-only preflight reporting each
+ * requested page's eligibility for whole-page image replacement (empty `pages`
+ * classifies every page).
+ */
+export function classifyPdfPageImages(
+    source: Uint8Array | Blob,
+    pages: number[] = [],
+    options: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'requireWorker'> = {},
+): Promise<TWriterResult<'classifyPageImages'>> {
+    const blob = source instanceof Blob ? source : toPdfBlob(source);
+    return requireBrowserPageOpsWasmResult('page image classification', () =>
+        runBrowserPageOpsWorkerRequest(
+            'classifyPageImages',
+            {
+                source: blob,
+                pages,
             },
             options,
         ),

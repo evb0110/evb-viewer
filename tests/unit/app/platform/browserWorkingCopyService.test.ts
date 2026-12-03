@@ -1483,6 +1483,40 @@ describe('browser working-copy decryption', () => {
             wasEncrypted: true,
         });
         expect(unsignedEncryptedResult).not.toHaveProperty('requiresSaveAsOnFirstSave');
+
+        // Signed + encrypted + repairable: carries one unlocked Blob across admission and pre-normalization signature probe,
+        // writes the repaired bytes, and sets both wasEncrypted and requiresSaveAsOnFirstSave.
+        const admissionInputs: unknown[] = [];
+        const rawProbeInputs: unknown[] = [];
+        probeSignedOverride.run = async (input) => {
+            rawProbeInputs.push(input);
+            return true;
+        };
+        wasmRun.mockResolvedValueOnce(decryptRewritten(DECRYPTED_PDF));
+        normalizeAppendBaseRun.mockImplementationOnce(async (input) => {
+            admissionInputs.push(input);
+            return {verdict: 'repairable', output: new Blob([rewrittenBytes], {type: 'application/pdf'}), stderr: ''};
+        });
+        const signedEncryptedRepairableSource = await browserDocumentStore.createStoredDocument(
+            'signed-encrypted-repairable.pdf',
+            ENCRYPTED_PDF,
+            PDF_SOURCE_OPTIONS,
+        );
+        const signedEncryptedRepairableResult = await openDocumentPaths([signedEncryptedRepairableSource], undefined, {
+            password: 'secret',
+        });
+        expect(signedEncryptedRepairableResult).toMatchObject({
+            kind: 'pdf',
+            originalPath: signedEncryptedRepairableSource,
+            wasEncrypted: true,
+            requiresSaveAsOnFirstSave: true,
+        });
+        expect(admissionInputs[0]).toBeInstanceOf(Blob);
+        expect(rawProbeInputs[0]).toBe(admissionInputs[0]);
+        expect(new Uint8Array(await (rawProbeInputs[0] as Blob).arrayBuffer())).toEqual(DECRYPTED_PDF);
+        await expect(browserDocumentStore.read((signedEncryptedRepairableResult as {workingPath: string}).workingPath)).resolves.toEqual(
+            rewrittenBytes,
+        );
     });
 
     it('rejects browser Save As overwriting a protected signed original handle (isSameEntry) and succeeds to a different handle', async () => {

@@ -13,12 +13,15 @@ import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {isStaleRevisionError} from '@contracts/documentMutationErrors';
 import {requirePageIndex} from '@contracts/pageNumbers';
+import {requireEpochMs} from '@contracts/timestamps';
 import {describe, beforeEach, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref, shallowRef, nextTick} from 'vue';
+import {computed, effectScope, ref, shallowRef, nextTick, watch} from 'vue';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {IPdfDocumentAnnotationsView} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
 import {createPdfDocumentAnnotations} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import {compareAnnotationCommentSummaries} from '@app/utils/pdfAnnotationComments';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {
     recordPdfDocumentLoadedRevision,
@@ -997,4 +1000,399 @@ it('#1608 retains the cause of failed imported highlight preview text', async ()
     } finally {
         setBrowserLogSink(() => {});
     }
+});
+
+describe('comment list draft overlay and canonical caching', () => {
+    const sampleRect: IAnnotationMarkerRect = {
+        left: 0.1,
+        top: 0.2,
+        width: 0.3,
+        height: 0.08,
+    };
+
+    function createOpenDocument() {
+        const source = shallowRef<TPdfSource | null>({
+            kind: 'path',
+            path: requireDocumentRef('/managed/working.pdf'),
+            size: 1024,
+        });
+        const scope = effectScope();
+        const annotations = scope.run(() =>
+            createPdfDocumentAnnotations({
+                workingCopyPath: computed(() => requireDocumentRef('/managed/working.pdf')),
+                source,
+                documentRevisionToken: computed(() => null),
+            }),
+        )!;
+        return {
+            source,
+            scope,
+            annotations,
+        };
+    }
+
+    function seedMixedAnnotations(annotations: ReturnType<typeof createPdfDocumentAnnotations>) {
+        const store = annotations.application.value.store;
+        const box1 = store.createTextBox({
+            kind: 'text-box',
+            identity: {id: asAnnotationId('box-1')},
+            pageIndex: requirePageIndex(0),
+            revision: 0,
+            persistedRevision: -1,
+            deleted: false,
+            createdAt: requireEpochMs(100),
+            modifiedAt: requireEpochMs(100),
+            author: 'Author A',
+            text: 'Canonical 1',
+            rect: sampleRect,
+            rotation: 0,
+            fontSize: 12,
+            color: '#112233',
+        });
+        const highlight = store.createTextMarkup({
+            kind: 'text-markup',
+            identity: {id: asAnnotationId('highlight-1')},
+            pageIndex: requirePageIndex(0),
+            revision: 0,
+            persistedRevision: -1,
+            deleted: false,
+            createdAt: requireEpochMs(200),
+            modifiedAt: requireEpochMs(200),
+            author: 'Author B',
+            subtype: 'Highlight',
+            contents: 'Highlight comment',
+            selectedText: 'Selected words',
+            quadPoints: [sampleRect],
+            color: '#ffff00',
+            opacity: 0.6,
+        });
+        const note = store.createNote({
+            kind: 'note',
+            identity: {id: asAnnotationId('note-1')},
+            pageIndex: requirePageIndex(1),
+            revision: 0,
+            persistedRevision: -1,
+            deleted: false,
+            createdAt: requireEpochMs(50),
+            modifiedAt: requireEpochMs(50),
+            author: 'Author C',
+            contents: 'Sticky note',
+            position: sampleRect,
+            color: '#ffcc00',
+            open: false,
+        });
+        const box2 = store.createTextBox({
+            kind: 'text-box',
+            identity: {id: asAnnotationId('box-2')},
+            pageIndex: requirePageIndex(1),
+            revision: 0,
+            persistedRevision: -1,
+            deleted: false,
+            createdAt: requireEpochMs(150),
+            modifiedAt: requireEpochMs(150),
+            author: 'Author D',
+            text: 'Canonical 2',
+            rect: sampleRect,
+            rotation: 0,
+            fontSize: 14,
+            color: '#445566',
+            replies: [
+                {
+                    objectNumber: 42,
+                    generationNumber: 0,
+                    contents: 'Reviewer reply',
+                    state: 'Accepted',
+                    stateModel: 'Review',
+                    author: 'Reviewer',
+                    createdAt: requireEpochMs(160),
+                    modifiedAt: requireEpochMs(161),
+                },
+            ],
+        });
+        return {
+            box1,
+            highlight,
+            note,
+            box2,
+        };
+    }
+
+    it('reuses frozen canonical rows for unaffected annotations across FreeText keystrokes and notifies watchers', async () => {
+        const {scope, annotations, source} = createOpenDocument();
+        try {
+            const {box1, highlight, note, box2} = seedMixedAnnotations(annotations);
+            const observed: Array<readonly string[]> = [];
+            scope.run(() => {
+                watch(
+                    annotations.comments,
+                    (rows) => {
+                        observed.push(rows.map((row) => `${row.appAnnotationId}:${row.text}`));
+                    },
+                    {flush: 'sync'},
+                );
+            });
+
+            const canonicalRows = annotations.comments.value;
+            expect(canonicalRows.map((row) => row.appAnnotationId)).toEqual([
+                box1.identity.id,
+                highlight.identity.id,
+                note.identity.id,
+                box2.identity.id,
+            ]);
+            expect(canonicalRows.every((row) => Object.isFrozen(row))).toBe(true);
+
+            // Setting a draft matching canonical text keeps exact canonical references.
+            annotations.setTextBoxDraft(box1.identity.id, 'Canonical 1');
+            expect(annotations.comments.value).toBe(canonicalRows);
+            expect(observed).toEqual([]);
+
+            for (const draftText of ['Typing...', '日本語 IME 入力', '']) {
+                annotations.setTextBoxDraft(box1.identity.id, draftText);
+                const current = annotations.comments.value;
+                expect(current).not.toBe(canonicalRows);
+                expect(current[0]?.text).toBe(draftText);
+                expect(Object.isFrozen(current[0])).toBe(true);
+                expect(current[1]).toBe(canonicalRows[1]);
+                expect(current[2]).toBe(canonicalRows[2]);
+                expect(current[3]).toBe(canonicalRows[3]);
+                expect(current.map((row) => row.stableKey)).toEqual(
+                    [...current].sort(compareAnnotationCommentSummaries).map((row) => row.stableKey),
+                );
+            }
+
+            // Clearing the draft restores canonical text and the original canonical array/row references.
+            annotations.setTextBoxDraft(box1.identity.id, null);
+            expect(annotations.comments.value).toBe(canonicalRows);
+            expect(annotations.comments.value[0]).toBe(canonicalRows[0]);
+            expect(annotations.comments.value[0]?.text).toBe('Canonical 1');
+
+            expect(observed).toEqual([
+                ['box-1:Typing...', 'highlight-1:Highlight comment', 'note-1:Sticky note', 'box-2:Canonical 2'],
+                ['box-1:日本語 IME 入力', 'highlight-1:Highlight comment', 'note-1:Sticky note', 'box-2:Canonical 2'],
+                ['box-1:', 'highlight-1:Highlight comment', 'note-1:Sticky note', 'box-2:Canonical 2'],
+                ['box-1:Canonical 1', 'highlight-1:Highlight comment', 'note-1:Sticky note', 'box-2:Canonical 2'],
+            ]);
+            expect(source.value).not.toBeNull();
+        } finally {
+            scope.stop();
+        }
+    });
+
+    it('overlays multiple active text-box drafts simultaneously, restores drafts, and ignores non-text-box ids', () => {
+        const {scope, annotations} = createOpenDocument();
+        try {
+            const {box1, highlight, note, box2} = seedMixedAnnotations(annotations);
+            const canonicalRows = annotations.comments.value;
+
+            annotations.setTextBoxDraft(box1.identity.id, 'Draft one');
+            annotations.setTextBoxDraft(box2.identity.id, 'Draft two');
+            annotations.setTextBoxDraft(note.identity.id, 'Must not override note');
+            annotations.setTextBoxDraft(highlight.identity.id, 'Must not override highlight');
+
+            const withBothDrafts = annotations.comments.value;
+            expect(withBothDrafts.map((row) => [row.appAnnotationId, row.text])).toEqual([
+                [box1.identity.id, 'Draft one'],
+                [highlight.identity.id, 'Highlight comment'],
+                [note.identity.id, 'Sticky note'],
+                [box2.identity.id, 'Draft two'],
+            ]);
+            expect(withBothDrafts.every((row) => Object.isFrozen(row))).toBe(true);
+            expect(withBothDrafts[1]).toBe(canonicalRows[1]);
+            expect(withBothDrafts[2]).toBe(canonicalRows[2]);
+
+            annotations.setTextBoxDraft(box1.identity.id, null);
+            const withSecondDraftOnly = annotations.comments.value;
+            expect(withSecondDraftOnly[0]).toBe(canonicalRows[0]);
+            expect(withSecondDraftOnly[3]?.text).toBe('Draft two');
+
+            annotations.restoreTextBoxDrafts([
+                {
+                    annotationId: box1.identity.id,
+                    text: 'Restored 1',
+                    generation: 2,
+                },
+                {
+                    annotationId: box2.identity.id,
+                    text: 'Restored 2',
+                    generation: 3,
+                },
+            ]);
+            expect(annotations.comments.value.map((row) => [row.appAnnotationId, row.text])).toEqual([
+                [box1.identity.id, 'Restored 1'],
+                [highlight.identity.id, 'Highlight comment'],
+                [note.identity.id, 'Sticky note'],
+                [box2.identity.id, 'Restored 2'],
+            ]);
+        } finally {
+            scope.stop();
+        }
+    });
+
+    it('tracks canonical edits, index shifts, replies, undo, redo, and document close while a draft is open', async () => {
+        const {source, scope, annotations} = createOpenDocument();
+        try {
+            const {box2} = seedMixedAnnotations(annotations);
+            const store = annotations.application.value.store;
+            annotations.setTextBoxDraft(box2.identity.id, 'Live draft on page 2');
+
+            // Inserting an earlier-page annotation shifts box2's sorted index.
+            store.createNote({
+                kind: 'note',
+                identity: {id: asAnnotationId('note-0')},
+                pageIndex: requirePageIndex(0),
+                revision: 0,
+                persistedRevision: -1,
+                deleted: false,
+                createdAt: requireEpochMs(10),
+                modifiedAt: requireEpochMs(10),
+                author: null,
+                contents: 'Earlier note',
+                position: sampleRect,
+                color: '#00ff00',
+                open: false,
+            });
+            expect(annotations.comments.value.map((row) => row.appAnnotationId)).toEqual([
+                'note-0',
+                'box-1',
+                'highlight-1',
+                'note-1',
+                'box-2',
+            ]);
+            expect(annotations.comments.value[4]?.text).toBe('Live draft on page 2');
+
+            // Canonical metadata/geometry updates to box2 show through while keeping the live draft text.
+            store.updateTextBox(box2.identity.id, {
+                color: '#aa00bb',
+                rect: {
+                    left: 0.5,
+                    top: 0.4,
+                    width: 0.2,
+                    height: 0.1,
+                },
+            });
+            expect(annotations.comments.value[4]).toMatchObject({
+                appAnnotationId: box2.identity.id,
+                color: '#aa00bb',
+                markerRect: {
+                    left: 0.5,
+                    top: 0.4,
+                    width: 0.2,
+                    height: 0.1,
+                },
+                text: 'Live draft on page 2',
+                replies: [expect.objectContaining({contents: 'Reviewer reply'})],
+            });
+            expect(Object.isFrozen(annotations.comments.value[4])).toBe(true);
+
+            // Deleting box2 removes it even if a draft entry remains; undo restores it and redo removes it again.
+            store.delete(box2.identity.id);
+            expect(annotations.comments.value.some((row) => row.appAnnotationId === box2.identity.id)).toBe(false);
+
+            await store.undo();
+            expect(annotations.comments.value.find((row) => row.appAnnotationId === box2.identity.id)?.text).toBe('Live draft on page 2');
+
+            await store.redo();
+            expect(annotations.comments.value.some((row) => row.appAnnotationId === box2.identity.id)).toBe(false);
+
+            await store.undo();
+            expect(annotations.comments.value.find((row) => row.appAnnotationId === box2.identity.id)?.text).toBe('Live draft on page 2');
+
+            // Closing the document clears comments; reopening re-projects with the open draft overlaid.
+            const previousSource = source.value;
+            source.value = null;
+            expect(annotations.comments.value).toEqual([]);
+            source.value = previousSource;
+            expect(annotations.comments.value.find((row) => row.appAnnotationId === box2.identity.id)?.text).toBe('Live draft on page 2');
+            expect(annotations.comments.value.every((row) => Object.isFrozen(row))).toBe(true);
+        } finally {
+            scope.stop();
+        }
+    });
+
+    it('matches full rebuild parity and preserves all 9,999 unaffected row references at 10,000 annotations', () => {
+        const {scope, annotations} = createOpenDocument();
+        try {
+            const count = 10_000;
+            const store = annotations.application.value.store;
+            store.importMany(() => {
+                for (let index = 0; index < count; index += 1) {
+                    const base = {
+                        identity: {
+                            id: asAnnotationId(`a${index}`),
+                            pdfRef: `${index + 10} 0 R`,
+                        },
+                        pageIndex: requirePageIndex(Math.floor(index / 20)),
+                        revision: 0,
+                        persistedRevision: 0,
+                        deleted: false,
+                        createdAt: null,
+                        modifiedAt: null,
+                        author: 'Author',
+                    };
+                    if (index === 0) {
+                        store.import({
+                            ...base,
+                            kind: 'text-box',
+                            text: 'Draft',
+                            rotation: 0,
+                            rect: sampleRect,
+                            fontSize: 14,
+                            color: '#000000',
+                        });
+                    } else {
+                        store.import({
+                            ...base,
+                            kind: 'text-markup',
+                            subtype: 'Highlight',
+                            contents: `Review note ${index}`,
+                            quadPoints: Array.from({length: 4}, (_, quadIndex) => ({
+                                ...sampleRect,
+                                top: sampleRect.top + quadIndex * 0.04,
+                            })),
+                            color: '#ffff00',
+                            opacity: 0.6,
+                        });
+                    }
+                }
+            });
+
+            const before = annotations.comments.value;
+            expect(before).toHaveLength(count);
+            const textBoxIndex = before.findIndex((row) => row.appAnnotationId === 'a0');
+            expect(textBoxIndex).toBeGreaterThanOrEqual(0);
+
+            annotations.setTextBoxDraft('a0', 'Draft updated at 10k');
+            const after = annotations.comments.value;
+            expect(after).toHaveLength(count);
+            expect(after[textBoxIndex]?.text).toBe('Draft updated at 10k');
+            expect(Object.isFrozen(after[textBoxIndex])).toBe(true);
+
+            let reusedCount = 0;
+            for (let index = 0; index < count; index += 1) {
+                if (index !== textBoxIndex && after[index] === before[index]) {
+                    reusedCount += 1;
+                }
+            }
+            expect(reusedCount).toBe(count - 1);
+
+            const expectedFullRebuild = annotations.application.value
+                .listCommentSummaries(annotations.entities.value)
+                .map((comment) =>
+                    Object.freeze({
+                        ...comment,
+                        text:
+                            comment.annotationKind === 'text-box' && comment.appAnnotationId === 'a0'
+                                ? 'Draft updated at 10k'
+                                : comment.text,
+                    }),
+                )
+                .sort(compareAnnotationCommentSummaries);
+            expect(after).toEqual(expectedFullRebuild);
+
+            annotations.setTextBoxDraft('a0', null);
+            expect(annotations.comments.value).toBe(before);
+        } finally {
+            scope.stop();
+        }
+    });
 });

@@ -686,3 +686,138 @@ it('keeps the copies of two picked files that open together on Android, before e
     await Promise.all(refs.map((ref) => repo.getDocumentRevision(ref)));
     await vi.waitFor(() => expect(copiedTexts()).toEqual(['opened bytes', 'other bytes']));
 });
+
+it('releases a memory-only source and its stored bytes on last close while keeping shared, opening, durable and adopted sources alive', async () => {
+    const localStorage = new MemoryStorage();
+    vi.stubGlobal('window', {localStorage});
+    const repo = new BrowserDocumentStore();
+    repositories.push(repo);
+    const memory = {port: createMemoryStorePort(), publication: browserPublication};
+    vi.spyOn(repo, 'stores').mockResolvedValue({durable: null, memory});
+
+    // Repeated register/open/unload/close cycles leave neither entries nor memory-port directories behind.
+    for (let index = 1; index <= 4; index += 1) {
+        const source = await repo.registerFile(new File([encode(`doc-${index}`)], `drop-${index}.pdf`, {type: 'application/pdf'}));
+        const working = await repo.cloneAsWorkingCopy(source);
+        // Open-time unload must keep the memory-only source readable for the live working copy.
+        repo.unload(source);
+        expect(decode(await repo.read(source))).toBe(`doc-${index}`);
+        expect(decode(await repo.read(working))).toBe(`doc-${index}`);
+
+        await expect(repo.cleanupDetachedDocument(working)).resolves.toBe(true);
+        await expect(repo.cleanupDetachedDocument(source)).resolves.toBe(true);
+        expect(repo.openEntries()).toEqual([]);
+        expect(await repo.exists(source)).toBe(false);
+        expect(await memory.port.list('documents')).toEqual([]);
+        await expect(repo.read(source)).rejects.toThrow();
+    }
+
+    // Two working copies sharing one memory-only source keep it alive until the last owner closes.
+    const shared = await repo.registerFile(new File([encode('shared-base')], 'shared.pdf', {type: 'application/pdf'}));
+    const first = await repo.cloneAsWorkingCopy(shared);
+    const second = await repo.cloneAsWorkingCopy(shared);
+    repo.unload(shared);
+
+    await expect(repo.cleanupDetachedDocument(first)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(shared)).resolves.toBe(false);
+    expect(decode(await repo.read(shared))).toBe('shared-base');
+    expect(decode(await repo.read(second))).toBe('shared-base');
+
+    // The remaining working copy stays editable and saveable.
+    const secondEntry = await repo.requireEntry(second);
+    await repo.write(second, encode('shared-edited'), {expectedDocumentRevisionToken: repo.tokenOf(secondEntry)});
+    const saved = pickedFile('saved.pdf', '');
+    rememberFileHandle('shared-save', saved.handle);
+    expect(await repo.save(second, repo.tokenOf(secondEntry), {saveAs: 'handle:shared-save'})).toMatchObject({status: 'saved'});
+    expect(decode(saved.disk.bytes)).toBe('shared-edited');
+
+    // A concurrent open referencing the source prevents cleanup during the overlap window.
+    const openEntered = gate();
+    const openProceed = gate();
+    const concurrentOpen = repo.withPendingOpen([shared], async () => {
+        openEntered.resolve();
+        await openProceed.promise;
+        return repo.cloneAsWorkingCopy(shared);
+    });
+    await openEntered.promise;
+    await expect(repo.cleanupDetachedDocument(second)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(shared)).resolves.toBe(false);
+    expect(decode(await repo.read(shared))).toBe('shared-base');
+
+    openProceed.resolve();
+    const third = await concurrentOpen;
+    expect(decode(await repo.read(third))).toBe('shared-base');
+
+    // Closing the final working copy removes the memory-only source and its memory-store bytes.
+    await expect(repo.cleanupDetachedDocument(third)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(shared)).resolves.toBe(true);
+    expect(repo.openEntries()).toEqual([]);
+    expect(await memory.port.list('documents')).toEqual([]);
+
+    // Closing the last working copy during a second open that rejects must still
+    // release the memory-only source once the failed open settles.
+    const failSource = await repo.registerFile(new File([encode('fail-open-base')], 'fail-open.pdf', {type: 'application/pdf'}));
+    const failWorking = await repo.cloneAsWorkingCopy(failSource);
+    const failEntered = gate();
+    const failRelease = gate();
+    const failingOpen = repo.withPendingOpen([failSource], async () => {
+        failEntered.resolve();
+        await failRelease.promise;
+        throw new Error('abandoned second open');
+    });
+    await failEntered.promise;
+    await expect(repo.cleanupDetachedDocument(failWorking)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(failSource)).resolves.toBe(false);
+    failRelease.resolve();
+    await expect(failingOpen).rejects.toThrow('abandoned second open');
+    expect(repo.openEntries()).toEqual([]);
+    expect(await memory.port.list('documents')).toEqual([]);
+
+    // Keeping the source for a password retry during a concurrent close retains it until unlocked or cleaned up.
+    const retrySource = await repo.registerFile(new File([encode('retry-base')], 'retry.pdf', {type: 'application/pdf'}));
+    const retryWorking = await repo.cloneAsWorkingCopy(retrySource);
+    const retryEntered = gate();
+    const retryRelease = gate();
+    const passwordOpen = repo.withPendingOpen(
+        [retrySource],
+        async () => {
+            retryEntered.resolve();
+            await retryRelease.promise;
+            return {kind: 'pdf-needs-password' as const};
+        },
+        (result) => result?.kind === 'pdf-needs-password',
+    );
+    await retryEntered.promise;
+    await expect(repo.cleanupDetachedDocument(retryWorking)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(retrySource)).resolves.toBe(false);
+    retryRelease.resolve();
+    await expect(passwordOpen).resolves.toEqual({kind: 'pdf-needs-password'});
+    expect(decode(await repo.read(retrySource))).toBe('retry-base');
+    await expect(repo.cleanupDetachedDocument(retrySource)).resolves.toBe(true);
+    expect(await memory.port.list('documents')).toEqual([]);
+
+    // Save As / handle adoption clears memoryOnly so closing the working copy keeps the durable handle-backed source.
+    const adopted = await repo.registerFile(new File([encode('adopt-me')], 'adopt.pdf', {type: 'application/pdf'}));
+    const adoptedWorking = await repo.cloneAsWorkingCopy(adopted);
+    const adoptedDisk = pickedFile('adopted.pdf', 'adopt-me');
+    await repo.replaceWithHandleBackedDocument(adopted, {
+        fileSize: adoptedDisk.disk.bytes.byteLength,
+        saveHandle: adoptedDisk.handle,
+        saveName: 'adopted.pdf',
+    });
+    await expect(repo.cleanupDetachedDocument(adoptedWorking)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(adopted)).resolves.toBe(false);
+    expect(decode(await repo.read(adopted))).toBe('adopt-me');
+
+    // Durable store sources keep their lifetime across last close.
+    const {repo: durableRepo, store: durableStore} = await repository();
+    vi.spyOn(durableRepo, 'stores').mockResolvedValue({
+        durable: durableStore,
+        memory: {port: createMemoryStorePort(), publication: browserPublication},
+    });
+    const durableSource = await durableRepo.registerFile(new File([encode('durable-doc')], 'durable.pdf', {type: 'application/pdf'}));
+    const durableWorking = await durableRepo.cloneAsWorkingCopy(durableSource);
+    await expect(durableRepo.cleanupDetachedDocument(durableWorking)).resolves.toBe(true);
+    await expect(durableRepo.cleanupDetachedDocument(durableSource)).resolves.toBe(false);
+    expect(decode(await durableRepo.read(durableSource))).toBe('durable-doc');
+});

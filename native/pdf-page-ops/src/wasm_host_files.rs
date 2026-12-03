@@ -163,7 +163,8 @@ pub(crate) fn run_file_request(request: &[u8]) -> Result<Vec<u8>> {
         | OP_CONFORMANCE
         | OP_OCR_TEXT_VISIBILITY
         | OP_READ_PAGE_SIZES
-        | OP_APPEND_ADMISSION => {
+        | OP_APPEND_ADMISSION
+        | OP_CLASSIFY_PAGE_IMAGES => {
             return read_source(operation, after_page, &pages, tail, source_count)
         }
         _ if !tail.is_empty() => return Err("Invalid page-op WASM file request length".into()),
@@ -221,6 +222,7 @@ fn read_source(
     let valid_shape = source_count == 1
         && match operation {
             OP_OCR_TEXT_VISIBILITY => true,
+            OP_CLASSIFY_PAGE_IMAGES => tail.is_empty(),
             OP_READ_CATALOG => pages.is_empty(),
             OP_GET_PAGE_GEOMETRY => pages.len() == 1 && tail.is_empty(),
             _ => pages.is_empty() && tail.is_empty(),
@@ -302,6 +304,15 @@ fn read_source(
                 )?)?
             };
             encode_bytes(RESPONSE_JSON, payload)
+        }
+        OP_CLASSIFY_PAGE_IMAGES => {
+            if after_page != 0 {
+                return Err("classify-page-images takes no flags".into());
+            }
+            encode_bytes(
+                RESPONSE_JSON,
+                classify_page_images_from_source(HostSource(0), len, pages)?,
+            )
         }
         _ => {
             let with_evb_ocr_text = match tail {

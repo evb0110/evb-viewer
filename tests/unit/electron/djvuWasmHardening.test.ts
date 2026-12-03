@@ -7,6 +7,7 @@ import esbuild from 'esbuild';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {TDjvuEngineWorkerReply, TDjvuEngineWorkerRequest} from '@electron/features/djvu/main/djvuEngineProtocol';
 import {createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
+import {encodePbmP4, encodePbmP4Header, encodePgmP5Header, encodePpmP6, encodePpmP6Header} from '@djvu-core/djvuPnm';
 import {
     DJVU_MAX_COMPONENT_BYTES,
     DJVU_MAX_INDEX_BYTES,
@@ -1309,6 +1310,205 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                 } finally {
                     await worker.terminate();
                 }
+            },
+            DJVU_TEST_TIMEOUT_MS,
+        );
+
+        it(
+            'writes byte-identical P4, P5, and P6 Netpbm files for odd widths and missing-layer white fills',
+            async () => {
+                const oddWidth = 13;
+                const oddHeight = 7;
+                const photoPath = resolve('tests/fixtures/djvu/sources/photo-art.djvu');
+                const layeredPath = resolve('tests/fixtures/djvu/sources/layered.djvu');
+                const layeredBytes = new Uint8Array(await readFile(layeredPath));
+
+                const layeredDoc = await engine.openDocument({initBytes: layeredBytes});
+                let expectedPpm!: Uint8Array;
+                let expectedPbm!: Uint8Array;
+                let expectedPgm!: Uint8Array;
+                try {
+                    const rgb = await layeredDoc.renderPage(1, {
+                        mode: 'color',
+                        pixelFormat: 'rgb',
+                        targetWidth: oddWidth,
+                        targetHeight: oddHeight,
+                    });
+                    expect(rgb.present).toBe(true);
+                    expectedPpm = encodePpmP6(oddWidth, oddHeight, rgb.bytes);
+
+                    const pbm = await layeredDoc.renderPage(1, {
+                        mode: 'mask',
+                        pixelFormat: 'pbm',
+                        targetWidth: oddWidth,
+                        targetHeight: oddHeight,
+                    });
+                    expect(pbm.present).toBe(true);
+                    expect(pbm.bytes.byteLength).toBe(Math.ceil(oddWidth / 8) * oddHeight);
+                    expectedPbm = encodePbmP4(oddWidth, oddHeight, pbm.bytes);
+
+                    const pgmHeader = encodePgmP5Header(oddWidth, oddHeight);
+                    expectedPgm = new Uint8Array(pgmHeader.byteLength + oddWidth * oddHeight);
+                    expectedPgm.set(pgmHeader, 0);
+                    for (let i = 0; i < oddWidth * oddHeight; i += 1) {
+                        const r = rgb.bytes[i * 3] ?? 255;
+                        const g = rgb.bytes[i * 3 + 1] ?? 255;
+                        const b = rgb.bytes[i * 3 + 2] ?? 255;
+                        expectedPgm[pgmHeader.byteLength + i] = (5 * r + 9 * g + 2 * b) >> 4;
+                    }
+                } finally {
+                    layeredDoc.close();
+                }
+
+                await withDesktopWorker(async (send) => {
+                    const ppmOut = join(tempDir, 'odd-present.ppm');
+                    const pbmOut = join(tempDir, 'odd-present.pbm');
+                    const pgmOut = join(tempDir, 'odd-present.pgm');
+
+                    expect(
+                        await send({
+                            type: 'renderPageToFile',
+                            djvuPath: layeredPath,
+                            pageNumber: 1,
+                            outputPath: ppmOut,
+                            options: {
+                                format: 'ppm',
+                                mode: 'color',
+                                targetWidthPx: oddWidth,
+                                targetHeightPx: oddHeight,
+                            },
+                        }),
+                    ).toEqual({
+                        width: oddWidth,
+                        height: oddHeight,
+                        present: true,
+                    });
+                    expect(Buffer.from(await readFile(ppmOut)).equals(Buffer.from(expectedPpm))).toBe(true);
+
+                    expect(
+                        await send({
+                            type: 'renderPageToFile',
+                            djvuPath: layeredPath,
+                            pageNumber: 1,
+                            outputPath: pbmOut,
+                            options: {
+                                format: 'pbm',
+                                mode: 'mask',
+                                targetWidthPx: oddWidth,
+                                targetHeightPx: oddHeight,
+                            },
+                        }),
+                    ).toEqual({
+                        width: oddWidth,
+                        height: oddHeight,
+                        present: true,
+                    });
+                    expect(Buffer.from(await readFile(pbmOut)).equals(Buffer.from(expectedPbm))).toBe(true);
+
+                    expect(
+                        await send({
+                            type: 'renderPageToFile',
+                            djvuPath: layeredPath,
+                            pageNumber: 1,
+                            outputPath: pgmOut,
+                            options: {
+                                format: 'pgm',
+                                mode: 'color',
+                                targetWidthPx: oddWidth,
+                                targetHeightPx: oddHeight,
+                            },
+                        }),
+                    ).toEqual({
+                        width: oddWidth,
+                        height: oddHeight,
+                        present: true,
+                    });
+                    expect(Buffer.from(await readFile(pgmOut)).equals(Buffer.from(expectedPgm))).toBe(true);
+
+                    // photo-art.djvu has no foreground/mask layer: rendering mode='mask' exercises
+                    // missing-image white fills across P4 (zeros), P5 (0xff), and P6 (0xff).
+                    const missingPbmOut = join(tempDir, 'odd-missing.pbm');
+                    const missingPgmOut = join(tempDir, 'odd-missing.pgm');
+                    const missingPpmOut = join(tempDir, 'odd-missing.ppm');
+
+                    expect(
+                        await send({
+                            type: 'renderPageToFile',
+                            djvuPath: photoPath,
+                            pageNumber: 1,
+                            outputPath: missingPbmOut,
+                            options: {
+                                format: 'pbm',
+                                mode: 'mask',
+                                targetWidthPx: oddWidth,
+                                targetHeightPx: oddHeight,
+                            },
+                        }),
+                    ).toEqual({
+                        width: oddWidth,
+                        height: oddHeight,
+                        present: false,
+                    });
+                    expect(
+                        Buffer.from(await readFile(missingPbmOut)).equals(
+                            Buffer.from(
+                                concatBytes([encodePbmP4Header(oddWidth, oddHeight), new Uint8Array(Math.ceil(oddWidth / 8) * oddHeight)]),
+                            ),
+                        ),
+                    ).toBe(true);
+
+                    expect(
+                        await send({
+                            type: 'renderPageToFile',
+                            djvuPath: photoPath,
+                            pageNumber: 1,
+                            outputPath: missingPgmOut,
+                            options: {
+                                format: 'pgm',
+                                mode: 'mask',
+                                targetWidthPx: oddWidth,
+                                targetHeightPx: oddHeight,
+                            },
+                        }),
+                    ).toEqual({
+                        width: oddWidth,
+                        height: oddHeight,
+                        present: false,
+                    });
+                    expect(
+                        Buffer.from(await readFile(missingPgmOut)).equals(
+                            Buffer.from(
+                                concatBytes([encodePgmP5Header(oddWidth, oddHeight), new Uint8Array(oddWidth * oddHeight).fill(255)]),
+                            ),
+                        ),
+                    ).toBe(true);
+
+                    expect(
+                        await send({
+                            type: 'renderPageToFile',
+                            djvuPath: photoPath,
+                            pageNumber: 1,
+                            outputPath: missingPpmOut,
+                            options: {
+                                format: 'ppm',
+                                mode: 'mask',
+                                targetWidthPx: oddWidth,
+                                targetHeightPx: oddHeight,
+                            },
+                        }),
+                    ).toEqual({
+                        width: oddWidth,
+                        height: oddHeight,
+                        present: false,
+                    });
+                    expect(
+                        Buffer.from(await readFile(missingPpmOut)).equals(
+                            Buffer.from(
+                                concatBytes([encodePpmP6Header(oddWidth, oddHeight), new Uint8Array(oddWidth * oddHeight * 3).fill(255)]),
+                            ),
+                        ),
+                    ).toBe(true);
+                });
             },
             DJVU_TEST_TIMEOUT_MS,
         );

@@ -1,5 +1,5 @@
 import {closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync} from 'node:fs';
-import {readFile, writeFile} from 'node:fs/promises';
+import {open, readFile} from 'node:fs/promises';
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parentPort, workerData} from 'node:worker_threads';
@@ -7,7 +7,7 @@ import type {IDjvuPageSize} from '@contracts/electronApiDjvu';
 import {createDjvuLibreEngine, type IDjvuLibreDocument, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
 import type {IDjvuComponentDirectory, IDjvuDocInfo, IDjvuPageStructure, TDjvuPixelFormat} from '@djvu-core/djvuLibreTypes';
 import {buildDjvuPageComponentMap} from '@djvu-core/djvuOutline';
-import {encodePbmP4, encodePpmP6} from '@djvu-core/djvuPnm';
+import {encodePbmP4Header, encodePgmP5Header, encodePpmP6Header} from '@djvu-core/djvuPnm';
 import {
     DJVU_MAX_COMPONENT_BYTES,
     parseDjvuPageHead,
@@ -390,7 +390,7 @@ async function readPageSizesFast(entry: IOpenDiskDjvuDoc, pageNumbers?: readonly
 }
 
 function encodePgmP5(width: number, height: number, rgbBytes: Uint8Array): Uint8Array {
-    const header = new TextEncoder().encode(`P5\n${width} ${height}\n255\n`);
+    const header = encodePgmP5Header(width, height);
     const pixelCount = width * height;
     const output = new Uint8Array(header.byteLength + pixelCount);
     output.set(header, 0);
@@ -401,6 +401,24 @@ function encodePgmP5(width: number, height: number, rgbBytes: Uint8Array): Uint8
         output[header.byteLength + i] = (5 * r + 9 * g + 2 * b) >> 4;
     }
     return output;
+}
+
+async function writeFileChunks(outputPath: string, chunks: readonly Uint8Array[]): Promise<void> {
+    const handle = await open(outputPath, 'w');
+    try {
+        for (const chunk of chunks) {
+            let offset = 0;
+            while (offset < chunk.byteLength) {
+                const {bytesWritten} = await handle.write(chunk, offset, chunk.byteLength - offset);
+                if (bytesWritten <= 0) {
+                    throw new Error(`Short write while writing ${outputPath}`);
+                }
+                offset += bytesWritten;
+            }
+        }
+    } finally {
+        await handle.close();
+    }
 }
 
 async function renderPageToNetpbmFile(
@@ -433,19 +451,20 @@ async function renderPageToNetpbmFile(
 
     const width = rendered.width;
     const height = rendered.height;
-    let payload: Uint8Array;
     if (options.format === 'pbm') {
         const rowBytes = Math.ceil(width / 8);
         const bits = rendered.present && rendered.bytes.byteLength > 0 ? rendered.bytes : new Uint8Array(rowBytes * height);
-        payload = encodePbmP4(width, height, bits);
+        await writeFileChunks(outputPath, [encodePbmP4Header(width, height), bits]);
     } else if (options.format === 'pgm') {
-        const rgb = rendered.present && rendered.bytes.byteLength > 0 ? rendered.bytes : new Uint8Array(width * height * 3).fill(255);
-        payload = encodePgmP5(width, height, rgb);
+        if (rendered.present && rendered.bytes.byteLength > 0) {
+            await writeFileChunks(outputPath, [encodePgmP5(width, height, rendered.bytes)]);
+        } else {
+            await writeFileChunks(outputPath, [encodePgmP5Header(width, height), new Uint8Array(width * height).fill(255)]);
+        }
     } else {
         const rgb = rendered.present && rendered.bytes.byteLength > 0 ? rendered.bytes : new Uint8Array(width * height * 3).fill(255);
-        payload = encodePpmP6(width, height, rgb);
+        await writeFileChunks(outputPath, [encodePpmP6Header(width, height), rgb]);
     }
-    await writeFile(outputPath, payload);
     return {
         width,
         height,

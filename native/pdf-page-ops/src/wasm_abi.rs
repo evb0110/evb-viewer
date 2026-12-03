@@ -209,6 +209,10 @@ abi! {
         // FILE_REQUEST_HEADER framing over source 0: appends native page-tree
         // repair revision to host sink. Answers WRITTEN_HEADER.
         OP_REPAIR_PAGE_TREE_FILE = 44 => "repairPageTreeFile";
+        // FILE_REQUEST_HEADER framing over source 0: source-only page-image
+        // replacement preflight. `pages` optionally selects one-based page
+        // numbers (empty classifies every page). Answers RESPONSE_JSON.
+        OP_CLASSIFY_PAGE_IMAGES = 45 => "classifyPageImages";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {

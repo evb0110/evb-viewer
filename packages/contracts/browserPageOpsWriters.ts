@@ -124,22 +124,34 @@ export const RECOMPRESS_IMAGES_REPORT_SCHEMA = v.object({
     pages: v.array(positiveIntegerSchema),
 });
 
+const SOURCE_ONLY_REPLACE_PAGE_OUTCOMES = [
+    'no-images',
+    'visible-text',
+    'visible-drawing',
+    'form-xobject',
+    'unsupported-text',
+    'tagged-content',
+    'optional-content',
+] as const;
+
+export const CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA = v.object({
+    format: v.literal('evb-pdf-classify-page-images'),
+    pageCount: nonNegativeIntegerSchema,
+    pages: v.array(
+        v.object({
+            pageNumber: positiveIntegerSchema,
+            outcome: v.picklist(['eligible', ...SOURCE_ONLY_REPLACE_PAGE_OUTCOMES]),
+        }),
+    ),
+});
+export type IClassifyPageImagesReport = v.InferOutput<typeof CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA>;
+
 export const REPLACE_PAGE_IMAGES_REPORT_SCHEMA = v.object({
     format: v.literal('evb-pdf-replace-page-images'),
     pages: v.array(
         v.object({
             pageNumber: positiveIntegerSchema,
-            outcome: v.picklist([
-                'replaced',
-                'not-smaller',
-                'no-images',
-                'visible-text',
-                'visible-drawing',
-                'form-xobject',
-                'unsupported-text',
-                'tagged-content',
-                'optional-content',
-            ]),
+            outcome: v.picklist(['replaced', 'not-smaller', ...SOURCE_ONLY_REPLACE_PAGE_OUTCOMES]),
             sourceBytes: byteCountSchema,
             replacementBytes: byteCountSchema,
         }),
