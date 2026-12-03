@@ -123,6 +123,15 @@ export function collectConsoleProblems(page: Page) {
         }
     });
     page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
+    // Chromium's "Failed to load resource" console error omits the URL, so
+    // record the failed request itself. A cancelled load (an image removed
+    // before it finished, a superseded navigation) is not a resource fault.
+    page.on('requestfailed', (request) => {
+        const failureText = request.failure()?.errorText ?? 'unknown';
+        if (failureText !== 'net::ERR_ABORTED') {
+            problems.push(`requestfailed: ${failureText} ${request.resourceType()} ${request.url()}`);
+        }
+    });
     return problems;
 }
 

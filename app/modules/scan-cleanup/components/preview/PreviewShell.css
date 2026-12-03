@@ -151,8 +151,12 @@
     font-weight: var(--app-font-weight-heading);
 }
 
+/* The stage label starts after this slot. A box sized from its glyphs moves
+   the label when the UI webfont swaps in mid-run, so its width comes from the
+   font size alone. */
 .preview-viewport-elapsed-slot {
     flex: none;
+    inline-size: var(--app-scan-preview-elapsed-width);
     color: var(--ui-text-muted);
 }
 

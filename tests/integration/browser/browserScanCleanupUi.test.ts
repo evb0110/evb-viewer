@@ -157,6 +157,10 @@ describe('browser Scan Cleanup workspace', () => {
         it.each(conversionModes)(
             'converts $name scans into a new tab and preserves the source document',
             async (mode) => {
+                // The page is shared, its console is not: each mode answers only
+                // for the problems logged while it ran, so an earlier mode's
+                // failure is reported once, by that mode.
+                problems?.splice(0);
                 // Existing UI helpers use expect.poll, which belongs inside a
                 // test. The first mode prepares the one source shared by the suite.
                 if (!context) {
@@ -1332,6 +1336,17 @@ describe('browser Scan Cleanup workspace', () => {
                 });
                 const page = await context.newPage();
                 const problems = collectConsoleProblems(page);
+                // A slow first load swaps the UI webfont in while cleanup already
+                // runs. Hold the font until the caption shows a live stage in the
+                // fallback face, so the swap lands inside the sampled window.
+                let releaseFonts = () => {};
+                const fontsReleased = new Promise<void>((resolveFonts) => {
+                    releaseFonts = resolveFonts;
+                });
+                await page.route('**/fonts/noto-sans/*.woff2', async (route) => {
+                    await fontsReleased;
+                    await route.continue();
+                });
                 try {
                     await installProbe(page);
                     await openWorkspace(page, await fixture());
@@ -1425,6 +1440,9 @@ describe('browser Scan Cleanup workspace', () => {
                     const cleanUp = page.locator('.scan-cleanup-toolbar button').filter({hasText: /^Clean up/u});
                     await expect.poll(() => cleanUp.isEnabled(), {timeout: 30_000}).toBe(true);
                     await cleanUp.click();
+                    await page.locator('.preview-viewport-caption.is-cleaning .preview-viewport-stage').waitFor({state: 'visible'});
+                    expect(await page.evaluate(() => document.fonts.check('1em "EVB Noto Sans"')), 'UI font still held').toBe(false);
+                    releaseFonts();
                     await expect.poll(() => page.locator('.tab[data-tab-id]').count(), {timeout: 90_000}).toBe(tabCount + 1);
                     await settleActiveOpen(page);
 
@@ -1436,6 +1454,7 @@ describe('browser Scan Cleanup workspace', () => {
                     expect(problems).toEqual([]);
                     return samples;
                 } finally {
+                    releaseFonts();
                     await context.close();
                 }
             };
@@ -1457,6 +1476,10 @@ describe('browser Scan Cleanup workspace', () => {
                     distinctLabels.size,
                     `expected multiple live stage labels at ${String(viewport.width)}x${String(viewport.height)}, got ${JSON.stringify([...distinctLabels])}`,
                 ).toBeGreaterThanOrEqual(2);
+                expect(
+                    [...new Set(samples.map((sample) => sample.fontsStatus))].toSorted(),
+                    'the webfont swap happened while the caption was sampled',
+                ).toEqual(['loaded', 'loading']);
 
                 const spinnerCenters = samples.map((sample) => sample.spinnerCenterX).filter((value): value is number => value !== null);
                 const stageLefts = samples.map((sample) => sample.stageLeft).filter((value): value is number => value !== null);
@@ -1465,10 +1488,12 @@ describe('browser Scan Cleanup workspace', () => {
                     range(spinnerCenters),
                     `spinner jumped horizontally at ${String(viewport.width)}x${String(viewport.height)}: ${JSON.stringify(samples)}`,
                 ).toBeLessThanOrEqual(1);
+                // Text boxes do not rotate: the label start must not move at all,
+                // including across the webfont swap (0.78 px with a Helvetica fallback).
                 expect(
                     range(stageLefts),
                     `stage label start jumped horizontally at ${String(viewport.width)}x${String(viewport.height)}: ${JSON.stringify(samples)}`,
-                ).toBeLessThanOrEqual(1);
+                ).toBeLessThanOrEqual(0.25);
                 if (elapsedLefts.length >= 2) {
                     expect(
                         range(elapsedLefts),
