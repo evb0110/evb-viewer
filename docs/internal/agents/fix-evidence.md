@@ -134,26 +134,36 @@ recent runs.
 
 ## Intermittent failures
 
-Before rerunning a failed hosted job, read the failing assertion and the value
-it received in the job log. A rerun is for a failure whose cause is known to lie
-outside the change: the same test fails with the same received value on a branch
-that does not contain the change. `main` is not that comparison for a lane it did not run, and a merge whose tree
-matches a passing pull request head runs only policy and `build_wasm`. A job that fails before any test starts (checkout, install,
-a runner or network outage) has no assertion to read: its log is the evidence,
-and it is rerun.
+Before acting on a failed hosted job, read the failing assertion and the value
+it received in the job log.
+
+- **Pre-test infrastructure failures only:** Same-SHA reruns are allowed only
+  when a job fails before any test starts (checkout, install, runner or network
+  outage, no test assertion ran). Its log is the evidence.
+- **One-Strike Nuke Rule:** Never rerun a failing test assertion on the same
+  SHA hoping for green, and never spend more than 15 minutes debugging a flaky
+  test or running a 30-run statistical ceremony. On the first failure of an
+  assertion proven unrelated to the PR diff:
+  1. If it guards real user-visible behavior, data loss, or file corruption, fix
+     the product bug (or open a dedicated issue when out of scope).
+  2. Otherwise delete the flaky test or racy assertion immediately in a
+     one-file fast-track PR, moving any pure logic it covered into a
+     deterministic unit test.
+- **No flake masking:** Never mask an intermittent failure by widening
+  timeouts, adding `waitForTimeout`/`setTimeout` sleeps, adding `retry` counts,
+  asserting on `HeapProfiler.collectGarbage`, or swallowing errors. The
+  publication policy rejects new flake-masking additions without an explicit
+  owner-quoted `Adds-Checks:` trailer.
 
 The same received value twice, on one pull request or on two unrelated ones,
 points to one defect with one cause, even when the failing tests differ. Look
 for the commit that changed what the value reports, for example a log raised to
 a warning that a clean-console assertion now sees, and fix it before the next
-merge instead of rerunning each job it fails. When nothing changed what the
-value reports, treat the failures as separate.
+merge instead of rerunning each job it fails.
 
-A real-app test that fails on a host shared with other Electron sessions is
-rerun once alone, then once on the base commit. A failure the base commit does
-not show belongs to the change. When the base commit fails too, one run does not
-clear the change: run both several times and compare the counts, as step 4 of
-the standard says for a timing-dependent failure.
+A real-app test that fails locally on a host shared with other Electron
+sessions may be rerun once alone to rule out local host contention; if it
+still fails, treat it as a real failure or apply the One-Strike Nuke Rule.
 
 ## Viewer-core integration
 
