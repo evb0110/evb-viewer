@@ -1,7 +1,8 @@
 import {execFileSync} from 'node:child_process';
-import {describe, expect, it} from 'vitest';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {readFile} from 'node:fs/promises';
+import {describe, expect, it} from 'vitest';
 import {getStaticYAMLValue, parseYAML} from 'yaml-eslint-parser';
 import {assertGithubActionsYamlSyntax, checkGithubActionsSyntax} from '@scripts/checkGithubActionsSyntax';
 
@@ -50,24 +51,29 @@ describe('GitHub Actions YAML syntax', () => {
         expect(matrixOutput.trim()).toBe(`lanes=${JSON.stringify(Object.keys(packagesByLane))}`);
 
         const shellArgs = ['--noprofile', '--norc', '-eu', '-c'];
-        for (const [lane, packages] of Object.entries(packagesByLane)) {
-            const group = execFileSync('bash', [...shellArgs, selectGroup], {
-                encoding: 'utf8',
-                env: {E2E_LANE: lane, GITHUB_OUTPUT: '/dev/stdout'},
-            })
-                .trim()
-                .replace(/^group=/u, '');
-            expect(warmedGroups, lane).toContain(group);
+        const outputDir = await mkdtemp(join(tmpdir(), 'evb-gh-output-'));
+        try {
+            for (const [lane, packages] of Object.entries(packagesByLane)) {
+                const githubOutput = join(outputDir, `${lane}.output`);
+                execFileSync('bash', [...shellArgs, selectGroup], {
+                    encoding: 'utf8',
+                    env: {E2E_LANE: lane, GITHUB_OUTPUT: githubOutput},
+                });
+                const group = (await readFile(githubOutput, 'utf8')).trim().replace(/^group=/u, '');
+                expect(warmedGroups, lane).toContain(group);
 
-            // Observe the arguments without installing packages on the test host.
-            const args = execFileSync('bash', [...shellArgs, `timeout() { shift; printf '%s\\n' "$@"; }\n${installGroup}`], {
-                encoding: 'utf8',
-                env: {APT_GROUP: group},
-            })
-                .trim()
-                .split('\n');
-            expect(args.slice(0, 3), lane).toEqual(['scripts/ci/apt-install.sh', '--cache-dir', '.cache/apt-debs']);
-            expect(args.slice(3).sort(), lane).toEqual([...packages].sort());
+                // Observe the arguments without installing packages on the test host.
+                const args = execFileSync('bash', [...shellArgs, `timeout() { shift; printf '%s\\n' "$@"; }\n${installGroup}`], {
+                    encoding: 'utf8',
+                    env: {APT_GROUP: group},
+                })
+                    .trim()
+                    .split('\n');
+                expect(args.slice(0, 3), lane).toEqual(['scripts/ci/apt-install.sh', '--cache-dir', '.cache/apt-debs']);
+                expect(args.slice(3).sort(), lane).toEqual([...packages].sort());
+            }
+        } finally {
+            await rm(outputDir, {force: true, recursive: true});
         }
     });
 
