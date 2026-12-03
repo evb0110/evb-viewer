@@ -26,8 +26,8 @@ interface IChangedAreaClassifierModule {
     classifyChangedFiles: (
         files: string[] | null,
         options?: {
-            draft?: boolean;
             event?: string;
+            fastGateOnly?: boolean;
             lanes?: IElectronLane[];
             verifiedTree?: boolean;
         },
@@ -122,16 +122,19 @@ const PRODUCT_JOBS = [
 ];
 
 describe('changed-area classifier', () => {
-    it.each(['electron/main.ts', 'native/pdf-page-ops/src/incremental.rs', null])('limits draft PR gates for %s', (file) => {
-        expect(classifyChangedFiles(file === null ? null : [file], {draft: true, event: 'pull_request'})).toEqual({
-            lanes: [],
-            selected: BASE_JOBS,
-            verifiedTree: false,
-        });
-    });
+    it.each(['electron/main.ts', 'native/pdf-page-ops/src/incremental.rs', null])(
+        'selects draft_gates jobs for draft PRs or PRs without land with %s',
+        (file) => {
+            expect(classifyChangedFiles(file === null ? null : [file], {event: 'pull_request', fastGateOnly: true})).toEqual({
+                lanes: [],
+                selected: BASE_JOBS,
+                verifiedTree: false,
+            });
+        },
+    );
 
-    it('selects all product gates and Electron lanes for a ready PR with product changes', () => {
-        const selection = classifyChangedFiles(['electron/main.ts'], {draft: false, event: 'pull_request'});
+    it('selects the applicable gates_ok matrix for a non-draft PR labeled land', () => {
+        const selection = classifyChangedFiles(['electron/main.ts'], {event: 'pull_request', fastGateOnly: false});
         expect(selection.selected).toEqual(PRODUCT_JOBS);
         expect(selection.lanes).toEqual(ALL_LANES);
     });
@@ -448,21 +451,21 @@ describe('changed-area classifier', () => {
         expect(nullDiff.lanes).toEqual(ALL_LANES);
     });
 
-    it('ignores draft status on workflow dispatch and push runs', () => {
-        const dispatch = classifyChangedFiles(['README.md'], {draft: true, event: 'workflow_dispatch'});
+    it('ignores fast-gate-only mode on workflow dispatch and push runs', () => {
+        const dispatch = classifyChangedFiles(['README.md'], {event: 'workflow_dispatch', fastGateOnly: true});
         expect(dispatch.selected).toEqual([...ALL_GATED_JOBS]);
         expect(dispatch.selected).not.toContain('publication_policy');
         expect(dispatch.lanes).toEqual(ALL_LANES);
         expect(dispatch.verifiedTree).toBe(false);
 
-        const push = classifyChangedFiles(['electron/main.ts'], {draft: true, event: 'push'});
+        const push = classifyChangedFiles(['electron/main.ts'], {event: 'push', fastGateOnly: true});
         expect(push.selected).toEqual(PRODUCT_JOBS);
         expect(push.lanes).toEqual(ALL_LANES);
         expect(push.verifiedTree).toBe(false);
 
         const verified = classifyChangedFiles([], {
-            draft: true,
             event: 'push',
+            fastGateOnly: true,
             verifiedTree: true,
         });
         expect(verified.selected).toEqual(['publication_policy', 'build_wasm']);
@@ -471,15 +474,17 @@ describe('changed-area classifier', () => {
     });
 
     it.each([
-        {draft: true, selected: BASE_JOBS},
-        {draft: false, selected: LANDING_JOBS},
-    ])('writes selected and lanes JSON outputs to GITHUB_OUTPUT with draft=$draft', ({draft, selected}) => {
+        {flag: '--fast-gate-only=true', selected: BASE_JOBS},
+        {flag: '--fast-gate-only=false', selected: LANDING_JOBS},
+        {flag: '--draft=true', selected: BASE_JOBS},
+        {flag: '--draft=false', selected: LANDING_JOBS},
+    ])('writes selected and lanes JSON outputs to GITHUB_OUTPUT with $flag', ({flag, selected}) => {
         const tempDir = mkdtempSync(join(tmpdir(), 'evb-changed-areas-'));
         const outputPath = join(tempDir, 'github-output');
         try {
             const result = spawnSync(
                 process.execPath,
-                [classifierPath, '--event=pull_request', `--draft=${draft}`, '--file=landing/app/pages/index.vue'],
+                [classifierPath, '--event=pull_request', flag, '--file=landing/app/pages/index.vue'],
                 {
                     encoding: 'utf8',
                     env: {
