@@ -32,6 +32,7 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
         install-dependencies: ${{ inputs.install-dependencies }}
+        electron: 'true'
 
     - name: Install Rust targets
       if: inputs.rust-targets != ''

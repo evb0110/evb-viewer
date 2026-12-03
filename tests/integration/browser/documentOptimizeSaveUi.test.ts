@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
-import {readFileSync, writeFileSync, rmSync, mkdirSync} from 'node:fs';
+import {readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {
     PDFDocument,
@@ -12,8 +13,8 @@ import {
     TextRenderingMode,
 } from 'pdf-lib';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {chromium} from 'playwright';
-import {describe, expect, it} from 'vitest';
+import {chromium, type BrowserContext} from 'playwright';
+import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {
     openPdfFromChooser,
@@ -26,11 +27,28 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    let temporaryDirectory: string;
+    let persistentContext: BrowserContext | undefined;
+
+    beforeEach(() => {
+        temporaryDirectory = mkdtempSync(resolve(tmpdir(), 'evb-optimize-'));
+    });
+
+    afterEach(async () => {
+        try {
+            await persistentContext?.close();
+        } finally {
+            persistentContext = undefined;
+            if (temporaryDirectory) {
+                rmSync(temporaryDirectory, {recursive: true, force: true});
+            }
+        }
+    });
+
     // Behavior contract: Optimize publishes a distinct copy, keeps live text and
     // editable annotations, and makes the bytes it published the next Save base.
     it('optimizes a dirty PDF copy and adopts exactly the published bytes', async () => {
-        const profile = resolve(process.cwd(), `.devkit/optimize-ui-profile-${process.pid}`);
-        const context = await chromium.launchPersistentContext(profile, {
+        const context = await chromium.launchPersistentContext(resolve(temporaryDirectory, 'profile'), {
             headless: true,
             channel: 'chromium',
             viewport: {
@@ -38,6 +56,7 @@ describe('browser document lifecycle UI', () => {
                 height: 1000,
             },
         });
+        persistentContext = context;
         const page = await context.newPage();
         let stage = 'fixture';
         const diagnostics: string[] = [];
@@ -429,11 +448,6 @@ describe('browser document lifecycle UI', () => {
             if (!page.isClosed()) {
                 await page.evaluate(() => Reflect.get(window, '__releaseOptimizeValidation')?.()).catch(() => undefined);
             }
-            await context.close();
-            rmSync(profile, {
-                recursive: true,
-                force: true,
-            });
         }
     }, 180_000);
 
@@ -446,7 +460,7 @@ describe('browser document lifecycle UI', () => {
                 height: 900,
             },
         });
-        const savedPath = resolve(process.cwd(), `.devkit/qp2-ui-${process.pid}.pdf`);
+        const savedPath = resolve(temporaryDirectory, 'optimized.pdf');
         try {
             const pdf = await PDFDocument.create();
             pdf.addPage([612, 792]).drawText('Lossless frontier fixture', {
@@ -567,7 +581,6 @@ describe('browser document lifecycle UI', () => {
             expect(noteTexts(next)).toEqual(new Set(['Accepted staged frontier', 'After optimized adoption']));
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
-            rmSync(savedPath, {force: true});
         }
     }, 120_000);
 });
