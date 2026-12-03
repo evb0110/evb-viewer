@@ -778,6 +778,39 @@ describe('a document assigned to a hidden tab', () => {
             tabs.value = [{id: 'tab-1'}];
             expect(cleanupFile).toHaveBeenCalledTimes(1);
             expect(cleanupFile).toHaveBeenCalledWith(djvuA);
+            cleanupFile.mockClear();
+
+            // Linked-view detach handoff keeps a browser DjVu source alive while the shared controller
+            // cancels its transaction, keeps it when the detached session claims it, and cleans up if abandoned.
+            tabs.value = [{id: 'tab-1'}, {id: 'tab-2'}];
+            const sharedSession = sessions.getSession('tab-1')!;
+            sharedSession.assign({fileName: 'shared.pdf', originalPath: pdfNext, isDirty: false, isDjvu: false});
+            expect(sessions.linkView('tab-1', 'tab-2')).toBe(true);
+
+            const releaseSuccessHandoff = sessions.retainDjvuSource(djvuA);
+            sharedSession.claimOpen({
+                kind: 'open',
+                target: {fileName: 'book-a.djvu', originalPath: djvuA, isDjvu: true},
+            });
+            sharedSession.markFailed(null);
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            expect(sessions.detachView('tab-2')).toBe(true);
+            sessions.getSession('tab-2')!.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            releaseSuccessHandoff();
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            // If the handoff fails before any session claims the DjVu ref, releasing the pin cleans it up.
+            const releaseFailedHandoff = sessions.retainDjvuSource(djvuB);
+            sharedSession.claimOpen({
+                kind: 'open',
+                target: {fileName: 'book-b.djvu', originalPath: djvuB, isDjvu: true},
+            });
+            sharedSession.markFailed(null);
+            expect(cleanupFile).not.toHaveBeenCalled();
+            releaseFailedHandoff();
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuB);
         } finally {
             if (previousWindow === undefined) {
                 Reflect.deleteProperty(globalThis, 'window');

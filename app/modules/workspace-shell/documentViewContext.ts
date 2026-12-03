@@ -38,6 +38,7 @@ import type {IPdfPageMatches} from '@app/types/pdfUi';
 import {emitAutomationEvent} from '@app/modules/workspace-shell/automation/automationReadinessEvents';
 import {provideDocumentContext, useDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
 import {createViewLayoutReceipt} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import {describeDocumentTarget} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 
 interface IDocumentViewContextDeps {
     tabId: string;
@@ -515,16 +516,22 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     }
 
     const detachDocumentView = inject(documentViewDetachKey, null);
-    const detachAndOpen = async (open: (workspace: IWorkspaceExpose) => Promise<boolean>) => {
-        await detachDocumentView?.(tabId, open);
+    const detachAndOpen = async (open: (workspace: IWorkspaceExpose) => Promise<boolean>, handoffDjvuPaths?: readonly TDocumentRef[]) => {
+        if (handoffDjvuPaths && handoffDjvuPaths.length > 0) {
+            await detachDocumentView?.(tabId, open, handoffDjvuPaths);
+        } else {
+            await detachDocumentView?.(tabId, open);
+        }
     };
     // Opening another file in a view of a shared document detaches only this
     // view (T4); the document stays with its other views, asking nothing. A
     // hidden, unmounted view still shows it. A tab loading the document's own
     // file, as a restored or cold tab does when shown, loads it for all views.
     const sharesViews = computed(() => controller.views.value.size > 1);
-    function openInOwnDocument(open: (workspace: IWorkspaceExpose) => Promise<boolean>) {
-        void detachAndOpen(open);
+    function openInOwnDocument(open: (workspace: IWorkspaceExpose) => Promise<boolean>, handoffDjvuPaths?: readonly TDocumentRef[]) {
+        const target = controller.snapshot.value.activeTransaction?.target;
+        const paths = handoffDjvuPaths ?? (target?.isDjvu && target.originalPath ? [target.originalPath] : undefined);
+        void detachAndOpen(open, paths);
         return Promise.resolve<TDocumentOpenOutcome>({status: 'cancelled'});
     }
     const fileOps = usePageFileOperations({
@@ -550,7 +557,10 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         pickFileToOpen: file.pickFileToOpen,
         openFile: (result) =>
             sharesViews.value
-                ? openInOwnDocument((workspace) => (result ? workspace.handleOpenFileWithResult(result) : workspace.handleOpenFileFromUi()))
+                ? openInOwnDocument(
+                      (workspace) => (result ? workspace.handleOpenFileWithResult(result) : workspace.handleOpenFileFromUi()),
+                      result?.kind === 'djvu' ? [result.originalPath] : undefined,
+                  )
                 : file.openFileWithViewerLifecycle(result),
         openFileDirect: (path) =>
             sharesViews.value && (path !== controller.snapshot.value.identity.originalPath || save.hasPendingUnsavedChanges.value)
@@ -558,7 +568,10 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
                 : file.openFileDirectWithViewerLifecycle(path),
         openFileDirectBatch: (paths) =>
             sharesViews.value
-                ? openInOwnDocument((workspace) => workspace.handleOpenFileDirectBatchWithPersist(paths))
+                ? openInOwnDocument(
+                      (workspace) => workspace.handleOpenFileDirectBatchWithPersist(paths),
+                      paths.filter((path) => describeDocumentTarget(path).isDjvu),
+                  )
                 : file.openFileDirectBatchWithViewerLifecycle(paths),
         runDocumentOpen: (request, run) => document.views.runDocumentOpen(viewContext, request, run),
         closeFile: file.closeFileWithViewerLifecycle,
@@ -627,7 +640,11 @@ export type TDocumentViewContext = ReturnType<typeof createDocumentViewContext>;
 const documentViewContextKey: InjectionKey<TDocumentViewContext> = Symbol('documentViewContext');
 
 /** The shell's way to give a tab that shares its document one of its own, then open there. */
-export type TDocumentViewDetach = (tabId: string, open: (workspace: IWorkspaceExpose) => Promise<boolean>) => Promise<void>;
+export type TDocumentViewDetach = (
+    tabId: string,
+    open: (workspace: IWorkspaceExpose) => Promise<boolean>,
+    handoffDjvuPaths?: readonly TDocumentRef[],
+) => Promise<void>;
 export const documentViewDetachKey: InjectionKey<TDocumentViewDetach> = Symbol('documentViewDetach');
 
 /** Whether a tab is staged behind its pane's shown tab, to be shown once its open presents. */

@@ -24,6 +24,7 @@ import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/creat
 export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string | null>; tabs: Ref<ITab[]>}) => {
     const sessionsByTabId = shallowRef(new Map<string, IWorkspaceDocumentController>());
     const pendingAssignments = new Map<string, TWorkspaceDocumentAssignment>();
+    const retainedDjvuSources = new Map<TDocumentRef, number>();
     const {t} = useTypedI18n();
     const {presentFailureToast, presentNoticeToast} = useFailureToast();
 
@@ -54,6 +55,9 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
     }
 
     function hasDjvuSourceHolder(path: TDocumentRef) {
+        if ((retainedDjvuSources.get(path) ?? 0) > 0) {
+            return true;
+        }
         for (const session of new Set(sessionsByTabId.value.values())) {
             const {identity, activeTransaction} = session.snapshot.value;
             if (
@@ -82,6 +86,25 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
         } catch {
             // Standalone unit tests may exercise sessions without a platform bridge.
         }
+    }
+
+    /** Keeps a browser DjVu source pinned across an async view detach handoff until claimed or abandoned. */
+    function retainDjvuSource(path: TDocumentRef) {
+        retainedDjvuSources.set(path, (retainedDjvuSources.get(path) ?? 0) + 1);
+        let released = false;
+        return () => {
+            if (released) {
+                return;
+            }
+            released = true;
+            const remaining = (retainedDjvuSources.get(path) ?? 1) - 1;
+            if (remaining > 0) {
+                retainedDjvuSources.set(path, remaining);
+            } else {
+                retainedDjvuSources.delete(path);
+                releaseUnusedBrowserDjvuSource(path);
+            }
+        };
     }
 
     function createController(tabId: string, assignment?: TWorkspaceDocumentAssignment) {
@@ -260,6 +283,7 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
         getView,
         linkView,
         detachView,
+        retainDjvuSource,
         workspaceRefs,
     };
 };
