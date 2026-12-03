@@ -1,9 +1,14 @@
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
-import {assertWasmArtifactsCurrent, findPrebuiltWasmFilesToFetch, findWasmArtifactsToBuild} from '@scripts/ensure-wasm-artifacts.mjs';
+import {
+    assertWasmArtifactsCurrent,
+    ensurePrebuiltWasmFiles,
+    findPrebuiltWasmFilesToFetch,
+    findWasmArtifactsToBuild,
+} from '@scripts/ensure-wasm-artifacts.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
     getPrebuiltWasmPublicPaths,
@@ -22,6 +27,7 @@ vi.mock('@scripts/wasm-artifacts.mjs', async (importOriginal) => {
         ...original,
         PREBUILT_WASM_FILES: original.PREBUILT_WASM_FILES.map((file) => ({
             ...file,
+            bytes: Buffer.byteLength(fakeBytes(file.label)),
             sha256: createHash('sha256').update(fakeBytes(file.label)).digest('hex'),
         })),
     };
@@ -30,6 +36,7 @@ vi.mock('@scripts/wasm-artifacts.mjs', async (importOriginal) => {
 const tempRoots: string[] = [];
 
 afterEach(() => {
+    vi.unstubAllGlobals();
     for (const root of tempRoots.splice(0)) {
         rmSync(root, {force: true, recursive: true});
     }
@@ -63,12 +70,47 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(() => assertWasmArtifactsCurrent(root)).not.toThrow();
     });
 
-    it('fetches the engine and names the revisioned path when only that copy is missing', () => {
+    it('reports the missing revisioned path when only that copy is missing', () => {
         const root = createCurrentRoot();
         rmSync(path.join(root, revisionedEnginePath));
 
         expect(findPrebuiltWasmFilesToFetch(root).map((file) => file.revisionedPublicRelativePath)).toEqual([revisionedEnginePath]);
         expect(() => assertWasmArtifactsCurrent(root)).toThrow(`not the pinned download: ${revisionedEnginePath}.`);
+    });
+
+    it('restores all public copies from the verified cache without a download', async () => {
+        const root = createCurrentRoot();
+        const file = PREBUILT_WASM_FILES.find((entry) => entry.revisionedPublicRelativePath === revisionedEnginePath)!;
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
+        await ensurePrebuiltWasmFiles(root);
+        for (const publicPath of getPrebuiltWasmPublicPaths(file)) {
+            rmSync(path.join(root, publicPath));
+        }
+
+        await ensurePrebuiltWasmFiles(root);
+
+        expect(fetch).not.toHaveBeenCalled();
+        expect(() => assertWasmArtifactsCurrent(root)).not.toThrow();
+    });
+
+    it('replaces corrupt cached bytes with a verified download', async () => {
+        const root = createCurrentRoot();
+        const file = PREBUILT_WASM_FILES.find((entry) => entry.revisionedPublicRelativePath === revisionedEnginePath)!;
+        const cachePath = path.join(root, '.cache', 'prebuilt-wasm', file.sha256);
+        await ensurePrebuiltWasmFiles(root);
+        writeFileSync(cachePath, Buffer.alloc(file.bytes));
+        for (const publicPath of getPrebuiltWasmPublicPaths(file)) {
+            rmSync(path.join(root, publicPath));
+        }
+        const fetch = vi.fn().mockResolvedValue(new Response(fakeBytes(file.label)));
+        vi.stubGlobal('fetch', fetch);
+
+        await ensurePrebuiltWasmFiles(root);
+
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(file.url, {signal: expect.any(AbortSignal)});
+        expect(readFileSync(cachePath, 'utf8')).toBe(fakeBytes(file.label));
+        expect(() => assertWasmArtifactsCurrent(root)).not.toThrow();
     });
 
     it('stages desktop-only host WASM outside public/wasm and keeps it out of browser/web checks', () => {

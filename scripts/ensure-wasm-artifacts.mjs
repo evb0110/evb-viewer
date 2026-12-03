@@ -116,10 +116,7 @@ function sha256Hex(bytes) {
  * @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file
  */
 function findStalePrebuiltWasmPaths(root, file) {
-    return getPrebuiltWasmPublicPaths(file).filter((publicRelativePath) => {
-        const filePath = path.join(root, publicRelativePath);
-        return !existsSync(filePath) || sha256Hex(readFileSync(filePath)) !== file.sha256;
-    });
+    return getPrebuiltWasmPublicPaths(file).filter((publicRelativePath) => !readPinnedWasmBytes(path.join(root, publicRelativePath), file));
 }
 
 /**
@@ -129,6 +126,23 @@ function findStalePrebuiltWasmPaths(root, file) {
  */
 export function findPrebuiltWasmFilesToFetch(root = projectRoot) {
     return PREBUILT_WASM_FILES.filter((file) => findStalePrebuiltWasmPaths(root, file).length > 0);
+}
+
+/** @param {string} filePath @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file */
+function readPinnedWasmBytes(filePath, file) {
+    if (!existsSync(filePath)) {
+        return undefined;
+    }
+    const bytes = readFileSync(filePath);
+    return bytes.byteLength === file.bytes && sha256Hex(bytes) === file.sha256 ? bytes : undefined;
+}
+
+/** @param {string} filePath @param {Uint8Array} bytes */
+function writePrebuiltWasmBytes(filePath, bytes) {
+    mkdirSync(path.dirname(filePath), {recursive: true});
+    const partialPath = `${filePath}.${process.pid}.partial`;
+    writeFileSync(partialPath, bytes);
+    renameSync(partialPath, filePath);
 }
 
 /** @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file */
@@ -142,12 +156,28 @@ async function fetchPrebuiltWasmFile(file) {
     if (bytes.byteLength !== file.bytes || sha256Hex(bytes) !== file.sha256) {
         throw new Error(`${file.label} from ${file.url} does not match its pinned size and SHA-256`);
     }
-    for (const publicRelativePath of getPrebuiltWasmPublicPaths(file)) {
-        const filePath = path.join(projectRoot, publicRelativePath);
-        mkdirSync(path.dirname(filePath), {recursive: true});
-        const partialPath = `${filePath}.${process.pid}.partial`;
-        writeFileSync(partialPath, bytes);
-        renameSync(partialPath, filePath);
+    return bytes;
+}
+
+/** @param {string} [root] */
+export async function ensurePrebuiltWasmFiles(root = projectRoot) {
+    for (const file of PREBUILT_WASM_FILES) {
+        const stale = findStalePrebuiltWasmPaths(root, file);
+        const cachePath = path.join(root, '.cache', 'prebuilt-wasm', file.sha256);
+        if (stale.length === 0 && existsSync(cachePath)) {
+            continue;
+        }
+
+        let bytes = readPinnedWasmBytes(cachePath, file);
+        if (!bytes) {
+            const currentPath = getPrebuiltWasmPublicPaths(file).find((publicPath) => !stale.includes(publicPath));
+            bytes = currentPath ? readPinnedWasmBytes(path.join(root, currentPath), file) : undefined;
+            bytes ??= await fetchPrebuiltWasmFile(file);
+            writePrebuiltWasmBytes(cachePath, bytes);
+        }
+        for (const publicPath of stale) {
+            writePrebuiltWasmBytes(path.join(root, publicPath), bytes);
+        }
     }
 }
 
@@ -279,9 +309,7 @@ export async function ensureWasmArtifacts({browserOnly = false} = {}) {
             await rm(legacyPublicPath, {force: true});
         }
     }
-    for (const file of findPrebuiltWasmFilesToFetch()) {
-        await fetchPrebuiltWasmFile(file);
-    }
+    await ensurePrebuiltWasmFiles();
     const stale = findWasmArtifactsToBuild(projectRoot, {browserOnly});
     if (!existsSync(path.join(projectRoot, 'native', 'Cargo.toml'))) {
         if (stale.length > 0) {

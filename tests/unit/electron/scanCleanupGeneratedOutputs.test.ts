@@ -56,16 +56,9 @@ vi.mock('fs/promises', async (importOriginal) => {
     };
 });
 
-vi.mock('electron', async (importOriginal) => {
-    const actual = await importOriginal<Record<string, unknown>>();
-    return {
-        ...actual,
-        app: {
-            ...(actual.app as Record<string, unknown>),
-            getPath: (name: string) => (name === 'userData' ? electronPaths.userData : electronPaths.temp),
-        },
-    };
-});
+vi.mock('electron', () => ({
+    app: {getPath: (name: string) => (name === 'userData' ? electronPaths.userData : electronPaths.temp)},
+}));
 
 const tempDirs: string[] = [];
 const RUN_ID = '01234567-89ab-cdef-0123-456789abcdef';
