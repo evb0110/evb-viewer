@@ -38,13 +38,15 @@ const WASM_CONSUMERS = Object.freeze(['unit', 'strict_build', 'browser_integrati
 
 const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md', '.husky/**']);
 
+const LANDING_BROWSER_ENTRY_TEST = 'tests/integration/browser/landingBrowserEntry.test.ts';
+
 const LANDING_PATTERNS = Object.freeze([
     'landing/**',
     'packages/contracts/**',
     'packages/i18n-core/**',
     'packages/release-selection/**',
     'tests/integration/browser/browserIntegrationChromium.ts',
-    'tests/integration/browser/landingBrowserEntry.test.ts',
+    LANDING_BROWSER_ENTRY_TEST,
 ]);
 
 const APP_PATTERNS = Object.freeze(['app/**']);
@@ -154,7 +156,7 @@ const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/*
 const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**']);
 
 /** @typedef {{lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {{draft?: boolean, event?: string, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -221,6 +223,14 @@ function finalizeSelectedJobs(selected) {
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
+    if (event === 'pull_request' && options.draft === true) {
+        return {
+            lanes: [],
+            selected: finalizeSelectedJobs(new Set(['publication_policy', 'lint', 'unit', 'build_wasm'])),
+            verifiedTree: false,
+        };
+    }
+
     const availableLanes = options.lanes ?? listRequiredElectronE2ELanes();
     const allLaneNames = availableLanes.map((lane) => lane.name).sort();
     const includePublicationPolicy = event === 'pull_request' || event === 'push';
@@ -351,7 +361,7 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesAny(file, SCOPED_BROWSER_TEST_PATTERNS)) {
+        if (file !== LANDING_BROWSER_ENTRY_TEST && matchesAny(file, SCOPED_BROWSER_TEST_PATTERNS)) {
             addJobs(selected, ['build_wasm', 'browser_integration']);
             matched = true;
         }
@@ -445,6 +455,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     }
 
     const selection = classifyChangedFiles(files, {
+        draft: readSingleArg(argv, 'draft') === 'true',
         event,
         verifiedTree: isVerifiedTree,
     });

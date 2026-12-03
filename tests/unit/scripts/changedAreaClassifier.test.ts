@@ -26,6 +26,7 @@ interface IChangedAreaClassifierModule {
     classifyChangedFiles: (
         files: string[] | null,
         options?: {
+            draft?: boolean;
             event?: string;
             lanes?: IElectronLane[];
             verifiedTree?: boolean;
@@ -121,6 +122,20 @@ const PRODUCT_JOBS = [
 ];
 
 describe('changed-area classifier', () => {
+    it.each(['electron/main.ts', 'native/pdf-page-ops/src/incremental.rs', null])('limits draft PR gates for %s', (file) => {
+        expect(classifyChangedFiles(file === null ? null : [file], {draft: true, event: 'pull_request'})).toEqual({
+            lanes: [],
+            selected: BASE_JOBS,
+            verifiedTree: false,
+        });
+    });
+
+    it('selects all product gates and Electron lanes for a ready PR with product changes', () => {
+        const selection = classifyChangedFiles(['electron/main.ts'], {draft: false, event: 'pull_request'});
+        expect(selection.selected).toEqual(PRODUCT_JOBS);
+        expect(selection.lanes).toEqual(ALL_LANES);
+    });
+
     it('keeps docs, markdown, hooks, and non-ci workflows to lint, unit, and build_wasm', () => {
         for (const file of [
             'README.md',
@@ -220,10 +235,13 @@ describe('changed-area classifier', () => {
         expect(selection.lanes).toEqual([]);
     });
 
-    it('selects landing and browser integration for the landing browser entry test', () => {
-        const selection = classifyChangedFiles(['tests/integration/browser/landingBrowserEntry.test.ts'], {event: 'pull_request'});
-        expect(selection.selected).toEqual([...BASE_JOBS, 'browser_integration', 'landing']);
-        expect(selection.lanes).toEqual([]);
+    it('selects the landing gate for its browser entry test alone or with landing changes', () => {
+        const entry = 'tests/integration/browser/landingBrowserEntry.test.ts';
+        for (const files of [[entry], [entry, 'landing/app/pages/index.vue']]) {
+            const selection = classifyChangedFiles(files, {event: 'pull_request'});
+            expect(selection.selected).toEqual(LANDING_JOBS);
+            expect(selection.lanes).toEqual([]);
+        }
     });
 
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
@@ -430,14 +448,20 @@ describe('changed-area classifier', () => {
         expect(nullDiff.lanes).toEqual(ALL_LANES);
     });
 
-    it('handles workflow_dispatch and verified-tree push runs inside the classifier', () => {
-        const dispatch = classifyChangedFiles(['README.md'], {event: 'workflow_dispatch'});
+    it('ignores draft status on workflow dispatch and push runs', () => {
+        const dispatch = classifyChangedFiles(['README.md'], {draft: true, event: 'workflow_dispatch'});
         expect(dispatch.selected).toEqual([...ALL_GATED_JOBS]);
         expect(dispatch.selected).not.toContain('publication_policy');
         expect(dispatch.lanes).toEqual(ALL_LANES);
         expect(dispatch.verifiedTree).toBe(false);
 
+        const push = classifyChangedFiles(['electron/main.ts'], {draft: true, event: 'push'});
+        expect(push.selected).toEqual(PRODUCT_JOBS);
+        expect(push.lanes).toEqual(ALL_LANES);
+        expect(push.verifiedTree).toBe(false);
+
         const verified = classifyChangedFiles([], {
+            draft: true,
             event: 'push',
             verifiedTree: true,
         });
@@ -446,21 +470,28 @@ describe('changed-area classifier', () => {
         expect(verified.verifiedTree).toBe(true);
     });
 
-    it('writes selected and lanes JSON outputs to GITHUB_OUTPUT', () => {
+    it.each([
+        {draft: true, selected: BASE_JOBS},
+        {draft: false, selected: LANDING_JOBS},
+    ])('writes selected and lanes JSON outputs to GITHUB_OUTPUT with draft=$draft', ({draft, selected}) => {
         const tempDir = mkdtempSync(join(tmpdir(), 'evb-changed-areas-'));
         const outputPath = join(tempDir, 'github-output');
         try {
-            const result = spawnSync(process.execPath, [classifierPath, '--event=pull_request', '--file=landing/app/pages/index.vue'], {
-                encoding: 'utf8',
-                env: {
-                    ...process.env,
-                    GITHUB_OUTPUT: outputPath,
+            const result = spawnSync(
+                process.execPath,
+                [classifierPath, '--event=pull_request', `--draft=${draft}`, '--file=landing/app/pages/index.vue'],
+                {
+                    encoding: 'utf8',
+                    env: {
+                        ...process.env,
+                        GITHUB_OUTPUT: outputPath,
+                    },
                 },
-            });
+            );
 
             expect(result.status, result.stderr).toBe(0);
             const lines = readFileSync(outputPath, 'utf8').trim().split('\n');
-            expect(lines).toEqual(['selected=["publication_policy","lint","unit","build_wasm","landing"]', 'lanes=[]']);
+            expect(lines).toEqual([`selected=${JSON.stringify(selected)}`, 'lanes=[]']);
         } finally {
             removeTemporaryDirectorySync(tempDir);
         }
@@ -686,10 +717,9 @@ exec "${process.execPath}" --input-type=module -e '
     const runId = match?.[1] ?? "";
     const jobsByRun = JSON.parse(process.env.FAKE_RUN_JOBS_JSON ?? "{}");
     const jobs = Array.isArray(jobsByRun[runId]) ? jobsByRun[runId] : [];
-    const count = jobs.filter(job =>
-      job.name === process.env.EXPECTED_JOB && job.conclusion === "success"
-    ).length;
-    console.log(String(count));
+    const successfulJobs = new Set(jobs.filter(job => job.conclusion === "success").map(job => job.name));
+    const requiredJobs = [process.env.EXPECTED_JOB, "gates_ok"];
+    console.log(String(requiredJobs.filter(name => successfulJobs.has(name)).length));
   } else {
     process.exit(1);
   }
@@ -759,9 +789,9 @@ exec "${process.execPath}" --input-type=module -e '
                         },
                     ]);
 
-                    const mainBaseRunJobs = runJobs({
-                        101: [{conclusion: 'success', name: 'Changed Area Detection (base:main)'}],
-                    });
+                    const mainBaseJob = {conclusion: 'success', name: 'Changed Area Detection (base:main)'};
+                    const gatesOkJob = {conclusion: 'success', name: 'gates_ok'};
+                    const mainBaseRunJobs = runJobs({101: [mainBaseJob, gatesOkJob]});
 
                     const matchingMergedPr = mergedPulls([
                         {
@@ -804,6 +834,20 @@ exec "${process.execPath}" --input-type=module -e '
                         FAKE_RUN_JOBS_JSON: mainBaseRunJobs,
                     });
                     expect(baseWhenProved).toBe(mergeHead);
+
+                    for (const aggregate of [
+                        {conclusion: 'success', name: 'draft_gates'},
+                        {conclusion: 'failure', name: 'gates_ok'},
+                    ]) {
+                        const baseWithoutPassingGates = runPushDiffBase(root, inFlightBefore, mergeHead, {
+                            ...baseEnv,
+                            FAKE_MERGE_PULLS_JSON: matchingMergedPr,
+                            FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
+                            FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
+                            FAKE_RUN_JOBS_JSON: runJobs({101: [mainBaseJob, aggregate]}),
+                        });
+                        expect(baseWithoutPassingGates, aggregate.name).toBe(inFlightBefore);
+                    }
 
                     // Case 2b: `commits/{mergeHead}/pulls` lags and returns [], but `commits/{prHead}/pulls`
                     // returns the merged PR -> still returns `mergeHead`.
@@ -861,7 +905,7 @@ exec "${process.execPath}" --input-type=module -e '
                         FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
                         FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
                         FAKE_RUN_JOBS_JSON: runJobs({
-                            101: [{conclusion: 'success', name: 'Changed Area Detection (base:feature/integration)'}],
+                            101: [{conclusion: 'success', name: 'Changed Area Detection (base:feature/integration)'}, gatesOkJob],
                         }),
                     });
                     expect(baseWhenRetargetedAfterCi).toBe(inFlightBefore);

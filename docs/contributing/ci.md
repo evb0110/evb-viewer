@@ -17,6 +17,12 @@ on manual dispatch. A push run on `main` always runs to completion. Jobs run in
 parallel and the verdict lands in about fifteen minutes; see
 [Runtime](#runtime).
 
+Draft PRs run changed-area detection, Publication Policy, Lint, Typecheck and
+Unit Tests, and Build Browser WASM. Their aggregate is `draft_gates`, so the
+required `gates_ok` check stays pending. Marking the PR ready for review starts
+a new run with the full matrix applicable to its changed areas and reports
+`gates_ok`.
+
 | Job | What it checks | Runs when |
 | --- | --- | --- |
 | `publication_policy`, Publication Policy | Local-only artifacts, unexplained check infrastructure, flake tolerance and fix chains in the pushed range | Every PR and push |
@@ -32,7 +38,7 @@ parallel and the verdict lands in about fifteen minutes; see
 | `scan_cleanup_oracles`, Scan Cleanup Export Oracles | Preview, export and word-loss oracles against `strict_build`'s bundle | When `scan_cleanup_oracles` is in `selected` |
 | `landing`, Landing | Landing typecheck, build, and `landingBrowserEntry.test.ts` (root lint already lints it) | When `landing` is in `selected` |
 | `electron_e2e`, Electron E2E (lane) | One Electron E2E lane per selected matrix entry on Linux | When `electron_e2e` is in `selected` |
-| `gates_ok` | Every job succeeded, or was skipped because its ID is absent from `selected` | Always |
+| `gates_ok` (`draft_gates` on draft PRs) | Every job succeeded, or was skipped because its ID is absent from `selected` | Always |
 
 A dispatched run has no pushed range, so `publication_policy` is omitted from
 `selected` and every gated job runs. `build_wasm` produces `browser-wasm` once
@@ -145,7 +151,9 @@ WASM cache available for web deploys and later runs) when four conditions hold:
 - The pull request head contains that pre-push commit.
 - The merge tree equals the pull request head's tree.
 - A merged pull request targeting `main` binds the merge commit to that pull
-  request head and CI succeeded on that pull request head.
+  request head and CI succeeded on that pull request head. A `pull_request`
+  run must have a successful `gates_ok` and Changed Area Detection for `main`
+  in the same run.
 
 `scripts/ci/push-diff-base.sh` then prints the merged head as the diff base,
 and the classifier selects only `publication_policy` and `build_wasm` (with no
@@ -167,7 +175,7 @@ Electron E2E lanes).
 | Electron lane tests | `tests/e2e/electron/<lane>/**` | `strict_build`, `electron_e2e` for `<lane>` only |
 | Unit / nightly tests | `tests/unit/**`, `tests/e2e/electron/nightly/**` | None, except the five Windows witness tests below |
 | Windows witness unit tests | `tests/unit/electron/{atomicReplace,atomicReplaceRealFilesystem,documentStore}.test.ts`, `tests/unit/electron/utils/nativeChildProcess.test.ts`, `tests/unit/packages/documentStore.test.ts` | `build_wasm`, `windows_atomic_pdf_replacement` |
-| Browser integration tests | `tests/integration/browser/**` | `build_wasm`, `browser_integration` (the landing entry test also selects `landing`) |
+| Browser integration tests | `tests/integration/browser/**` except `landingBrowserEntry.test.ts` | `build_wasm`, `browser_integration` |
 | Native integration tests | `tests/integration/native/**` | `build_wasm`, `strict_build`, `native_pdf_integration`, `windows_atomic_pdf_replacement` |
 | Unmatched (fail-open) | Anything else (`ci.yml`, `.github/actions/**`, `scripts/**`, `package.json`, `pnpm-lock.yaml`, root configs) | Every gated job and all Electron lanes |
 
