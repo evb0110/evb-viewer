@@ -53,7 +53,7 @@ const [
     {buildRunnableNativeScanCleanupManifest},
     {resolveReusablePagePlan},
     {createScanCleanupRenderers},
-    {CLI_PDFJS_RASTER_IDENTITY, resolveCliScanCleanupEngine, runCliNativeToolCommand, resolveCliNativeToolPath},
+    {CLI_PDFJS_RASTER_IDENTITY, createCliPdfjsRenderers, resolveCliScanCleanupEngine, runCliNativeToolCommand, resolveCliNativeToolPath},
     {detectSourceDpiDetails},
     {
         createScanCleanupDetectionCacheKey,
@@ -1015,6 +1015,9 @@ async function main() {
         await runFinalConversion(args);
     }
     const detection = await loadDetection(args, tools);
+    const sourcePdfjsRenderers = explicitPdftoppmPath
+        ? null
+        : createCliPdfjsRenderers(projectRoot, {pdfPageOpsBinary: tools.pageOps, runCommand: runCliNativeToolCommand});
     try {
         // Anchors exist only where the CLI applies ink alignment; elsewhere it passes none.
         const placementAnchorSummary = usesScanCleanupInkAlignment(defaultOptions)
@@ -1122,14 +1125,25 @@ async function main() {
                     ? requestedPreviewRenderDpi
                     : Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(processingDocumentCanvas))));
             const rawPath = join(pageDirectory, `source-${String(previewRenderDpi)}dpi.png`);
-            await renderers.renderPage(
-                {pdftoppmBinary: tools.pdftoppm},
-                () => undefined,
-                pageNumber,
-                args.source,
-                rawPath,
-                previewRenderDpi,
-            );
+            if (sourcePdfjsRenderers) {
+                await sourcePdfjsRenderers.renderPage(
+                    {pdftoppmBinary: null},
+                    () => undefined,
+                    pageNumber,
+                    args.source,
+                    rawPath,
+                    previewRenderDpi,
+                );
+            } else {
+                await renderers.renderPage(
+                    {pdftoppmBinary: tools.pdftoppm},
+                    () => undefined,
+                    pageNumber,
+                    args.source,
+                    rawPath,
+                    previewRenderDpi,
+                );
+            }
             const nativeOutputs = [0, 1].map((index) => ({
                 outputPath: join(pageDirectory, `preview-output-${String(index)}.png`),
                 metadataPath: join(pageDirectory, `preview-output-${String(index)}.json`),
@@ -1512,6 +1526,7 @@ async function main() {
             process.exitCode = 1;
         }
     } finally {
+        await sourcePdfjsRenderers?.dispose();
         await detection.resultStore.close();
     }
 }

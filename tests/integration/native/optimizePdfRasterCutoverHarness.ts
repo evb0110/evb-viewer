@@ -20,7 +20,7 @@ interface IOptimizeCaseInput {
 interface IHarnessInput {
     outputDir: string;
     cases: IOptimizeCaseInput[];
-    cancelCase: {
+    cancelCase?: {
         inputPath: string;
         outputPath: string;
         preset: Exclude<TPdfOptimizePreset, 'lossless'>;
@@ -201,56 +201,69 @@ async function runHarness() {
         }
 
         // Cancellation & K1 exit proof during active Optimize rasterization!
-        activeCaseWindows.length = 0;
-        activeCasePdftoppmInvocations = 0;
-        const cancelController = new AbortController();
-        let cancelTriggered = false;
-        let cancelRejectedName: string | null = null;
-        const cancelTriggerListener = (_event: Electron.Event, win: BrowserWindow) => {
-            win.webContents.on('did-finish-load', () => {
-                try {
-                    if (!cancelTriggered && !win.isDestroyed() && win.webContents.getURL().startsWith(`${PDF_RASTER_HOST_ORIGIN}/`)) {
-                        cancelTriggered = true;
-                        setTimeout(() => {
-                            cancelController.abort(new DOMException('User canceled Optimize mid-raster', 'AbortError'));
-                        }, 40);
+        let cancelResult:
+            | {
+                  cancelTriggered: boolean;
+                  rejectedName: string | null;
+                  outputExists: boolean;
+                  rasterWindowsCreated: number;
+                  pdftoppmInvocations: number;
+                  allRasterRenderersExited: boolean;
+                  brokerActiveAfter: number;
+              }
+            | undefined;
+        if (input.cancelCase) {
+            activeCaseWindows.length = 0;
+            activeCasePdftoppmInvocations = 0;
+            const cancelController = new AbortController();
+            let cancelTriggered = false;
+            let cancelRejectedName: string | null = null;
+            const cancelTriggerListener = (_event: Electron.Event, win: BrowserWindow) => {
+                win.webContents.on('did-finish-load', () => {
+                    try {
+                        if (!cancelTriggered && !win.isDestroyed() && win.webContents.getURL().startsWith(`${PDF_RASTER_HOST_ORIGIN}/`)) {
+                            cancelTriggered = true;
+                            setTimeout(() => {
+                                cancelController.abort(new DOMException('User canceled Optimize mid-raster', 'AbortError'));
+                            }, 40);
+                        }
+                    } catch {
+                        // Window may already be destroyed.
                     }
-                } catch {
-                    // Window may already be destroyed.
-                }
-            });
-        };
-        app.on('browser-window-created', cancelTriggerListener);
-        try {
-            await optimizePdfToFile(
-                input.cancelCase.inputPath,
-                input.cancelCase.outputPath,
-                {preset: input.cancelCase.preset},
-                {
-                    requestId: requireRequestId('w05opt-cancel'),
-                    signal: cancelController.signal,
-                },
-            );
-        } catch (error) {
-            cancelRejectedName = error instanceof Error ? error.name : String(error);
-        } finally {
-            app.off('browser-window-created', cancelTriggerListener);
-        }
-        let cancelAllExited = true;
-        for (const entry of activeCaseWindows) {
-            if (await isRecordedProcessRunning(entry.pid, entry.startTime, OWN_PROFILE)) {
-                cancelAllExited = false;
+                });
+            };
+            app.on('browser-window-created', cancelTriggerListener);
+            try {
+                await optimizePdfToFile(
+                    input.cancelCase.inputPath,
+                    input.cancelCase.outputPath,
+                    {preset: input.cancelCase.preset},
+                    {
+                        requestId: requireRequestId('w05opt-cancel'),
+                        signal: cancelController.signal,
+                    },
+                );
+            } catch (error) {
+                cancelRejectedName = error instanceof Error ? error.name : String(error);
+            } finally {
+                app.off('browser-window-created', cancelTriggerListener);
             }
+            let cancelAllExited = true;
+            for (const entry of activeCaseWindows) {
+                if (await isRecordedProcessRunning(entry.pid, entry.startTime, OWN_PROFILE)) {
+                    cancelAllExited = false;
+                }
+            }
+            cancelResult = {
+                cancelTriggered,
+                rejectedName: cancelRejectedName,
+                outputExists: existsSync(input.cancelCase.outputPath),
+                rasterWindowsCreated: activeCaseWindows.length,
+                pdftoppmInvocations: activeCasePdftoppmInvocations,
+                allRasterRenderersExited: cancelAllExited,
+                brokerActiveAfter: mainJobBroker.getSnapshot().active,
+            };
         }
-        const cancelResult = {
-            cancelTriggered,
-            rejectedName: cancelRejectedName,
-            outputExists: existsSync(input.cancelCase.outputPath),
-            rasterWindowsCreated: activeCaseWindows.length,
-            pdftoppmInvocations: activeCasePdftoppmInvocations,
-            allRasterRenderersExited: cancelAllExited,
-            brokerActiveAfter: mainJobBroker.getSnapshot().active,
-        };
 
         await writeFile(
             outputPath,
@@ -259,7 +272,7 @@ async function runHarness() {
                     ok: true,
                     siblingPid,
                     cases: caseResults,
-                    cancelResult,
+                    ...(cancelResult ? {cancelResult} : {}),
                     finalBrokerActive: mainJobBroker.getSnapshot().active,
                 },
                 null,

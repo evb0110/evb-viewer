@@ -2,7 +2,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {createCanvas} from '@napi-rs/canvas';
+import {GlobalFonts, createCanvas} from '@napi-rs/canvas';
 import esbuild from 'esbuild';
 import {PDFDocument, PDFName, PDFNumber, PDFString} from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -19,6 +19,11 @@ import {
 } from '@scripts/electron-run/electronRunLaunchConfig';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
+const OCR_CUTOVER_FONT_FAMILY = 'EvbOcrCutoverSans';
+GlobalFonts.registerFromPath(
+    join(REPO_ROOT, 'scripts', 'fixtures', 'ocr-language-fonts', 'NotoSans-Regular.ttf'),
+    OCR_CUTOVER_FONT_FAMILY,
+);
 const HARNESS_ENTRY = join(REPO_ROOT, 'tests', 'integration', 'native', 'ocrRasterCutoverHarness.ts');
 const TESSDATA_DIR = join(REPO_ROOT, 'resources', 'tesseract', 'tessdata');
 const GREEK_SCAN_PNG = join(REPO_ROOT, 'tests', 'fixtures', 'electron', 'greek-sublanguage', 'ell-registry-200ppi.png');
@@ -93,7 +98,7 @@ function renderScannedTextPng(
         ctx.rotate(-Math.PI / 2);
     }
     ctx.fillStyle = '#111111';
-    ctx.font = `bold ${fontSize}px sans-serif`;
+    ctx.font = `${fontSize}px ${OCR_CUTOVER_FONT_FAMILY}`;
     const startY = options.startY ?? Math.round(fontSize * 1.8);
     for (const [index, line] of lines.entries()) {
         ctx.fillText(line, 80, startY + index * lineHeight);

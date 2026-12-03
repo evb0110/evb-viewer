@@ -86,36 +86,45 @@ class FakeWorker extends EventEmitter {
 
 function createSyntheticTextPpm(width: number, height: number, spread = false): Buffer {
     const header = Buffer.from(`P6\n${width} ${height}\n255\n`, 'ascii');
-    const pixels = Buffer.alloc(width * height * 3, 245);
-    const paintBlock = (xStart: number, xEnd: number) => {
-        for (let y = Math.floor(height * 0.14); y < Math.floor(height * 0.86); y += 1) {
-            const lineBand = y % 26;
-            if (lineBand >= 4 && lineBand <= 13) {
-                for (let x = xStart; x < xEnd; x += 1) {
-                    if (x % 11 < 6) {
-                        const offset = (y * width + x) * 3;
-                        pixels[offset] = 22;
-                        pixels[offset + 1] = 22;
-                        pixels[offset + 2] = 22;
-                    }
+    const rowStride = width * 3;
+    const pixels = Buffer.alloc(height * rowStride, 245);
+    const makeRow = (ranges: Array<[number, number]>, gutter?: [number, number]) => {
+        const row = Buffer.alloc(rowStride, 245);
+        for (const [xStart, xEnd] of ranges) {
+            for (let x = xStart; x < xEnd; x += 1) {
+                if (x % 11 < 6) {
+                    const offset = x * 3;
+                    row[offset] = 22;
+                    row[offset + 1] = 22;
+                    row[offset + 2] = 22;
                 }
             }
         }
-    };
-    if (spread) {
-        paintBlock(Math.floor(width * 0.08), Math.floor(width * 0.44));
-        paintBlock(Math.floor(width * 0.56), Math.floor(width * 0.92));
-        // Subtle center gutter shadow to trigger reliable spread split.
-        for (let y = 0; y < height; y += 1) {
-            for (let x = Math.floor(width * 0.48); x < Math.floor(width * 0.52); x += 1) {
-                const offset = (y * width + x) * 3;
-                pixels[offset] = 190;
-                pixels[offset + 1] = 190;
-                pixels[offset + 2] = 190;
-            }
+        if (gutter) {
+            row.fill(190, gutter[0] * 3, gutter[1] * 3);
         }
-    } else {
-        paintBlock(Math.floor(width * 0.1), Math.floor(width * 0.9));
+        return row;
+    };
+    const gutter: [number, number] | undefined = spread ? [Math.floor(width * 0.48), Math.floor(width * 0.52)] : undefined;
+    const textRow = spread
+        ? makeRow(
+              [
+                  [Math.floor(width * 0.08), Math.floor(width * 0.44)],
+                  [Math.floor(width * 0.56), Math.floor(width * 0.92)],
+              ],
+              gutter,
+          )
+        : makeRow([[Math.floor(width * 0.1), Math.floor(width * 0.9)]]);
+    const blankRow = gutter ? makeRow([], gutter) : null;
+    const yMin = Math.floor(height * 0.14);
+    const yMax = Math.floor(height * 0.86);
+    for (let y = 0; y < height; y += 1) {
+        const isTextBand = y >= yMin && y < yMax && y % 26 >= 4 && y % 26 <= 13;
+        if (isTextBand) {
+            textRow.copy(pixels, y * rowStride);
+        } else if (blankRow) {
+            blankRow.copy(pixels, y * rowStride);
+        }
     }
     return Buffer.concat([header, pixels]);
 }
@@ -762,7 +771,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
     });
 
-    it('applies D05 >256 MiB high-water recycling to Host B shared linear memory and reuses warm <=256 MiB sessions', async () => {
+    it('reuses warm <=256 MiB Host B sessions without respawning workers', async () => {
         const dir = await makeTempDir();
         const smallInput = join(dir, 'small.ppm');
         await writeFile(smallInput, createSyntheticTextPpm(320, 420));
@@ -825,11 +834,15 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
             },
         );
         expect(broker.getSnapshot().active).toBe(0);
+    });
 
-        // Now verify > 256 MiB shared linear memory recycles all 5 workers immediately inside a session.
+    it('applies D05 >256 MiB high-water recycling to Host B shared linear memory', async () => {
+        const dir = await makeTempDir();
+        const broker = createTestBroker();
+        // Verify > 256 MiB shared linear memory recycles all 5 workers immediately inside a session.
         const largeInput = join(dir, 'large.ppm');
-        // 4,400 x 5,400 = 23.76 MP -> > 256 MiB shared linear memory (~370 MiB).
-        await writeFile(largeInput, createSyntheticTextPpm(4_400, 5_400));
+        // Polarity-only render on a large raster crosses > 256 MiB shared linear memory without heavy clean-pass morphology.
+        await writeFile(largeInput, createSyntheticTextPpm(4_600, 5_600));
         resetScanCleanupEngineStatsForTests();
         await broker.run(
             {
@@ -846,7 +859,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                             operation: 'render-page',
                             planesMode: 'raw',
                             requestJson: JSON.stringify({
-                                options: createOcrScanCleanupOptions('clean', 600),
+                                options: createOcrScanCleanupOptions('polarity-only', 150),
                                 sourcePageIndex: 0,
                                 canvasScope: 'page',
                                 renderMode: 'preview',

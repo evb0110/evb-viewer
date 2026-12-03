@@ -56,7 +56,7 @@ interface IHarnessOutput {
         preset: string;
         candidate: IRunStats;
     }>;
-    cancelResult: {
+    cancelResult?: {
         cancelTriggered: boolean;
         rejectedName: string | null;
         outputExists: boolean;
@@ -416,196 +416,222 @@ function listPdfImages(pdfPath: string) {
         });
 }
 
+interface IPreparedOptimizeHarness {
+    workRoot: string;
+    outputsDir: string;
+    geometryFixturePath: string;
+    inheritedRealZeroPath: string;
+    mixedFallbackFixturePath: string;
+    appPath: string;
+    command: string;
+    baseArgs: string[];
+    pageOpsPath: string | null;
+    hostCombineWasmPath: string;
+}
+
+let preparedOptimizeHarness: IPreparedOptimizeHarness | null = null;
 let workRoot = '';
-let harnessResult: IHarnessOutput;
 let outputsDir = '';
-let geometryFixturePath = '';
-let inheritedRealZeroPath = '';
-let mixedFallbackFixturePath = '';
 
 const TYPESET_PHOTO_FIXTURE = join(REPO_ROOT, 'tests', 'fixtures', 'optimize-typeset-photo.pdf');
 const SEARCHABLE_CCITT_FIXTURE = join(REPO_ROOT, 'tests', 'fixtures', 'optimize-searchable-ccitt.pdf');
 const NOLDEKE_SCAN_FIXTURE = join(REPO_ROOT, 'landing', 'recorder', 'documents', 'noldeke-1880-raw-scan.pdf');
 
-describe('W05-raster Cutover 1 (Optimize) hidden-Electron verification and pdftoppm parity', () => {
-    beforeAll(async () => {
-        if (!existsSync(join(REPO_ROOT, 'dist-electron', 'pdf-raster', 'entry.js'))) {
-            execFileSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build:electron'], {
-                cwd: REPO_ROOT,
-                stdio: 'inherit',
-            });
+async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness> {
+    if (preparedOptimizeHarness) {
+        return preparedOptimizeHarness;
+    }
+    if (!existsSync(join(REPO_ROOT, 'dist-electron', 'pdf-raster', 'entry.js'))) {
+        execFileSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build:electron'], {
+            cwd: REPO_ROOT,
+            stdio: 'inherit',
+        });
+    }
+
+    const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
+    await mkdir(devkitTmp, {recursive: true});
+    workRoot = await mkdtemp(join(devkitTmp, 'w05-opt-cutover-'));
+    const fixturesDir = join(workRoot, 'fixtures');
+    outputsDir = join(workRoot, 'outputs');
+    await mkdir(fixturesDir, {recursive: true});
+    await mkdir(outputsDir, {recursive: true});
+
+    const geometryFixturePath = join(fixturesDir, 'optimize-geometry-annots.pdf');
+    const inheritedRealZeroPath = join(fixturesDir, 'optimize-inherited-rot90-real0.pdf');
+    const mixedFallbackFixturePath = join(fixturesDir, 'optimize-mixed-host-fallback.pdf');
+    await Promise.all([
+        buildGeometryAndAnnotationFixture(geometryFixturePath),
+        buildInheritedRotateRealZeroFixture(inheritedRealZeroPath),
+        buildMixedHostAndFallbackFixture(mixedFallbackFixturePath),
+    ]);
+
+    const bundledHarnessPath = join(workRoot, 'harness-main.mjs');
+    const runNativeToolCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeToolCommand.ts');
+    await esbuild.build({
+        entryPoints: [HARNESS_ENTRY],
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        outfile: bundledHarnessPath,
+        tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
+        external: ['electron'],
+        plugins: [
+            {
+                name: 'observe-optimize-pdftoppm',
+                setup(build) {
+                    build.onResolve({filter: /runNativeToolCommand(\.ts)?$/}, (resolveArgs) => {
+                        if (resolveArgs.namespace === 'observe-pdftoppm') {
+                            return {path: runNativeToolCommandPath};
+                        }
+                        return {path: runNativeToolCommandPath, namespace: 'observe-pdftoppm'};
+                    });
+                    build.onLoad({filter: /.*/, namespace: 'observe-pdftoppm'}, () => ({
+                        contents: `
+                            import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
+                            export * from ${JSON.stringify(runNativeToolCommandPath)};
+                            export async function runNativeToolCommand(command, args, options) {
+                                globalThis.__evbOptimizeHarnessOnNativeToolCommand?.(command, args, options);
+                                return actual.runNativeToolCommand(command, args, options);
+                            }
+                        `,
+                        resolveDir: REPO_ROOT,
+                        loader: 'js',
+                    }));
+                },
+            },
+        ],
+        banner: {
+            js: "import { createRequire as __evbCr } from 'node:module'; const require = __evbCr(import.meta.url);",
+        },
+    });
+    const appEntry = prepareAutomationAppEntry({
+        destinationRoot: workRoot,
+        mainJs: bundledHarnessPath,
+    });
+
+    let command: string;
+    let baseArgs: string[];
+    if (process.platform === 'darwin') {
+        const hidden = prepareSharedMacOSHiddenAppBundle({
+            sourceAppPath: join(REPO_ROOT, 'node_modules', 'electron', 'dist', 'Electron.app'),
+            rootDir: REPO_ROOT,
+        });
+        command = hidden.executablePath;
+        baseArgs = [];
+    } else {
+        const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
+        if (process.platform === 'linux' && !process.env.DISPLAY) {
+            command = 'xvfb-run';
+            baseArgs = ['-a', electronBin, '--no-sandbox', '--disable-setuid-sandbox'];
+        } else {
+            command = electronBin;
+            baseArgs = [];
         }
+    }
 
-        const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
-        await mkdir(devkitTmp, {recursive: true});
-        workRoot = await mkdtemp(join(devkitTmp, 'w05-opt-cutover-'));
-        const fixturesDir = join(workRoot, 'fixtures');
-        outputsDir = join(workRoot, 'outputs');
-        const appStateDir = join(workRoot, 'app-state');
-        await mkdir(fixturesDir, {recursive: true});
-        await mkdir(outputsDir, {recursive: true});
-        await mkdir(appStateDir, {recursive: true});
+    const pageOpsPath = resolveNativePageOpsPath();
+    const hostCombineWasmPath = tryResolvePdfImageCombineHostWasmPath({projectRoot: REPO_ROOT});
+    if (!hostCombineWasmPath) {
+        throw new Error('Missing evb-pdf-image-combine-host.wasm; run node scripts/ensure-wasm-artifacts.mjs first');
+    }
 
-        geometryFixturePath = join(fixturesDir, 'optimize-geometry-annots.pdf');
-        inheritedRealZeroPath = join(fixturesDir, 'optimize-inherited-rot90-real0.pdf');
-        mixedFallbackFixturePath = join(fixturesDir, 'optimize-mixed-host-fallback.pdf');
-        await Promise.all([
-            buildGeometryAndAnnotationFixture(geometryFixturePath),
-            buildInheritedRotateRealZeroFixture(inheritedRealZeroPath),
-            buildMixedHostAndFallbackFixture(mixedFallbackFixturePath),
-        ]);
+    preparedOptimizeHarness = {
+        workRoot,
+        outputsDir,
+        geometryFixturePath,
+        inheritedRealZeroPath,
+        mixedFallbackFixturePath,
+        appPath: appEntry.appPath,
+        command,
+        baseArgs,
+        pageOpsPath,
+        hostCombineWasmPath,
+    };
+    return preparedOptimizeHarness;
+}
 
-        const inputSpec = {
-            outputDir: outputsDir,
+async function runOptimizeHarnessSlice(
+    sliceName: string,
+    inputSpec: {
+        outputDir: string;
+        cases: Array<{id: string; inputPath: string; outputPath: string; preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite'}>;
+        cancelCase?: {inputPath: string; outputPath: string; preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite'};
+    },
+): Promise<IHarnessOutput> {
+    const prep = await ensureOptimizeHarnessPrepared();
+    const sliceDir = join(prep.workRoot, `slice-${sliceName}`);
+    const appStateDir = join(sliceDir, 'app-state');
+    const userDataDir = join(sliceDir, 'electron-user-data');
+    await mkdir(appStateDir, {recursive: true});
+
+    const inputJsonPath = join(sliceDir, 'input.json');
+    const outputJsonPath = join(sliceDir, 'output.json');
+    await writeFile(inputJsonPath, JSON.stringify(inputSpec), 'utf8');
+
+    const run = spawnSync(prep.command, [...prep.baseArgs, `--user-data-dir=${userDataDir}`, prep.appPath], {
+        cwd: REPO_ROOT,
+        env: {
+            ...sanitizeElectronLaunchEnv(process.env),
+            EVB_AUTOMATION_NO_FOCUS: '1',
+            EVB_AUTOMATION_HIDE_WINDOW: '1',
+            EVB_APP_STATE_DIR: appStateDir,
+            EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
+            // Point the retired native combiner binary to a nonexistent path to prove Optimize uses host-I/O WASM.
+            EVB_PDF_IMAGE_COMBINE_PATH: join(prep.workRoot, 'nonexistent-evb-pdf-image-combine'),
+            EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH: prep.hostCombineWasmPath,
+            ...(prep.pageOpsPath ? {EVB_PDF_PAGE_OPS_PATH: prep.pageOpsPath} : {}),
+            EVB_W05_OPT_HARNESS_INPUT: inputJsonPath,
+            EVB_W05_OPT_HARNESS_OUTPUT: outputJsonPath,
+        },
+        encoding: 'utf8',
+        timeout: 240_000,
+    });
+    if (run.status !== 0) {
+        throw new Error(
+            `Hidden Electron Optimize harness (${sliceName}) failed (status=${run.status}, signal=${run.signal}):\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`,
+        );
+    }
+    return JSON.parse(await readFile(outputJsonPath, 'utf8')) as IHarnessOutput;
+}
+
+beforeAll(async () => {
+    await ensureOptimizeHarnessPrepared();
+});
+
+afterAll(async () => {
+    if (workRoot) {
+        await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
+    }
+});
+
+describe('W05-raster Cutover 1 (Optimize) fixture parity and size-growth refusal', () => {
+    let harnessResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOptimizeHarnessPrepared();
+        harnessResult = await runOptimizeHarnessSlice('fixtures-parity', {
+            outputDir: prep.outputsDir,
             cases: [
                 {
                     id: 'typeset-photo-balanced',
                     inputPath: TYPESET_PHOTO_FIXTURE,
-                    outputPath: join(outputsDir, 'typeset-photo-balanced.pdf'),
+                    outputPath: join(prep.outputsDir, 'typeset-photo-balanced.pdf'),
                     preset: 'balancedScanned',
                 },
                 {
                     id: 'searchable-ccitt-small',
                     inputPath: SEARCHABLE_CCITT_FIXTURE,
-                    outputPath: join(outputsDir, 'searchable-ccitt-small.pdf'),
+                    outputPath: join(prep.outputsDir, 'searchable-ccitt-small.pdf'),
                     preset: 'smallScanned',
                 },
                 {
                     id: 'searchable-ccitt-bw',
                     inputPath: SEARCHABLE_CCITT_FIXTURE,
-                    outputPath: join(outputsDir, 'searchable-ccitt-bw.pdf'),
+                    outputPath: join(prep.outputsDir, 'searchable-ccitt-bw.pdf'),
                     preset: 'blackAndWhite',
                 },
-                {
-                    id: 'geometry-annots-balanced',
-                    inputPath: geometryFixturePath,
-                    outputPath: join(outputsDir, 'geometry-annots-balanced.pdf'),
-                    preset: 'balancedScanned',
-                },
-                {
-                    id: 'inherited-rot90-real0-balanced',
-                    inputPath: inheritedRealZeroPath,
-                    outputPath: join(outputsDir, 'inherited-rot90-real0-balanced.pdf'),
-                    preset: 'balancedScanned',
-                },
-                {
-                    id: 'mixed-host-and-fallback-balanced',
-                    inputPath: mixedFallbackFixturePath,
-                    outputPath: join(outputsDir, 'mixed-host-and-fallback-balanced.pdf'),
-                    preset: 'balancedScanned',
-                },
             ],
-            cancelCase: {
-                inputPath: NOLDEKE_SCAN_FIXTURE,
-                outputPath: join(outputsDir, 'noldeke-canceled.pdf'),
-                preset: 'blackAndWhite',
-            },
-        };
-
-        const inputJsonPath = join(workRoot, 'input.json');
-        const outputJsonPath = join(workRoot, 'output.json');
-        await writeFile(inputJsonPath, JSON.stringify(inputSpec), 'utf8');
-
-        const bundledHarnessPath = join(workRoot, 'harness-main.mjs');
-        const runNativeToolCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeToolCommand.ts');
-        await esbuild.build({
-            entryPoints: [HARNESS_ENTRY],
-            bundle: true,
-            platform: 'node',
-            format: 'esm',
-            outfile: bundledHarnessPath,
-            tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-            external: ['electron'],
-            plugins: [
-                {
-                    name: 'observe-optimize-pdftoppm',
-                    setup(build) {
-                        build.onResolve({filter: /runNativeToolCommand(\.ts)?$/}, (resolveArgs) => {
-                            if (resolveArgs.namespace === 'observe-pdftoppm') {
-                                return {path: runNativeToolCommandPath};
-                            }
-                            return {path: runNativeToolCommandPath, namespace: 'observe-pdftoppm'};
-                        });
-                        build.onLoad({filter: /.*/, namespace: 'observe-pdftoppm'}, () => ({
-                            contents: `
-                                import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
-                                export * from ${JSON.stringify(runNativeToolCommandPath)};
-                                export async function runNativeToolCommand(command, args, options) {
-                                    globalThis.__evbOptimizeHarnessOnNativeToolCommand?.(command, args, options);
-                                    return actual.runNativeToolCommand(command, args, options);
-                                }
-                            `,
-                            resolveDir: REPO_ROOT,
-                            loader: 'js',
-                        }));
-                    },
-                },
-            ],
-            banner: {
-                js: "import { createRequire as __evbCr } from 'node:module'; const require = __evbCr(import.meta.url);",
-            },
         });
-        const appEntry = prepareAutomationAppEntry({
-            destinationRoot: workRoot,
-            mainJs: bundledHarnessPath,
-        });
-        const userDataDir = join(workRoot, 'electron-user-data');
-
-        let command: string;
-        let args: string[];
-        if (process.platform === 'darwin') {
-            const hidden = prepareSharedMacOSHiddenAppBundle({
-                sourceAppPath: join(REPO_ROOT, 'node_modules', 'electron', 'dist', 'Electron.app'),
-                rootDir: REPO_ROOT,
-            });
-            command = hidden.executablePath;
-            args = [`--user-data-dir=${userDataDir}`, appEntry.appPath];
-        } else {
-            const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
-            if (process.platform === 'linux' && !process.env.DISPLAY) {
-                command = 'xvfb-run';
-                args = ['-a', electronBin, '--no-sandbox', '--disable-setuid-sandbox', `--user-data-dir=${userDataDir}`, appEntry.appPath];
-            } else {
-                command = electronBin;
-                args = [`--user-data-dir=${userDataDir}`, appEntry.appPath];
-            }
-        }
-
-        const pageOpsPath = resolveNativePageOpsPath();
-        const hostCombineWasmPath = tryResolvePdfImageCombineHostWasmPath({projectRoot: REPO_ROOT});
-        if (!hostCombineWasmPath) {
-            throw new Error('Missing evb-pdf-image-combine-host.wasm; run node scripts/ensure-wasm-artifacts.mjs first');
-        }
-        const run = spawnSync(command, args, {
-            cwd: REPO_ROOT,
-            env: {
-                ...sanitizeElectronLaunchEnv(process.env),
-                EVB_AUTOMATION_NO_FOCUS: '1',
-                EVB_AUTOMATION_HIDE_WINDOW: '1',
-                EVB_APP_STATE_DIR: appStateDir,
-                EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
-                // Point the retired native combiner binary to a nonexistent path to prove Optimize uses host-I/O WASM.
-                EVB_PDF_IMAGE_COMBINE_PATH: join(workRoot, 'nonexistent-evb-pdf-image-combine'),
-                EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH: hostCombineWasmPath,
-                ...(pageOpsPath ? {EVB_PDF_PAGE_OPS_PATH: pageOpsPath} : {}),
-                EVB_W05_OPT_HARNESS_INPUT: inputJsonPath,
-                EVB_W05_OPT_HARNESS_OUTPUT: outputJsonPath,
-            },
-            encoding: 'utf8',
-            timeout: 240_000,
-        });
-        if (run.status !== 0) {
-            throw new Error(
-                `Hidden Electron Optimize harness failed (status=${run.status}, signal=${run.signal}):\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`,
-            );
-        }
-        harnessResult = JSON.parse(await readFile(outputJsonPath, 'utf8')) as IHarnessOutput;
-    });
-
-    afterAll(async () => {
-        if (workRoot) {
-            await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
-        }
     });
 
     it('matches pdftoppm parity on optimize-typeset-photo.pdf and optimize-searchable-ccitt.pdf (including size-growth refusal)', async () => {
@@ -652,6 +678,37 @@ describe('W05-raster Cutover 1 (Optimize) hidden-Electron verification and pdfto
             renderPdfPageWithPdftoppm(SEARCHABLE_CCITT_FIXTURE, 1, join(workRoot, 'ccitt-input-p1'), 72),
         );
         expect(computePnmMae(candCcittPpm, inputCcittPpm)).toBeLessThan(20);
+    });
+});
+
+describe('W05-raster Cutover 1 (Optimize) geometry, live annotations, and oversized fallback', () => {
+    let harnessResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOptimizeHarnessPrepared();
+        harnessResult = await runOptimizeHarnessSlice('geometry-annots', {
+            outputDir: prep.outputsDir,
+            cases: [
+                {
+                    id: 'geometry-annots-balanced',
+                    inputPath: prep.geometryFixturePath,
+                    outputPath: join(prep.outputsDir, 'geometry-annots-balanced.pdf'),
+                    preset: 'balancedScanned',
+                },
+                {
+                    id: 'inherited-rot90-real0-balanced',
+                    inputPath: prep.inheritedRealZeroPath,
+                    outputPath: join(prep.outputsDir, 'inherited-rot90-real0-balanced.pdf'),
+                    preset: 'balancedScanned',
+                },
+                {
+                    id: 'mixed-host-and-fallback-balanced',
+                    inputPath: prep.mixedFallbackFixturePath,
+                    outputPath: join(prep.outputsDir, 'mixed-host-and-fallback-balanced.pdf'),
+                    preset: 'balancedScanned',
+                },
+            ],
+        });
     });
 
     it('preserves UserUnit, negative/inset/disjoint/fractional CropBox, Real /Rotate 90.0 & 0.0, live annotations once, cropped-off text, and skips >40k px pages with 0 pdftoppm calls', async () => {
@@ -767,15 +824,33 @@ describe('W05-raster Cutover 1 (Optimize) hidden-Electron verification and pdfto
             await mixedLoadingTask.destroy();
         }
     });
+});
+
+describe('W05-raster Cutover 1 (Optimize) mid-raster K1 cancellation cleanup', () => {
+    let harnessResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOptimizeHarnessPrepared();
+        harnessResult = await runOptimizeHarnessSlice('cancel-k1', {
+            outputDir: prep.outputsDir,
+            cases: [],
+            cancelCase: {
+                inputPath: NOLDEKE_SCAN_FIXTURE,
+                outputPath: join(prep.outputsDir, 'noldeke-canceled.pdf'),
+                preset: 'blackAndWhite',
+            },
+        });
+    });
 
     it('cancels mid-rasterization cleanly with K1 renderer OS exit, zero leaked broker leases, and no published output', () => {
-        expect(harnessResult.cancelResult.cancelTriggered).toBe(true);
-        expect(harnessResult.cancelResult.rejectedName).toBe('AbortError');
-        expect(harnessResult.cancelResult.outputExists).toBe(false);
-        expect(harnessResult.cancelResult.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
-        expect(harnessResult.cancelResult.pdftoppmInvocations).toBe(0);
-        expect(harnessResult.cancelResult.allRasterRenderersExited).toBe(true);
-        expect(harnessResult.cancelResult.brokerActiveAfter).toBe(0);
+        const cancelResult = harnessResult.cancelResult!;
+        expect(cancelResult.cancelTriggered).toBe(true);
+        expect(cancelResult.rejectedName).toBe('AbortError');
+        expect(cancelResult.outputExists).toBe(false);
+        expect(cancelResult.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(cancelResult.pdftoppmInvocations).toBe(0);
+        expect(cancelResult.allRasterRenderersExited).toBe(true);
+        expect(cancelResult.brokerActiveAfter).toBe(0);
         expect(harnessResult.finalBrokerActive).toBe(0);
     });
 });

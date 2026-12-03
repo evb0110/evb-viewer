@@ -33,7 +33,7 @@ interface IHarnessRenderSpec {
 }
 
 interface IHarnessInput {
-    mode?: 'core' | 'ocg-and-probe' | 'presets-80' | 'preset-160' | 'complex49' | 'derived-view';
+    mode?: 'core' | 'core-renders' | 'core-lifecycle' | 'ocg-and-probe' | 'presets-80' | 'preset-160' | 'complex49' | 'derived-view';
     scratchRoot: string;
     outputDir: string;
     renders: IHarnessRenderSpec[];
@@ -207,7 +207,7 @@ async function runHarness() {
 
         // Lifecycle / K1 proof suite inside real hidden Electron (core mode only):
         const lifecycle: Record<string, unknown> = {};
-        if (mode === 'core') {
+        if (mode === 'core' || mode === 'core-lifecycle') {
 
         // 1. Bounded range transport (>1 MiB PDF): verify <=1 MiB chunks, disableAutoFetch, aggregate << full size.
         {

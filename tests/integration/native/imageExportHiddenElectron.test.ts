@@ -47,7 +47,8 @@ type THarnessMode =
     | 'ocg-extra-policy'
     | 'crop-geometry-png'
     | 'crop-geometry-formats'
-    | 'density-codecs-dialog'
+    | 'density-codecs'
+    | 'ipc-dialog'
     | 'resilience-core'
     | 'resilience-tiff-split'
     | 'k1-aborts';
@@ -826,7 +827,7 @@ async function run() {
                 tiff: geomTiff,
                 multiTiff: geomMultiTiff,
             };
-        } else if (mode === 'density-codecs-dialog') {
+        } else if (mode === 'density-codecs') {
             // 6. UserUnit=2 scanned PDF across PNG, JPEG, single TIFF, multi-page TIFF
             const uuPng = (await exportPdfPagesAsImages(input.userUnitScanFixturePath, join(outDir, 'uu', 'uu.png')))[0]!;
             const uuJpeg = (await exportPdfPagesAsImages(input.userUnitScanFixturePath, join(outDir, 'uu', 'uu.jpg')))[0]!;
@@ -836,6 +837,14 @@ async function run() {
             // 7. JPEG DQT & sampling parity fixture
             const jpegParityOut = (await exportPdfPagesAsImages(input.jpegParityFixturePath, join(outDir, 'jpeg-parity.jpg')))[0]!;
 
+            payload.userUnitOutputs = {
+                png: uuPng,
+                jpeg: uuJpeg,
+                tiff: uuTiff,
+                multiTiff: uuMultiTiff,
+            };
+            payload.jpegParityOutput = jpegParityOut;
+        } else if (mode === 'ipc-dialog') {
             // 13. Normal export dialog IPC path (single PNG, multi PNG, multi JPEG, multi-page TIFF)
             const dialogDir = join(outDir, 'dialog');
             await mkdir(dialogDir, {recursive: true});
@@ -872,13 +881,6 @@ async function run() {
                 await cleanupWorkingCopy(multiDoc.ref, siblingWin.webContents.id).catch(() => undefined);
             }
 
-            payload.userUnitOutputs = {
-                png: uuPng,
-                jpeg: uuJpeg,
-                tiff: uuTiff,
-                multiTiff: uuMultiTiff,
-            };
-            payload.jpegParityOutput = jpegParityOut;
             payload.dialogExports = {
                 singlePng: singlePngDialog,
                 multiPng: multiPngDialog,
@@ -1727,11 +1729,11 @@ describe('P2-09 hidden-Electron parity: geometry JPEG, TIFF, and multi-page TIFF
     });
 });
 
-describe('P2-09 hidden-Electron density, D19 JPEG/TIFF codecs, and IPC export dialog', () => {
+describe('P2-09 hidden-Electron density and D19 JPEG/TIFF codecs', () => {
     let sliceResult: IHarnessOutput;
 
     beforeAll(async () => {
-        sliceResult = await runHarnessSlice('density-codecs-dialog');
+        sliceResult = await runHarnessSlice('density-codecs');
     });
 
     it('writes accurate physical DPI density tags on PNG, JPEG, and TIFF verified by independent readers', async () => {
@@ -1835,7 +1837,17 @@ describe('P2-09 hidden-Electron density, D19 JPEG/TIFF codecs, and IPC export di
         }
     });
 
+});
+
+describe('P2-09 hidden-Electron IPC export dialog', () => {
+    let sliceResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        sliceResult = await runHarnessSlice('ipc-dialog');
+    });
+
     it('completes single and multi-page PNG, JPEG, and multi-page TIFF through the normal IPC export dialog with 0 pdftoppm calls', async () => {
+        expectSliceClean(sliceResult);
         const dialogExports = sliceResult.dialogExports!;
         expect(dialogExports.singlePng).toHaveLength(1);
         expect(dialogExports.multiPng).toHaveLength(3);

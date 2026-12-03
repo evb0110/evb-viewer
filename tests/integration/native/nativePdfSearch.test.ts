@@ -1573,8 +1573,20 @@ console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().m
         }
     });
 
-    it('handles sparse ranges, mid-page cancel, encrypted empty password, unreadable corrupt xref, page/batch caps, continuation, and zero pdftotext launches', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-edge-cases-'));
+    async function createFortyPageMarkerPdf(tempDir: string, fileName = 'forty-pages.pdf', prefix = 'PAGE_MARKER') {
+        const doc = await PDFDocument.create();
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        for (let i = 1; i <= 40; i += 1) {
+            const page = doc.addPage([300, 200]);
+            page.drawText(`${prefix}_${String(i).padStart(2, '0')} body text`, {x: 20, y: 120, size: 12, font});
+        }
+        const pdfPath = join(tempDir, fileName);
+        await writeFile(pdfPath, await doc.save());
+        return pdfPath;
+    }
+
+    it('handles sparse ranges, batch cap continuation, and single-page caps with zero pdftotext launches', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-sparse-caps-'));
         const pdftotextCalls: string[] = [];
         const originalRunNativeToolCommand = nativeToolCommands.runNativeToolCommand;
         const spawnSpy = vi.spyOn(nativeToolCommands, 'runNativeToolCommand').mockImplementation((command, args, options) => {
@@ -1584,15 +1596,7 @@ console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().m
             return originalRunNativeToolCommand(command, args, options);
         });
         try {
-            // Build a 40-page PDF so sparse requests > 32 pages exercise multi-worker partitioning.
-            const doc = await PDFDocument.create();
-            const font = await doc.embedFont(StandardFonts.Helvetica);
-            for (let i = 1; i <= 40; i += 1) {
-                const page = doc.addPage([300, 200]);
-                page.drawText(`PAGE_MARKER_${String(i).padStart(2, '0')} body text`, {x: 20, y: 120, size: 12, font});
-            }
-            const plainPdfPath = join(tempDir, 'forty-pages.pdf');
-            await writeFile(plainPdfPath, await doc.save());
+            const plainPdfPath = await createFortyPageMarkerPdf(tempDir);
 
             // 1. Sparse ranges (unsorted + duplicate + >32 pages across 2 workers).
             const sparseList = [39, 1, 5, 1, ...Array.from({length: 34}, (_, i) => i + 2)];
@@ -1620,6 +1624,18 @@ console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().m
                 capped.push(page);
             }
             expect(capped).toEqual([{pageNumber: 1, text: '', overBudget: true}]);
+            expect(pdftotextCalls).toEqual([]);
+            expectNativeCommandSlotsFree();
+        } finally {
+            spawnSpy.mockRestore();
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
+    it('handles mid-page cancel and multi-batch source replacement cleanly', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-cancel-replace-'));
+        try {
+            const plainPdfPath = await createFortyPageMarkerPdf(tempDir);
 
             // 4. True mid-page cancel: abort from the real worker's first page-progress frame while mid-batch.
             const cancelController = new AbortController();
@@ -1676,20 +1692,8 @@ console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().m
 
             // 4b. Multi-batch visibility window (40 pages): replacing the PDF during worker batch 2 yields 0 pages.
             const replaceablePdfPath = join(tempDir, 'forty-replaceable.pdf');
-            const replacementPdfPath = join(tempDir, 'forty-replacement.pdf');
             await writeFile(replaceablePdfPath, await readFile(plainPdfPath));
-            const replacementDoc = await PDFDocument.create();
-            const replacementFont = await replacementDoc.embedFont(StandardFonts.Helvetica);
-            for (let i = 1; i <= 40; i += 1) {
-                const page = replacementDoc.addPage([300, 200]);
-                page.drawText(`REPLACEMENT_MARKER_${String(i).padStart(2, '0')} changed revision`, {
-                    x: 20,
-                    y: 120,
-                    size: 12,
-                    font: replacementFont,
-                });
-            }
-            await writeFile(replacementPdfPath, await replacementDoc.save());
+            const replacementPdfPath = await createFortyPageMarkerPdf(tempDir, 'forty-replacement.pdf', 'REPLACEMENT_MARKER');
             let batchIndex = 0;
             let replacedDuringBatchTwo = false;
             const replaceWorkerSpy = vi
@@ -1722,6 +1726,23 @@ console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().m
             expect(replacedDuringBatchTwo).toBe(true);
             expect(yieldedDuringReplace).toEqual([]);
             expectNativeCommandSlotsFree();
+        } finally {
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
+    it('handles encrypted empty password, unreadable corrupt xref, catalog snapshot, and indexed search with zero pdftotext launches', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-enc-corrupt-'));
+        const pdftotextCalls: string[] = [];
+        const originalRunNativeToolCommand = nativeToolCommands.runNativeToolCommand;
+        const spawnSpy = vi.spyOn(nativeToolCommands, 'runNativeToolCommand').mockImplementation((command, args, options) => {
+            if (/pdftotext(\.exe)?$/iu.test(command)) {
+                pdftotextCalls.push(command);
+            }
+            return originalRunNativeToolCommand(command, args, options);
+        });
+        try {
+            const plainPdfPath = await createFortyPageMarkerPdf(tempDir);
 
             // 5. Encrypted PDF with empty user password extracts cleanly.
             const encryptedPdfPath = join(tempDir, 'encrypted-empty-user-pass.pdf');

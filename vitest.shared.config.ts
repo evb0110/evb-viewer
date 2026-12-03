@@ -52,6 +52,8 @@ function createUnitTestProject(
         exclude = [],
         setupFiles,
         isolate = true,
+        fileParallelism,
+        maxWorkers,
     }: {
         autoImport?: boolean;
         vueComponents?: boolean;
@@ -59,6 +61,8 @@ function createUnitTestProject(
         exclude?: string[];
         setupFiles?: string[];
         isolate?: boolean;
+        fileParallelism?: boolean;
+        maxWorkers?: number;
     } = {},
 ) {
     return {
@@ -71,6 +75,8 @@ function createUnitTestProject(
             exclude: [...electronBundleStaticIntegrityTestFiles, ...exclude],
             globals: false,
             isolate,
+            ...(fileParallelism === undefined ? {} : {fileParallelism}),
+            ...(maxWorkers === undefined ? {} : {maxWorkers}),
             ...(name === vitestProjectNames.browserIntegration
                 ? {
                       expect: {poll: {timeout: 15_000}},
@@ -139,6 +145,8 @@ export const vitestProjects = [
     ),
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
         setupFiles: unitTestSetupFiles,
+        fileParallelism: false,
+        maxWorkers: 1,
     }),
     createUnitTestProject(vitestProjectNames.browserIntegration, browserIntegrationTestFiles, {
         // Browser-integration specs mount real SFCs in a DOM environment and

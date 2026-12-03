@@ -457,8 +457,8 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
         const typesetPhotoPath = join(REPO_ROOT, 'tests', 'fixtures', 'optimize-typeset-photo.pdf');
         const searchableCcittPath = join(REPO_ROOT, 'tests', 'fixtures', 'optimize-searchable-ccitt.pdf');
 
-        harnessResult = await runHarnessSlice('core', {
-            mode: 'core',
+        harnessResult = await runHarnessSlice('core-renders', {
+            mode: 'core-renders',
             scratchRoot: sharedScratchDir,
             outputDir: sharedOutputsDir,
             lifecyclePdfPath: typesetPhotoPath,
@@ -847,9 +847,27 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
         expectDominantColor(enabledPrintImg.sample(40, 40), 'green');
         expectDominantColor(enabledPrintImg.sample(160, 160), 'light');
     });
+});
+
+describe('pdfRasterHost live hidden-Electron lifecycle and K1 teardown proof', () => {
+    let lifecycleResult: IHarnessOutputPayload;
+
+    beforeAll(async () => {
+        await ensureHarnessPrepared();
+        const typesetPhotoPath = join(REPO_ROOT, 'tests', 'fixtures', 'optimize-typeset-photo.pdf');
+        lifecycleResult = await runHarnessSlice('core-lifecycle', {
+            mode: 'core-lifecycle',
+            scratchRoot: sharedScratchDir,
+            outputDir: sharedOutputsDir,
+            lifecyclePdfPath: typesetPhotoPath,
+            largePdfPath: sharedLargePdfPath,
+            geometryPdfPath: sharedGeometryPdfPath,
+            renders: [],
+        });
+    });
 
     it('enforces bounded range transport, K1 OS PID exit on every cancellation/crash/source-replace path, and broker lease retention on unproven termination', () => {
-        const lc = harnessResult.lifecycle;
+        const lc = lifecycleResult.lifecycle;
 
         // 1. Bounded range transport: 2.5 MiB PDF read with <=256 KiB ranges never downloads the 2.5 MiB unreferenced padding!
         expect(lc.boundedRangeTransport.rangeRequests).toBeGreaterThanOrEqual(2);
@@ -907,7 +925,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
         expect(lc.userUnitMismatch.stillAlive).toBe(false);
         expect(lc.userUnitMismatch.brokerActiveAfter).toBe(0);
 
-        expect(harnessResult.finalBrokerActive).toBe(0);
+        expect(lifecycleResult.finalBrokerActive).toBe(0);
     });
 });
 
@@ -993,12 +1011,12 @@ describe('P2-05 OCG layer policy and geometry probe hidden-Electron proof', () =
     });
 });
 
-describe('P2-05 D22 simple presets (49M/80M/40001x8) hidden-Electron proof', () => {
+describe('P2-05 D22 49 MP imageExport simple preset hidden-Electron proof', () => {
     let sliceResult: IHarnessOutputPayload;
 
     beforeAll(async () => {
         await ensureHarnessPrepared();
-        sliceResult = await runHarnessSlice('presets-80', {
+        sliceResult = await runHarnessSlice('preset-large49', {
             mode: 'presets-80',
             scratchRoot: sharedScratchDir,
             outputDir: sharedOutputsDir,
@@ -1034,6 +1052,34 @@ describe('P2-05 D22 simple presets (49M/80M/40001x8) hidden-Electron proof', () 
                         },
                     ],
                 },
+            ],
+        });
+    });
+
+    it('enforces default caps while admitting 7,000^2 with imageExport D22 preset and proven renderer exit', () => {
+        expect(sliceResult.p205.defaultLimitRefusals).toEqual({
+            large49: 'RASTER_TOO_LARGE',
+            thin40001: 'RASTER_TOO_LARGE',
+        });
+
+        const large49 = sliceResult.renders.find((r) => r.id === 'p205-preset-large49')!;
+        expect(large49.pages[0]).toMatchObject({width: 7000, height: 7000, bytes: 147_000_017, format: 'P6'});
+        expect(large49.terminationProven).toBe(true);
+        expect(large49.stillAliveAfterClose).toBe(false);
+    });
+});
+
+describe('P2-05 D22 80 MP optimize and 40001x8 simple presets hidden-Electron proof', () => {
+    let sliceResult: IHarnessOutputPayload;
+
+    beforeAll(async () => {
+        await ensureHarnessPrepared();
+        sliceResult = await runHarnessSlice('preset-opt80-thin', {
+            mode: 'preset-160',
+            scratchRoot: sharedScratchDir,
+            outputDir: sharedOutputsDir,
+            p205FixturesDir: P205_FIXTURES_DIR,
+            renders: [
                 {
                     id: 'p205-preset-opt80',
                     pdfPath: join(P205_FIXTURES_DIR, 'opt80.pdf'),
@@ -1086,17 +1132,7 @@ describe('P2-05 D22 simple presets (49M/80M/40001x8) hidden-Electron proof', () 
         });
     });
 
-    it('enforces default caps while admitting 7,000^2, 10,000x8,000, and 40,001x8 with D22 presets and proven renderer exit', () => {
-        expect(sliceResult.p205.defaultLimitRefusals).toEqual({
-            large49: 'RASTER_TOO_LARGE',
-            thin40001: 'RASTER_TOO_LARGE',
-        });
-
-        const large49 = sliceResult.renders.find((r) => r.id === 'p205-preset-large49')!;
-        expect(large49.pages[0]).toMatchObject({width: 7000, height: 7000, bytes: 147_000_017, format: 'P6'});
-        expect(large49.terminationProven).toBe(true);
-        expect(large49.stillAliveAfterClose).toBe(false);
-
+    it('admits 10,000x8,000 and 40,001x8 with D22 presets and proven renderer exit', () => {
         const opt80 = sliceResult.renders.find((r) => r.id === 'p205-preset-opt80')!;
         expect(opt80.pages[0]).toMatchObject({width: 10000, height: 8000, bytes: 240_000_018, format: 'P6'});
         expect(opt80.terminationProven).toBe(true);
