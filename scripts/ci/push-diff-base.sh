@@ -24,9 +24,9 @@
 # GitHub clears `.pull_requests` to `[]` on `pull_request` workflow runs after
 # a pull request merges and its branch is deleted, so the target branch binding
 # is verified through `commits/<sha>/pulls` instead of `.pull_requests[]`, and
-# a `pull_request` run must also show a successful `Changed Area Detection
-# (base:<branch>)` job so a PR retargeted from another branch after CI ran
-# cannot qualify.
+# a `pull_request` run must show successful `Changed Area Detection
+# (base:<branch>)` and `gates_ok` jobs in the same run. This excludes runs
+# against a different base branch and runs that only passed `draft_gates`.
 #
 # Usage: push-diff-base.sh <before-sha> <head-sha> [workflow-file]
 set -euo pipefail
@@ -111,8 +111,8 @@ merged_tree_passed() {
             matched_jobs="$(EXPECTED_JOB="$expected_job" gh api --method GET \
                 "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
                 -f per_page=100 \
-                --jq '[.jobs[] | select(.name == env.EXPECTED_JOB and .conclusion == "success")] | length' 2>/dev/null)" || continue
-            if [ "${matched_jobs:-0}" -gt 0 ]; then
+                --jq '[.jobs[] | select(.conclusion == "success" and (.name == env.EXPECTED_JOB or .name == "gates_ok")) | .name] | unique | length' 2>/dev/null)" || continue
+            if [ "$matched_jobs" = 2 ]; then
                 return 0
             fi
         fi
