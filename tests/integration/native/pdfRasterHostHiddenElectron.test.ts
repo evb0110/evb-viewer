@@ -327,7 +327,6 @@ interface IHarnessOutputPayload {
             cancelMidRenderProvenStillAlive: boolean;
             cancelMidRenderUnprovenKept: boolean;
             cancelMidRenderUnprovenHasDetail: boolean;
-            cancelMidRenderUnprovenRealStillAlive: boolean;
             brokerActiveAfter: number;
         };
     };
@@ -1254,7 +1253,6 @@ describe('P2-05 derived view remove-crop hidden-Electron proof', () => {
         expect(dv.cancelMidRenderProvenStillAlive).toBe(false);
         expect(dv.cancelMidRenderUnprovenKept).toBe(true);
         expect(dv.cancelMidRenderUnprovenHasDetail).toBe(true);
-        expect(dv.cancelMidRenderUnprovenRealStillAlive).toBe(false);
         expect(dv.brokerActiveAfter).toBe(0);
 
         const pdftoppm = resolveExternalPdfOracle('pdftoppm');

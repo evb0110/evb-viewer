@@ -52,7 +52,7 @@ jobs:
 
       - name: Install Playwright Firefox and WebKit
         run: |
-          scripts/ci/select-apt-mirrors.sh
+          scripts/ci/apt-install.sh --configure-only
           pnpm exec playwright install --with-deps firefox webkit
 
       - name: Browser store-port acceptance
@@ -98,10 +98,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-
-      - name: Install PDF text test tools
-        timeout-minutes: 15
-        run: scripts/ci/apt-install.sh poppler-utils
+          ubuntu-package-group: pdf-poppler
 
       # Dependencies only: Cargo rebuilds workspace crates in a fresh
       # checkout anyway, and only main saves, so branches cannot add copies.
@@ -293,6 +290,8 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          electron: 'true'
+          chromium: ${{ matrix.lane == 'e2e-drawing' }}
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -309,11 +308,6 @@ jobs:
         # The interop checks validate and render saved PDFs with independent
         # qpdf and Poppler, as ci.yml installs them on Linux.
         run: brew install ffmpeg imagemagick poppler qpdf
-
-      - name: Install Playwright Chromium
-        # annotationStrokeParity compares Electron with standalone Chromium.
-        if: ${{ matrix.lane == 'e2e-drawing' }}
-        run: pnpm exec playwright install chromium
 
       - name: Electron E2E ${{ matrix.lane }}
         run: bash scripts/test-electron-e2e-headless.sh --no-build "${{ matrix.lane }}" --reporter verbose
@@ -342,6 +336,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          electron: 'true'
           wasm: 'true'
 
       - name: Electron E2E search match scroll
@@ -369,6 +364,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          electron: 'true'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -405,6 +401,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          electron: 'true'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -440,10 +437,38 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          electron: 'true'
 
       - name: Fetch pinned runtime data
         shell: bash
         run: node --import tsx scripts/fetchRuntimeBinaries.ts --target win32-arm64
+
+  # Each group needs a fresh image so apt downloads its full missing set.
+  # The scan-cleanup job already warms pdf-poppler on this runner.
+  warm_ubuntu_dependency_caches:
+    name: Warm Ubuntu Dependency Caches (${{ matrix.group }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [pdf, pdf-imagemagick, pdf-ffmpeg, pdf-xdotool, chromium, chromium-poppler, chromium-pdf-ffmpeg, scan-cleanup-oracles]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Warm CI dependency caches
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          install-dependencies: ${{ matrix.group == 'chromium' }}
+          ubuntu-package-group: ${{ matrix.group }}
+          warm-ubuntu-package-cache: 'true'
+          chromium: ${{ matrix.group == 'chromium' }}
 
   # A scheduled red nobody sees is no check at all: every scheduled run keeps
   # one ci-nightly-failure issue open while any job fails and closes it on
@@ -462,6 +487,7 @@ jobs:
       - nightly_electron_e2e_large_pdf
       - nightly_electron_e2e_visible_window
       - warm_windows_arm64_cache
+      - warm_ubuntu_dependency_caches
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

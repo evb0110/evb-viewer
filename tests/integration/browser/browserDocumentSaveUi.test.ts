@@ -1,5 +1,6 @@
 import {createHash, randomBytes} from 'node:crypto';
-import {readFileSync, writeFileSync, rmSync, openSync, writeSync, closeSync} from 'node:fs';
+import {readFileSync, writeFileSync, rmSync, openSync, writeSync, closeSync, mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {PDFDocument, PDFName} from 'pdf-lib';
 import {chromium} from 'playwright';
@@ -122,8 +123,8 @@ describe('browser document lifecycle UI', () => {
     // protected and reports what happened to the file, with a usable Save As.
     it('opens large PDFs through the chooser and Recent Files, keeps annotation editing available and explains invalid input', async () => {
         // An empty profile on disk: the gibibyte document is stored, not refused by an in-memory context's storage.
-        const profile = resolve(process.cwd(), `.devkit/large-open-profile-${process.pid}`);
-        rmSync(profile, {recursive: true, force: true});
+        const tempDir = mkdtempSync(resolve(tmpdir(), 'evb-large-open-'));
+        const profile = resolve(tempDir, 'profile');
         const context = await chromium.launchPersistentContext(profile, {
             headless: true,
             viewport: {
@@ -133,8 +134,8 @@ describe('browser document lifecycle UI', () => {
         });
         const page = context.pages()[0] ?? (await context.newPage());
         const problems = collectConsoleProblems(page);
-        const dropPath = resolve(process.cwd(), `.devkit/large-drop-${process.pid}.pdf`);
-        const largePath = resolve(process.cwd(), `.devkit/billion-byte-${process.pid}.pdf`);
+        const dropPath = resolve(tempDir, 'large-drop.pdf');
+        const largePath = resolve(tempDir, 'billion-byte.pdf');
         const trace: string[] = [];
         page.on('console', (message) => trace.push(message.text()));
         page.on('crash', () => trace.push('PAGE CRASHED'));
@@ -260,7 +261,7 @@ describe('browser document lifecycle UI', () => {
             }
             await expect
                 .poll(() => page.locator('[data-tab-list] [role="tab"][aria-selected="true"]').textContent())
-                .toContain(`large-drop-${process.pid}.pdf`);
+                .toContain('large-drop.pdf');
             await page
                 .locator('.workspace-host[data-workspace-active="true"] .page_container--rendered canvas')
                 .first()
@@ -367,9 +368,7 @@ describe('browser document lifecycle UI', () => {
             throw error;
         } finally {
             await context.close();
-            rmSync(profile, {recursive: true, force: true});
-            rmSync(dropPath, {force: true});
-            rmSync(largePath, {force: true});
+            rmSync(tempDir, {recursive: true, force: true});
         }
     }, 120000);
 

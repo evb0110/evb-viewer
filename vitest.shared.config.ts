@@ -1,9 +1,28 @@
 import type {TestProjectConfiguration} from 'vitest/config';
+import type {Reporter, TestCase, TestModule} from 'vitest/node';
 import {fileURLToPath} from 'node:url';
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import {vitestResolveAlias} from './scripts/vitestResolveAlias.ts';
 import {listNightlyElectronE2ELanes, listRequiredElectronE2ELanes} from './scripts/electron-e2e-lanes.mjs';
+
+// The supervised browser CLI adds this reporter to verbose results for piped CI logs.
+export default class BrowserIntegrationProgressReporter implements Reporter {
+    onTestModuleStart(testModule: TestModule) {
+        process.stdout.write(`[file started] ${testModule.relativeModuleId}\n`);
+    }
+
+    onTestCaseReady(test: TestCase) {
+        if (test.options.mode === 'run' || test.options.mode === 'only') {
+            process.stdout.write(`[test started] ${test.module.relativeModuleId} > ${test.fullName}\n`);
+        }
+    }
+
+    onTestModuleEnd(testModule: TestModule) {
+        const {duration} = testModule.diagnostic();
+        process.stdout.write(`[file finished] ${testModule.relativeModuleId} (${(duration / 1000).toFixed(3)}s)\n`);
+    }
+}
 
 const vitestResolveConfig = {alias: vitestResolveAlias};
 
@@ -77,6 +96,12 @@ function createUnitTestProject(
             isolate,
             ...(fileParallelism === undefined ? {} : {fileParallelism}),
             ...(maxWorkers === undefined ? {} : {maxWorkers}),
+            ...(name === vitestProjectNames.browserIntegration || name === vitestProjectNames.nativeIntegration
+                ? {
+                      testTimeout: 30_000,
+                      hookTimeout: 60_000,
+                  }
+                : {}),
             ...(name === vitestProjectNames.browserIntegration
                 ? {
                       expect: {poll: {timeout: 15_000}},

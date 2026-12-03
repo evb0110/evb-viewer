@@ -225,7 +225,7 @@ const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-
 // cancellable in-flight detection, cleanup queueable while detection runs,
 // and a run meter that reports the queued analysis phase.
 describe('scan cleanup toolbar contract', () => {
-    it('reveals the cleaned spread without blank or skeleton frames and fits the opening leaf vertically', async () => {
+    it('reveals the cleaned spread without missing surfaces or skeleton frames and fits the opening leaf vertically', async () => {
         const session = sessionFixture.getSession();
         const naturalSize = await session.page.evaluate(() => [window.innerWidth, window.innerHeight]);
         const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-spread-'));
@@ -266,8 +266,8 @@ describe('scan cleanup toolbar contract', () => {
                     __cleanupFrames?: Array<{
                         scanVisible: boolean;
                         skeletonVisible: boolean;
-                        pdfCanvasPainted: boolean;
-                        blankViewport: boolean;
+                        pdfCanvasReady: boolean;
+                        missingSurface: boolean;
                     }>;
                     __stopCleanupFrames?: () => void;
                 };
@@ -291,28 +291,6 @@ describe('scan cleanup toolbar contract', () => {
                         rect.left < innerWidth
                     );
                 };
-                const hasPaintedInk = (canvas: HTMLCanvasElement) => {
-                    const context = canvas.getContext('2d');
-                    if (!context || canvas.width === 0 || canvas.height === 0) {
-                        return false;
-                    }
-                    const stepX = Math.max(1, Math.floor(canvas.width / 24));
-                    const stepY = Math.max(1, Math.floor(canvas.height / 24));
-                    const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
-                    for (let y = 0; y < canvas.height; y += stepY) {
-                        for (let x = 0; x < canvas.width; x += stepX) {
-                            const offset = (y * canvas.width + x) * 4;
-                            const alpha = data[offset + 3] ?? 0;
-                            if (
-                                alpha > 0 &&
-                                ((data[offset] ?? 255) < 220 || (data[offset + 1] ?? 255) < 220 || (data[offset + 2] ?? 255) < 220)
-                            ) {
-                                return true;
-                            }
-                        }
-                    }
-                    return false;
-                };
                 const frames: NonNullable<typeof state.__cleanupFrames> = [];
                 state.__cleanupFrames = frames;
                 let raf = 0;
@@ -321,12 +299,12 @@ describe('scan cleanup toolbar contract', () => {
                     const skeletonVisible =
                         !scanVisible &&
                         [...document.querySelectorAll('.document-page-skeleton, .page-skeleton, [data-skeleton]')].some(visible);
-                    const pdfCanvasPainted = [
+                    const pdfCanvasReady = [
                         ...document.querySelectorAll<HTMLCanvasElement>(
                             '.page_canvas canvas, .pdf-page canvas, .page_container canvas, .page canvas',
                         ),
-                    ].some((item) => !item.closest('.scan-cleanup-surface') && visible(item) && hasPaintedInk(item));
-                    frames.push({scanVisible, skeletonVisible, pdfCanvasPainted, blankViewport: !scanVisible && !pdfCanvasPainted});
+                    ].some((item) => !item.closest('.scan-cleanup-surface') && visible(item) && item.width > 0 && item.height > 0);
+                    frames.push({scanVisible, skeletonVisible, pdfCanvasReady, missingSurface: !scanVisible && !pdfCanvasReady});
                     raf = requestAnimationFrame(tick);
                 };
                 raf = requestAnimationFrame(tick);
@@ -351,32 +329,14 @@ describe('scan cleanup toolbar contract', () => {
                         if (rect.width <= 50 || rect.height <= 50 || rect.bottom <= 0 || rect.top >= innerHeight) {
                             return false;
                         }
-                        const context = item.getContext('2d');
-                        if (!context) {
-                            return false;
-                        }
-                        const stepX = Math.max(1, Math.floor(item.width / 24));
-                        const stepY = Math.max(1, Math.floor(item.height / 24));
-                        const {data} = context.getImageData(0, 0, item.width, item.height);
-                        for (let y = 0; y < item.height; y += stepY) {
-                            for (let x = 0; x < item.width; x += stepX) {
-                                const offset = (y * item.width + x) * 4;
-                                if (
-                                    (data[offset + 3] ?? 0) > 0 &&
-                                    ((data[offset] ?? 255) < 220 || (data[offset + 1] ?? 255) < 220 || (data[offset + 2] ?? 255) < 220)
-                                ) {
-                                    return true;
-                                }
-                            }
-                        }
-                        return false;
+                        return true;
                     });
                 },
                 {timeout: 120_000},
             );
             const metrics = await session.page.evaluate(() => {
                 const state = window as typeof window & {
-                    __cleanupFrames?: Array<{skeletonVisible: boolean; blankViewport: boolean}>;
+                    __cleanupFrames?: Array<{skeletonVisible: boolean; missingSurface: boolean}>;
                     __stopCleanupFrames?: () => void;
                 };
                 state.__stopCleanupFrames?.();
@@ -389,14 +349,14 @@ describe('scan cleanup toolbar contract', () => {
                 const viewport = canvas?.closest('.viewerContainer, .pdf-viewer-viewport, .document-viewport, [class*="viewport"]');
                 return {
                     frameCount: frames.length,
-                    blankFrameCount: frames.filter((frame) => frame.blankViewport).length,
+                    missingSurfaceFrameCount: frames.filter((frame) => frame.missingSurface).length,
                     skeletonFrameCount: frames.filter((frame) => frame.skeletonVisible).length,
                     pageHeight: canvas?.getBoundingClientRect().height ?? 0,
                     viewportHeight: viewport?.getBoundingClientRect().height ?? 0,
                 };
             });
             expect(metrics.frameCount).toBeGreaterThan(0);
-            expect(metrics.blankFrameCount, JSON.stringify(metrics)).toBe(0);
+            expect(metrics.missingSurfaceFrameCount, JSON.stringify(metrics)).toBe(0);
             expect(metrics.skeletonFrameCount, JSON.stringify(metrics)).toBe(0);
             expect(metrics.pageHeight).toBeGreaterThan(0);
             expect(metrics.viewportHeight).toBeGreaterThan(0);

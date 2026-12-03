@@ -15,11 +15,12 @@
 
 import {spawnSync} from 'node:child_process';
 
-/** @typedef {{file: RegExp, label: string, pattern: RegExp}} IAddedCheckLinePattern */
+/** @typedef {{file: RegExp, label: string, pattern: RegExp, sourcePattern?: RegExp}} IAddedCheckLinePattern */
 /** @typedef {{label: string, pattern: RegExp}} IAddedCheckFilePattern */
 /** @typedef {{path: string, status: string}} INameStatusEntry */
 /** @typedef {{body: string, committedAt: number, oid: string, parents: string[], subject: string}} ICommitMetadata */
-/** @typedef {(path: string) => string[]} TReadAddedLines */
+/** @typedef {(path: string) => Map<number, string>} TReadAddedLines */
+/** @typedef {(path: string) => string} TReadSource */
 
 const ADDS_CHECKS_TRAILER = 'Adds-Checks';
 
@@ -48,6 +49,16 @@ const NON_LANE_ELECTRON_E2E_DIRS = new Set(['helpers', 'nightly']);
 const VITEST_CONFIG_PATTERN = /^vitest[A-Za-z.-]*\.config\.[cm]?[jt]s$/u;
 const WORKFLOW_PATTERN = /^\.github\/workflows\/.*\.ya?ml$/su;
 
+const STRING_LITERAL = String.raw`'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|\x60(?:\\[\s\S]|[^\x60\\])*\x60`;
+const OPTION_VALUE = String.raw`(?:${STRING_LITERAL}|\{[^{}]*\}|\[[^\[\]]*\]|[^,{}\[\]'"\x60])+`;
+// Vitest takes literal options immediately after the title. Capture only the
+// timeout property so changes to other options do not renew the override.
+const VITEST_OBJECT_TIMEOUT_PATTERN = new RegExp(
+    String.raw`^\s*(?:it|test|describe)(?:\.[\w$]+)*\s*\(\s*(?:${STRING_LITERAL})\s*,\s*\{\s*` +
+        String.raw`(?:[\w$]+\s*:\s*${OPTION_VALUE},\s*)*(timeout\s*:\s*\d[\d_]*)`,
+    'dgmu',
+);
+
 // Lines that make a check tolerate its own failures instead of catching a
 // defect. Matched only on added lines, so removing one never needs a trailer.
 /** @type {IAddedCheckLinePattern[]} */
@@ -66,6 +77,17 @@ const FLAKE_TOLERANCE_LINE_PATTERNS = [
         file: TEST_FILE_PATTERN,
         label: 'test timeout override',
         pattern: /\b(?:testTimeout|hookTimeout):\s*\d|^\s*\},?\s*\d{1,3}(?:_\d{3})+\);?\s*$|^\s*\},?\s*\d{4,}\);?\s*$/u,
+    },
+    {
+        file: TEST_FILE_PATTERN,
+        label: 'test timeout override',
+        pattern: /\btimeout\s*:|^\s*\d/u,
+        sourcePattern: VITEST_OBJECT_TIMEOUT_PATTERN,
+    },
+    {
+        file: /^tests\/e2e\//u,
+        label: 'forced garbage collection in an E2E test',
+        pattern: /\bHeapProfiler\.collectGarbage\b/u,
     },
     {
         // CI retries an Electron E2E failure whose message carries this
@@ -142,8 +164,27 @@ export function readAddsChecksTrailer(message) {
     return TRAILER_PATTERN.exec(message)?.[1]?.trim() ?? null;
 }
 
-/** @param {INameStatusEntry[]} entries `git diff --name-status` rows @param {TReadAddedLines} readAddedLines returns the `+` lines of a unified diff for one path, without the leading `+` @returns {string[]} */
-export function findAddedChecks(entries, readAddedLines) {
+/** @param {string} source @param {RegExp} pattern @param {Map<number, string>} addedLines @returns {string | undefined} */
+function findAddedSourceMatch(source, pattern, addedLines) {
+    for (const match of source.matchAll(pattern)) {
+        const timeout = match.indices?.[1];
+        if (!timeout) {
+            continue;
+        }
+        const [start, end] = timeout;
+        const firstLine = source.slice(0, start).split('\n').length;
+        const lastLine = firstLine + source.slice(start, end).split('\n').length - 1;
+        for (let lineNumber = firstLine; lineNumber <= lastLine; lineNumber += 1) {
+            if (addedLines.has(lineNumber)) {
+                return addedLines.get(lineNumber);
+            }
+        }
+    }
+    return undefined;
+}
+
+/** @param {INameStatusEntry[]} entries `git diff --name-status` rows @param {TReadAddedLines} readAddedLines returns the `+` lines keyed by post-image line number @param {TReadSource} readSource reads the post-image from git @returns {string[]} */
+export function findAddedChecks(entries, readAddedLines, readSource) {
     /** @type {string[]} */
     const found = [];
     for (const {path, status} of entries) {
@@ -163,9 +204,13 @@ export function findAddedChecks(entries, readAddedLines) {
         }
         const addedLines = readAddedLines(path);
         for (const rule of lineRules) {
-            const line = addedLines.find((candidate) => rule.pattern.test(candidate));
-            if (line) {
-                found.push(`${rule.label}: ${path} (${line.trim()})`);
+            const candidate = addedLines.values().find((line) => rule.pattern.test(line));
+            if (candidate === undefined) {
+                continue;
+            }
+            const matchedLine = rule.sourcePattern ? findAddedSourceMatch(readSource(path), rule.sourcePattern, addedLines) : candidate;
+            if (matchedLine !== undefined) {
+                found.push(`${rule.label}: ${path} (${matchedLine.trim()})`);
             }
         }
     }
@@ -222,17 +267,30 @@ const JSON_KEY_PATTERN = /^\s*("[^"]+"):/u;
 
 // A new value under a JSON key the same diff removes (a package.json script
 // whose command changed) edits an existing check rather than adding one.
-/** @param {string[]} lines @returns {string[]} */
+/** @param {string[]} lines @returns {Map<number, string>} */
 function addedLinesOf(lines) {
     const removedKeys = new Set(
         lines
             .filter((line) => line.startsWith('-') && !line.startsWith('---'))
             .map((line) => JSON_KEY_PATTERN.exec(line.slice(1))?.[1] ?? ''),
     );
-    return lines
-        .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
-        .map((line) => line.slice(1))
-        .filter((line) => !removedKeys.has(JSON_KEY_PATTERN.exec(line)?.[1] ?? '\0'));
+    const addedLines = new Map();
+    let lineNumber = 0;
+    for (const line of lines) {
+        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/u.exec(line);
+        if (hunk) {
+            lineNumber = Number(hunk[1]);
+        } else if (line.startsWith('+')) {
+            const text = line.slice(1);
+            if (!removedKeys.has(JSON_KEY_PATTERN.exec(text)?.[1] ?? '\0')) {
+                addedLines.set(lineNumber, text);
+            }
+            lineNumber += 1;
+        } else if (line.startsWith(' ')) {
+            lineNumber += 1;
+        }
+    }
+    return addedLines;
 }
 
 /** @param {string} escaped @returns {string} */
@@ -295,7 +353,7 @@ function parseDiffDestinationPath(rawHeader) {
     return trimmed.startsWith('b/') ? trimmed.slice(2) : trimmed;
 }
 
-/** @param {string} diff @returns {Map<string, string[]>} */
+/** @param {string} diff @returns {Map<string, Map<number, string>>} */
 function parseAddedLinesByPath(diff) {
     /** @type {Map<string, string[]>} */
     const rawDiffByPath = new Map();
@@ -318,14 +376,13 @@ function parseAddedLinesByPath(diff) {
         }
         if (line.startsWith('@@ ')) {
             inHunk = true;
-            continue;
         }
         if (inHunk && currentPath !== null) {
             rawDiffByPath.get(currentPath)?.push(line);
         }
     }
 
-    /** @type {Map<string, string[]>} */
+    /** @type {Map<string, Map<number, string>>} */
     const addedByPath = new Map();
     for (const [filePath, lines] of rawDiffByPath) {
         addedByPath.set(filePath, addedLinesOf(lines));
@@ -481,7 +538,11 @@ function findStagedAddedChecksAgainst(cwd, base) {
               );
     return [
         ...findNewElectronE2ELanes(entries, hasBaseRevision ? baseRef : null, cwd),
-        ...findAddedChecks(entries, (path) => addedByPath.get(path) ?? []),
+        ...findAddedChecks(
+            entries,
+            (path) => addedByPath.get(path) ?? new Map(),
+            (path) => gitOrThrow(['show', `:${path}`], cwd),
+        ),
     ];
 }
 
@@ -530,7 +591,14 @@ function findCommitAddedChecks(commit, parent, cwd) {
                       cwd,
                   ),
               );
-    return [...findNewElectronE2ELanes(entries, parent, cwd), ...findAddedChecks(entries, (path) => addedByPath.get(path) ?? [])];
+    return [
+        ...findNewElectronE2ELanes(entries, parent, cwd),
+        ...findAddedChecks(
+            entries,
+            (path) => addedByPath.get(path) ?? new Map(),
+            (path) => gitOrThrow(['show', `${commit}:${path}`], cwd),
+        ),
+    ];
 }
 
 /** @param {string[]} commits @param {string} cwd @param {Map<string, ICommitMetadata>} [commitMetadata] @returns {{matches: string[], subject: string}[]} */

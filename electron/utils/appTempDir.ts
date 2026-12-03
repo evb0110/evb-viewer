@@ -47,7 +47,11 @@ function getAppTempNamespace() {
         return configuredNamespace;
     }
 
-    const userDataPath = (electronRequire('electron') as {app?: Pick<App, 'getPath'>}).app?.getPath('userData').trim();
+    // In plain Node, loading the npm package can download the Electron binary.
+    const userDataPath =
+        process.type === 'browser'
+            ? (electronRequire('electron') as {app?: Pick<App, 'getPath'>}).app?.getPath('userData').trim()
+            : undefined;
     if (userDataPath) {
         return createAppTempNamespace(userDataPath);
     }

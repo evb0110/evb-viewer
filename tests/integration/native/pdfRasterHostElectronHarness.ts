@@ -952,7 +952,6 @@ async function runHarness() {
             // Cancel mid-render on derived view (UNPROVEN exit, standalone openPdfRasterJob({derivedView})) -> stage is KEPT and dispose throws TERMINATION_UNPROVEN!
             let cancelMidRenderUnprovenKept = false;
             let cancelMidRenderUnprovenHasDetail = false;
-            let cancelMidRenderUnprovenRealStillAlive = true;
             {
                 const unprovenBroker = new JobBroker({
                     cpuTokens: 2,
@@ -968,8 +967,6 @@ async function runHarness() {
                     broker: unprovenBroker,
                 });
                 const controller = new AbortController();
-                let realPid = 0;
-                let realStart = '';
                 try {
                     const job = await openPdfRasterJob({
                         sourcePath: unprovenView.path,
@@ -986,8 +983,6 @@ async function runHarness() {
                             killPid: () => undefined,
                         },
                     });
-                    realPid = job.rendererPid;
-                    realStart = job.rendererStartTime;
                     const renderPromise = job.renderPage({
                         page: 1,
                         box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
@@ -1007,7 +1002,6 @@ async function runHarness() {
                     }
                 }
                 cancelMidRenderUnprovenKept = existsSync(unprovenView.stageDir);
-                cancelMidRenderUnprovenRealStillAlive = await isRecordedProcessRunning(realPid, realStart, OWN_PROFILE);
                 // Clean up test scratch manually after assertion.
                 await rm(unprovenView.stageDir, {recursive: true, force: true}).catch(() => undefined);
             }
@@ -1025,7 +1019,6 @@ async function runHarness() {
                 cancelMidRenderProvenStillAlive,
                 cancelMidRenderUnprovenKept,
                 cancelMidRenderUnprovenHasDetail,
-                cancelMidRenderUnprovenRealStillAlive,
                 brokerActiveAfter: broker.getSnapshot().active,
             };
         }

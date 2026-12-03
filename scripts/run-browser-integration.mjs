@@ -626,6 +626,8 @@ async function runSupervisedCli() {
                 'run',
                 '--project',
                 'browser-integration',
+                '--reporter=verbose',
+                `--reporter=${fileURLToPath(new URL('../vitest.shared.config.ts', import.meta.url))}`,
                 ...args,
             ],
             {

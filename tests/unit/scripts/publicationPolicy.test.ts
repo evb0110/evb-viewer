@@ -43,7 +43,8 @@ interface IAddedChecksModule {
             path: string;
             status: string;
         }>,
-        readAddedLines: (path: string) => string[],
+        readAddedLines: (path: string) => Map<number, string>,
+        readSource: (path: string) => string,
     ) => string[];
     readCommitMetadata: (
         commits: string[],
@@ -269,15 +270,23 @@ describe('publication policy', () => {
 });
 
 describe('added check and flake tolerance detection', () => {
-    function findInAddedLines(filePath: string, addedLines: string[]) {
+    function findAddedChecks(entries: Array<{path: string; status: string}>, lines: string[]) {
         return addedChecks.findAddedChecks(
+            entries,
+            () => new Map(lines.map((line, index) => [index + 1, line])),
+            () => lines.join('\n'),
+        );
+    }
+
+    function findInAddedLines(filePath: string, addedLines: string[]) {
+        return findAddedChecks(
             [
                 {
                     path: filePath,
                     status: 'M',
                 },
             ],
-            () => addedLines,
+            addedLines,
         );
     }
 
@@ -286,6 +295,8 @@ describe('added check and flake tolerance detection', () => {
         ['tests/unit/a.test.ts', '    await sleep(250);', 'wall-clock sleep in a test'],
         ['tests/unit/a.test.ts', "it('x', {retry: 3}, async () => {", 'test retry'],
         ['tests/e2e/electron/b.e2e.test.ts', '    }, 120_000);', 'test timeout override'],
+        ['tests/unit/a.test.ts', "describe('x', {retry: 0, timeout: 20_000}, () => {});", 'test timeout override'],
+        ['tests/unit/a.test.ts', "it('x', {retry: {count: 0}, timeout: 20_000}, () => {});", 'test timeout override'],
         ['tests/helpers/session.ts', "throw new Error('[INFRA] session boot failed');", 'infrastructure retry marker'],
         ['vitest.shared.config.ts', '            retry: 2,', 'test retry'],
         ['vitest.shared.config.ts', '            testTimeout: 180_000,', 'test timeout raised'],
@@ -302,26 +313,101 @@ describe('added check and flake tolerance detection', () => {
                 '    expect(await run()).toBe(3);',
                 '    }, 3);',
                 '    await expect.poll(() => count(), {timeout: 5_000}).toBe(1);',
+                "    it('tagged', {tags: ['note, timeout: 5_000']}, () => {});",
+                "    it('with metadata', {meta: {timeout: 5_000}}, () => {});",
             ]),
         ).toEqual([]);
         expect(findInAddedLines('vitest.shared.config.ts', ['            retry: 0,'])).toEqual([]);
         expect(findInAddedLines('.github/workflows/ci.yml', ['        continue-on-error: false'])).toEqual([]);
         expect(
-            addedChecks.findAddedChecks(
+            findAddedChecks(
                 [
                     {
                         path: 'tests/unit/a.test.ts',
                         status: 'D',
                     },
                 ],
-                () => ['await new Promise(resolve => setTimeout(resolve, 500));'],
+                ['await new Promise(resolve => setTimeout(resolve, 500));'],
             ),
         ).toEqual([]);
     });
+
+    it('requires a trailer for Vitest object timeouts and forced garbage collection in E2E tests', async () => {
+        const repository = createRepository('evb-anti-flake-policy-');
+        const timeoutPath = 'tests/unit/timeout.test.ts';
+        const gcPath = 'tests/e2e/electron/smoke/helpers.ts';
+        const multilineTest = (timeout: string) =>
+            [
+                'it.concurrent(',
+                "    'multiline test (with punctuation)',",
+                '    {',
+                '        retry: 0,',
+                '        concurrent: true,',
+                '        shuffle: false,',
+                '        timeout:',
+                `            ${timeout},`,
+                '    },',
+                '    () => {},',
+                ');',
+            ].join('\n');
+        try {
+            await commit(repository, 'Clean base', {
+                [timeoutPath]: multilineTest('defaultTimeout'),
+                [gcPath]: 'export const helper = true;\n',
+            });
+            const waits = await commit(repository, 'Add local waits', {
+                'tests/e2e/electron/smoke/waits.e2e.test.ts': [
+                    "it('waits for visible state (once)', async () => {",
+                    '    await waitFor({timeout: 5_000});',
+                    "    await page.waitForSelector('.ready', {timeout: 5_000});",
+                    '    await locator.waitFor({timeout: 5_000});',
+                    '    await expect.poll(() => count(), {timeout: 5_000}).toBe(1);',
+                    '});',
+                    "it('polls', () => expect.poll(() => count(), {timeout: 5_000}).toBe(1));",
+                    'service.test("request", {timeout: 5_000}, () => {});',
+                ].join('\n'),
+                'tests/unit/protocol.test.ts': "expect(command).toBe('HeapProfiler.collectGarbage');\n",
+            });
+            const itTimeout = await commit(repository, 'Add an it timeout', {
+                'tests/unit/it.test.ts': "it('slow test', {timeout: 60_000}, () => {});\n",
+            });
+            const testTimeout = await commit(repository, 'Add a test timeout', {
+                'tests/unit/test.test.ts': "test('slow test', {timeout: 30000}, () => {});\n",
+            });
+            const multilineTimeout = await commit(repository, 'Change only the multiline timeout value', {
+                [timeoutPath]: multilineTest('60_000'),
+            });
+            const sameTimeout = await commit(repository, 'Change an unrelated option', {
+                [timeoutPath]: `${multilineTest('60_000')}\nvi.waitFor(run, {timeout: 500});\n`,
+            });
+            const forcedGc = await commit(repository, 'Force garbage collection', {
+                [gcPath]: "await cdp.send('HeapProfiler.collectGarbage');\n",
+            });
+            const authorized = await commit(repository, 'Add authorized timeouts\n\nAdds-Checks: owner requested these timeouts', {
+                'tests/unit/authorized.test.ts': [
+                    "it('authorized slow test', {timeout: 60_000}, () => {});",
+                    "test('authorized slow test', {timeout: 30000}, () => {});",
+                ].join('\n'),
+            });
+
+            const violations = checker.findPushPolicyViolations(
+                [waits, itTimeout, testTimeout, multilineTimeout, sameTimeout, forcedGc, authorized],
+                repository,
+            );
+            expect(violationSubjects(violations)).toEqual([itTimeout, testTimeout, multilineTimeout, forcedGc]);
+            expect(violations[0]?.matches.join('\n')).toContain('test timeout override: tests/unit/it.test.ts');
+            expect(violations[1]?.matches.join('\n')).toContain('test timeout override: tests/unit/test.test.ts');
+            expect(violations[2]?.matches.join('\n')).toContain(`test timeout override: ${timeoutPath} (60_000,)`);
+            expect(violations[3]?.matches.join('\n')).toContain(`forced garbage collection in an E2E test: ${gcPath}`);
+        } finally {
+            await removeRepository(repository);
+        }
+    });
+
     describe('infrastructure vs test files', () => {
         it('allows new test files and native tests without a trailer when they add no flake tolerance', () => {
             expect(
-                addedChecks.findAddedChecks(
+                findAddedChecks(
                     [
                         {
                             path: 'tests/unit/newBehavior.test.ts',
@@ -336,21 +422,21 @@ describe('added check and flake tolerance detection', () => {
                             status: 'A',
                         },
                     ],
-                    () => ["it('keeps notes', async () => {", '    expect(await readNotes()).toHaveLength(1);', '});'],
+                    ["it('keeps notes', async () => {", '    expect(await readNotes()).toHaveLength(1);', '});'],
                 ),
             ).toEqual([]);
         });
 
         it('still flags flake tolerance inside newly added test files', () => {
             expect(
-                addedChecks.findAddedChecks(
+                findAddedChecks(
                     [
                         {
                             path: 'tests/unit/flaky.test.ts',
                             status: 'A',
                         },
                     ],
-                    () => ["it('keeps notes', async () => {", '    await sleep(250);', '}, 120_000);'],
+                    ["it('keeps notes', async () => {", '    await sleep(250);', '}, 120_000);'],
                 ),
             ).toEqual([
                 'wall-clock sleep in a test: tests/unit/flaky.test.ts (await sleep(250);)',
@@ -391,14 +477,14 @@ describe('added check and flake tolerance detection', () => {
             ],
         ])('flags check infrastructure addition %s (%s)', (filePath, status, lines, expected) => {
             expect(
-                addedChecks.findAddedChecks(
+                findAddedChecks(
                     [
                         {
                             path: filePath,
                             status,
                         },
                     ],
-                    () => lines,
+                    lines,
                 ),
             ).toEqual([expected]);
         });
