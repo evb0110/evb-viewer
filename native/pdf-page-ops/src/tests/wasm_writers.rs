@@ -937,3 +937,55 @@ fn semantic_replacement_skips_return_an_empty_revision_on_both_platforms() {
         assert_eq!(browser.report["pages"][0]["outcome"], outcome);
     }
 }
+
+#[test]
+fn classify_page_images_from_source_matches_replace_page_images_outcomes() {
+    let input = image_pdf(&[
+        (
+            800,
+            480,
+            95,
+            &format!("BT /F1 9 Tf 3 Tr 10 10 Td (Scan) Tj ET {SCAN}"),
+        ),
+        (800, 480, 95, &format!("{SCAN}0 0 10 10 re f\n")),
+        (800, 480, 95, "BT /F1 9 Tf 10 10 Td (Visible) Tj ET\n"),
+    ]);
+    let all: serde_json::Value = serde_json::from_slice(
+        &crate::classify_page_images_from_source(input.as_slice(), input.len() as u64, &[])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(all["format"], "evb-pdf-classify-page-images");
+    assert_eq!(all["pageCount"], 3);
+    assert_eq!(
+        all["pages"],
+        serde_json::json!([
+            {"pageNumber": 1, "outcome": "eligible"},
+            {"pageNumber": 2, "outcome": "visible-drawing"},
+            {"pageNumber": 3, "outcome": "visible-text"},
+        ])
+    );
+
+    let subset: serde_json::Value = serde_json::from_slice(
+        &crate::classify_page_images_from_source(input.as_slice(), input.len() as u64, &[3, 1])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(subset["pageCount"], 3);
+    assert_eq!(
+        subset["pages"],
+        serde_json::json!([
+            {"pageNumber": 3, "outcome": "visible-text"},
+            {"pageNumber": 1, "outcome": "eligible"},
+        ])
+    );
+
+    assert!(
+        crate::classify_page_images_from_source(input.as_slice(), input.len() as u64, &[0])
+            .is_err()
+    );
+    assert!(
+        crate::classify_page_images_from_source(input.as_slice(), input.len() as u64, &[1, 1])
+            .is_err()
+    );
+}

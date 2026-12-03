@@ -165,6 +165,7 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
         case 'readPageSizes':
         case 'appendAdmission':
         case 'ocrTextVisibility':
+        case 'classifyPageImages':
         case 'inspectScanCleanupPdf':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload);
         case 'pageStructure':

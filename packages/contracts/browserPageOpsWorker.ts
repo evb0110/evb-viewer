@@ -16,6 +16,7 @@ import type {IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogP
 import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
 import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
 import {
+    CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
     OVERLAY_TEXT_INSTRUCTIONS_SCHEMA,
     RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA,
     RECOMPRESS_IMAGES_REPORT_SCHEMA,
@@ -192,6 +193,11 @@ const workerRequestPayloadSchemas = {
         instructions: REPLACE_PAGE_IMAGES_INSTRUCTIONS_SCHEMA,
         replacementPdfs: v.array(pdfBytesSchema),
     }),
+    /** No pages classifies every page. */
+    classifyPageImages: v.object({
+        source: v.instance(Blob),
+        pages: v.array(positiveIntegerSchema),
+    }),
 };
 
 const workerRequestSchema = v.variant(
@@ -334,8 +340,8 @@ const workerResultSchemas = {
     overlayText: v.union([reportedPdfResultSchema(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     recompressImages: v.union([reportedPdfResultSchema(RECOMPRESS_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     replacePageImages: v.union([reportedPdfResultSchema(REPLACE_PAGE_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    classifyPageImages: v.union([CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
 };
-
 type IBrowserPageOpsWorkerRequestMap = {
     [K in keyof typeof workerRequestPayloadSchemas]: v.InferOutput<(typeof workerRequestPayloadSchemas)[K]>;
 };

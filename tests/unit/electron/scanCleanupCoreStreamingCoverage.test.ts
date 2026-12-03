@@ -1990,9 +1990,15 @@ describe('scan-cleanup-core conversion coverage', () => {
                         totalPages: manifest.pages.length,
                         pageNumber: index + 1,
                     });
-                    // Completing a page releases its analysis entry; a linked
-                    // one must leave the working input it shares bytes with.
-                    await vi.waitFor(() => expect(access(page.analysisInputPath)).rejects.toThrow());
+                    // Completing a page releases its distinct analysis entry; a
+                    // shared equal-DPI raster reuses the working input path directly
+                    // so the sidecar decodes it once and leaves it intact until chunk end.
+                    if (index === 1) {
+                        expect(page.analysisInputPath).toBe(page.inputPath);
+                    } else {
+                        expect(page.analysisInputPath).not.toBe(page.inputPath);
+                        await vi.waitFor(() => expect(access(page.analysisInputPath)).rejects.toThrow());
+                    }
                     afterRelease.push(await readFile(page.inputPath));
                 }
             }),

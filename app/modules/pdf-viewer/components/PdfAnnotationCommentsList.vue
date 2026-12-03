@@ -272,7 +272,6 @@ import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPan
 import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
 import {resolveAnnotationCommentRowMetrics} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
 import {
-    compareAnnotationCommentSummaries,
     getAnnotationCommentDisplayTimestamp,
     getAnnotationCommentPreviewText,
     matchesCommentQuery,
@@ -324,10 +323,12 @@ const authorName = computed(() => authorNameProp ?? null);
 const activeCommentStableKey = computed(() => activeCommentStableKeyProp ?? null);
 const normalizedQuery = computed(() => query.value.trim().toLowerCase());
 
-const sortedComments = computed(() => comments.slice().sort(compareAnnotationCommentSummaries));
-
+// Comments arrive already sorted by compareAnnotationCommentSummaries from createPdfDocumentAnnotations.
 const filteredComments = computed(() => {
-    return sortedComments.value.filter(
+    if (!normalizedQuery.value) {
+        return comments;
+    }
+    return comments.filter(
         (comment) =>
             matchesCommentQuery(comment, normalizedQuery.value, comment.source === 'editor' ? authorName.value : null) ||
             [commentTypeLabel(comment), pageLabel(comment), annotationPreview(comment)].some((label) =>

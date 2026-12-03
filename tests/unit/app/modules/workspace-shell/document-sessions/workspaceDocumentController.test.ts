@@ -16,6 +16,7 @@ import {useWorkspaceDocumentSessions} from '@app/modules/workspace-shell/documen
 import {describeDocumentTarget} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 import {useAppShellWorkspaceRouting} from '@app/modules/workspace-shell/composables/useAppShellWorkspaceRouting';
 import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {readToastDescription} from '@tests/helpers/toastDescription';
 
 describe('workspace document operation lease', () => {
@@ -684,5 +685,146 @@ describe('a document assigned to a hidden tab', () => {
         expect(documentSessions.activeDocumentSession.value).toBeNull();
         expect(documentSessions.activeDocumentView.value).toBeNull();
         expect(sessionsMapChanges).toHaveBeenCalledTimes(2);
+    });
+
+    it('cleans up browser DjVu sources on close, cold close, replacement, and failed open without breaking inactive tabs', async () => {
+        const cleanupFile = vi.fn().mockResolvedValue(undefined);
+        const electronApi = createElectronPlatformApiFixture({
+            documentWorkingCopy: {cleanupFile},
+        });
+        const previousWindow = (globalThis as {window?: unknown}).window;
+        vi.stubGlobal('window', {electronAPI: electronApi});
+
+        try {
+            const djvuA = requireDocumentRef('browser://documents/book-a.djvu');
+            const djvuB = requireDocumentRef('browser://documents/book-b.djvu');
+            const pdfNext = requireDocumentRef('browser://documents/next.pdf');
+            const desktopDjvu = requireDocumentRef('/docs/desktop.djvu');
+            const tabs = ref<ITab[]>([{id: 'tab-1'}, {id: 'tab-2'}]);
+            const sessions = useWorkspaceDocumentSessions({
+                activeTabId: ref('tab-1'),
+                tabs,
+            });
+            const session1 = sessions.getSession('tab-1')!;
+            const session2 = sessions.getSession('tab-2')!;
+
+            // Mount tab-1 with browser DjVu A, then detach its workspace (Aggressive tab policy): source stays alive.
+            const workspace1 = createWorkspaceExposeFixture();
+            session1.attachWorkspace('tab-1', workspace1);
+            session1.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            session1.detachWorkspace('tab-1', workspace1);
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            // A second tab holds the same DjVu A while cold; closing tab-1 must keep DjVu A alive.
+            session2.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            await expect(session1.close({})).resolves.toBe(true);
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            // Closing the last cold (unmounted) tab holding DjVu A cleans up its browser source.
+            await expect(session2.close({})).resolves.toBe(true);
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuA);
+            cleanupFile.mockClear();
+
+            // Replacing DjVu B with a PDF in the same tab cleans up DjVu B.
+            session1.assign({fileName: 'book-b.djvu', originalPath: djvuB, isDirty: false, isDjvu: true});
+            session1.commitFile({originalPath: pdfNext, isDjvu: false});
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuB);
+            cleanupFile.mockClear();
+
+            // Mounted close runs cleanupFile only after handleCloseFileFromUi finishes, and transfer close preserves it.
+            const order: string[] = [];
+            cleanupFile.mockImplementationOnce(async () => {
+                order.push('cleanup');
+            });
+            const mountedWorkspace = createWorkspaceExposeFixture({
+                handleCloseFileFromUi: async (closeOptions) => {
+                    await closeOptions?.onCloseCommit?.();
+                    order.push('close-file-done');
+                    return true;
+                },
+            });
+            session1.attachWorkspace('tab-1', mountedWorkspace);
+            session1.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            await expect(session1.close({})).resolves.toBe(true);
+            expect(order).toEqual(['close-file-done', 'cleanup']);
+            cleanupFile.mockClear();
+
+            // Transfer close (ownership set) does not delete the browser DjVu source.
+            session1.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            await session1.operationLease.runExclusive('tab-transfer', async (ownership) => {
+                await expect(session1.close({ownership})).resolves.toBe(true);
+            });
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            // Failed open of an unheld browser DjVu cleans it up, while desktop DjVu paths are untouched.
+            const failedTx = session1.claimOpen({
+                kind: 'open',
+                target: {fileName: 'broken.djvu', originalPath: djvuB, isDjvu: true},
+            });
+            expect(failedTx).toBeTruthy();
+            session1.markFailed({message: 'Invalid DjVu', failure: null});
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuB);
+            cleanupFile.mockClear();
+
+            session1.assign({fileName: 'desktop.djvu', originalPath: desktopDjvu, isDirty: false, isDjvu: true});
+            await expect(session1.close({})).resolves.toBe(true);
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            // Direct tab disposal without close() also releases an unheld browser DjVu source.
+            session2.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            tabs.value = [{id: 'tab-1'}];
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuA);
+            cleanupFile.mockClear();
+
+            // Linked-view detach handoff keeps a browser DjVu source alive while the shared controller
+            // cancels its transaction, keeps it when the detached session claims it, and cleans up if abandoned.
+            tabs.value = [{id: 'tab-1'}, {id: 'tab-2'}];
+            const sharedSession = sessions.getSession('tab-1')!;
+            sharedSession.assign({fileName: 'shared.pdf', originalPath: pdfNext, isDirty: false, isDjvu: false});
+            expect(sessions.linkView('tab-1', 'tab-2')).toBe(true);
+
+            const releaseSuccessHandoff = sessions.retainDjvuSource(djvuA);
+            sharedSession.claimOpen({
+                kind: 'open',
+                target: {fileName: 'book-a.djvu', originalPath: djvuA, isDjvu: true},
+            });
+            sharedSession.markFailed(null);
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            expect(sessions.detachView('tab-2')).toBe(true);
+            sessions.getSession('tab-2')!.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            releaseSuccessHandoff();
+            expect(cleanupFile).not.toHaveBeenCalled();
+
+            // If the handoff fails before any session claims the DjVu ref, releasing the pin cleans it up.
+            const releaseFailedHandoff = sessions.retainDjvuSource(djvuB);
+            sharedSession.claimOpen({
+                kind: 'open',
+                target: {fileName: 'book-b.djvu', originalPath: djvuB, isDjvu: true},
+            });
+            sharedSession.markFailed(null);
+            expect(cleanupFile).not.toHaveBeenCalled();
+            releaseFailedHandoff();
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuB);
+            cleanupFile.mockClear();
+
+            // A superseded DjVu open that settles after the tab moved on releases its source only when unheld.
+            sessions.getSession('tab-2')!.releaseUnheldDjvuSource(djvuA);
+            expect(cleanupFile).not.toHaveBeenCalled();
+            sessions.getSession('tab-2')!.releaseUnheldDjvuSource(djvuB);
+            expect(cleanupFile).toHaveBeenCalledTimes(1);
+            expect(cleanupFile).toHaveBeenCalledWith(djvuB);
+        } finally {
+            if (previousWindow === undefined) {
+                Reflect.deleteProperty(globalThis, 'window');
+            } else {
+                vi.stubGlobal('window', previousWindow);
+            }
+        }
     });
 });

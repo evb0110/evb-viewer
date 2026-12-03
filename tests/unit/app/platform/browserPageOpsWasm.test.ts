@@ -795,6 +795,121 @@ describe('browser page-ops WASM fast path', () => {
         expect(revisionReads).toBe(2);
     });
 
+    it('appends cleanly across multi-block prefixes, multi-chunk continuations, and rejects short prefix or continuation reads', async () => {
+        const pdfDoc = await PDFDocument.create();
+        const pageComment = `q Q\n%${'.'.repeat(2048)}\n`;
+        for (let page = 0; page < 128; page += 1) {
+            const added = pdfDoc.addPage([200, 100]);
+            const streamRef = pdfDoc.context.register(pdfDoc.context.stream(pageComment));
+            added.node.set(PDFName.of('Contents'), streamRef);
+        }
+        const input = await pdfDoc.save({useObjectStreams: false});
+        await loadWasmRunner();
+        const engine = await import('@app/platform/browser/pdfPageEngine');
+        const base = input.byteLength;
+        expect(base).toBeGreaterThan(256 * 1024);
+
+        const makeGrowableFile = (initial: Uint8Array) => {
+            let buffer = initial.slice();
+            let length = initial.byteLength;
+            const file = {
+                read(into: Uint8Array, at: number) {
+                    return engine.readBytesAt(buffer.subarray(0, length), into, at);
+                },
+                write(bytes: Uint8Array, at: number) {
+                    if (at + bytes.byteLength > buffer.byteLength) {
+                        const grown = new Uint8Array(Math.max(at + bytes.byteLength, buffer.byteLength * 2));
+                        grown.set(buffer.subarray(0, length));
+                        buffer = grown;
+                    }
+                    buffer.set(bytes, at);
+                    length = Math.max(length, at + bytes.byteLength);
+                },
+            };
+            return {
+                file,
+                bytes: () => buffer.slice(0, length),
+                truncate: (next: number) => {
+                    length = next;
+                },
+            };
+        };
+
+        // Multi-block prefix append produces byte-identical output and exact digest.
+        const rotated = makeGrowableFile(input);
+        const rotationRequest = {
+            mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90 as const}]},
+            modifiedAt: 'D:20261201000000Z',
+        };
+        const first = await engine.appendPdfMutations(rotated.file, base, rotationRequest);
+        const second = await engine.appendPdfMutationsToBytes(input, rotationRequest);
+        if ('status' in first || 'status' in second) {
+            throw new Error('Expected multi-block rotation append to succeed');
+        }
+        expect(first.pageCount).toBe(128);
+        expect(first.sha256).toBe(second.sha256);
+        expect(rotated.bytes()).toEqual(second.data);
+        const reopened = await PDFDocument.load(rotated.bytes());
+        expect(reopened.getPageCount()).toBe(128);
+        expect(reopened.getPage(0).getRotation().angle).toBe(90);
+
+        // A backing file truncated below `base` is rejected with the short-read error.
+        const truncatedPrefix = makeGrowableFile(input.subarray(0, base - 1));
+        await expect(engine.appendPdfMutations(truncatedPrefix.file, base, rotationRequest)).rejects.toThrow(
+            'The document ended before its cross-reference said',
+        );
+
+        // Multi-chunk continuation reads newly appended bytes past `base` live across chunks.
+        const notes = normalizePdfNativeMutationSet(
+            {
+                freeTextNotes: Array.from({length: 257}, (_, index) => ({
+                    stableKey: `multi-block-note-${index}`,
+                    pageIndex: index % 128,
+                    text: `Multi-block note ${index}`,
+                    markerRect: {left: 0.1, top: 0.1, width: 0.1, height: 0.1},
+                })),
+            },
+            'Multi-block continuation notes',
+        );
+        const multiChunk = makeGrowableFile(input);
+        const chunked = await engine.appendPdfMutations(multiChunk.file, base, {
+            mutations: notes,
+            modifiedAt: 'D:20261201000000Z',
+        });
+        if ('status' in chunked) {
+            throw new Error(`Expected multi-chunk append to succeed: ${JSON.stringify(chunked)}`);
+        }
+        expect(chunked.identityBindings).toHaveLength(257);
+        const chunkedDoc = await PDFDocument.load(multiChunk.bytes());
+        expect(chunkedDoc.getPageCount()).toBe(128);
+
+        // Truncating newly appended bytes between chunk 1 and chunk 2 must fail closed, never serving stale data.
+        const failingMultiChunk = makeGrowableFile(input);
+        let sawPostBaseWrite = false;
+        let droppedAfterChunk1 = false;
+        const cutBetweenChunks = {
+            read(into: Uint8Array, at: number) {
+                if (sawPostBaseWrite && !droppedAfterChunk1 && at >= base) {
+                    droppedAfterChunk1 = true;
+                    failingMultiChunk.truncate(base);
+                }
+                return failingMultiChunk.file.read(into, at);
+            },
+            write(bytes: Uint8Array, at: number) {
+                if (at >= base) {
+                    sawPostBaseWrite = true;
+                }
+                failingMultiChunk.file.write(bytes, at);
+            },
+        };
+        await expect(
+            engine.appendPdfMutations(cutBetweenChunks, base, {
+                mutations: notes,
+                modifiedAt: 'D:20261201000000Z',
+            }),
+        ).rejects.toThrow('The document ended before its cross-reference said');
+    });
+
     it('keeps one exact live request allocation across repeated awkward lengths', async () => {
         const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
         const module = new NativeWebAssembly.Module(toArrayBuffer(wasmBytes));
@@ -3053,5 +3168,80 @@ describe('browser page-ops WASM fast path', () => {
         } finally {
             randomSpy.mockRestore();
         }
+    });
+
+    it('classifies eligible scan pages vs ineligible born-digital pages through the WASM file route', async () => {
+        const wasm = await loadWasmRunner();
+        const scanBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-searchable-ccitt.pdf')));
+        const photoBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
+
+        const mixed = await PDFDocument.create();
+        const font = await mixed.embedFont(StandardFonts.Helvetica);
+        const textPage = mixed.addPage([612, 792]);
+        textPage.drawText('Visible digital text', {
+            x: 72,
+            y: 700,
+            size: 12,
+            font,
+        });
+        const [scanPage] = await mixed.copyPages(await PDFDocument.load(scanBytes), [0]);
+        mixed.addPage(scanPage);
+        const [photoPage] = await mixed.copyPages(await PDFDocument.load(photoBytes), [0]);
+        mixed.addPage(photoPage);
+        const blankPage = mixed.addPage([200, 100]);
+        blankPage.drawRectangle({
+            x: 10,
+            y: 10,
+            width: 50,
+            height: 50,
+            color: rgb(0, 0, 0),
+        });
+        const mixedBlob = new Blob([new Uint8Array(await mixed.save())]);
+
+        const all = await wasm.run('classifyPageImages', {
+            source: mixedBlob,
+            pages: [],
+        });
+        expect(all).toEqual({
+            format: 'evb-pdf-classify-page-images',
+            pageCount: 4,
+            pages: [
+                {
+                    pageNumber: 1,
+                    outcome: 'visible-text',
+                },
+                {
+                    pageNumber: 2,
+                    outcome: 'eligible',
+                },
+                {
+                    pageNumber: 3,
+                    outcome: 'visible-text',
+                },
+                {
+                    pageNumber: 4,
+                    outcome: 'visible-drawing',
+                },
+            ],
+        });
+
+        const subset = await wasm.run('classifyPageImages', {
+            source: mixedBlob,
+            pages: [4, 2],
+        });
+        expect(subset).toEqual({
+            format: 'evb-pdf-classify-page-images',
+            pageCount: 4,
+            pages: [
+                {
+                    pageNumber: 4,
+                    outcome: 'visible-drawing',
+                },
+                {
+                    pageNumber: 2,
+                    outcome: 'eligible',
+                },
+            ],
+        });
     });
 });

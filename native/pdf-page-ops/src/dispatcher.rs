@@ -14,6 +14,9 @@ pub(crate) enum Operation {
     ReplacePageImages {
         instructions_file: PathBuf,
     },
+    ClassifyPageImages {
+        pages_file: Option<PathBuf>,
+    },
     RecompressImages {
         instructions_file: PathBuf,
     },
@@ -295,6 +298,7 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
         "replace-page-images" => Operation::ReplacePageImages {
             instructions_file: instructions_file.ok_or("Missing --instructions-file value")?,
         },
+        "classify-page-images" => Operation::ClassifyPageImages { pages_file },
         "recompress-images" => Operation::RecompressImages {
             instructions_file: instructions_file.ok_or("Missing --instructions-file value")?,
         },
@@ -380,6 +384,7 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
         operation,
         Operation::PageGeometry { .. }
             | Operation::OcrTextVisibility { .. }
+            | Operation::ClassifyPageImages { .. }
             | Operation::PdfConformance { .. }
             | Operation::AppendAdmission
             | Operation::ReadDocumentCatalog(..)
@@ -446,6 +451,18 @@ pub(crate) fn mutate_pdf(config: Config) -> Result<()> {
                 &config.input_path,
                 &pages,
                 *with_evb_ocr_text,
+                &mut std::io::stdout().lock(),
+            );
+        }
+        Operation::ClassifyPageImages { pages_file } => {
+            let pages = pages_file
+                .as_deref()
+                .map(read_pages_file)
+                .transpose()
+                .map_err(|error| reclassify_domain_error(error, NativeErrorCode::InvalidRequest))?;
+            return write_classify_page_images_path(
+                &config.input_path,
+                pages.as_deref(),
                 &mut std::io::stdout().lock(),
             );
         }

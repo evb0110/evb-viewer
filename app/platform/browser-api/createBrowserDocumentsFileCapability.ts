@@ -190,8 +190,11 @@ export function createBrowserDocumentsFileCapability(
             saveHandle: picked.handle ?? null,
         });
 
+        const keepOpenSource = (result: {kind?: string} | null | undefined) =>
+            result?.kind === 'pdf-needs-password' || result?.kind === 'djvu';
+
         try {
-            return await openDocumentPaths([registered.ref]);
+            return await browserDocumentStore.withPendingOpen([registered.ref], () => openDocumentPaths([registered.ref]), keepOpenSource);
         } catch (error) {
             if (registered.created) {
                 await cleanupTransientOpenRefs([registered.ref]);
@@ -214,7 +217,11 @@ export function createBrowserDocumentsFileCapability(
         }
 
         try {
-            return await openDocumentPaths(refs);
+            return await browserDocumentStore.withPendingOpen(
+                refs,
+                () => openDocumentPaths(refs),
+                (result) => result?.kind === 'pdf-needs-password' || result?.kind === 'djvu',
+            );
         } catch (error) {
             await cleanupTransientOpenRefs(refs);
             throw error;
@@ -275,7 +282,11 @@ export function createBrowserDocumentsFileCapability(
                     ? await acquireBrowserDjvuDirectOpenLease(parsedRef)
                     : null;
             try {
-                const result = await openDocumentPaths([path], undefined, request);
+                const result = await browserDocumentStore.withPendingOpen(
+                    [path],
+                    () => openDocumentPaths([path], undefined, request),
+                    (opened) => opened?.kind === 'pdf-needs-password' || opened?.kind === 'djvu',
+                );
                 if (result === null) {
                     releaseDirectLease?.();
                 }
@@ -286,7 +297,13 @@ export function createBrowserDocumentsFileCapability(
             }
         },
         async openDocumentDirectBatch(paths, requestId) {
-            return paths.every((path) => isBrowserDocumentRef(path)) ? openDocumentPaths(paths, requestId ? {requestId} : undefined) : null;
+            return paths.every((path) => isBrowserDocumentRef(path))
+                ? browserDocumentStore.withPendingOpen(
+                      paths,
+                      () => openDocumentPaths(paths, requestId ? {requestId} : undefined),
+                      (result) => result?.kind === 'pdf-needs-password' || result?.kind === 'djvu',
+                  )
+                : null;
         },
         async savePdfAs(workingCopyPath, saveOptions, revisionOptions?) {
             return savePdfAsFromWorkingCopy(workingCopyPath, saveOptions, revisionOptions);
@@ -613,25 +630,31 @@ export function createBrowserDocumentsFileCapability(
             });
         },
         async createWorkingCopyFromPath(sourcePath, originalPath, password) {
-            // A working copy's copy is a fork: an independent document with its bytes, baseline and drafts.
-            const sourceEntry = await browserDocumentStore.requireEntry(sourcePath);
-            const workingPath = await browserDocumentStore.cloneAsWorkingCopy(sourcePath);
-            const workingEntry = await browserDocumentStore.requireEntry(workingPath);
             const sourceRef = originalPath && isBrowserDocumentRef(originalPath) ? parseDocumentRef(originalPath) : null;
-            if (sourceRef) {
-                workingEntry.sourceRef = sourceRef;
-            }
-            try {
-                const opened = sourceEntry.kind !== 'working';
-                assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath, password, opened ? {} : undefined));
-                if (opened) {
-                    browserDocumentStore.unload(sourcePath);
-                }
-                return workingPath;
-            } catch (error) {
-                await discardWorkingCopy(workingPath);
-                throw error;
-            }
+            return browserDocumentStore.withPendingOpen(
+                sourceRef ? [sourcePath, sourceRef] : [sourcePath],
+                async () => {
+                    // A working copy's copy is a fork: an independent document with its bytes, baseline and drafts.
+                    const sourceEntry = await browserDocumentStore.requireEntry(sourcePath);
+                    const workingPath = await browserDocumentStore.cloneAsWorkingCopy(sourcePath);
+                    const workingEntry = await browserDocumentStore.requireEntry(workingPath);
+                    if (sourceRef) {
+                        workingEntry.sourceRef = sourceRef;
+                    }
+                    try {
+                        const opened = sourceEntry.kind !== 'working';
+                        assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath, password, opened ? {} : undefined));
+                        if (opened) {
+                            browserDocumentStore.unload(sourcePath);
+                        }
+                        return workingPath;
+                    } catch (error) {
+                        await discardWorkingCopy(workingPath);
+                        throw error;
+                    }
+                },
+                (_result, error) => error instanceof Error && error.message === 'PDF decryption requires a password',
+            );
         },
         async saveFileStructured(path, revisionOptions) {
             const result = await saveWorkingBytesToSourceStructured(path, revisionOptions);

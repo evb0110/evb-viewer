@@ -2699,6 +2699,27 @@ function dispatchDesktopPageOpsCommand(
             );
         }
 
+        case 'classify-page-images': {
+            if (parsed.outputPath !== undefined) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    'classify-page-images prints its result on stdout and takes no --output',
+                );
+            }
+            const pages = parsed.pagesFile === undefined ? [] : readPagesFile(parsed.pagesFile, MAX_COLLECTION_ITEMS);
+            return withHostFiles({sourcePaths: [parsed.inputPath]}, (io) => {
+                const request = encodeFileRequest({
+                    operation: OPERATION_CODES.classifyPageImages,
+                    sourceCount: 1,
+                    pages,
+                });
+                return {
+                    result: okResult(decodeJsonResponse(runner.runFileRequest(request, io))),
+                    commitOutput: false,
+                };
+            });
+        }
+
         case 'replace-page-images': {
             const outputPath = requireOutputPath(parsed);
             const instructionsFile = requireFlag(parsed.instructionsFile, '--instructions-file');

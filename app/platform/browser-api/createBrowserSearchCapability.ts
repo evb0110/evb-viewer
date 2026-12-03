@@ -38,6 +38,7 @@ interface ICachedWasmSearchIndex {
     pageCount: number;
     indexBytes: Uint8Array;
     pageGeometries: Map<number, ISearchPageGeometry>;
+    boxlessPages: Set<number>;
     workerHydrated: boolean;
 }
 
@@ -68,6 +69,7 @@ interface ICreateBrowserSearchCapabilityResult {
 type TSearchListener = (progress: IPdfSearchProgress) => void;
 
 const SEARCH_GEOMETRY_CACHE_LIMIT = 24;
+const SEARCH_BOXLESS_PAGE_CACHE_LIMIT = 4_096;
 const SEARCH_DOCUMENT_CACHE_LIMIT = 4;
 const SEARCH_INDEX_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const SEARCH_PERSISTED_CACHE_MAX_RECORDS = 16;
@@ -289,11 +291,21 @@ function hasPageGeometry(page: Pick<IExtractedBrowserSearchPage, 'words' | 'page
     );
 }
 
-function rememberPageGeometry(geometries: Map<number, ISearchPageGeometry>, page: IExtractedBrowserSearchPage) {
+function rememberPageGeometry(geometries: Map<number, ISearchPageGeometry>, boxlessPages: Set<number>, page: IExtractedBrowserSearchPage) {
     if (!hasPageGeometry(page)) {
         geometries.delete(page.pageNumber);
+        boxlessPages.delete(page.pageNumber);
+        boxlessPages.add(page.pageNumber);
+        while (boxlessPages.size > SEARCH_BOXLESS_PAGE_CACHE_LIMIT) {
+            const oldest = boxlessPages.values().next().value;
+            if (typeof oldest !== 'number') {
+                break;
+            }
+            boxlessPages.delete(oldest);
+        }
         return;
     }
+    boxlessPages.delete(page.pageNumber);
     geometries.delete(page.pageNumber);
     geometries.set(page.pageNumber, {
         words: page.words,
@@ -612,6 +624,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 pageCount: persisted.pageCount,
                 indexBytes: persisted.indexBytes,
                 pageGeometries: new Map(),
+                boxlessPages: new Set(),
                 workerHydrated: false,
             };
             storeMemoryIndex(cacheKey, hydrated);
@@ -637,6 +650,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         pageCount: number,
         pagesBuffer: Uint8Array,
         pageGeometries: Map<number, ISearchPageGeometry>,
+        boxlessPages: Set<number>,
         cacheEpoch: {resetGeneration: number; pathGeneration: number},
         signal: AbortSignal | undefined,
     ) {
@@ -678,6 +692,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             pageCount,
             indexBytes: built.indexBytes,
             pageGeometries,
+            boxlessPages,
             workerHydrated: true,
         };
         storeMemoryIndex(getCacheKey(pdfPath, documentRevision), entry);
@@ -760,6 +775,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         results: IPdfSearchResult[],
         requestId: TRequestId | undefined,
         requestGeneration: number | undefined,
+        cacheEpoch: {resetGeneration: number; pathGeneration: number},
         signal: AbortSignal | undefined,
     ) {
         if (results.length === 0) {
@@ -767,7 +783,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         }
         const missingPages = new Set<number>();
         for (const result of results) {
-            if (!cached.pageGeometries.has(result.pageNumber)) {
+            if (!cached.pageGeometries.has(result.pageNumber) && !cached.boxlessPages.has(result.pageNumber)) {
                 missingPages.add(result.pageNumber);
             }
         }
@@ -783,14 +799,19 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             const doc = await loadBrowserSearchDocument(pdfPath);
             try {
                 for (const pageNumber of missingPages) {
-                    if (isCanceled(requestId, requestGeneration)) {
+                    if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
                         return [];
                     }
                     const page = await doc.extractPage(pageNumber, {
                         shouldContinue: () => !isCanceled(requestId, requestGeneration),
                         ...(signal === undefined ? {} : {signal}),
                     });
-                    rememberPageGeometry(cached.pageGeometries, page);
+                    if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
+                        return [];
+                    }
+                    if (isCacheEpochCurrent(pdfPath, cacheEpoch)) {
+                        rememberPageGeometry(cached.pageGeometries, cached.boxlessPages, page);
+                    }
                     if (hasPageGeometry(page)) {
                         resolvedGeometries.set(pageNumber, {
                             words: page.words,
@@ -913,7 +934,15 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         }
         let results: IPdfSearchResult[];
         try {
-            results = await attachGeometryToIndexedResults(pdfPath, cached, rawResponse.results, requestId, requestGeneration, signal);
+            results = await attachGeometryToIndexedResults(
+                pdfPath,
+                cached,
+                rawResponse.results,
+                requestId,
+                requestGeneration,
+                cacheEpoch,
+                signal,
+            );
         } catch (error) {
             if (isBrowserSearchCanceledError(error) || isCanceled(requestId, requestGeneration)) {
                 return {
@@ -1003,6 +1032,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 const results: IPdfSearchResult[] = [];
                 const pageChunks: Uint8Array[] = [];
                 const pageGeometries = new Map<number, ISearchPageGeometry>();
+                const boxlessPages = new Set<number>();
                 let bufferedBytes = 0;
                 let canCacheIndex = true;
                 let emittedResultCount = 0;
@@ -1171,12 +1201,12 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                         shouldContinue: () => !isCanceled(requestId, requestGeneration),
                         ...(signal === undefined ? {} : {signal}),
                     })) {
-                        if (isCanceled(requestId, requestGeneration)) {
+                        if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
                             completedAllPages = false;
                             break;
                         }
                         totalPages = page.pageCount;
-                        rememberPageGeometry(pageGeometries, page);
+                        rememberPageGeometry(pageGeometries, boxlessPages, page);
                         let pageByteEstimate = page.text.length * 2;
                         if (canCacheIndex) {
                             const encoded = encodePdfSearchPageRecord({
@@ -1255,7 +1285,16 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     const pagesBuffer = concatUint8Arrays(pageChunks, bufferedBytes);
                     pageChunks.length = 0;
                     const builtEntry = await bestEffortCache(
-                        buildMemoryIndex(pdfPath, documentRevision, totalPages, pagesBuffer, pageGeometries, cacheEpoch, signal),
+                        buildMemoryIndex(
+                            pdfPath,
+                            documentRevision,
+                            totalPages,
+                            pagesBuffer,
+                            pageGeometries,
+                            boxlessPages,
+                            cacheEpoch,
+                            signal,
+                        ),
                     );
                     if (builtEntry && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
                         // Detach optional IDB persistence off the cold terminal response; guarded by
@@ -1298,6 +1337,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
                 const pageChunks: Uint8Array[] = [];
                 const pageGeometries = new Map<number, ISearchPageGeometry>();
+                const boxlessPages = new Set<number>();
                 let bufferedBytes = 0;
                 let canCacheIndex = true;
                 let totalPages = 0;
@@ -1307,11 +1347,11 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                         shouldContinue: () => !isCanceled(requestId, requestGeneration),
                         ...(signal === undefined ? {} : {signal}),
                     })) {
-                        if (isCanceled(requestId, requestGeneration)) {
+                        if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
                             return false;
                         }
                         totalPages = page.pageCount;
-                        rememberPageGeometry(pageGeometries, page);
+                        rememberPageGeometry(pageGeometries, boxlessPages, page);
                         if (canCacheIndex) {
                             const encoded = encodePdfSearchPageRecord({
                                 pageNumber: page.pageNumber,
@@ -1348,7 +1388,16 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     const pagesBuffer = concatUint8Arrays(pageChunks, bufferedBytes);
                     pageChunks.length = 0;
                     const builtEntry = await bestEffortCache(
-                        buildMemoryIndex(pdfPath, documentRevision, totalPages, pagesBuffer, pageGeometries, cacheEpoch, signal),
+                        buildMemoryIndex(
+                            pdfPath,
+                            documentRevision,
+                            totalPages,
+                            pagesBuffer,
+                            pageGeometries,
+                            boxlessPages,
+                            cacheEpoch,
+                            signal,
+                        ),
                     );
                     if (builtEntry && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
                         await bestEffortCache(

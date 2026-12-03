@@ -403,6 +403,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'appendAdmission' ||
         type === 'repairPageTree' ||
         type === 'ocrTextVisibility' ||
+        type === 'classifyPageImages' ||
         type === 'inspectScanCleanupPdf' ||
         type === 'splitPages' ||
         type === 'renderScanCleanupRaster' ||

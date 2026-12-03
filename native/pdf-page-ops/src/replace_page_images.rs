@@ -59,6 +59,56 @@ pub(crate) enum ReplacePageOutcome {
     OptionalContent,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ClassifyPageOutcome {
+    Eligible,
+    NoImages,
+    VisibleText,
+    VisibleDrawing,
+    FormXobject,
+    UnsupportedText,
+    TaggedContent,
+    OptionalContent,
+}
+
+impl ClassifyPageOutcome {
+    fn from_source_outcome(outcome: Option<ReplacePageOutcome>) -> Result<Self> {
+        Ok(match outcome {
+            None => Self::Eligible,
+            Some(ReplacePageOutcome::NoImages) => Self::NoImages,
+            Some(ReplacePageOutcome::VisibleText) => Self::VisibleText,
+            Some(ReplacePageOutcome::VisibleDrawing) => Self::VisibleDrawing,
+            Some(ReplacePageOutcome::FormXobject) => Self::FormXobject,
+            Some(ReplacePageOutcome::UnsupportedText) => Self::UnsupportedText,
+            Some(ReplacePageOutcome::TaggedContent) => Self::TaggedContent,
+            Some(ReplacePageOutcome::OptionalContent) => Self::OptionalContent,
+            Some(ReplacePageOutcome::Replaced | ReplacePageOutcome::NotSmaller) => {
+                return Err(
+                    "source-only page classification cannot return a replacement outcome".into(),
+                );
+            }
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClassifyPageEntry {
+    page_number: u32,
+    outcome: ClassifyPageOutcome,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClassifyPageImagesReport {
+    format: &'static str,
+    page_count: u32,
+    pages: Vec<ClassifyPageEntry>,
+}
+
+const CLASSIFY_PAGE_IMAGES_FORMAT: &str = "evb-pdf-classify-page-images";
+
 pub(crate) fn read_replace_page_images_file(path: &Path) -> Result<ReplacePageImagesFile> {
     validate_replace_page_images(read_json_sidecar(path, "replace-page-images instructions")?)
 }
@@ -86,6 +136,98 @@ struct LoadedReplacement<R> {
     document: Document,
     resolver: PageTreeResolver,
     copied: HashMap<ObjectId, ObjectId>,
+}
+
+pub(crate) fn write_classify_page_images_path(
+    input_path: &Path,
+    page_numbers: Option<&[u32]>,
+    output: &mut impl Write,
+) -> Result<()> {
+    let (file, len) = open_source_file(input_path)?;
+    let bytes = classify_page_images_from_source(file, len, page_numbers.unwrap_or(&[]))?;
+    output.write_all(&bytes)?;
+    Ok(())
+}
+
+/// Source-only preflight for `replace-page-images`: classifies each requested
+/// page (or every page `1..=page_count` when `page_numbers` is empty) using the
+/// exact source-only checks that `replace_page_images` runs before reading any
+/// replacement raster.
+pub(crate) fn classify_page_images_from_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    page_numbers: &[u32],
+) -> Result<Vec<u8>> {
+    validate_classify_page_numbers(page_numbers)?;
+    let (source, mut incremental) = if page_numbers.is_empty() {
+        let mut pdf = SourcePdf::open_append_base(source, len)
+            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+        let base = pdf
+            .take_append_base()
+            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+        (pdf, base)
+    } else {
+        SourcePdf::open_page_content_append_base(source, len, page_numbers)
+            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?
+    };
+    let report = classify_page_images_in(
+        &mut incremental,
+        Some(&source as StructuralSource),
+        page_numbers,
+    )?;
+    Ok(serde_json::to_vec(&report)?)
+}
+
+fn validate_classify_page_numbers(page_numbers: &[u32]) -> Result<()> {
+    let mut seen = HashSet::with_capacity(page_numbers.len());
+    for &page_number in page_numbers {
+        if page_number == 0 {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "classify-page-images page numbers are one-based",
+            ));
+        }
+        if !seen.insert(page_number) {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "classify-page-images names a page more than once",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn classify_page_images_in(
+    incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    requested_pages: &[u32],
+) -> Result<ClassifyPageImagesReport> {
+    assert_plaintext_base(
+        incremental.get_prev_documents(),
+        "Encrypted PDFs are not supported by native page ops",
+    )?;
+    let resolver = PageTreeResolver::new(&incremental.previous_document)?;
+    let total_pages = resolver.page_count();
+    let page_numbers: Vec<u32> = if requested_pages.is_empty() {
+        (1..=total_pages).collect()
+    } else {
+        requested_pages.to_vec()
+    };
+    let mut pages = Vec::with_capacity(page_numbers.len());
+    for page_number in page_numbers {
+        let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
+        let classification =
+            inspect_source_page_for_replacement(incremental, structural, page_id, false, true)?;
+        pages.push(ClassifyPageEntry {
+            page_number,
+            outcome: ClassifyPageOutcome::from_source_outcome(classification.outcome)?,
+        });
+    }
+    Ok(ClassifyPageImagesReport {
+        format: CLASSIFY_PAGE_IMAGES_FORMAT,
+        page_count: total_pages,
+        pages,
+    })
 }
 
 pub(crate) fn write_replace_page_images_path(
@@ -356,46 +498,68 @@ fn reachable_stream_bytes(document: &Document, roots: &[&Object]) -> Result<u64>
     Ok(total)
 }
 
-/// Reads the page's content streams that a structural load left unread, and
-/// whether the `/Contents` tree is valid and fits the content ceiling. A page
-/// whose tree is unreadable or exceeds the ceiling is left unsupported without
-/// stopping the other pages.
+fn release_materialized_base_streams(
+    incremental: &mut IncrementalDocument,
+    stream_ids: &[ObjectId],
+) {
+    for &id in stream_ids {
+        if let Some(Object::Stream(stream)) = incremental.previous_document.objects.get_mut(&id) {
+            stream.content.clear();
+            stream.content.shrink_to_fit();
+            incremental.unavailable_base_streams.insert(id);
+        }
+    }
+}
+
+/// Reads the page's content streams that a structural load left unread,
+/// returning the stream IDs newly materialized by this call, or `None` when
+/// the `/Contents` tree is unreadable or exceeds the content ceiling.
 fn materialize_page_contents(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     page_id: ObjectId,
-) -> Result<bool> {
+) -> Result<Option<Vec<ObjectId>>> {
     let Ok(page) = incremental.previous_document.get_dictionary(page_id) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(items) = collect_page_contents(&incremental.previous_document, page) else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut content_ids = Vec::with_capacity(items.len());
     for item in items {
         match item {
             PageContentItem::Indirect(id) => content_ids.push(id),
             PageContentItem::Inline(_) => {}
-            PageContentItem::Unresolved(_) => return Ok(false),
+            PageContentItem::Unresolved(_) => return Ok(None),
         }
     }
     let Some(source) = structural else {
-        return Ok(true);
+        return Ok(Some(Vec::new()));
     };
+    let mut materialized = Vec::new();
     for content_id in content_ids {
+        let was_unavailable = incremental.unavailable_base_streams.contains(&content_id);
         match incremental.materialize_base_stream(source, content_id, MAX_REPLACEMENT_CONTENT_BYTES)
         {
-            Ok(()) => {}
+            Ok(()) => {
+                if was_unavailable {
+                    materialized.push(content_id);
+                }
+            }
             Err(error)
                 if error.downcast_ref::<NativeError>().map(|error| error.code)
                     == Some(NativeErrorCode::TooLarge) =>
             {
-                return Ok(false)
+                release_materialized_base_streams(incremental, &materialized);
+                return Ok(None);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                release_materialized_base_streams(incremental, &materialized);
+                return Err(error);
+            }
         }
     }
-    Ok(true)
+    Ok(Some(materialized))
 }
 
 /// Whether an image draws over the whole page view with nothing showing
@@ -552,29 +716,68 @@ fn classify_page(
     Ok((!draws_image).then_some(ReplacePageOutcome::NoImages))
 }
 
-fn replace_page_images(
+struct SourcePageClassification {
+    outcome: Option<ReplacePageOutcome>,
+    source_bytes: u64,
+    hidden_text: Option<(Vec<ContentOperation>, Dictionary)>,
+}
+
+/// Evaluates every replacement eligibility check that depends only on the
+/// source page. Shared by `classify-page-images` and `replace-page-images` so
+/// preflight skipping and the authoritative writer check cannot drift.
+fn inspect_source_page_for_replacement(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     page_id: ObjectId,
-    replacement: &mut LoadedReplacement<impl Sized>,
-    replacement_page_id: ObjectId,
-    max_byte_ratio: f64,
-) -> Result<(ReplacePageOutcome, u64, u64)> {
-    if !materialize_page_contents(incremental, structural, page_id)? {
-        return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
+    compute_source_bytes: bool,
+    release_contents: bool,
+) -> Result<SourcePageClassification> {
+    let Some(materialized) = materialize_page_contents(incremental, structural, page_id)? else {
+        return Ok(SourcePageClassification {
+            outcome: Some(ReplacePageOutcome::UnsupportedText),
+            source_bytes: 0,
+            hidden_text: None,
+        });
+    };
+    let result = inspect_materialized_source_page(
+        &incremental.previous_document,
+        page_id,
+        compute_source_bytes,
+    );
+    if release_contents {
+        release_materialized_base_streams(incremental, &materialized);
     }
-    let document = &incremental.previous_document;
+    result
+}
+
+fn inspect_materialized_source_page(
+    document: &Document,
+    page_id: ObjectId,
+    compute_source_bytes: bool,
+) -> Result<SourcePageClassification> {
     let page = document.get_dictionary(page_id)?;
     let Ok(content_items) = collect_page_contents(document, page) else {
-        return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
+        return Ok(SourcePageClassification {
+            outcome: Some(ReplacePageOutcome::UnsupportedText),
+            source_bytes: 0,
+            hidden_text: None,
+        });
     };
     let Some(content_bytes) =
         decode_page_contents_strict(document, &content_items, MAX_REPLACEMENT_CONTENT_BYTES)
     else {
-        return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
+        return Ok(SourcePageClassification {
+            outcome: Some(ReplacePageOutcome::UnsupportedText),
+            source_bytes: 0,
+            hidden_text: None,
+        });
     };
     let Some(content) = parse_content(&content_bytes)?.ok() else {
-        return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
+        return Ok(SourcePageClassification {
+            outcome: Some(ReplacePageOutcome::UnsupportedText),
+            source_bytes: 0,
+            hidden_text: None,
+        });
     };
     let mut drawn = Vec::new();
     let outcome = classify_page(
@@ -584,27 +787,39 @@ fn replace_page_images(
         &content.operations,
         &mut drawn,
     )?;
-    let content_roots: Vec<Object> = content_items
-        .iter()
-        .filter_map(|item| match item {
-            PageContentItem::Indirect(id) => Some(Object::Reference(*id)),
-            PageContentItem::Inline(stream) => Some(Object::Stream((*stream).clone())),
-            PageContentItem::Unresolved(_) => None,
-        })
-        .collect();
-    let source_bytes = reachable_stream_bytes(
-        document,
-        &[&Object::Array(content_roots), &Object::Array(drawn)],
-    )?;
+    let source_bytes = if compute_source_bytes {
+        let content_roots: Vec<Object> = content_items
+            .iter()
+            .filter_map(|item| match item {
+                PageContentItem::Indirect(id) => Some(Object::Reference(*id)),
+                PageContentItem::Inline(stream) => Some(Object::Stream((*stream).clone())),
+                PageContentItem::Unresolved(_) => None,
+            })
+            .collect();
+        reachable_stream_bytes(
+            document,
+            &[&Object::Array(content_roots), &Object::Array(drawn)],
+        )?
+    } else {
+        0
+    };
     if let Some(outcome) = outcome {
-        return Ok((outcome, source_bytes, 0));
+        return Ok(SourcePageClassification {
+            outcome: Some(outcome),
+            source_bytes,
+            hidden_text: None,
+        });
     }
 
     // The page's hidden text, kept in its own coordinates. Its fonts are the
     // page's own objects (including fonts selected via ExtGState /Font), so
     // the new resources only name them again with explicit `Tf` operators.
     let Ok(extracted) = text_operations_from_content(document, page_id, content, None) else {
-        return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
+        return Ok(SourcePageClassification {
+            outcome: Some(ReplacePageOutcome::UnsupportedText),
+            source_bytes,
+            hidden_text: None,
+        });
     };
     let has_text = extracted
         .operations
@@ -616,7 +831,11 @@ fn replace_page_images(
             || extracted.show_without_font
             || !extracted.missing_fonts.is_empty()
         {
-            return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
+            return Ok(SourcePageClassification {
+                outcome: Some(ReplacePageOutcome::UnsupportedText),
+                source_bytes,
+                hidden_text: None,
+            });
         }
         for (name, font) in extracted.fonts {
             if document
@@ -625,12 +844,38 @@ fn replace_page_images(
                 .and_then(|object| object.as_dict().ok())
                 .is_none()
             {
-                return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
+                return Ok(SourcePageClassification {
+                    outcome: Some(ReplacePageOutcome::UnsupportedText),
+                    source_bytes,
+                    hidden_text: None,
+                });
             }
             fonts.set(name, font);
         }
     }
 
+    Ok(SourcePageClassification {
+        outcome: None,
+        source_bytes,
+        hidden_text: has_text.then_some((extracted.operations, fonts)),
+    })
+}
+
+fn replace_page_images(
+    incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    page_id: ObjectId,
+    replacement: &mut LoadedReplacement<impl Sized>,
+    replacement_page_id: ObjectId,
+    max_byte_ratio: f64,
+) -> Result<(ReplacePageOutcome, u64, u64)> {
+    let classification =
+        inspect_source_page_for_replacement(incremental, structural, page_id, true, false)?;
+    let source_bytes = classification.source_bytes;
+    if let Some(outcome) = classification.outcome {
+        return Ok((outcome, source_bytes, 0));
+    }
+    let document = &incremental.previous_document;
     let view = resolve_page_view(document, page_id)?;
     let rotation = resolve_page_rotation(document, page_id)?;
     let replacement_view = resolve_page_view(&replacement.document, replacement_page_id)?;
@@ -642,11 +887,14 @@ fn replace_page_images(
         ContentOperation::new("Do", vec![Object::Name(REPLACEMENT_XOBJECT_NAME.into())]),
         ContentOperation::new("Q", vec![]),
     ];
-    if has_text {
+    let fonts = if let Some((hidden_ops, fonts)) = classification.hidden_text {
         operations.push(ContentOperation::new("q", vec![]));
-        operations.extend(extracted.operations);
+        operations.extend(hidden_ops);
         operations.push(ContentOperation::new("Q", vec![]));
-    }
+        fonts
+    } else {
+        Dictionary::new()
+    };
     let mut page_stream = Stream::new(Dictionary::new(), Content { operations }.encode()?);
     page_stream.compress()?;
 
@@ -747,7 +995,11 @@ mod tests {
         let mut incremental = IncrementalDocument::from_document(document, 0, None);
         incremental.unavailable_base_streams.insert(content);
         let too_large = Refusing(NativeErrorCode::TooLarge);
-        assert!(!materialize_page_contents(&mut incremental, Some(&too_large), page).unwrap());
+        assert!(
+            materialize_page_contents(&mut incremental, Some(&too_large), page)
+                .unwrap()
+                .is_none()
+        );
         // Any other failure to read still stops the operation.
         let broken = Refusing(NativeErrorCode::Io);
         assert!(materialize_page_contents(&mut incremental, Some(&broken), page).is_err());

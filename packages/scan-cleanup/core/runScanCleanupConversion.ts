@@ -2338,18 +2338,18 @@ async function executeScanCleanupBatch({
                 path: string;
             }> = [];
             for (const item of stagedItems) {
-                targets.push(
-                    {
-                        pageNumber: item.plan.pageNumber,
-                        kind: 'input',
-                        path: item.pageInput.inputPath,
-                    },
-                    {
+                targets.push({
+                    pageNumber: item.plan.pageNumber,
+                    kind: 'input',
+                    path: item.pageInput.inputPath,
+                });
+                if (item.pageInput.analysisInputPath !== item.pageInput.inputPath) {
+                    targets.push({
                         pageNumber: item.plan.pageNumber,
                         kind: 'analysis',
                         path: item.pageInput.analysisInputPath,
-                    },
-                );
+                    });
+                }
             }
             const results = await Promise.allSettled(targets.map((target) => rm(target.path, {force: true})));
             const failedByPage = new Map<
@@ -2428,7 +2428,7 @@ async function executeScanCleanupBatch({
                     resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, policy.rasterMaxPixels),
                 );
                 try {
-                    await renderScanCleanupConversionPageRasters(renderer, {
+                    const resolvedAnalysisInputPath = await renderScanCleanupConversionPageRasters(renderer, {
                         paths,
                         log,
                         pageNumber: plan.pageNumber,
@@ -2444,8 +2444,11 @@ async function executeScanCleanupBatch({
                         analysisLimits,
                         format: rasterHandoff.format,
                     });
-                    const [inputStat, analysisStat] = await Promise.all([stat(pageInput.inputPath), stat(pageInput.analysisInputPath)]);
-                    const sharedInode = inputStat.ino !== 0 && inputStat.ino === analysisStat.ino;
+                    pageInput.analysisInputPath = resolvedAnalysisInputPath;
+                    item.manifestPage.analysisInputPath = resolvedAnalysisInputPath;
+                    const sharedInode = pageInput.analysisInputPath === pageInput.inputPath;
+                    const inputStat = await stat(pageInput.inputPath);
+                    const analysisStat = sharedInode ? inputStat : await stat(pageInput.analysisInputPath);
                     const actualBytes = sharedInode ? inputStat.size : inputStat.size + analysisStat.size;
                     stagedFileSizes.set(plan.pageNumber, {
                         inputBytes: inputStat.size,
@@ -2486,7 +2489,9 @@ async function executeScanCleanupBatch({
                 const releasedAnalysisPages = new Set<number>();
                 const sourcePageNumberByManifestIndex = new Map(chunkItems.map((item, index) => [index + 1, item.plan.pageNumber]));
                 const analysisPathBySourcePage = new Map(
-                    chunkItems.map((item) => [item.plan.pageNumber, item.pageInput.analysisInputPath]),
+                    chunkItems
+                        .filter((item) => item.pageInput.analysisInputPath !== item.pageInput.inputPath)
+                        .map((item) => [item.plan.pageNumber, item.pageInput.analysisInputPath]),
                 );
                 const activePages = createScanCleanupActivePageTracker();
                 const reportNativeProgress = (nativeProgress: TNativeScanCleanupProgressV3) => {

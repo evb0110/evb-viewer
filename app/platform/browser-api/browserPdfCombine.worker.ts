@@ -197,7 +197,10 @@ async function handleCombinePdfsRequest(request: TBrowserPdfCombineWorkerRequest
         totalInputBytes = addInputBytes(totalInputBytes, input);
     }
 
-    const inputs = await Promise.all(request.payload.inputs.map((input) => prepareWorkerInput(input)));
+    const inputs: IBrowserPdfCombineInput[] = [];
+    for (const input of request.payload.inputs) {
+        inputs.push(await prepareWorkerInput(input));
+    }
     let wasmImagePreprocessing = request.payload.wasmImagePreprocessing;
     if (wasmImagePreprocessing?.pageSpecs) {
         const pageSpecs = [];

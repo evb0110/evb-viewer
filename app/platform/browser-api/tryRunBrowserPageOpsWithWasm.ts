@@ -65,7 +65,14 @@ type TBrowserPageOpsWasmRequestType = keyof IBrowserPageOpsWasmRequestMap;
 
 /** Requests that take their document as a Blob through file framing. */
 type TFileReadType =
-    'getPageGeometry' | 'readPageSizes' | 'appendAdmission' | 'parseAnnotations' | 'readCatalog' | 'conformance' | 'ocrTextVisibility';
+    | 'getPageGeometry'
+    | 'readPageSizes'
+    | 'appendAdmission'
+    | 'parseAnnotations'
+    | 'readCatalog'
+    | 'conformance'
+    | 'ocrTextVisibility'
+    | 'classifyPageImages';
 /** Requests that carry their document in the request buffer. */
 type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree' | 'decrypt'>;
 
@@ -369,6 +376,7 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
         type === 'readPageSizes' ||
         type === 'appendAdmission' ||
         type === 'ocrTextVisibility' ||
+        type === 'classifyPageImages' ||
         type === 'inspectScanCleanupPdf'
     ) {
         const parsed =
@@ -659,7 +667,8 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         type === 'parseAnnotations' ||
         type === 'readCatalog' ||
         type === 'conformance' ||
-        type === 'ocrTextVisibility'
+        type === 'ocrTextVisibility' ||
+        type === 'classifyPageImages'
     ) {
         return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure

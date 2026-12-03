@@ -62,6 +62,7 @@ export const OPERATION_CODES = {
     cropFile: 42,
     removeCropFile: 43,
     repairPageTreeFile: 44,
+    classifyPageImages: 45,
 } as const;
 
 export const REQUEST_HEADER = {

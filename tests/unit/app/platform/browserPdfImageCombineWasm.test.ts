@@ -1,5 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {deflateSync} from 'node:zlib';
 import {PDFDocument} from 'pdf-lib';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as utifModule from 'utif';
@@ -32,6 +33,91 @@ async function stubSuccessfulImageCombineWasmFetch() {
     const fetchMock = vi.fn(async () => new Response(toArrayBuffer(wasmBytes)));
     vi.stubGlobal('fetch', fetchMock);
     return fetchMock;
+}
+
+function createPngBytes(width: number, height: number, fillByte: number) {
+    const crcTable = new Uint32Array(256);
+    for (let index = 0; index < 256; index += 1) {
+        let value = index;
+        for (let bit = 0; bit < 8; bit += 1) {
+            value = (value & 1) !== 0 ? 0xedb8_8320 ^ (value >>> 1) : value >>> 1;
+        }
+        crcTable[index] = value >>> 0;
+    }
+    const crc32 = (chunk: Uint8Array) => {
+        let crc = 0xffff_ffff;
+        for (const byte of chunk) {
+            crc = crcTable[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+        }
+        return (crc ^ 0xffff_ffff) >>> 0;
+    };
+    const makeChunk = (type: string, data: Uint8Array) => {
+        const chunk = new Uint8Array(12 + data.byteLength);
+        const view = new DataView(chunk.buffer);
+        view.setUint32(0, data.byteLength, false);
+        for (let index = 0; index < 4; index += 1) {
+            chunk[4 + index] = type.charCodeAt(index);
+        }
+        chunk.set(data, 8);
+        view.setUint32(8 + data.byteLength, crc32(chunk.subarray(4, 8 + data.byteLength)), false);
+        return chunk;
+    };
+    const ihdr = new Uint8Array(13);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, width, false);
+    ihdrView.setUint32(4, height, false);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // RGB
+    const raw = new Uint8Array(height * (1 + width * 3));
+    for (let y = 0; y < height; y += 1) {
+        const rowStart = y * (1 + width * 3);
+        raw[rowStart] = 0;
+        raw.fill(fillByte, rowStart + 1, rowStart + 1 + width * 3);
+    }
+    const signature = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+    const chunks = [
+        signature,
+        makeChunk('IHDR', ihdr),
+        makeChunk('IDAT', new Uint8Array(deflateSync(raw))),
+        makeChunk('IEND', new Uint8Array()),
+    ];
+    const totalLength = chunks.reduce((sum, part) => sum + part.byteLength, 0);
+    const png = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const part of chunks) {
+        png.set(part, offset);
+        offset += part.byteLength;
+    }
+    return png;
+}
+
+function createBmpHeaderBytes(width: number, height: number) {
+    const bytes = new Uint8Array(26);
+    bytes[0] = 0x42;
+    bytes[1] = 0x4d;
+    const view = new DataView(bytes.buffer);
+    view.setUint32(18, width, true);
+    view.setInt32(22, height, true);
+    return bytes;
+}
+
+function createGifHeaderBytes(width: number, height: number) {
+    const bytes = new Uint8Array(10);
+    bytes.set(new TextEncoder().encode('GIF89a'), 0);
+    const view = new DataView(bytes.buffer);
+    view.setUint16(6, width, true);
+    view.setUint16(8, height, true);
+    return bytes;
+}
+
+function createWebpHeaderBytes(width: number, height: number) {
+    const bytes = new Uint8Array(30);
+    bytes.set(new TextEncoder().encode('RIFF'), 0);
+    bytes.set(new TextEncoder().encode('WEBPVP8 '), 8);
+    const view = new DataView(bytes.buffer);
+    view.setUint16(26, width, true);
+    view.setUint16(28, height, true);
+    return bytes;
 }
 
 function createPgmBytes(value: number) {
@@ -772,6 +858,195 @@ describe('tryCombineImageInputsWithWasm', () => {
         expect(response).not.toHaveProperty('data');
         expect(fetchMock).not.toHaveBeenCalled();
         expect(tiff).toEqual(sourceSnapshot);
+    });
+
+    it('combines mixed BMP, GIF, WebP, and PNG inputs in exact order with byte-identical PDF output', async () => {
+        await stubSuccessfulImageCombineWasmFetch();
+        const decodedEntries = [
+            {
+                fileName: 'first.bmp',
+                data: createBmpHeaderBytes(2, 1),
+                width: 2,
+                height: 1,
+                png: createPngBytes(2, 1, 0x20),
+            },
+            {
+                fileName: 'second.gif',
+                data: createGifHeaderBytes(3, 2),
+                width: 3,
+                height: 2,
+                png: createPngBytes(3, 2, 0x60),
+            },
+            {
+                fileName: 'third.webp',
+                data: createWebpHeaderBytes(4, 3),
+                width: 4,
+                height: 3,
+                png: createPngBytes(4, 3, 0xa0),
+            },
+        ];
+        const pngInput = {
+            fileName: 'fourth.png',
+            data: createPngBytes(5, 4, 0xe0),
+        };
+        const pngBySize = new Map(decodedEntries.map((entry) => [`${entry.width}x${entry.height}`, entry.png]));
+
+        let liveBitmaps = 0;
+        vi.stubGlobal(
+            'createImageBitmap',
+            vi.fn(async (blob: Blob) => {
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                const matched = decodedEntries.find(
+                    (entry) => entry.data.byteLength === bytes.byteLength && entry.data.every((byte, idx) => byte === bytes[idx]),
+                );
+                if (!matched) {
+                    throw new Error('Unexpected image blob');
+                }
+                liveBitmaps += 1;
+                let closed = false;
+                return {
+                    width: matched.width,
+                    height: matched.height,
+                    close: () => {
+                        if (!closed) {
+                            closed = true;
+                            liveBitmaps -= 1;
+                        }
+                    },
+                };
+            }),
+        );
+        class FakeOffscreenCanvas {
+            private drawnKey = '';
+            public constructor(
+                public readonly width: number,
+                public readonly height: number,
+            ) {}
+            public getContext(type: string) {
+                if (type !== '2d') {
+                    return null;
+                }
+                return {
+                    drawImage: (bitmap: {width: number; height: number}) => {
+                        this.drawnKey = `${bitmap.width}x${bitmap.height}`;
+                    },
+                };
+            }
+            public async convertToBlob() {
+                const png = pngBySize.get(this.drawnKey);
+                if (!png) {
+                    throw new Error(`No PNG payload for ${this.drawnKey}`);
+                }
+                return new Blob([png], {type: 'image/png'});
+            }
+        }
+        vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+
+        const mixedResponse = await runBrowserPdfCombineWorker([
+            ...decodedEntries.map(({fileName, data}) => ({
+                fileName,
+                data,
+            })),
+            pngInput,
+        ]);
+
+        expect(mixedResponse).toMatchObject({
+            id: 1,
+            type: 'combinePdfs',
+            ok: true,
+        });
+        if (
+            !mixedResponse ||
+            typeof mixedResponse !== 'object' ||
+            !('data' in mixedResponse) ||
+            !(mixedResponse.data instanceof Uint8Array)
+        ) {
+            throw new Error('Expected mixed combine worker output bytes');
+        }
+        expect(liveBitmaps).toBe(0);
+
+        const combined = await PDFDocument.load(mixedResponse.data);
+        expect(combined.getPages().map((page) => page.getSize())).toEqual([
+            {width: 2, height: 1},
+            {width: 3, height: 2},
+            {width: 4, height: 3},
+            {width: 5, height: 4},
+        ]);
+
+        vi.resetModules();
+        const directPngResponse = await runBrowserPdfCombineWorker([
+            {fileName: 'first.png', data: decodedEntries[0]!.png},
+            {fileName: 'second.png', data: decodedEntries[1]!.png},
+            {fileName: 'third.png', data: decodedEntries[2]!.png},
+            pngInput,
+        ]);
+        if (
+            !directPngResponse ||
+            typeof directPngResponse !== 'object' ||
+            !('data' in directPngResponse) ||
+            !(directPngResponse.data instanceof Uint8Array)
+        ) {
+            throw new Error('Expected direct PNG combine worker output bytes');
+        }
+        expect(Buffer.from(mixedResponse.data).equals(Buffer.from(directPngResponse.data))).toBe(true);
+    });
+
+    it('surfaces invalid image decode failures cleanly and closes decoded bitmaps on failure', async () => {
+        const fetchMock = await stubSuccessfulImageCombineWasmFetch();
+        let closedBitmaps = 0;
+        vi.stubGlobal(
+            'createImageBitmap',
+            vi.fn(async () => ({
+                width: 2,
+                height: 1,
+                close: () => {
+                    closedBitmaps += 1;
+                },
+            })),
+        );
+        class FailingOffscreenCanvas {
+            public getContext() {
+                return {
+                    drawImage: () => {
+                        throw new Error('canvas draw failed');
+                    },
+                };
+            }
+        }
+        vi.stubGlobal('OffscreenCanvas', FailingOffscreenCanvas);
+
+        const decodeFailure = await runBrowserPdfCombineWorker([
+            {
+                fileName: 'broken.webp',
+                data: createWebpHeaderBytes(2, 1),
+            },
+        ]);
+        expect(decodeFailure).toMatchObject({
+            id: 1,
+            ok: false,
+            error: 'canvas draw failed',
+        });
+        expect(decodeFailure).not.toHaveProperty('data');
+        expect(closedBitmaps).toBe(1);
+
+        vi.resetModules();
+        const headerFailure = await runBrowserPdfCombineWorker([
+            {
+                fileName: 'valid.png',
+                data: createPngBytes(2, 1, 0x40),
+            },
+            {
+                fileName: 'corrupt.gif',
+                data: Uint8Array.of(0x00, 0x01, 0x02),
+            },
+        ]);
+        expect(headerFailure).toMatchObject({
+            id: 1,
+            ok: false,
+            error: 'ERR_BROWSER_PDF_COMBINE_UNREADABLE_IMAGE_HEADER:corrupt.gif',
+        });
+        expect(headerFailure).not.toHaveProperty('data');
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('combines supported image inputs through the WASM export', async () => {
