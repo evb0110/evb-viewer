@@ -10,6 +10,7 @@ capabilities need the desktop app.
 | PDF viewing/editing        | Yes                                                   | Yes                                                    |
 | PDF + image combine        | Yes                                                   | Yes                                                    |
 | DjVu viewing/conversion    | Yes                                                   | Yes                                                    |
+| Scan cleanup               | Yes                                                   | Yes                                                    |
 | OCR + searchable PDF       | Yes                                                   | Yes, with the limits under [Browser OCR](#browser-ocr) |
 | Auto-updates               | Packaged macOS arm64 and standalone Windows x64/ARM64 | No                                                     |
 | Tabs, splits, recent files | Yes                                                   | Yes                                                    |
@@ -110,16 +111,17 @@ leaves the device. Its differences:
   read in it, which tells GitHub which language was chosen, and stays in the
   browser's storage afterwards. A run whose pages all keep their own text
   downloads nothing.
-- Large documents work as in the desktop app, up to about 2 GB, the most the
-  browser's WebAssembly engine can hold at once.
+- Large jobs depend on available browser memory, storage, and page raster limits.
 - Image cleanup works as in the desktop app: inverted (light on dark) pages
   are turned dark on light first, and Clean scan straightens and cleans the
-  page before recognition. Cleaning runs on one processor core, so a page
-  takes a few seconds longer than in the desktop app.
+  page before recognition. Cleanup can use multiple cores in supported 64-bit,
+  cross-origin-isolated browsers. When threading is unavailable, it uses a
+  single-threaded engine.
 - Early-print reading (ſ, æ, œ) works as in the desktop app; its three extra
   models (about 24 MB) download the first time a page needs them.
-- The browser draws the page with a different renderer than the desktop app,
-  so on difficult scans a few words can come out differently.
+- Both runtimes render pages for OCR with PDF.js. The desktop app uses an
+  isolated Electron renderer and stages page rasters on disk. The browser
+  renders pages within the web workspace.
 - The browser needs WebAssembly SIMD (Chrome 91, Firefox 89, Safari 16.4 or
   later) and storage for the models; a private window may not allow it.
 
@@ -132,4 +134,5 @@ leaves the device. Its differences:
 - Spanish
 - Italian
 - Portuguese
+- Portuguese (Brazil) (`pt-BR`)
 - Dutch

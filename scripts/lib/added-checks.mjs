@@ -48,6 +48,13 @@ const ELECTRON_E2E_LANE_PATH_PATTERN = /^tests\/e2e\/electron\/(nightly\/[^/]+|[
 const NON_LANE_ELECTRON_E2E_DIRS = new Set(['helpers', 'nightly']);
 const VITEST_CONFIG_PATTERN = /^vitest[A-Za-z.-]*\.config\.[cm]?[jt]s$/u;
 const WORKFLOW_PATTERN = /^\.github\/workflows\/.*\.ya?ml$/su;
+const STYLELINT_CONFIG_PATTERN = /^stylelint\.config\.mjs$/u;
+const DEPENDENCY_CRUISER_CONFIG_PATTERN = /^\.dependency-cruiser\.cjs$/u;
+const STYLELINT_PLUGIN_PATTERN = /^\s*stylelint\.createPlugin\(\s*([^,\s]+)?/u;
+const STYLELINT_RULE_PATTERN = /^\s*(?:['"]([a-z][\w/-]*)['"]|\[([\w$]+)\])\s*:/u;
+const STYLELINT_DISABLED_RULE_PATTERN = /^\s*(?:['"][a-z][\w/-]*['"]|\[[\w$]+\])\s*:\s*null\b/u;
+const ADD_ZONE_PATTERN = /^\s*addZone\(/u;
+const BOUNDARY_NAME_PATTERN = /^\s*(?:\{\s*)?name:\s*['"]([^'"]+)['"]/u;
 
 const STRING_LITERAL = String.raw`'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|\x60(?:\\[\s\S]|[^\x60\\])*\x60`;
 const OPTION_VALUE = String.raw`(?:${STRING_LITERAL}|\{[^{}]*\}|\[[^\[\]]*\]|[^,{}\[\]'"\x60])+`;
@@ -150,6 +157,26 @@ const ADDED_CHECK_LINE_PATTERNS = [
         file: /^\.oxlintrc\.json$/u,
         label: 'newly enabled lint rule',
         pattern: /^\s*"[a-z][a-z0-9/-]*":\s*(?:"error"|\[)/u,
+    },
+    {
+        file: STYLELINT_CONFIG_PATTERN,
+        label: 'new Stylelint plugin',
+        pattern: STYLELINT_PLUGIN_PATTERN,
+    },
+    {
+        file: STYLELINT_CONFIG_PATTERN,
+        label: 'new Stylelint rule',
+        pattern: STYLELINT_RULE_PATTERN,
+    },
+    {
+        file: DEPENDENCY_CRUISER_CONFIG_PATTERN,
+        label: 'new dependency boundary',
+        pattern: ADD_ZONE_PATTERN,
+    },
+    {
+        file: DEPENDENCY_CRUISER_CONFIG_PATTERN,
+        label: 'new dependency boundary',
+        pattern: BOUNDARY_NAME_PATTERN,
     },
     {
         file: /^scripts\/release\/policy\.mjs$/u,
@@ -265,10 +292,78 @@ function parseNameStatus(output) {
 
 const JSON_KEY_PATTERN = /^\s*("[^"]+"):/u;
 
+/** @param {string} path @returns {boolean} */
+function usesConfigContext(path) {
+    return STYLELINT_CONFIG_PATTERN.test(path) || DEPENDENCY_CRUISER_CONFIG_PATTERN.test(path);
+}
+
+// Both configs use indented, multiline rule declarations. Diff context keeps
+// unrelated properties out of the scan and lets value edits retain their key.
+/** @param {string[]} lines @param {string} sign @param {boolean} stylelint @returns {Array<{key: string, line: string}>} */
+function changedConfigRules(lines, sign, stylelint) {
+    const opener = stylelint ? /^rules:\s*\{/u : /^(?:forbidden:\s*\[|(?:const\s+)?boundaryRules\s*=\s*\[|boundaryRules\.push\()/u;
+    let scopeIndent = -1;
+    let scopeRecord = -1;
+    let entryIndent = -1;
+    let inComment = false;
+    const rules = [];
+    for (const [index, record] of lines.entries()) {
+        if (record[0] !== ' ' && record[0] !== sign) {
+            continue;
+        }
+        const line = record.slice(1);
+        const code = line.trimStart();
+        if (inComment || code.startsWith('/*')) {
+            inComment = !code.includes('*/');
+            continue;
+        }
+        if (!code || code.startsWith('//')) {
+            continue;
+        }
+        const indent = line.length - code.length;
+        if (indent <= scopeIndent) {
+            scopeIndent = -1;
+        }
+        if (opener.test(code)) {
+            scopeIndent = indent;
+            scopeRecord = index;
+            entryIndent = -1;
+        } else if (scopeIndent >= 0 && entryIndent === -1) {
+            entryIndent = indent;
+        }
+        if (record[0] !== sign) {
+            continue;
+        }
+        const plugin = stylelint ? STYLELINT_PLUGIN_PATTERN.exec(code) : null;
+        const rule =
+            stylelint && scopeIndent >= 0 && indent === entryIndent && !STYLELINT_DISABLED_RULE_PATTERN.test(code)
+                ? STYLELINT_RULE_PATTERN.exec(code)
+                : null;
+        const boundary = !stylelint && scopeIndent >= 0 && indent > scopeIndent ? BOUNDARY_NAME_PATTERN.exec(code) : null;
+        if (plugin) {
+            rules.push({key: `plugin:${plugin[1] ?? code}`, line});
+        } else if (rule) {
+            rules.push({key: `rule:${scopeRecord}:${rule[1] ?? rule[2]}`, line});
+        } else if (boundary || (!stylelint && ADD_ZONE_PATTERN.test(code))) {
+            rules.push({key: boundary?.[1] ?? code.trimEnd(), line});
+        }
+    }
+    return rules;
+}
+
 // A new value under a JSON key the same diff removes (a package.json script
 // whose command changed) edits an existing check rather than adding one.
-/** @param {string[]} lines @returns {Map<number, string>} */
-function addedLinesOf(lines) {
+/** @param {string[]} lines @param {string} path @returns {Map<number, string>} */
+function addedLinesOf(lines, path) {
+    if (usesConfigContext(path)) {
+        const stylelint = STYLELINT_CONFIG_PATTERN.test(path);
+        const removed = new Set(changedConfigRules(lines, '-', stylelint).map(({key}) => key));
+        return new Map(
+            changedConfigRules(lines, '+', stylelint)
+                .filter(({key}) => !removed.has(key))
+                .map(({line}, index) => [index + 1, line]),
+        );
+    }
     const removedKeys = new Set(
         lines
             .filter((line) => line.startsWith('-') && !line.startsWith('---'))
@@ -385,7 +480,7 @@ function parseAddedLinesByPath(diff) {
     /** @type {Map<string, Map<number, string>>} */
     const addedByPath = new Map();
     for (const [filePath, lines] of rawDiffByPath) {
-        addedByPath.set(filePath, addedLinesOf(lines));
+        addedByPath.set(filePath, addedLinesOf(lines, filePath));
     }
     return addedByPath;
 }
@@ -527,7 +622,7 @@ function findStagedAddedChecksAgainst(cwd, base) {
                           '--cached',
                           '--src-prefix=a/',
                           '--dst-prefix=b/',
-                          '-U0',
+                          lineRulePaths.some(usesConfigContext) ? '-U999999' : '-U0',
                           '--no-renames',
                           ...base,
                           '--',
@@ -582,7 +677,7 @@ function findCommitAddedChecks(commit, parent, cwd) {
                           '-p',
                           '--src-prefix=a/',
                           '--dst-prefix=b/',
-                          '-U0',
+                          lineRulePaths.some(usesConfigContext) ? '-U999999' : '-U0',
                           '--no-renames',
                           commit,
                           '--',

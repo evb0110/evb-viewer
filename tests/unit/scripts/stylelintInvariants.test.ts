@@ -50,6 +50,37 @@ describe('Stylelint invariants', () => {
         ).resolves.toHaveLength(3);
     });
 
+    it('requires tokens for literal foreground, background, and border colors', async () => {
+        const codeFilename = 'app/components/fixture.css';
+        const rawColors = `.fixture {
+            color: red;
+            background-color: #fff;
+            border-color: rgb(0 0 0);
+        }`;
+        const invalid = await stylelint.lint({code: rawColors, codeFilename, config: stylelintConfig});
+        expect(invalid.results.flatMap((result) => result.warnings.map((warning) => warning.rule))).toEqual(
+            Array<string>(3).fill('declaration-property-value-disallowed-list'),
+        );
+
+        const valid = await stylelint.lint({
+            code: `.fixture {
+                color: var(--ui-text);
+                background-color: transparent;
+                border-color: currentcolor;
+            }`,
+            codeFilename,
+            config: stylelintConfig,
+        });
+        expect(valid.results.flatMap((result) => result.warnings)).toEqual([]);
+
+        const tokenSheet = await stylelint.lint({
+            code: ':root { color: #ffffff; }',
+            codeFilename: 'app/assets/css/main.css',
+            config: stylelintConfig,
+        });
+        expect(tokenSheet.results.flatMap((result) => result.warnings)).toEqual([]);
+    });
+
     it('rejects unapproved important declarations through Stylelint', async () => {
         await expect(lintStyle('evb/important-policy', '.fixture { color: red; }', 'app/components/fixture.css')).resolves.toHaveLength(0);
         await expect(

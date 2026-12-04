@@ -27,7 +27,7 @@ same address, and `GET /health` returns the server identity along with the
 tools, resources, and prompts it offers.
 
 Every request needs the header `Authorization: Bearer <token>`. The app creates
-the token on first start and keeps it in `agent-mcp-token.txt` in its user data
+the token on first start and keeps it in `agent-mcp/bearer-token` in its user data
 folder; setting `EVB_MCP_TOKEN` before launch uses that value instead. The Codex
 registration made from Settings includes it.
 
@@ -56,6 +56,3 @@ The capability registry is deliberately indirect: `evb_list_capabilities` and
 `evb_describe_capability` keep the top-level tool list small while still
 exposing annotation, note, bookmark, page-label, OCR, UI, file, export, page,
 history, search, and navigation actions.
-
-The architecture, including how requests are scoped, is in
-[docs/architecture/mcp.md](../architecture/mcp.md).

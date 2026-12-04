@@ -1,6 +1,10 @@
+import {hash} from 'node:crypto';
+import {existsSync, readFileSync} from 'node:fs';
 import {describe, expect, it} from 'vitest';
 import {
     AVAILABLE_OCR_LANGUAGES,
+    BUNDLED_OCR_LANGUAGE_CODES,
+    EARLY_PRINT_MODEL_CODES,
     getOcrLanguageScript,
     getOcrModelDownloadUrl,
     getOcrModelSourcePath,
@@ -8,14 +12,72 @@ import {
     OCR_LANGUAGE_MODEL_BYTES,
     OCR_LANGUAGE_MODEL_SHA256,
     OCR_MAX_LANGUAGES_PER_PAGE,
+    OCR_MODEL_CODES,
+    OCR_MODEL_SUBLANGUAGES,
     TESSDATA_BEST_REF,
+    type TOcrModelCode,
     validateOcrLanguageSelection,
     withOcrModelSublanguages,
 } from '@contracts/ocrLanguages';
 
 const RIGHT_TO_LEFT_SCRIPTS = new Set(['hebrew', 'arabic', 'syriac']);
+const tessdataDirectory = new URL('../../../resources/tesseract/tessdata/', import.meta.url);
+
+function loadedSublanguages(code: TOcrModelCode): TOcrModelCode[] {
+    return (OCR_MODEL_SUBLANGUAGES[code] ?? []).filter((entry): entry is TOcrModelCode => !entry.startsWith('~'));
+}
+
+function reachableModels(code: TOcrModelCode, path: readonly TOcrModelCode[] = []): TOcrModelCode[] {
+    expect(path, `OCR sub-language cycle: ${[...path, code].join(' → ')}`).not.toContain(code);
+    return [code, ...loadedSublanguages(code).flatMap((entry) => reachableModels(entry, [...path, code]))];
+}
 
 describe('OCR language registry', () => {
+    it('pins an exact digest and byte size for every language and auxiliary model', () => {
+        const languageCodes = AVAILABLE_OCR_LANGUAGES.map(({code}) => code);
+        expect(new Set(languageCodes).size).toBe(languageCodes.length);
+        // The development tessdata archive still carries spa_old alongside the early-print models.
+        const modelCodes = [...new Set<TOcrModelCode>([...languageCodes, ...EARLY_PRINT_MODEL_CODES, 'spa_old'])].sort();
+        expect(Object.keys(OCR_LANGUAGE_MODEL_SHA256).sort()).toEqual(modelCodes);
+        expect(Object.keys(OCR_LANGUAGE_MODEL_BYTES).sort()).toEqual(modelCodes);
+        for (const code of modelCodes) {
+            expect(OCR_LANGUAGE_MODEL_SHA256[code], code).toMatch(/^[a-f0-9]{64}$/u);
+            const bytes = OCR_LANGUAGE_MODEL_BYTES[code];
+            expect(Number.isSafeInteger(bytes), code).toBe(true);
+            expect(bytes, code).toBeGreaterThan(0);
+        }
+    });
+
+    it('resolves registered sub-language dependencies without cycles or duplicate models', () => {
+        const registered = new Set<string>(Object.keys(OCR_LANGUAGE_MODEL_SHA256));
+        for (const [code, entries] of Object.entries(OCR_MODEL_SUBLANGUAGES)) {
+            expect(registered.has(code), code).toBe(true);
+            for (const entry of entries) {
+                if (entry.startsWith('~')) {
+                    // Tesseract exclusions can name upstream models absent from our registry.
+                    expect(entry, code).toMatch(/^~[a-z][a-z0-9_]*$/u);
+                } else {
+                    expect(registered.has(entry), `${code} loads ${entry}`).toBe(true);
+                }
+            }
+        }
+
+        for (const code of OCR_MODEL_CODES) {
+            const expanded = withOcrModelSublanguages([code]);
+            expect(new Set(expanded).size, code).toBe(expanded.length);
+            expect(new Set(expanded), code).toEqual(new Set(reachableModels(code)));
+        }
+    });
+
+    it.skipIf(!existsSync(tessdataDirectory))('matches the bundled tessdata digests and bytes when resources are installed', () => {
+        expect(BUNDLED_OCR_LANGUAGE_CODES).toEqual(expect.arrayContaining(['eng', 'rus']));
+        for (const code of BUNDLED_OCR_LANGUAGE_CODES) {
+            const model = readFileSync(new URL(`${code}.traineddata`, tessdataDirectory));
+            expect(model.length, code).toBe(OCR_LANGUAGE_MODEL_BYTES[code]);
+            expect(hash('sha256', model), code).toBe(OCR_LANGUAGE_MODEL_SHA256[code]);
+        }
+    });
+
     it('gives each language its writing system and reading direction separately', () => {
         for (const language of AVAILABLE_OCR_LANGUAGES) {
             expect(language.script, language.code).not.toBe('rtl');

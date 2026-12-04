@@ -331,6 +331,8 @@ export const BrowserLogger = {
         emitThrottled('warn', section, key, intervalMs, message, data);
     },
 
+    /** Logs at debug level, which packaged builds drop by default unless forced.
+     * Use warn() or error() for user-impacting failures or refusals. */
     diagnostic: (section: string, message: string, data?: TLazyValue) => {
         const warnForced = isDiagnosticWarnForced();
         emitLog(warnForced ? 'warn' : 'debug', section, message, data, {

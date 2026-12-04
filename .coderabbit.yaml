@@ -30,53 +30,30 @@ reviews:
   path_instructions:
     - path: "app/**"
       instructions: >-
-        Prioritize runtime correctness, Vue reactivity and lifecycle cleanup,
-        concurrency and stale-state hazards, document identity and revision
-        safety, and observable user regressions. Avoid purely stylistic comments
-        already covered by linting. Enforce the Design and UI sections of
-        docs/architecture/design-charter.md, especially single ownership of state and lifecycle,
-        design tokens, and en/ru localization parity.
+        Flag observable regressions in Vue reactivity, lifecycle cleanup,
+        concurrent updates, document identity, and revision handling.
     - path: "electron/**"
       instructions: >-
-        Prioritize IPC trust boundaries, sender and payload validation, process
-        lifecycle cleanup, path and shell safety, least privilege, and behavior
-        across macOS, Windows, and Linux. Enforce the Design section of
-        docs/architecture/design-charter.md, especially validation only at trust boundaries and
-        reuse of shared contract schemas rather than a second representation.
+        Check IPC sender and payload validation, process cleanup, path and
+        shell safety, and behavior across macOS, Windows, and Linux.
     - path: "native/**"
       instructions: >-
-        Prioritize memory and integer safety, ownership and cleanup, malformed
-        input handling, deterministic output, and portable behavior across the
-        supported build targets. Enforce the Design and Native and CI sections of
-        docs/architecture/design-charter.md, especially replacing a stage rather than appending
-        another corrective one, and updating behavior-pinning integration tests
-        under native/*/tests/ in the same commit as an intentional change.
+        Check memory and integer safety, malformed input handling, resource
+        cleanup, and deterministic output across supported targets.
     - path: "tests/**"
       instructions: >-
-        Check that tests assert externally meaningful behavior, cover the
-        regression and its failure modes, avoid timing-dependent flakiness, and
-        clean up global state, processes, files, mocks, and timers. Flag
-        scheduling-dependent assertions, including packet-count assertions, and
-        mutable console or error collectors shared across it() blocks. Flag
-        wall-clock timing budgets and heavy multi-hundred-MiB stress fixtures in
-        gating lanes in ci.yml. Use ci-nightly.yml for those checks. Enforce the
-        Design section of docs/architecture/design-charter.md, especially shared harnesses over
-        feature-local copies and at most one real-app proof per scenario.
+        Check coverage of observable regressions and failure modes. Flag
+        timing or scheduling assumptions, leaked state or resources, mutable
+        collectors shared across it() blocks, and wall-clock budgets or heavy
+        stress fixtures in gating ci.yml lanes.
     - path: "scripts/**"
       instructions: >-
-        Prioritize fail-closed behavior, safe path handling, reproducibility,
-        cleanup, cross-platform shell behavior, and preservation of release and
-        verification invariants. Enforce the Design and Native and CI sections of
-        docs/architecture/design-charter.md, especially extending an existing verification
-        mechanism instead of adding a parallel one, and keeping OCR language models
-        in sync with the canonical registry per the OCR section.
+        Check safe path handling, reproducibility, cleanup, cross-platform
+        shell behavior, and verification that fails closed.
     - path: ".github/workflows/**"
       instructions: >-
-        Prioritize least-privilege permissions, untrusted pull-request input,
-        shell-injection resistance, artifact provenance, secret handling,
-        reproducibility, and fail-closed release gates. Enforce the Native and CI
-        section of docs/architecture/design-charter.md, especially that CI-only steps (coverage
-        ratchet, rust fmt/clippy, tripwires) stay wired and fail closed.
+        Check permissions, untrusted pull-request input, secret handling,
+        artifact provenance, and release gates that fail closed.
 
   auto_review:
     enabled: true

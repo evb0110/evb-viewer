@@ -109,18 +109,25 @@ describe('BrowserLogger', () => {
         );
     });
 
-    it('keeps diagnostic silent at the default level', async () => {
+    it('drops diagnostics and emits user-impacting warnings at the packaged warn default', async () => {
         const {windowStub, rendererLog} = createWindowStub();
         vi.stubGlobal('window', windowStub);
         const consoleSpies = spyOnConsole();
         const logger = await importBrowserLogger();
 
-        logger.diagnostic('pdf-nav', 'trace message');
+        logger.diagnostic('pdf-save', 'trace message');
         logger.diagnosticThrottled('pdf-nav', 'key-1', 100, 'throttled trace');
+        logger.warn('pdf-save', 'Save refused');
 
         expect(consoleSpies.debug).not.toHaveBeenCalled();
-        expect(consoleSpies.warn).not.toHaveBeenCalled();
-        expect(rendererLog).not.toHaveBeenCalled();
+        expect(consoleSpies.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('[pdf-save] Save refused'));
+        expect(rendererLog).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                level: 'warn',
+                section: 'pdf-save',
+                message: 'Save refused',
+            }),
+        );
     });
 
     it('emits diagnostic as debug when the configured level is debug', async () => {
