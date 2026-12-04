@@ -1,6 +1,8 @@
 import type {IPageGeometry, TPdfViewMode, TPrintOrientation} from '@contracts/shared';
 import type {IBrowserPageOpsWorkerResultMap, IBrowserPdfCombineCatalog, IBrowserPdfConformanceFacts} from '@contracts/browserPageOpsWorker';
 import type {
+    IClassifyPageImagesReport,
+    IInspectPdfOptimizeReport,
     IOverlayTextInstructions,
     IRecompressImagesInstructions,
     IReplacePageImagesInstructions,
@@ -163,8 +165,17 @@ export async function preparePdfForPrint(request: TPreparePdfForBrowserPrintRequ
 
 type TWriterResult<
     K extends
-        'printLayout' | 'printAppearances' | 'splitPages' | 'overlayText' | 'recompressImages' | 'replacePageImages' | 'classifyPageImages',
+        | 'printLayout'
+        | 'printAppearances'
+        | 'splitPages'
+        | 'overlayText'
+        | 'recompressImages'
+        | 'replacePageImages'
+        | 'classifyPageImages'
+        | 'inspectPdfOptimize',
 > = Exclude<IBrowserPageOpsWorkerResultMap[K], {status: 'failed'}>;
+
+type TPassOptions = Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'requireWorker'>;
 
 /**
  * Desktop's `split-pages`: the source rewritten to the instructed page tree.
@@ -218,12 +229,13 @@ export function overlayPdfTextLayers(
 
 /**
  * Desktop's `recompress-images`. `data` is the revision to append to the input
- * document, empty when no image got smaller; `report` is the CLI's report.
+ * document, empty when no image got smaller; `report` is the CLI's report,
+ * with its per-kind `summary`.
  */
 export function recompressPdfImages(
     data: Uint8Array,
     instructions: IRecompressImagesInstructions,
-    options: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'requireWorker'> = {},
+    options: TPassOptions = {},
 ): Promise<TWriterResult<'recompressImages'>> {
     return requireBrowserPageOpsWasmResult('image recompression', () =>
         runBrowserPageOpsWorkerRequest(
@@ -245,8 +257,8 @@ export function recompressPdfImages(
 export function classifyPdfPageImages(
     source: Uint8Array | Blob,
     pages: number[] = [],
-    options: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'requireWorker'> = {},
-): Promise<TWriterResult<'classifyPageImages'>> {
+    options: TPassOptions = {},
+): Promise<IClassifyPageImagesReport> {
     const blob = source instanceof Blob ? source : toPdfBlob(source);
     return requireBrowserPageOpsWasmResult('page image classification', () =>
         runBrowserPageOpsWorkerRequest(
@@ -260,6 +272,25 @@ export function classifyPdfPageImages(
     );
 }
 
+/** The document's page count, read from its page tree by range. */
+export async function readPdfPageCount(source: Blob, options: Pick<TPassOptions, 'signal'> = {}): Promise<number> {
+    const result = await requireBrowserPageOpsWasmResult<{pageCount: number}>('page count', () =>
+        runBrowserPageOpsWorkerRequest('readPageSizes', {source}, {...options, requireWorker: true}),
+    );
+    return result.pageCount;
+}
+
+/**
+ * Desktop's `inspect-pdf-optimize`: where the document's bytes are and what
+ * its images and pages are like. The engine reads `source` by range in a
+ * worker, so no copy of the whole document is made.
+ */
+export function inspectPdfOptimize(source: Blob, options: Omit<TPassOptions, 'requireWorker'> = {}): Promise<IInspectPdfOptimizeReport> {
+    return requireBrowserPageOpsWasmResult('optimize inspection', () =>
+        runBrowserPageOpsWorkerRequest('inspectPdfOptimize', {source}, {...options, requireWorker: true}),
+    );
+}
+
 /**
  * Desktop's `replace-page-images`. Instructions name each replacement PDF by
  * its index in `replacementPdfs`. `data` is the revision to append to the
@@ -269,7 +300,7 @@ export function replacePdfPageImages(
     data: Uint8Array,
     replacementPdfs: Uint8Array[],
     instructions: IReplacePageImagesInstructions,
-    options: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'requireWorker'> = {},
+    options: TPassOptions = {},
 ): Promise<TWriterResult<'replacePageImages'>> {
     return requireBrowserPageOpsWasmResult('page image replacement', () =>
         runBrowserPageOpsWorkerRequest(

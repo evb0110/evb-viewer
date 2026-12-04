@@ -9,11 +9,12 @@ import {BrowserFileWriteOutcomeError} from '@app/platform/browser-api/browserFil
 import type * as BrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
 import {cast} from '@tests/helpers/cast';
 
-const qpdfMock = vi.hoisted(() => ({runBrowserQpdfCommand: vi.fn()}));
+const qpdfMock = vi.hoisted(() => ({runBrowserQpdfCommand: vi.fn(), runBrowserQpdfOptimizeRewrite: vi.fn()}));
 
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => ({
     ...(await importOriginal<typeof BrowserQpdfEngineClient>()),
     runBrowserQpdfCommand: (...args: unknown[]) => qpdfMock.runBrowserQpdfCommand(...args),
+    runBrowserQpdfOptimizeRewrite: (...args: unknown[]) => qpdfMock.runBrowserQpdfOptimizeRewrite(...args),
 }));
 
 describe('finishBrowserPdfCandidate', () => {
@@ -102,6 +103,58 @@ describe('finishBrowserPdfCandidate', () => {
             }),
         ).rejects.toMatchObject({name: 'AbortError'});
         expect(qpdfMock.runBrowserQpdfCommand).not.toHaveBeenCalled();
+    });
+});
+
+describe('finishBrowserPdfOptimizeCandidate', () => {
+    const source = Uint8Array.from({length: 10}, (_, index) => index + 1);
+    const run = (output: Uint8Array | null, exitCode = 0) => ({exitCode, stdout: '', stderr: exitCode === 2 ? 'damaged' : '', output});
+    const flags = {fileName: 'book.pdf', compressStreams: true, linearize: false};
+
+    beforeEach(() => {
+        qpdfMock.runBrowserQpdfOptimizeRewrite.mockReset();
+    });
+
+    it('keeps a smaller rewrite, built from its two flags on a copy of the input', async () => {
+        const rewritten = Uint8Array.of(1, 2, 3);
+        qpdfMock.runBrowserQpdfOptimizeRewrite.mockResolvedValue(run(rewritten));
+        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
+
+        await expect(finishBrowserPdfOptimizeCandidate(source, flags)).resolves.toBe(rewritten);
+        const [input, optimize] = qpdfMock.runBrowserQpdfOptimizeRewrite.mock.calls[0]!;
+        expect(input).not.toBe(source);
+        expect(input).toEqual(source);
+        expect(optimize).toEqual({compressStreams: true, linearize: false});
+    });
+
+    it('keeps the input over a larger rewrite unless linearizing was asked for', async () => {
+        const larger = new Uint8Array(20);
+        qpdfMock.runBrowserQpdfOptimizeRewrite.mockResolvedValue(run(larger));
+        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
+
+        await expect(finishBrowserPdfOptimizeCandidate(source, flags)).resolves.toBeNull();
+        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, linearize: true})).resolves.toBe(larger);
+    });
+
+    it('keeps the input after a failed rewrite, unless an appended revision makes the rewrite required', async () => {
+        qpdfMock.runBrowserQpdfOptimizeRewrite.mockResolvedValue(run(null, 2));
+        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
+
+        await expect(finishBrowserPdfOptimizeCandidate(source, flags)).resolves.toBeNull();
+        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, requireRewrite: true})).rejects.toThrow(
+            'Optimize PDF could not compact book.pdf: qpdf exited with code 2: damaged',
+        );
+        qpdfMock.runBrowserQpdfOptimizeRewrite.mockRejectedValue(new Error('engine stopped'));
+        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, requireRewrite: true})).rejects.toThrow('engine stopped');
+    });
+
+    it('throws an abort instead of keeping the input', async () => {
+        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
+
+        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, signal: AbortSignal.abort()})).rejects.toMatchObject({
+            name: 'AbortError',
+        });
+        expect(qpdfMock.runBrowserQpdfOptimizeRewrite).not.toHaveBeenCalled();
     });
 });
 

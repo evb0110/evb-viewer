@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs';
 import {mkdir, readFile, stat, writeFile} from 'node:fs/promises';
 import {basename} from 'node:path';
 import {app, BrowserWindow} from 'electron';
-import type {IPdfOptimizeProgress, TPdfOptimizePreset} from '@contracts/electronApiDocuments';
+import type {IPdfOptimizeOptions, IPdfOptimizeProgress, TPdfOptimizePreset} from '@contracts/electronApiDocuments';
 import {requireRequestId} from '@contracts/shared';
 import {optimizePdfToFile} from '@electron/features/documents/main/pdfOptimization';
 import {PDF_RASTER_HOST_ORIGIN} from '@electron/pdf/pdfRasterHost';
@@ -15,6 +15,7 @@ interface IOptimizeCaseInput {
     inputPath: string;
     outputPath: string;
     preset: Exclude<TPdfOptimizePreset, 'lossless'>;
+    settings?: IPdfOptimizeOptions['settings'];
 }
 
 interface IHarnessInput {
@@ -126,12 +127,7 @@ async function runHarness() {
     };
     app.on('browser-window-created', onWindowCreated);
 
-    const runSingleOptimize = async (spec: {
-        id: string;
-        inputPath: string;
-        outputPath: string;
-        preset: Exclude<TPdfOptimizePreset, 'lossless'>;
-    }): Promise<IRunStats> => {
+    const runSingleOptimize = async (spec: IOptimizeCaseInput): Promise<IRunStats> => {
         activeCaseWindows.length = 0;
         activeCasePdftoppmInvocations = 0;
         const phases: string[] = [];
@@ -144,7 +140,10 @@ async function runHarness() {
         const result = await optimizePdfToFile(
             spec.inputPath,
             spec.outputPath,
-            {preset: spec.preset},
+            {
+                preset: spec.preset,
+                ...(spec.settings ? {settings: spec.settings} : {}),
+            },
             {
                 requestId: requireRequestId(`w05opt-candidate-${spec.id}`),
                 onProgress,

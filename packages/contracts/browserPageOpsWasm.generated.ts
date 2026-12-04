@@ -67,6 +67,7 @@ export const OPERATION_CODES = {
     extractMrcLayerFile: 47,
     renderScanCleanupRasterFile: 48,
     extractMrcDecodedFile: 49,
+    inspectPdfOptimize: 50,
 } as const;
 
 export const REQUEST_HEADER = {

@@ -10,6 +10,11 @@ import {
     requireOpenDocument,
 } from '@electron/file-access/documentStore';
 import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
+import {
+    captureProtectedSignedOriginalIdentity,
+    getProtectedSignedOriginal,
+    isSameProtectedSignedOriginalPath,
+} from '@electron/features/documents/main/signedOriginalProtection';
 import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import {isReservedTempPath} from '@electron/utils/pathValidator';
 import {addRecentFile} from '@electron/recentFiles';
@@ -22,11 +27,11 @@ import {createRequestId, parseRequestId, type TRequestId} from '@contracts/share
 import {createLogger} from '@electron/utils/createLogger';
 import {showSaveDialogWithExtension} from '@electron/features/documents/main/documentDialogCommon';
 import {normalizePdfOptimizeOptions, optimizePdfToFile} from '@electron/features/documents/main/pdfOptimization';
-import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
+import type {IDocumentsDialogContext, IDocumentsWebContentsContext} from '@electron/features/documents/documentsContexts';
 
 const logger = createLogger('documents-pdfOptimization');
 
-function getSuggestedOptimizeName(workingPath: string, senderWebContentsId: number) {
+export function getSuggestedOptimizeName(workingPath: string, senderWebContentsId: number) {
     const originalPath = getWorkingCopyOriginalPath(workingPath, senderWebContentsId)?.originalPath;
     const sourceName = originalPath ? basename(originalPath) : basename(workingPath);
     const extension = extname(sourceName).toLowerCase() || '.pdf';
@@ -34,7 +39,8 @@ function getSuggestedOptimizeName(workingPath: string, senderWebContentsId: numb
     return `${stem}-optimized${extension === '.pdf' ? extension : '.pdf'}`;
 }
 
-function createOptimizeProgressReporter(context: IDocumentsDialogContext, requestId: TRequestId) {
+/** Sends a run's progress to the window that started it. */
+export function createOptimizeProgressReporter(context: IDocumentsWebContentsContext, requestId: TRequestId) {
     const pump = createIpcProgressPump<IPdfOptimizeProgress>({
         channel: DOCUMENT_MENU_PLATFORM_FEATURE.eventChannels.onPdfOptimizeProgress,
         getTarget: () => context.sender,
@@ -91,6 +97,14 @@ export async function handleOptimizePdfAsCopy(
     }
     if (isReservedTempPath(targetPath)) {
         throw new Error('Invalid file path: cannot save into reserved application directory');
+    }
+    const openEntry = requireOpenDocument(normalizedWorkingPath, context.senderId);
+    const originalDestination = openEntry.doc.state().destination;
+    const originalIdentity =
+        getProtectedSignedOriginal(openEntry) ??
+        (originalDestination ? await captureProtectedSignedOriginalIdentity(originalDestination, openEntry.admission) : null);
+    if (originalIdentity && (await isSameProtectedSignedOriginalPath(targetPath, originalIdentity))) {
+        throw new Error('Cannot overwrite the original PDF with an optimized copy; choose a different file location.');
     }
 
     const result = await enqueueWorkingCopyMutation(normalizedWorkingPath, async (operation) => {

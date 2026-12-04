@@ -3640,6 +3640,8 @@ describe('browser page-ops WASM fast path', () => {
             source: mixedBlob,
             pages: [],
         });
+        // A CCITT scan page is eligible for rendering again but not for direct recompression,
+        // which admits JPEG and 8-bit Flate images only.
         expect(all).toEqual({
             format: 'evb-pdf-classify-page-images',
             pageCount: 4,
@@ -3647,18 +3649,26 @@ describe('browser page-ops WASM fast path', () => {
                 {
                     pageNumber: 1,
                     outcome: 'visible-text',
+                    sourceDpi: null,
+                    directRecompressEligible: false,
                 },
                 {
                     pageNumber: 2,
                     outcome: 'eligible',
+                    sourceDpi: 400,
+                    directRecompressEligible: false,
                 },
                 {
                     pageNumber: 3,
                     outcome: 'visible-text',
+                    sourceDpi: null,
+                    directRecompressEligible: false,
                 },
                 {
                     pageNumber: 4,
                     outcome: 'visible-drawing',
+                    sourceDpi: null,
+                    directRecompressEligible: false,
                 },
             ],
         });
@@ -3674,10 +3684,14 @@ describe('browser page-ops WASM fast path', () => {
                 {
                     pageNumber: 4,
                     outcome: 'visible-drawing',
+                    sourceDpi: null,
+                    directRecompressEligible: false,
                 },
                 {
                     pageNumber: 2,
                     outcome: 'eligible',
+                    sourceDpi: 400,
+                    directRecompressEligible: false,
                 },
             ],
         });

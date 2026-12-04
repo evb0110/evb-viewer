@@ -144,6 +144,7 @@ export const useWorkspaceFailureSurface = () => {
         existingReceipt?: FailureReceipt | IFailurePresentation,
         diagnostics?: IPdfPersistFailure,
         saveAs?: () => void,
+        options?: {persistFailure?: boolean},
     ) {
         if (lastReportedOperationIds.get('save') === operationId) {
             return false;
@@ -195,8 +196,10 @@ export const useWorkspaceFailureSurface = () => {
                 : {}),
         };
         lastReportedOperationIds.set('save', operationId);
-        // A lost target is told once; only a failure of the current document is kept.
-        saveFailurePresentation.value = reason === 'document-changed' ? null : presentation;
+        // A lost target is told once; a copy failure leaves the source clean; only a failure of the current document is kept.
+        if (options?.persistFailure !== false) {
+            saveFailurePresentation.value = reason === 'document-changed' ? null : presentation;
+        }
         presentFailureToast(presentation);
         return true;
     }

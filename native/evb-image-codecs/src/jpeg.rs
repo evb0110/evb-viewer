@@ -516,6 +516,32 @@ pub fn recompress_jpeg(
     quality: u8,
     max_pixels: u64,
 ) -> Result<RecompressedJpeg> {
+    recompress_jpeg_with_options(bytes, width, height, quality, max_pixels, false)
+}
+
+/// Converts interleaved RGB8 pixels to one 8-bit luma channel with the
+/// ITU-R BT.601 weights JPEG's own YCbCr transform uses.
+pub fn rgb_to_luma(pixels: &[u8]) -> Vec<u8> {
+    pixels
+        .chunks_exact(3)
+        .map(|pixel| {
+            let luma =
+                299 * u32::from(pixel[0]) + 587 * u32::from(pixel[1]) + 114 * u32::from(pixel[2]);
+            ((luma + 500) / 1000) as u8
+        })
+        .collect()
+}
+
+/// [`recompress_jpeg`] that, with `grayscale`, stores a color source as one
+/// luma channel instead of keeping its color.
+pub fn recompress_jpeg_with_options(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+    max_pixels: u64,
+    grayscale: bool,
+) -> Result<RecompressedJpeg> {
     let metadata = parse_jpeg_metadata(bytes)?;
     if width == 0 || height == 0 || width > metadata.width || height > metadata.height {
         return Err("A recompressed JPEG cannot be larger than its source".into());
@@ -551,6 +577,11 @@ pub fn recompress_jpeg(
             height,
             max_pixels,
         )?
+    };
+    let (resized, channels) = if grayscale && channels == 3 {
+        (rgb_to_luma(&resized), 1)
+    } else {
+        (resized, channels)
     };
     let (data, color_space) = encode_pixels_as_jpeg(&resized, width, height, channels, quality)?;
     Ok(RecompressedJpeg {

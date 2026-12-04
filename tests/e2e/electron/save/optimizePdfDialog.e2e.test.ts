@@ -10,7 +10,7 @@ import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {readPdfMetadataWithQpdf} from '@tests/e2e/electron/helpers/fixtures';
 import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {activateMenuItemAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {activateMenuItemAsUser, clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {
     openPdfInApp,
     waitForActiveDocumentSource,
@@ -24,41 +24,146 @@ const SCAN_FIXTURE = resolve('tests/fixtures/optimize-searchable-ccitt.pdf');
 const COLOR_FIXTURE = resolve('landing/recorder/documents/noldeke-1880-raw-scan.pdf');
 const TYPESET_PHOTO_FIXTURE = resolve('tests/fixtures/optimize-typeset-photo.pdf');
 
-async function optimizeAsUser(page: Page, preset: string) {
+const DIALOG = '[role="dialog"]';
+const inDialog = (testId: string) => `${DIALOG} [data-testid="${testId}"]`;
+
+/** Opens Optimize PDF from the application menu and waits for its inspection to settle. */
+async function openOptimizeDialog(page: Page) {
     await activateMenuItemAsUser(page, {id: 'optimize-pdf'});
-    await page.waitForSelector('[role="dialog"]', {visible: true});
-    await saveWithPresetAsUser(page, preset);
+    await page.waitForSelector(inDialog('optimize-pdf-dialog'), {visible: true});
+    await page.waitForFunction(
+        () => {
+            const composition = document.querySelector('[data-testid="optimize-pdf-composition"]')?.textContent ?? '';
+            return !composition.includes('Analyzing contents');
+        },
+        {timeout: TIMEOUT_MS},
+    );
 }
 
-async function saveWithPresetAsUser(page: Page, preset: string) {
+async function choosePresetAsUser(page: Page, preset: string) {
     await clickFoundAsUser(
         page,
         (label: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] label, [role="dialog"] [role="radio"]')).find(
-                (radio) => radio.getAttribute('aria-label') === label || radio.textContent?.trim() === label,
+            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]')).find((item) =>
+                item.querySelector('[data-slot="label"]')?.textContent?.trim().startsWith(label),
             ),
         preset,
         {description: `Optimize PDF preset ${preset}`},
     );
+    expect(await readSelectedPreset(page)).toBe(preset);
+}
+
+/** The label of the preset card whose radio is checked, without its Recommended badge. */
+function readSelectedPreset(page: Page) {
+    return page.evaluate(() => {
+        const item = Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).find(
+            (candidate) => candidate.querySelector('[role="radio"]')?.getAttribute('aria-checked') === 'true',
+        );
+        const label = item?.querySelector('[data-slot="label"]')?.cloneNode(true);
+        if (!(label instanceof HTMLElement)) {
+            return null;
+        }
+        label.querySelector('[data-testid="optimize-pdf-recommended"]')?.remove();
+        return label.textContent?.trim() ?? null;
+    });
+}
+
+async function clickDialogButtonAsUser(page: Page, testId: string, description: string) {
     await clickFoundAsUser(
         page,
-        () =>
-            Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
-                (button) => button.textContent?.trim() === 'Save Optimized Copy' && !button.disabled,
-            ),
-        null,
-        {description: 'Save Optimized Copy in Optimize PDF'},
+        (id: string) => document.querySelector<HTMLButtonElement>(`[role="dialog"] [data-testid="${id}"]:not([disabled])`),
+        testId,
+        {description},
     );
-    // Either published UI outcome settles the operation, including the wrong
-    // success outcome on pre-fix code. A missing notice must not mask a bad save.
+}
+
+/**
+ * Clicks Optimize and waits for the run to end: a Ready card with the staged
+ * copy, or a notice explaining why there is none. A failure toast ends it too.
+ */
+async function runOptimizeAsUser(page: Page): Promise<'ready' | 'notice'> {
+    await clickDialogButtonAsUser(page, 'optimize-pdf-submit', 'Optimize in Optimize PDF');
+    return waitForOptimizeOutcome(page);
+}
+
+async function waitForOptimizeOutcome(page: Page): Promise<'ready' | 'notice'> {
     await page.waitForFunction(
         () =>
-            document.querySelector('[data-testid="optimize-pdf-notice"]')?.textContent?.includes('No copy was saved:') ||
+            !document.querySelector('[data-testid="optimize-pdf-progress"]') &&
+            (document.querySelector('[data-testid="optimize-pdf-ready"]') ||
+                document.querySelector('[data-testid="optimize-pdf-notice"]') ||
+                document.querySelector('.app-toast-failure')),
+        {timeout: TIMEOUT_MS},
+    );
+    return (await page.$(inDialog('optimize-pdf-ready'))) ? 'ready' : 'notice';
+}
+
+async function readNotice(page: Page) {
+    return page.$eval(inDialog('optimize-pdf-notice'), (element) => element.textContent?.trim() ?? '');
+}
+
+/** Clicks Save Copy… on the Ready card and waits for the saved (or failed) toast. */
+async function saveCopyAsUser(page: Page) {
+    await clickDialogButtonAsUser(page, 'optimize-pdf-save-copy', 'Save Copy… in Optimize PDF');
+    await page.waitForFunction(
+        () =>
             Array.from(document.querySelectorAll('.app-toast')).some(
                 (toast) => toast.textContent?.includes('Optimized PDF saved') || toast.classList.contains('app-toast-failure'),
             ),
         {timeout: TIMEOUT_MS},
     );
+}
+
+/**
+ * Optimizes with `preset` and saves the Ready copy. Optimize itself must not
+ * ask where to save or write anything: only Save Copy… does.
+ */
+async function optimizeAsUser(page: Page, preset: string, outputPath: string) {
+    await openOptimizeDialog(page);
+    await choosePresetAsUser(page, preset);
+    const outcome = await runOptimizeAsUser(page);
+    const notice = outcome === 'notice' ? await readNotice(page).catch(() => '') : '';
+    expect(outcome, `${preset} must stage a smaller copy; notice: ${notice}`).toBe('ready');
+    expect(existsSync(outputPath), 'Optimize writes nothing before Save Copy…').toBe(false);
+    await saveCopyAsUser(page);
+}
+
+/** Moves the JPEG quality slider with the arrow keys until it reads `quality`. */
+async function setQualityAsUser(page: Page, quality: number) {
+    const thumb = `${DIALOG} [role="slider"]`;
+    await clickAsUser(page, thumb);
+    const read = () => page.$eval(inDialog('optimize-pdf-quality-value'), (element) => Number(element.textContent?.trim()));
+    for (let step = 0; step < 100 && (await read()) !== quality; step += 1) {
+        await page.keyboard.press((await read()) > quality ? 'ArrowLeft' : 'ArrowRight');
+    }
+    expect(await read()).toBe(quality);
+}
+
+const readReadySizes = (page: Page) =>
+    page.$eval(inDialog('optimize-pdf-ready-sizes'), (element) =>
+        Array.from(element.children)
+            .map((child) => child.textContent?.trim() ?? '')
+            .filter(Boolean)
+            .join(' '),
+    );
+
+async function listImages(path: string) {
+    const pdfimages = resolveExternalPdfOracle('pdfimages');
+    const {stdout} = await execFileAsync(pdfimages, ['-list', path]);
+    return stdout
+        .split('\n')
+        .filter((line) => /^\s*\d+\s+\d+\s+image\s/u.test(line))
+        .map((line) => {
+            const fields = line.trim().split(/\s+/u);
+            return {
+                page: Number(fields[0]),
+                width: Number(fields[3]),
+                height: Number(fields[4]),
+                bpc: Number(fields[7]),
+                encoding: fields[8] ?? '',
+                xPpi: Number(fields[12]),
+            };
+        });
 }
 
 function expectDisplayedBytes(label: string, bytes: number) {
@@ -79,7 +184,7 @@ const readStatusSize = (page: Page) =>
                 ?.textContent?.trim() ?? '',
     );
 
-describe('Optimize PDF saves only smaller copies', () => {
+describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', () => {
     let session: IElectronE2ESession | null = null;
     let scratch: string | null = null;
 
@@ -183,7 +288,7 @@ describe('Optimize PDF saves only smaller copies', () => {
         writeFileSync(fixturePath, await pdf.save());
         const {page: appPage, inputPath, outputPath} = await openFixture(fixturePath);
         const original = readFileSync(inputPath);
-        await optimizeAsUser(appPage, 'Smaller scanned PDF');
+        await optimizeAsUser(appPage, 'Compact', outputPath);
         await appPage.screenshot({path: join(evidence, 'saved-hidden-layer.png')});
         expect(existsSync(outputPath)).toBe(true);
         expect(statSync(outputPath).size).toBeLessThan(original.length);
@@ -201,10 +306,12 @@ describe('Optimize PDF saves only smaller copies', () => {
     });
 
     // T3: emitted PDF bytes remain usable. I1: a no-op gives defined feedback.
-    // A plausible wrong implementation writes its larger raster result and
-    // closes the dialog; the output and still-open-notice assertions reject it.
+    // Lossless re-encodes the CCITT pages as JBIG2 and keeps every pixel. On
+    // that compact copy Lossless finds nothing more: the notice says so and its
+    // one-click action switches to High quality and runs it. Neither run writes
+    // anything before Save Copy…, and the compact copy is never replaced.
     it(
-        'keeps the searchable CCITT original open and explains why no smaller copy was saved',
+        'saves a lossless copy of the searchable CCITT scan, then explains why its compact copy cannot shrink further',
         async () => {
             const {page, inputPath, outputPath} = await openFixture(SCAN_FIXTURE);
             const original = readFileSync(inputPath);
@@ -215,49 +322,159 @@ describe('Optimize PDF saves only smaller copies', () => {
             }
             const initialStatus = await readStatusSize(page);
             expectDisplayedBytes(initialStatus, original.length);
-            const initialPage = await readToolbarPageIndicator(page);
+            const sourceImages = await listImages(inputPath);
+            expect(sourceImages.map((image) => image.encoding)).toEqual(['ccitt', 'ccitt', 'ccitt']);
 
-            await optimizeAsUser(page, 'Smaller scanned PDF');
-
-            const outputBytes = existsSync(outputPath) ? statSync(outputPath).size : 0;
-            console.log(`[Optimize PDF] original=${original.length} output=${outputBytes}`);
-            expect(
-                existsSync(outputPath),
-                `No copy may be written when it is not smaller: original=${original.length}, output=${outputBytes} bytes`,
-            ).toBe(false);
-            await page.waitForSelector('[role="dialog"] [data-testid="optimize-pdf-notice"]', {visible: true});
-            const notice = await page.$eval('[data-testid="optimize-pdf-notice"]', (element) => element.textContent?.trim() ?? '');
-            expect(notice).toBe('No copy was saved: this PDF is already as compact as this preset can make it.');
-            await waitForActiveDocumentSource(page, inputPath);
-            expect(await readStatusSize(page)).toBe(initialStatus);
-            expect((await readToolbarPageIndicator(page)).totalPagesText).toBe(initialPage.totalPagesText);
-            expect((await readToolbarPageIndicator(page)).renderedPage).toBe(initialPage.renderedPage);
-            expect(await page.$eval('.editor-pane.is-active .tab.is-active', (element) => element.textContent)).toContain(
-                basename(inputPath),
+            await openOptimizeDialog(page);
+            const composition = await page.$eval(inDialog('optimize-pdf-composition'), (element) => element.textContent ?? '');
+            expect(composition, 'desktop inspection reads the 1-bit scan').toContain('3 1-bit');
+            expect(composition).toContain('~400 DPI');
+            expect(await readSelectedPreset(page), 'Optimize starts lossless').toBe('Lossless');
+            expect(await runOptimizeAsUser(page)).toBe('ready');
+            expect(existsSync(outputPath), 'Optimize writes nothing before Save Copy…').toBe(false);
+            const readySizes = await readReadySizes(page);
+            expect(readySizes).toMatch(/\d+% smaller/u);
+            expectDisplayedBytes(readySizes.split('→')[0]!, original.length);
+            expect(await page.$eval(inDialog('optimize-pdf-diagnostics'), (element) => element.textContent ?? '')).toContain(
+                '3 images optimized losslessly',
             );
+            await saveCopyAsUser(page);
+            expect(await page.$eval('.app-toast', (element) => element.textContent ?? '')).toContain('Optimized PDF saved');
+            expect(existsSync(outputPath), 'the Lossless copy is written').toBe(true);
+            const compact = readFileSync(outputPath);
+            expect(compact.length).toBeLessThan(original.length);
+            expectDisplayedBytes(readySizes.split('→')[1]!, compact.length);
+            const {stdout: compactText} = await execFileAsync(pdftotext, [outputPath, '-']);
+            for (const number of [1, 2, 3]) {
+                expect(compactText).toContain(`Synthetic searchable scan page ${number}`);
+            }
+            // Lossless keeps every scan at its own pixel size and resolution.
+            expect((await listImages(outputPath)).map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi}))).toEqual(
+                sourceImages.map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi})),
+            );
+            await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
+            await waitForViewerInteractive(page, TIMEOUT_MS);
             expect(readFileSync(inputPath)).toEqual(original);
 
-            // The dialog stays open for another preset. Black and white re-encodes
-            // these pages, and the copy keeps their hidden OCR text.
-            await saveWithPresetAsUser(page, 'Black and white scan');
-            expect(await page.$eval('.app-toast', (element) => element.textContent ?? '')).toContain('Optimized PDF saved');
-            expect(existsSync(outputPath), 'the Black and white copy is written').toBe(true);
-            expect(statSync(outputPath).size).toBeLessThan(original.length);
-            const {stdout: optimizedText} = await execFileAsync(pdftotext, [outputPath, '-']);
-            for (const number of [1, 2, 3]) {
-                expect(optimizedText).toContain(`Synthetic searchable scan page ${number}`);
-            }
-            await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
+            // The compact copy has nothing more to give losslessly.
+            await openOptimizeDialog(page);
+            expect(await readSelectedPreset(page)).toBe('Lossless');
+            expect(await runOptimizeAsUser(page)).toBe('notice');
+            const losslessNotice = await readNotice(page);
+            expect(losslessNotice).toContain('No smaller copy with these settings');
+            expect(losslessNotice).toContain('Lossless optimization found nothing to remove. Compressing images can shrink this file.');
+            expect(await page.$eval(inDialog('optimize-pdf-notice-action'), (element) => element.textContent?.trim())).toBe(
+                'Try High quality (300 DPI)',
+            );
+            expect(readFileSync(outputPath), 'a run with no smaller copy writes nothing').toEqual(compact);
+
+            // One click switches to High quality and runs it.
+            await clickDialogButtonAsUser(page, 'optimize-pdf-notice-action', 'Try High quality (300 DPI)');
+            expect(await waitForOptimizeOutcome(page)).toBe('notice');
+            expect(await readSelectedPreset(page)).toBe('High quality');
+            const highQualityNotice = await readNotice(page);
+            expect(highQualityNotice).toContain('No smaller copy with these settings');
+            expect(highQualityNotice).toContain('This PDF is already as compact as these settings can make it.');
+            expect(await page.$eval(inDialog('optimize-pdf-notice-action'), (element) => element.textContent?.trim())).toBe(
+                'Customize settings',
+            );
+            await page.screenshot({path: join(scratch!, 'compact-notice.png')});
+            expect(readFileSync(outputPath)).toEqual(compact);
+
+            // Black and white does re-encode these pages: it stages a Ready copy
+            // without touching the open compact copy until Save Copy….
+            await choosePresetAsUser(page, 'Black and white scan');
+            expect(await runOptimizeAsUser(page)).toBe('ready');
+            expect(readFileSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toEqual(compact);
+            // Closing the dialog discards the staged copy; nothing was saved.
+            await page.keyboard.press('Escape');
+            await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
+            await waitForActiveDocumentSource(page, outputPath);
+            expect(readFileSync(outputPath)).toEqual(compact);
             expect(readFileSync(inputPath)).toEqual(original);
         },
-        TIMEOUT_MS * 2,
+        TIMEOUT_MS * 3,
+    );
+
+    // The Customize panel: a 300 DPI cap with a lower JPEG quality, then Keep
+    // original, each staged without a Save dialog; the sample preview shows
+    // the page before and after, and Save Copy… saves the staged copy.
+    it(
+        'saves a copy made with custom 300 DPI and Keep original settings and a lower JPEG quality',
+        async () => {
+            const {page, inputPath, outputPath} = await openFixture(COLOR_FIXTURE);
+            const original = readFileSync(inputPath);
+            const sourceImages = await listImages(inputPath);
+            expect(sourceImages).toHaveLength(4);
+
+            await openOptimizeDialog(page);
+            await choosePresetAsUser(page, 'High quality');
+            await clickDialogButtonAsUser(page, 'optimize-pdf-custom-toggle', 'Customize settings');
+            await page.waitForSelector(inDialog('optimize-pdf-custom-settings'), {visible: true});
+            await clickDialogButtonAsUser(page, 'optimize-pdf-dpi-300', '300 DPI');
+            await setQualityAsUser(page, 60);
+            await page.waitForSelector(inDialog('optimize-pdf-custom-badge'), {visible: true});
+            expect(await page.$eval(inDialog('optimize-pdf-dpi-300'), (element) => element.getAttribute('aria-pressed'))).toBe('true');
+
+            expect(await runOptimizeAsUser(page), await readNotice(page).catch(() => 'no notice')).toBe('ready');
+            expect(existsSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toBe(false);
+            const capped = await readReadySizes(page);
+            expectDisplayedBytes(capped.split('→')[0]!, original.length);
+            expect(capped).toMatch(/\d+% smaller/u);
+            expect(await page.$eval(inDialog('optimize-pdf-diagnostics'), (element) => element.textContent ?? '')).toContain(
+                '4 images compressed',
+            );
+
+            // Back to the settings, which keep the choices; Keep original this time.
+            await clickDialogButtonAsUser(page, 'optimize-pdf-adjust', 'Adjust settings');
+            await page.waitForSelector(inDialog('optimize-pdf-ready'), {hidden: true});
+            expect(await page.$eval(inDialog('optimize-pdf-quality-value'), (element) => element.textContent?.trim())).toBe('60');
+            await clickDialogButtonAsUser(page, 'optimize-pdf-dpi-original', 'Keep original');
+            expect(await page.$eval(inDialog('optimize-pdf-dpi-original'), (element) => element.getAttribute('aria-pressed'))).toBe('true');
+            expect(await runOptimizeAsUser(page), await readNotice(page).catch(() => 'no notice')).toBe('ready');
+            expect(existsSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toBe(false);
+            const readySizes = await readReadySizes(page);
+            expectDisplayedBytes(readySizes.split('→')[0]!, original.length);
+
+            // The optional sample preview renders the page before and after.
+            await clickDialogButtonAsUser(page, 'optimize-pdf-inspect-toggle', 'Inspect sample page');
+            await page.waitForFunction(
+                () =>
+                    Array.from(
+                        document.querySelectorAll<HTMLImageElement>(
+                            '[data-testid="optimize-pdf-preview-before"], [data-testid="optimize-pdf-preview-after"]',
+                        ),
+                    ).filter((image) => image.complete && image.naturalWidth > 0).length === 2,
+                {timeout: TIMEOUT_MS},
+            );
+            await page.screenshot({path: join(scratch!, 'custom-ready-preview.png')});
+            expect(existsSync(outputPath), 'previewing writes nothing').toBe(false);
+
+            await saveCopyAsUser(page);
+            const toast = await page.$eval('.app-toast', (element) => element.textContent ?? '');
+            expect(toast).toContain('Optimized PDF saved');
+            expect(existsSync(outputPath), 'Save Copy… writes the staged copy').toBe(true);
+            const optimized = readFileSync(outputPath);
+            expect(optimized.length).toBeLessThan(original.length);
+            expectDisplayedBytes(readySizes.split('→')[1]!, optimized.length);
+            expect((await PDFDocument.load(optimized)).getPageCount()).toBe(4);
+            await readPdfMetadataWithQpdf(outputPath);
+            // Keep original and a cap above the scan's 150 DPI never resample.
+            expect((await listImages(outputPath)).map(({width, height, encoding, xPpi}) => ({width, height, encoding, xPpi}))).toEqual(
+                sourceImages.map(({width, height, xPpi}) => ({width, height, encoding: 'jpeg', xPpi})),
+            );
+            await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
+            await waitForPdfLoaded(page, TIMEOUT_MS);
+            expect(readFileSync(inputPath)).toEqual(original);
+        },
+        TIMEOUT_MS * 3,
     );
 
     // T3: optimizing photos on typeset pages preserves searchable text and
     // emits a useful smaller copy. Keeping every text page's image unchanged
     // must fail even if a structural rewrite saves a few bytes.
     it(
-        'recompresses a typeset page photo with Balanced scanned PDF while preserving its text',
+        'recompresses a typeset page photo with Balanced while preserving its text',
         async () => {
             const {page, inputPath, outputPath} = await openFixture(TYPESET_PHOTO_FIXTURE);
             const original = readFileSync(inputPath);
@@ -277,7 +494,7 @@ describe('Optimize PDF saves only smaller copies', () => {
             };
             expect(await imageDimensions(inputPath)).toEqual([[1200, 900]]);
 
-            await optimizeAsUser(page, 'Balanced scanned PDF');
+            await optimizeAsUser(page, 'Balanced', outputPath);
 
             const notice = await page.$eval(
                 'body',
@@ -289,7 +506,7 @@ describe('Optimize PDF saves only smaller copies', () => {
             console.log(
                 `[Optimize typeset photo] original=${original.length} output=${existsSync(outputPath) ? statSync(outputPath).size : 0}; ${notice}`,
             );
-            expect(existsSync(outputPath), `Balanced scanned PDF must save a smaller typeset-photo copy; UI: ${notice}`).toBe(true);
+            expect(existsSync(outputPath), `Balanced must save a smaller typeset-photo copy; UI: ${notice}`).toBe(true);
             const optimized = readFileSync(outputPath);
             expect(optimized.length).toBeLessThanOrEqual(original.length * 0.6);
             const {stdout: optimizedText} = await execFileAsync(pdftotext, [outputPath, '-']);
@@ -318,7 +535,7 @@ describe('Optimize PDF saves only smaller copies', () => {
             const initialStatus = await readStatusSize(page);
             expectDisplayedBytes(initialStatus, original.length);
 
-            await optimizeAsUser(page, 'Black and white scan');
+            await optimizeAsUser(page, 'Black and white scan', outputPath);
 
             const toast = await page.$eval('.app-toast', (element) => element.textContent ?? '');
             expect(toast).toContain('Optimized PDF saved');

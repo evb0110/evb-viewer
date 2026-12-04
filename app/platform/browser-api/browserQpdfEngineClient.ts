@@ -2,6 +2,7 @@ import {
     BROWSER_QPDF_ENGINE_ERROR_CODES,
     BROWSER_QPDF_ENGINE_REVISION,
     BROWSER_QPDF_MAX_INPUT_BYTES,
+    BROWSER_QPDF_OPTIMIZE_COMMAND,
     BROWSER_QPDF_RUN_RESULT_SCHEMA,
     type IBrowserQpdfNormalizeResult,
     type IBrowserQpdfRunResult,
@@ -141,7 +142,7 @@ function requestEngine<TSchema extends v.GenericSchema>(
  * Canceling or a timeout ends the engine mid-command.
  */
 export function runBrowserQpdfCommand(
-    command: TBrowserQpdfCommand,
+    command: Exclude<TBrowserQpdfCommand, typeof BROWSER_QPDF_OPTIMIZE_COMMAND>,
     input: Uint8Array | Blob,
     options: IBrowserQpdfRequestOptions = {},
 ): Promise<IBrowserQpdfRunResult> {
@@ -150,6 +151,30 @@ export function runBrowserQpdfCommand(
         {
             command,
             input,
+        },
+        BROWSER_QPDF_RUN_RESULT_SCHEMA,
+        options,
+    );
+}
+
+/**
+ * Optimize PDF's closing qpdf pass (`getQpdfOptimizeRewriteArgs`): the
+ * request names its two flags, and the engine builds the command line.
+ */
+export function runBrowserQpdfOptimizeRewrite(
+    input: Uint8Array | Blob,
+    optimize: {compressStreams: boolean; linearize: boolean},
+    options: IBrowserQpdfRequestOptions = {},
+): Promise<IBrowserQpdfRunResult> {
+    return requestEngine(
+        'run',
+        {
+            command: BROWSER_QPDF_OPTIMIZE_COMMAND,
+            input,
+            optimize: {
+                compressStreams: optimize.compressStreams,
+                linearize: optimize.linearize,
+            },
         },
         BROWSER_QPDF_RUN_RESULT_SCHEMA,
         options,

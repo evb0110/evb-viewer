@@ -17,6 +17,7 @@ pub(crate) enum Operation {
     ClassifyPageImages {
         pages_file: Option<PathBuf>,
     },
+    InspectPdfOptimize,
     RecompressImages {
         instructions_file: PathBuf,
     },
@@ -305,6 +306,7 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
             instructions_file: instructions_file.ok_or("Missing --instructions-file value")?,
         },
         "classify-page-images" => Operation::ClassifyPageImages { pages_file },
+        "inspect-pdf-optimize" => Operation::InspectPdfOptimize,
         "recompress-images" => Operation::RecompressImages {
             instructions_file: instructions_file.ok_or("Missing --instructions-file value")?,
         },
@@ -392,6 +394,7 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
         Operation::PageGeometry { .. }
             | Operation::OcrTextVisibility { .. }
             | Operation::ClassifyPageImages { .. }
+            | Operation::InspectPdfOptimize
             | Operation::PdfConformance { .. }
             | Operation::AppendAdmission
             | Operation::ReadDocumentCatalog(..)
@@ -427,6 +430,12 @@ pub(crate) fn mutate_pdf(config: Config) -> Result<()> {
         }
         Operation::AppendAdmission => {
             return write_append_admission(&config.input_path, &mut std::io::stdout().lock())
+        }
+        Operation::InspectPdfOptimize => {
+            return write_inspect_pdf_optimize_path(
+                &config.input_path,
+                &mut std::io::stdout().lock(),
+            )
         }
         Operation::ReadDocumentCatalog(..) => {
             let source = &SourcePdf::open_path(&config.input_path)?.document;

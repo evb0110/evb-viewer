@@ -9,9 +9,14 @@ import {
     type IDocumentDirectOpenRequest,
     MANAGED_TEMP_FILE_HANDLE_SCHEMA,
     OPEN_BATCH_PROGRESS_SCHEMA,
+    PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS,
     PDF_OPTIMIZE_PRESET_SCHEMA,
+    PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
+    PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
     PDF_OPTIMIZE_PROGRESS_SCHEMA,
+    PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA,
 } from '@contracts/electronApiDocuments';
+import {INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
@@ -197,13 +202,27 @@ const replaceWorkingCopyArgs = v.strictTuple([documentRefSchema, documentRefSche
 const saveFileStructuredArgs = v.strictTuple([documentRefSchema, optionalRevisionOptionsSchema]);
 const repairPdfArgs = saveFileStructuredArgs;
 const optimizeInteractionArgs = saveFileStructuredArgs;
-const optimizeOptionsSchema = v.object({preset: PDF_OPTIMIZE_PRESET_SCHEMA});
+const optimizeOptionsSchema = v.object({
+    preset: PDF_OPTIMIZE_PRESET_SCHEMA,
+    settings: v.exactOptional(PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA),
+});
 const optimizeAsCopyArgs = v.strictTuple([
     documentRefSchema,
     optimizeOptionsSchema,
     optionalRequestIdSchema,
     optionalRevisionOptionsSchema,
 ]);
+// Main keeps candidates in a map by this id; it never names a file.
+const optimizeCandidateIdSchema = v.pipe(
+    v.string('candidateId must be a non-empty candidate ID'),
+    v.minLength(1, 'candidateId must be a non-empty candidate ID'),
+    v.maxLength(128, 'candidateId must be a non-empty candidate ID'),
+);
+const inspectOptimizationArgs = saveFileStructuredArgs;
+const prepareOptimizedCandidateArgs = optimizeAsCopyArgs;
+const saveOptimizedCandidateArgs = v.strictTuple([documentRefSchema, optimizeCandidateIdSchema, optionalRevisionOptionsSchema]);
+const discardOptimizedCandidateArgs = v.strictTuple([optimizeCandidateIdSchema]);
+const renderOptimizedPreviewPairArgs = v.strictTuple([documentRefSchema, optimizeCandidateIdSchema, positiveSafeInteger]);
 
 // Native mutation normalizers canonicalize PDF dates, identities, and cross-field mutation semantics.
 const applyNativeMutationsArgs = v.strictTuple([
@@ -417,17 +436,76 @@ const nullableCountSchema = v.nullable(nonNegativeSafeInteger);
  * document, so nothing was written; `optimizedBytes` is that copy's size.
  */
 export const PDF_OPTIMIZE_OUTCOMES = ['saved', 'not-smaller', 'invalid', 'cancelled'] as const;
-const optimizeResultSchema = v.object({
-    outcome: v.picklist(PDF_OPTIMIZE_OUTCOMES),
-    path: v.nullable(documentRefSchema),
-    validation: v.nullable(PDF_VALIDATION_RESULT_SCHEMA),
+/** What an optimization changed, by kind of rewrite. */
+const optimizeDiagnosticsSchema = v.object({
+    replacedPages: nonNegativeSafeInteger,
+    recompressedImages: nonNegativeSafeInteger,
+    flateConvertedImages: nonNegativeSafeInteger,
+    losslessJpegStripped: nonNegativeSafeInteger,
+    losslessBilevelReencoded: nonNegativeSafeInteger,
+    thumbnailsStripped: nonNegativeSafeInteger,
+    linearizeRequested: v.boolean(),
+    /** The first changed one-based pages, for choosing a preview page. */
+    changedPageNumbers: v.pipe(v.array(positiveSafeInteger), v.maxLength(PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS)),
+});
+const optimizeSizesEntries = {
     preset: PDF_OPTIMIZE_PRESET_SCHEMA,
     originalBytes: nullableCountSchema,
     optimizedBytes: nullableCountSchema,
     /** Pages whose images were re-encoded; the rest kept their own content. */
     optimizedPages: nullableCountSchema,
     pageCount: nullableCountSchema,
+    diagnostics: v.exactOptional(optimizeDiagnosticsSchema),
+};
+const optimizeResultSchema = v.object({
+    outcome: v.picklist(PDF_OPTIMIZE_OUTCOMES),
+    path: v.nullable(documentRefSchema),
+    validation: v.nullable(PDF_VALIDATION_RESULT_SCHEMA),
+    ...optimizeSizesEntries,
+    /**
+     * The copy was saved at `path`, but opening it in place of the document
+     * failed; the document stays as it was.
+     */
+    adoptionFailed: v.exactOptional(v.boolean()),
 });
+/**
+ * A prepared optimization. Only `ready` stages a candidate: a valid copy
+ * strictly smaller than the document, which `saveOptimizedPdfCandidate`
+ * saves and `discardOptimizedPdfCandidate` removes.
+ */
+const optimizeCandidateResultSchema = v.variant('outcome', [
+    v.object({
+        outcome: v.literal('ready'),
+        candidateId: optimizeCandidateIdSchema,
+        validation: PDF_VALIDATION_RESULT_SCHEMA,
+        ...optimizeSizesEntries,
+    }),
+    v.object({
+        outcome: v.picklist(['not-smaller', 'invalid', 'cancelled']),
+        validation: v.nullable(PDF_VALIDATION_RESULT_SCHEMA),
+        ...optimizeSizesEntries,
+    }),
+]);
+/** The document read for choosing a preset: the page-ops inspection, and its size. */
+const optimizeInspectionSchema = v.object({
+    ...v.omit(INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, ['format']).entries,
+    fileBytes: nonNegativeSafeInteger,
+});
+const previewDimensionSchema = v.pipe(positiveSafeInteger, v.maxValue(PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION));
+/** One page of the document and of its candidate, rendered at the same size. */
+const optimizePreviewPairSchema = v.pipe(
+    v.object({
+        pageNumber: positiveSafeInteger,
+        width: previewDimensionSchema,
+        height: previewDimensionSchema,
+        originalPng: uint8ArraySchema,
+        optimizedPng: uint8ArraySchema,
+    }),
+    v.check(
+        (pair) => pair.originalPng.byteLength + pair.optimizedPng.byteLength <= PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
+        `preview pair exceeds ${PDF_OPTIMIZE_PREVIEW_MAX_BYTES} bytes`,
+    ),
+);
 const stagedOutputSchema = v.message(TYPED_STAGED_ARTIFACT_SCHEMA, 'invalid staged native PDF output');
 /** Why a native write refused, when the refusal is the document's state rather than a writer failure. */
 const NATIVE_SAVE_REFUSAL_REASONS = ['original-changed', 'source-unavailable'] as const satisfies ReadonlyArray<
@@ -483,6 +561,9 @@ const recentFilesResult = v.array(recentFileSchema);
 const validationResult = PDF_VALIDATION_RESULT_SCHEMA;
 const documentSaveResult = documentSaveResultSchema;
 const optimizeResult = optimizeResultSchema;
+const optimizeCandidateResult = optimizeCandidateResultSchema;
+const optimizeInspectionResult = optimizeInspectionSchema;
+const optimizePreviewPairResult = v.nullable(optimizePreviewPairSchema);
 const nativeSaveResult = nativeSaveResultSchema;
 const openingGeometryResult = v.nullable(PDF_OPENING_GEOMETRY_SCHEMA);
 const pageSizesResult = PDF_NATIVE_PAGE_GEOMETRY_SCHEMA;
@@ -514,10 +595,12 @@ export {
     conformanceResultSchema as conformanceResult,
     createWorkingCopyFromDataArgs,
     createWorkingCopyFromPathArgs,
+    discardOptimizedCandidateArgs,
     documentRevisionArgs,
     documentRevisionEvent,
     documentSaveResult,
     fileStatResult,
+    inspectOptimizationArgs,
     managedHandleArgs,
     managedHandleResult,
     menuStateArgs,
@@ -532,7 +615,10 @@ export {
     openDocumentDirectBatchArgs,
     OPEN_FILE_RESULT_SCHEMA as openFileResult,
     optimizeAsCopyArgs,
+    optimizeCandidateResult,
+    optimizeInspectionResult,
     optimizeInteractionArgs,
+    optimizePreviewPairResult,
     optimizeProgress,
     optimizeResult,
     openingGeometryArgs,
@@ -544,6 +630,7 @@ export {
     pdfPathArgs,
     PDF_VALIDATION_PATH_ARGS_SCHEMA as pdfValidationPathArgs,
     pinDocumentRevisionArgs,
+    prepareOptimizedCandidateArgs,
     printResultSchema as printResult,
     printPdfDataArgs,
     printPdfPathArgs,
@@ -553,6 +640,7 @@ export {
     recentFilesResult,
     releaseManagedHandleArgs,
     releasePinnedDocumentRevisionArgs,
+    renderOptimizedPreviewPairArgs,
     repairPdfArgs,
     replaceWorkingCopyArgs,
     replaceWorkingCopyFromStagedNativeMutationArgs,
@@ -560,6 +648,7 @@ export {
     retainDocumentRevisionsArgs,
     revisionResult,
     saveFileStructuredArgs,
+    saveOptimizedCandidateArgs,
     savePdfAsArgs,
     savePdfDialogArgs,
     statFileArgs,
@@ -569,6 +658,10 @@ export {
 
 export type IPdfOptimizeResult = v.InferOutput<typeof optimizeResultSchema>;
 export type IPdfOptimizeOptions = v.InferOutput<typeof optimizeOptionsSchema>;
+export type IPdfOptimizeDiagnostics = v.InferOutput<typeof optimizeDiagnosticsSchema>;
+export type IPdfOptimizeCandidateResult = v.InferOutput<typeof optimizeCandidateResultSchema>;
+export type IPdfOptimizeInspection = v.InferOutput<typeof optimizeInspectionSchema>;
+export type IPdfOptimizePreviewPair = v.InferOutput<typeof optimizePreviewPairSchema>;
 export type IPdfNativeNoteTextSaveResult = v.InferOutput<typeof nativeSaveResultSchema>;
 export type IPdfNativeSaveResult = IPdfNativeNoteTextSaveResult;
 export type TDocumentSaveResult = v.InferOutput<typeof documentSaveResultSchema>;

@@ -17,6 +17,7 @@ import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
 import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA} from '@contracts/pdfOcrTextVisibility';
 import {
     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
+    INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA,
     OVERLAY_TEXT_INSTRUCTIONS_SCHEMA,
     RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA,
     RECOMPRESS_IMAGES_REPORT_SCHEMA,
@@ -210,6 +211,8 @@ const workerRequestPayloadSchemas = {
         source: v.instance(Blob),
         pages: v.array(positiveIntegerSchema),
     }),
+    /** Optimize PDF's inspection, read from the document by range. */
+    inspectPdfOptimize: blobSourceSchema,
 };
 
 const workerRequestSchema = v.variant(
@@ -364,6 +367,7 @@ const workerResultSchemas = {
     recompressImages: v.union([reportedPdfResultSchema(RECOMPRESS_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     replacePageImages: v.union([reportedPdfResultSchema(REPLACE_PAGE_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     classifyPageImages: v.union([CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    inspectPdfOptimize: v.union([INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
 };
 type IBrowserPageOpsWorkerRequestMap = {
     [K in keyof typeof workerRequestPayloadSchemas]: v.InferOutput<(typeof workerRequestPayloadSchemas)[K]>;

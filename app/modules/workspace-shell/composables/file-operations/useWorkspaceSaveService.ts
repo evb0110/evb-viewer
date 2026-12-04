@@ -10,14 +10,23 @@ import type {TRequestId} from '@contracts/shared';
 import type {ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
 import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {isFailurePresentation} from '@app/composables/useFailureToast';
-import type {IPdfOptimizeOptions, IPdfOptimizeResult} from '@contracts/electronApiDocuments';
+import type {
+    IDocumentMutationRevisionOptions,
+    IPdfOptimizeCandidateResult,
+    IPdfOptimizeInspection,
+    IPdfOptimizeOptions,
+    IPdfOptimizeResult,
+    TPreparedPdfOptimizeCopy,
+} from '@contracts/electronApiDocuments';
+import {pick} from 'es-toolkit';
 import {isAbortError} from '@contracts/isAbortError';
 import {getDocumentMutationErrorPayload, isStaleRevisionError} from '@contracts/documentMutationErrors';
 import type {IPdfViewerSaveTransactionResult, INativePdfMutationProjection} from '@app/modules/pdf-viewer/public';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
 import {toPdfDateString} from '@app/utils/pdfDate';
-import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
+import {getDocumentFilesCapability, getDocumentPdfCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
+import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
 import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
 import {committedAffectedPageIndices} from '@app/modules/pdf-viewer/public';
 import type {
@@ -66,6 +75,52 @@ export type {
     IWorkspaceSaveDirtyState,
     TWorkspaceSaveRequest,
 } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveExecutionSupport';
+
+/** The clean document revision an optimized candidate was made from. */
+export interface IOptimizedPdfCandidateBinding {
+    sessionKey: string | null;
+    sessionPath: TDocumentRef;
+    revisionToken: TDocumentRevisionToken | null;
+    editGeneration: number;
+}
+
+export type TReadyPdfOptimizeCandidate = Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}>;
+
+/** A staged candidate and the revision it belongs to. */
+export interface IOptimizedPdfCandidateSession extends IOptimizedPdfCandidateBinding {
+    candidate: TReadyPdfOptimizeCandidate;
+}
+
+export type TOptimizedPdfCandidatePrepareOutcome =
+    | {
+          status: 'ready';
+          session: IOptimizedPdfCandidateSession;
+      }
+    /** The platform made no candidate: not smaller, or not valid. */
+    | {
+          status: 'declined';
+          result: Exclude<IPdfOptimizeCandidateResult, {outcome: 'ready'}>;
+      }
+    /** The document changed, or its unsaved edits could not be saved first. */
+    | {status: 'stale'}
+    | {status: 'cancelled'}
+    | {status: 'unavailable'};
+
+export type TOptimizedPdfCandidateSaveOutcome =
+    /** The copy is on disk; `adoptionFailed` when the tab could not switch to it. */
+    | {
+          outcome: 'saved';
+          result: IPdfOptimizeResult;
+          adoptionFailed: boolean;
+      }
+    /** The reader closed the picker; the candidate stays ready. */
+    | {outcome: 'cancelled'}
+    /** The document changed since the candidate was made; nothing was written. */
+    | {outcome: 'stale'}
+    /** This candidate is already being saved. */
+    | {outcome: 'busy'}
+    /** Writing failed; the save flow reported why. */
+    | {outcome: 'failed'};
 
 type TInternalWorkspaceSaveExecutionResult =
     | (Extract<TWorkspaceSaveExecutionResult, {status: 'saved'}> & {
@@ -535,6 +590,13 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
             }
         }),
     );
+    const savingCandidates = new Set<string>();
+    // Candidate saves tell their outcome in the Optimize dialog, a copy saved
+    // without the tab switching to it included.
+    const candidateWriters = new WeakSet<TPreparedPdfOptimizeCopy>();
+    function isCandidateSave(request: TWorkspaceSaveRequest) {
+        return request.kind === 'optimize-copy' && request.preparedOptimize !== undefined && candidateWriters.has(request.preparedOptimize);
+    }
     const acknowledgedUnencryptedSaveSessions = new Set<string>();
     const nativeSaveTransactionOptions = () => getNativeSaveTransactionOptions(deps);
 
@@ -626,6 +688,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                         });
                     }
                 },
+                ...(isCandidateSave(request) ? [{persistFailure: false}] : []),
             );
         }
 
@@ -638,6 +701,10 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
          */
         function reportSaveAbort(result: TWorkspaceSaveAbort) {
             if (result.reason === 'cancelled') {
+                return false;
+            }
+            // The Optimize dialog tells the reader the copy was saved without the tab switching to it.
+            if (isCandidateSave(request) && result.failure?.externalWriteCommitted === true) {
                 return false;
             }
             const outcome = extractSavePublicationOutcome(result.failure?.cause);
@@ -877,6 +944,258 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
             ? Promise.resolve(!failureSurface.hasSaveFailure.value)
             : save({kind: 'save'}, onCommitted, holder);
 
+    // Every unsaved edit moves this on, also one undone again: an optimized
+    // candidate made before it no longer holds what the reader sees.
+    const editGeneration = shallowRef(0);
+    watch(
+        canSave,
+        (dirty) => {
+            if (dirty) {
+                editGeneration.value += 1;
+            }
+        },
+        {flush: 'sync'},
+    );
+
+    function revisionOptionsFor(token: TDocumentRevisionToken | null): IDocumentMutationRevisionOptions | undefined {
+        return token === null ? undefined : {expectedDocumentRevisionToken: token};
+    }
+
+    /** The document is still the clean revision the candidate was made from. */
+    function isOptimizedPdfCandidateCurrent(binding: IOptimizedPdfCandidateBinding) {
+        return (
+            deps.document.sessionKey.value === binding.sessionKey &&
+            deps.document.workingCopyPath.value === binding.sessionPath &&
+            deps.document.revisionToken.value === binding.revisionToken &&
+            editGeneration.value === binding.editGeneration &&
+            !canSave.value
+        );
+    }
+
+    const OPTIMIZE_ENCRYPTED_REFUSAL_ERROR = 'Optimize PDF does not rewrite an encrypted PDF: it would no longer be one.';
+
+    async function inspectPdfForOptimization(): Promise<IPdfOptimizeInspection | null> {
+        const path = deps.document.workingCopyPath.value;
+        const inspect = getDocumentFilesCapability().inspectPdfForOptimization;
+        if (!path || !inspect) {
+            return null;
+        }
+        if (deps.document.wasEncrypted?.value === true) {
+            throw new Error(OPTIMIZE_ENCRYPTED_REFUSAL_ERROR);
+        }
+        const inspection = await inspect(path, revisionOptionsFor(deps.document.revisionToken.value));
+        return deps.document.workingCopyPath.value === path ? inspection : null;
+    }
+
+    function discardOptimizedPdfCandidate(candidateId: string) {
+        const discard = getDocumentFilesCapability().discardOptimizedPdfCandidate;
+        void discard?.(candidateId).catch((error: unknown) =>
+            BrowserLogger.warn('workspace', 'Failed to discard an optimized PDF candidate', {error}),
+        );
+    }
+
+    const candidateRuns = new Map<TRequestId, AbortController>();
+
+    /** Ends a candidate run: its flush stops short and the platform drops what it staged. */
+    function cancelPdfOptimize(requestId: TRequestId) {
+        const controller = candidateRuns.get(requestId);
+        if (controller) {
+            controller.abort();
+            return;
+        }
+        void getDocumentFilesCapability()
+            .cancelPdfOptimize?.(requestId)
+            .catch((error: unknown) => BrowserLogger.warn('workspace', 'Failed to cancel a PDF optimization', {error}));
+    }
+
+    async function assertOptimizeEligibleBeforeFlush(path: TDocumentRef) {
+        if (deps.document.wasEncrypted?.value === true) {
+            throw new Error(OPTIMIZE_ENCRYPTED_REFUSAL_ERROR);
+        }
+        const analyze = getDocumentPdfCapability().analyzePdfConformance;
+        if (typeof analyze !== 'function') {
+            return;
+        }
+        const conformance = await analyze(path, {purpose: 'save-restrictions'});
+        const skipReason = getPdfLosslessOptimizationSkipReason(conformance);
+        if (skipReason) {
+            throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
+        }
+    }
+
+    /**
+     * Optimizes the document into a staged candidate. Unsaved edits are saved
+     * first, in one lease turn that also captures the clean revision the
+     * candidate is bound to; the run itself waits in no queue, and any edit,
+     * save or document switch before it ends makes it stale.
+     */
+    async function prepareOptimizedPdfCandidate(
+        options: IPdfOptimizeOptions,
+        requestId: TRequestId,
+    ): Promise<TOptimizedPdfCandidatePrepareOutcome> {
+        const prepare = getDocumentFilesCapability().prepareOptimizedPdfCandidate;
+        const sessionKey = deps.document.sessionKey.value;
+        const requestedPath = deps.document.workingCopyPath.value;
+        if (!prepare || !requestedPath) {
+            return {status: 'unavailable'};
+        }
+        if (deps.document.wasEncrypted?.value === true) {
+            throw new Error(OPTIMIZE_ENCRYPTED_REFUSAL_ERROR);
+        }
+        const controller = new AbortController();
+        candidateRuns.set(requestId, controller);
+        optimizeRequests.set(controller, null);
+        try {
+            const binding = await deps.runWithDocumentOperationLease('optimize-pdf', async (holder) => {
+                if (deps.document.sessionKey.value !== sessionKey || deps.document.workingCopyPath.value !== requestedPath) {
+                    return null;
+                }
+                if (canSave.value) {
+                    await assertOptimizeEligibleBeforeFlush(requestedPath);
+                    if (
+                        controller.signal.aborted ||
+                        deps.document.sessionKey.value !== sessionKey ||
+                        deps.document.workingCopyPath.value !== requestedPath ||
+                        !(await saveIfDirty(undefined, holder))
+                    ) {
+                        return null;
+                    }
+                }
+                // A forced Save As may have moved the working copy.
+                const sessionPath = deps.document.workingCopyPath.value;
+                if (controller.signal.aborted || !sessionPath || canSave.value || deps.document.sessionKey.value !== sessionKey) {
+                    return null;
+                }
+                return {
+                    sessionKey,
+                    sessionPath,
+                    revisionToken: deps.document.revisionToken.value,
+                    editGeneration: editGeneration.value,
+                } satisfies IOptimizedPdfCandidateBinding;
+            });
+            if (!binding || controller.signal.aborted) {
+                return controller.signal.aborted ? {status: 'cancelled'} : {status: 'stale'};
+            }
+            optimizeRequests.set(controller, binding.sessionPath);
+            const cancelRun = () => {
+                void getDocumentFilesCapability()
+                    .cancelPdfOptimize?.(requestId)
+                    .catch((error: unknown) => BrowserLogger.warn('workspace', 'Failed to cancel a PDF optimization', {error}));
+            };
+            controller.signal.addEventListener('abort', cancelRun, {once: true});
+            let result: IPdfOptimizeCandidateResult;
+            try {
+                result = await prepare(binding.sessionPath, options, requestId, revisionOptionsFor(binding.revisionToken));
+            } catch (error) {
+                if (controller.signal.aborted || isAbortError(error)) {
+                    return {status: 'cancelled'};
+                }
+                throw error;
+            } finally {
+                controller.signal.removeEventListener('abort', cancelRun);
+            }
+            if (result.outcome !== 'ready') {
+                return result.outcome === 'cancelled' || controller.signal.aborted ? {status: 'cancelled'} : {status: 'declined', result};
+            }
+            const session: IOptimizedPdfCandidateSession = {...binding, candidate: result};
+            if (controller.signal.aborted || !isOptimizedPdfCandidateCurrent(session)) {
+                discardOptimizedPdfCandidate(result.candidateId);
+                return controller.signal.aborted ? {status: 'cancelled'} : {status: 'stale'};
+            }
+            return {status: 'ready', session};
+        } finally {
+            candidateRuns.delete(requestId);
+            optimizeRequests.delete(controller);
+        }
+    }
+
+    function renderOptimizedPdfPreviewPair(session: IOptimizedPdfCandidateSession, pageNumber: number) {
+        const render = getDocumentFilesCapability().renderOptimizedPdfPreviewPair;
+        if (!render || !isOptimizedPdfCandidateCurrent(session)) {
+            return Promise.resolve(null);
+        }
+        return render(session.sessionPath, session.candidate.candidateId, pageNumber);
+    }
+
+    /**
+     * Saves a ready candidate as a copy and continues the document from it.
+     * Call it synchronously from the Save Copy click: the browser's picker opens
+     * before the first await. The candidate is checked against the document
+     * before the picker, after it and right before it is written; a copy written
+     * while an edit arrived stays on disk without the tab switching to it.
+     */
+    function saveOptimizedPdfCandidate(session: IOptimizedPdfCandidateSession): Promise<TOptimizedPdfCandidateSaveOutcome> {
+        const candidateId = session.candidate.candidateId;
+        if (savingCandidates.has(candidateId)) {
+            return Promise.resolve({outcome: 'busy'});
+        }
+        if (!isOptimizedPdfCandidateCurrent(session)) {
+            return Promise.resolve({outcome: 'stale'});
+        }
+        const files = getDocumentFilesCapability();
+        const saveCandidate = files.saveOptimizedPdfCandidate;
+        const nameFrom = deps.document.originalPath.value ?? session.sessionPath;
+        const selection = files.prepareSaveOptimizedPdfCandidate?.(nameFrom);
+        if (!selection && !saveCandidate) {
+            return Promise.resolve({outcome: 'failed'});
+        }
+        savingCandidates.add(candidateId);
+        return (async (): Promise<TOptimizedPdfCandidateSaveOutcome> => {
+            try {
+                const preparedSave = selection ? await selection : undefined;
+                if (selection && !preparedSave) {
+                    return {outcome: 'cancelled'};
+                }
+                if (!isOptimizedPdfCandidateCurrent(session)) {
+                    return {outcome: 'stale'};
+                }
+                const write = preparedSave ?? saveCandidate;
+                const attempt: {
+                    written: IPdfOptimizeResult | null;
+                    staleBeforeWrite: boolean;
+                } = {
+                    written: null,
+                    staleBeforeWrite: false,
+                };
+                const writer: TPreparedPdfOptimizeCopy = async (path, _options, _requestId, revisionOptions) => {
+                    if (path !== session.sessionPath || !isOptimizedPdfCandidateCurrent(session) || !write) {
+                        attempt.staleBeforeWrite = true;
+                        return {
+                            ...pick(session.candidate, ['preset', 'originalBytes', 'optimizedBytes', 'optimizedPages', 'pageCount']),
+                            outcome: 'cancelled',
+                            path: null,
+                            validation: null,
+                        };
+                    }
+                    const written = await write(path, candidateId, revisionOptions);
+                    attempt.written = written;
+                    // Switching to the copy now would drop the edit that arrived meanwhile.
+                    return written.outcome === 'saved' && !isOptimizedPdfCandidateCurrent(session) ? {...written, path: null} : written;
+                };
+                candidateWriters.add(writer);
+                const adopted = await save({
+                    kind: 'optimize-copy',
+                    options: {preset: session.candidate.preset},
+                    preparedOptimize: writer,
+                });
+                const {written} = attempt;
+                if (written?.outcome === 'saved' && written.path) {
+                    return {
+                        outcome: 'saved',
+                        result: written,
+                        adoptionFailed: !adopted,
+                    };
+                }
+                if (attempt.staleBeforeWrite) {
+                    return {outcome: 'stale'};
+                }
+                return written?.outcome === 'cancelled' ? {outcome: 'cancelled'} : {outcome: 'failed'};
+            } finally {
+                savingCandidates.delete(candidateId);
+            }
+        })();
+    }
+
     return {
         save,
         hasSaveFailure: failureSurface.hasSaveFailure,
@@ -898,11 +1217,22 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         handleRepairSave: save.bind(null, {kind: 'repair'}),
         handleOptimizePdfForInteraction: async (onCommitted?: TDocumentCommitReceipt) =>
             (!canSave.value || (await saveIfDirty())) && save({kind: 'optimize'}, onCommitted),
+        optimizeCandidateEditGeneration: readonly(editGeneration),
+        isOptimizedPdfCandidateCurrent,
+        inspectPdfForOptimization,
+        prepareOptimizedPdfCandidate,
+        cancelPdfOptimize,
+        discardOptimizedPdfCandidate,
+        renderOptimizedPdfPreviewPair,
+        saveOptimizedPdfCandidate,
         handleOptimizePdfAsCopy: (
             options: IPdfOptimizeOptions,
             requestId?: TRequestId,
             onResult?: (result: IPdfOptimizeResult) => void,
         ) => {
+            if (deps.document.wasEncrypted?.value === true) {
+                return Promise.reject(new Error(OPTIMIZE_ENCRYPTED_REFUSAL_ERROR));
+            }
             // A platform that picks the copy's target itself opens its picker now,
             // before any await, so the click that submitted the dialog reaches it.
             const sessionPath = deps.document.workingCopyPath.value;
