@@ -71,9 +71,9 @@ export interface IPageFileOperationsDeps {
     /** Runs one open as the tab controller's transaction, which ends when the viewer presents it. */
     runDocumentOpen: (request: IWorkspaceOpenRequest, run: () => Promise<TDocumentOpenOutcome>) => Promise<boolean>;
     /** Claims an open early once the OS file picker returns so browser import shows opening progress immediately. */
-    claimPendingDocumentOpen?: (request: IWorkspaceOpenRequest) => void;
+    claimPendingDocumentOpen?: (request: IWorkspaceOpenRequest) => string | null;
     /** Releases an early picker claim when preparation cancels or fails before handoff. */
-    cancelPendingDocumentOpen?: () => void;
+    cancelPendingDocumentOpen?: (transactionId: string) => void;
 }
 
 export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
@@ -320,11 +320,10 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         }
 
         let result: TOpenFileResult | null;
-        let claimedSelection = false;
+        let claimedTransactionId: string | null = null;
         const stopObservingSelection = claimPendingDocumentOpen
             ? onDocumentPickerSelection(({fileName}) => {
-                  claimedSelection = true;
-                  claimPendingDocumentOpen({
+                  claimedTransactionId = claimPendingDocumentOpen({
                       kind: 'open',
                       target: fileName
                           ? {
@@ -339,8 +338,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         try {
             result = await pick();
         } catch (error) {
-            if (claimedSelection) {
-                cancelPendingDocumentOpen?.();
+            if (claimedTransactionId !== null) {
+                cancelPendingDocumentOpen?.(claimedTransactionId);
             }
             // Main refused the chosen file before handing it over. Whatever
             // the tab shows stays; the refusal names the file and says why.
@@ -358,15 +357,15 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             stopObservingSelection?.();
         }
         if (!result) {
-            if (claimedSelection) {
-                cancelPendingDocumentOpen?.();
+            if (claimedTransactionId !== null) {
+                cancelPendingDocumentOpen?.(claimedTransactionId);
             }
             return recordOpenOutcome({status: 'cancelled'});
         }
 
         if (options.openGeneratedInNewTab && result.kind === 'pdf' && result.isGenerated && hasDocument.value) {
-            if (claimedSelection) {
-                cancelPendingDocumentOpen?.();
+            if (claimedTransactionId !== null) {
+                cancelPendingDocumentOpen?.(claimedTransactionId);
             }
             emitOpenInNewTab(result);
             closeAllDropdowns();

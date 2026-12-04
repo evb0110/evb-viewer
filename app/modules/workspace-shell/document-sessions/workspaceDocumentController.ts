@@ -127,6 +127,7 @@ export interface IWorkspaceDocumentController {
     /** Whether the assigned document waits to open as the reader's own open; any claimed open ends the wait. */
     isDeferredReaderOpen(): boolean;
     claimOpen(request: IWorkspaceOpenRequest, onPresented?: () => void): string;
+    cancelOpen(transactionId: string): void;
     /** `run` does the open's file work and returns what it admitted; the open finishes with its presentation. */
     runOpen(
         request: IWorkspaceOpenRequest,
@@ -472,6 +473,12 @@ export function createWorkspaceDocumentController(options: {
             true,
         );
         return transaction.id;
+    }
+
+    function cancelOpen(transactionId: string) {
+        if (snapshot.value.activeTransaction?.id === transactionId) {
+            markFailed(null);
+        }
     }
 
     function runOpen(
@@ -873,6 +880,7 @@ export function createWorkspaceDocumentController(options: {
         assign,
         isDeferredReaderOpen: () => deferredReaderOpen,
         claimOpen,
+        cancelOpen,
         runOpen,
         setOpeningLabel,
         commitFile,

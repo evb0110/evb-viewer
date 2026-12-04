@@ -5,18 +5,23 @@ export interface IDocumentPickerSelection {
 
 type TDocumentPickerSelectionListener = (selection: IDocumentPickerSelection) => void;
 
-const documentPickerSelectionListeners = new Set<TDocumentPickerSelectionListener>();
+// Stack of active picker listeners; only the innermost picker invocation that
+// just returned from the OS dialog consumes the selection, and it is removed
+// immediately so subsequent picks in other tabs cannot notify an in-flight import.
+const documentPickerSelectionStack: TDocumentPickerSelectionListener[] = [];
 
-/** Notifies an active picker caller right after OS selection so loaders start before storage/Wasm work. */
+/** Notifies the active picker caller right after OS selection so loaders start before storage/Wasm work. */
 export function notifyDocumentPickerSelection(selection: IDocumentPickerSelection) {
-    for (const listener of documentPickerSelectionListeners) {
-        listener(selection);
-    }
+    const listener = documentPickerSelectionStack.pop();
+    listener?.(selection);
 }
 
 export function onDocumentPickerSelection(listener: TDocumentPickerSelectionListener) {
-    documentPickerSelectionListeners.add(listener);
+    documentPickerSelectionStack.push(listener);
     return () => {
-        documentPickerSelectionListeners.delete(listener);
+        const index = documentPickerSelectionStack.lastIndexOf(listener);
+        if (index >= 0) {
+            documentPickerSelectionStack.splice(index, 1);
+        }
     };
 }

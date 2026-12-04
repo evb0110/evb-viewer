@@ -20,9 +20,14 @@ export function createBrowserDocumentRef(fileName: string, id = createBrowserSaf
 }
 
 /** The id a browser ref names: its store directory, or the key of its file handle. */
-export function browserDocumentRefId(ref: string) {
+export function tryBrowserDocumentRefId(ref: string) {
     const id = ref.startsWith(BROWSER_REF_PREFIX) ? ref.slice(BROWSER_REF_PREFIX.length).split('/')[0] : undefined;
-    if (!id || !/^[A-Za-z0-9_-]{1,128}$/u.test(id)) {
+    return id && /^[A-Za-z0-9_-]{1,128}$/u.test(id) ? id : null;
+}
+
+export function browserDocumentRefId(ref: string) {
+    const id = tryBrowserDocumentRefId(ref);
+    if (!id) {
         throw new TypeError(`Not a browser document ref: ${ref}`);
     }
     return id;

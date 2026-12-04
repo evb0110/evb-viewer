@@ -219,7 +219,6 @@ interface ITouchTapCandidate {
     readonly scrollLeft: number;
     readonly scrollTop: number;
     readonly timeStamp: number;
-    moved: boolean;
 }
 
 const DOUBLE_TAP_MAX_DELAY_MS = 300;
@@ -249,7 +248,6 @@ function handleTouchStart(event: TouchEvent) {
                 scrollLeft: viewport.scrollLeft,
                 scrollTop: viewport.scrollTop,
                 timeStamp: event.timeStamp,
-                moved: false,
             };
         } else {
             activeSingleTouch = null;
@@ -273,7 +271,8 @@ function handleSingleTouchMove(event: TouchEvent) {
         return;
     }
     if (Math.hypot(touch.clientX - activeSingleTouch.clientX, touch.clientY - activeSingleTouch.clientY) > DOUBLE_TAP_MAX_DRIFT_PX) {
-        activeSingleTouch.moved = true;
+        activeSingleTouch = null;
+        lastCompletedTap = null;
     }
 }
 
@@ -281,7 +280,7 @@ function handleSingleTouchEnd(event: TouchEvent) {
     const candidate = activeSingleTouch;
     activeSingleTouch = null;
     const viewport = viewportElement.value;
-    if (!candidate || candidate.moved || !viewport || event.touches.length > 0 || event.changedTouches.length !== 1 || isPageMagnified()) {
+    if (!candidate || !viewport || event.touches.length > 0 || event.changedTouches.length !== 1 || isPageMagnified()) {
         return;
     }
     if (

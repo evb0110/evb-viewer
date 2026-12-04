@@ -372,10 +372,9 @@ function openRecentFile(file: IRecentFile, pressed: boolean, follow: (opening: P
 // workspace chunk loads. Start has no document, so there is nothing to
 // persist before picking.
 async function openPicked(pick: () => Promise<TOpenFileResult | null>) {
-    let claimedSelection = false;
+    let claimedTransactionId: string | null = null;
     const stopObservingSelection = onDocumentPickerSelection(({fileName}) => {
-        claimedSelection = true;
-        documentSession.claimOpen({
+        claimedTransactionId = documentSession.claimOpen({
             kind: 'open',
             target: fileName
                 ? {
@@ -398,8 +397,8 @@ async function openPicked(pick: () => Promise<TOpenFileResult | null>) {
         stopObservingSelection();
     }
     if (!result) {
-        if (claimedSelection) {
-            documentSession.markFailed(null);
+        if (claimedTransactionId !== null) {
+            documentSession.cancelOpen(claimedTransactionId);
         }
         return false;
     }

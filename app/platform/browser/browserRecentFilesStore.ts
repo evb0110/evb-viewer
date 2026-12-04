@@ -15,6 +15,8 @@ import {
     serializeRecentFilesPayload,
     writeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
+import {tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
+import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
 import {
     BROWSER_RECENT_FILES_STORAGE_LOCK_KEY,
     forgetRecentCopies,
@@ -70,29 +72,29 @@ interface IRecentFilesStorageMutation<T> {
     readingViews?: TStoredReadingViews;
 }
 
-function commitRecentFilesStorageMutation<T>(mutation: (currentFiles: IRecentFile[]) => IRecentFilesStorageMutation<T>) {
-    const currentFiles = readRecentFilesFromStorage();
-    const next = mutation(currentFiles);
-    if (!writeRecentFilesToStorage(next.files, next.readingViews)) {
-        throw new BrowserRecentFilesStorageUnavailableError();
-    }
-    return next.value;
-}
-
 /** Every window's Recent Files writes take one lock, so no window overwrites another's change. */
 export async function runSerializedRecentFilesStorageMutation<T>(
-    mutation: (currentFiles: IRecentFile[]) => IRecentFilesStorageMutation<T>,
+    mutation: (currentFiles: IRecentFile[]) => IRecentFilesStorageMutation<T> | Promise<IRecentFilesStorageMutation<T>>,
 ) {
-    return runBrowserLock(BROWSER_RECENT_FILES_STORAGE_LOCK_KEY, async () => commitRecentFilesStorageMutation(mutation));
+    return runBrowserLock(BROWSER_RECENT_FILES_STORAGE_LOCK_KEY, async () => {
+        const next = await mutation(readRecentFilesFromStorage());
+        if (!writeRecentFilesToStorage(next.files, next.readingViews)) {
+            throw new BrowserRecentFilesStorageUnavailableError();
+        }
+        return next.value;
+    });
 }
 
-export function readRecentFilesFromStorage() {
+function readRawRecentFilesPayload() {
     const result = readLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
     if (result.status === 'unavailable') {
         throw new BrowserRecentFilesStorageUnavailableError(result.error);
     }
-    const raw = result.status === 'present' ? result.value : null;
-    return parseRecentFilesPayload(raw);
+    return result.status === 'present' ? result.value : null;
+}
+
+export function readRecentFilesFromStorage() {
+    return parseRecentFilesPayload(readRawRecentFilesPayload());
 }
 
 /** Writes the list; an entry that stays keeps its reading view. */
@@ -119,11 +121,7 @@ export function writeRecentFilesToStorage(recentFiles: IRecentFile[], readingVie
 }
 
 function normalizeRecentFileSize(fileSize: number | undefined) {
-    if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize < 0) {
-        return 0;
-    }
-
-    return Math.floor(fileSize);
+    return typeof fileSize === 'number' && Number.isFinite(fileSize) && fileSize >= 0 ? Math.floor(fileSize) : 0;
 }
 
 /**
@@ -165,46 +163,44 @@ export interface ITouchRecentFileOptions {
 export class BrowserRecentFilesStore {
     public async touch(ref: TDocumentRef, fileName: string, fileSize: number, options?: ITouchRecentFileOptions) {
         const normalizedSize = normalizeRecentFileSize(fileSize);
-        const deduplicateByNameAndSize = options?.deduplicateByNameAndSize === true && normalizedSize > 0;
-        const evicted = await runSerializedRecentFilesStorageMutation((currentRecentFiles) => {
-            const replacedDuplicateRefs: string[] = [];
-            const nextRecentFiles = currentRecentFiles.filter((candidate) => {
+        const deduplicate = options?.deduplicateByNameAndSize === true && normalizedSize > 0;
+        const evicted = await runSerializedRecentFilesStorageMutation(async (currentFiles) => {
+            const handleIds = deduplicate ? await fileHandleStore.keys().catch(() => null) : null;
+            const replacedRefs: string[] = [];
+            const nextFiles = currentFiles.filter((candidate) => {
                 if (candidate.originalPath === ref) {
                     return false;
                 }
                 if (
-                    deduplicateByNameAndSize &&
+                    handleIds &&
                     candidate.fileName === fileName &&
-                    normalizeRecentFileSize(candidate.fileSize) === normalizedSize
+                    normalizeRecentFileSize(candidate.fileSize) === normalizedSize &&
+                    !handleIds.includes(tryBrowserDocumentRefId(candidate.originalPath) ?? '')
                 ) {
-                    replacedDuplicateRefs.push(candidate.originalPath);
+                    replacedRefs.push(candidate.originalPath);
                     return false;
                 }
                 return true;
             });
-            nextRecentFiles.unshift({
+            const now = createEpochMs();
+            nextFiles.unshift({
                 originalPath: ref,
                 backend: 'browser',
                 fileName,
-                timestamp: createEpochMs(),
+                timestamp: now,
                 fileSize: normalizedSize,
-                modifiedAt: createEpochMs(),
+                modifiedAt: now,
             });
-            const {recentFiles, evictedRefs} = pruneRecentFiles(nextRecentFiles);
-            return {files: recentFiles, value: [...replacedDuplicateRefs, ...evictedRefs]};
+            const {recentFiles, evictedRefs} = pruneRecentFiles(nextFiles);
+            return {files: recentFiles, value: [...replacedRefs, ...evictedRefs]};
         });
         await forgetRecentCopies(evicted);
     }
 
     public list() {
-        const result = readLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
-        if (result.status === 'unavailable') {
-            throw new BrowserRecentFilesStorageUnavailableError(result.error);
-        }
-        const raw = result.status === 'present' ? result.value : null;
+        const raw = readRawRecentFilesPayload();
         const files = parseRecentFilesPayload(raw).slice(0, RECENT_FILES_LIMIT);
-        const snapshot = parseRecentFilesStorageSnapshot(raw);
-        writeRecentFilesCookieSnapshot(files, snapshot.truncated);
+        writeRecentFilesCookieSnapshot(files, parseRecentFilesStorageSnapshot(raw).truncated);
         return files;
     }
 

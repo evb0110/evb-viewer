@@ -38,15 +38,23 @@ describe('browser open file validation and picker selection signal', () => {
         });
     });
 
-    it('delivers picker selections to active subscribers and stops after unsubscribe', () => {
-        const seen: IDocumentPickerSelection[] = [];
-        const unsubscribe = onDocumentPickerSelection((selection) => {
-            seen.push(selection);
+    it('delivers each picker selection only to the active picker listener and consumes it', () => {
+        const firstTabSeen: IDocumentPickerSelection[] = [];
+        const secondTabSeen: IDocumentPickerSelection[] = [];
+        const stopFirst = onDocumentPickerSelection((selection) => {
+            firstTabSeen.push(selection);
         });
-        notifyDocumentPickerSelection({fileName: 'report.pdf', fileCount: 1});
-        unsubscribe();
+        const stopSecond = onDocumentPickerSelection((selection) => {
+            secondTabSeen.push(selection);
+        });
+
+        notifyDocumentPickerSelection({fileName: 'tab-b.pdf', fileCount: 1});
+        // Second listener was consumed; first listener stays registered until notified or unsubscribed.
+        stopFirst();
+        stopSecond();
         notifyDocumentPickerSelection({fileName: 'ignored.pdf', fileCount: 1});
 
-        expect(seen).toEqual([{fileName: 'report.pdf', fileCount: 1}]);
+        expect(secondTabSeen).toEqual([{fileName: 'tab-b.pdf', fileCount: 1}]);
+        expect(firstTabSeen).toEqual([]);
     });
 });
