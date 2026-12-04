@@ -1579,6 +1579,8 @@ export default {
         workspace: 'Área de trabalho',
         openSubtitle: 'Escolha um PDF, DjVu ou ficheiro de imagem para iniciar um separador de trabalho.',
         openFileEllipsis: 'Abrir ficheiro',
+        openingFile: 'A abrir {name}...',
+        openingDocument: 'A abrir documento...',
         clearHistory: 'Limpar histórico',
         clearHistoryConfirmTitle: 'Limpar ficheiros recentes?',
         clearHistoryConfirmDescription:
@@ -1950,6 +1952,7 @@ export default {
         file: {
             open: 'Falha ao abrir ficheiro',
             openDescription: 'Não foi possível abrir o ficheiro. «Copiar detalhes» inclui o motivo técnico.',
+            unsupportedFileType: 'Tipo de ficheiro não suportado. O EVB Viewer abre ficheiros PDF, DjVu e de imagem.',
 
             // DjVu content validation.
             notDjvuHtml:

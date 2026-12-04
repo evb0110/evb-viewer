@@ -55,6 +55,7 @@
             @dblclick="chassisAuthority.dispatchViewportEvent('dblclick', $event)"
             @contextmenu="chassisAuthority.dispatchViewportEvent('contextmenu', $event)"
             @selectstart="chassisAuthority.dispatchViewportEvent('selectstart', $event)"
+            @touch-double-tap="handleTouchDoubleTap"
         >
             <component
                 :is="activeFeaturePack"
@@ -71,7 +72,7 @@
 <script setup lang="ts">
 import type {Component} from 'vue';
 import {useResizeObserver} from '@vueuse/core';
-import {DETACHED_ZOOM_ACCESS, getZoomMode, type IZoomStateAccess, type TPdfViewRotation} from '@contracts/shared';
+import {DETACHED_ZOOM_ACCESS, FIT_WIDTH_ZOOM_STATE, getZoomMode, type IZoomStateAccess, type TPdfViewRotation} from '@contracts/shared';
 import {getHostCapability} from '@app/utils/getHostCapability';
 import {createDocumentViewerExposeForwarder} from '@app/modules/workspace-shell/viewers/createDocumentViewerExposeForwarder';
 import {
@@ -83,6 +84,7 @@ import {
     resolveDocumentOpenSurfaceViewportPolicy,
     createDocumentOpeningPageFrame,
     observeDocumentViewportWheelInteraction,
+    resolveDocumentPinchZoomDeltaPx,
 } from '@app/modules/document-viewer/public';
 import type {TDocumentPageSourceKind, IDocumentWheelInteraction} from '@app/modules/document-viewer/public';
 import {workspaceViewerFeatureChunkLoaders} from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
@@ -153,6 +155,34 @@ function handleViewportWheel(interaction: IDocumentWheelInteraction) {
         return;
     }
     chassisAuthority.dispatchViewportWheel(interaction);
+}
+
+const TOUCH_DOUBLE_TAP_ZOOM_FACTOR = 1.85;
+
+function handleTouchDoubleTap(point: {clientX: number; clientY: number; timeStamp: number}) {
+    const zoom = readZoom();
+    if (zoom === DETACHED_ZOOM_ACCESS) {
+        return;
+    }
+    if (zoom.state.kind === 'custom') {
+        zoom.set(FIT_WIDTH_ZOOM_STATE);
+        return;
+    }
+    const deltaPx = resolveDocumentPinchZoomDeltaPx(1, TOUCH_DOUBLE_TAP_ZOOM_FACTOR);
+    handleViewportWheel({
+        deltaPx,
+        intent: 'zoom',
+        event: {
+            cancelable: false,
+            clientX: point.clientX,
+            clientY: point.clientY,
+            defaultPrevented: false,
+            deltaX: 0,
+            deltaY: deltaPx,
+            timeStamp: point.timeStamp,
+            preventDefault: () => {},
+        },
+    });
 }
 
 function handleViewportInteraction(type: 'mousedown', event: Event) {

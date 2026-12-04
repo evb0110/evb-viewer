@@ -16,6 +16,7 @@ export const DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA = v.object({
         'djvu-components-required',
         'djvu-raster-limit',
         'browser-byte-limit',
+        'unsupported-file-type',
     ]),
     message: v.string(),
     fileName: v.optional(v.string()),

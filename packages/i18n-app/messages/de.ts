@@ -1589,6 +1589,8 @@ export default {
         workspace: 'Arbeitsbereich',
         openSubtitle: 'Wählen Sie eine PDF-, DjVu- oder Bilddatei, um einen Arbeitsbereich-Tab zu starten.',
         openFileEllipsis: 'Datei öffnen',
+        openingFile: '„{name}“ wird geöffnet...',
+        openingDocument: 'Dokument wird geöffnet...',
         clearHistory: 'Verlauf löschen',
         clearHistoryConfirmTitle: 'Zuletzt verwendete Dateien löschen?',
         clearHistoryConfirmDescription:
@@ -1957,6 +1959,7 @@ export default {
         file: {
             open: 'Datei konnte nicht geöffnet werden',
             openDescription: 'Die Datei konnte nicht geöffnet werden. „Details kopieren“ enthält den technischen Grund.',
+            unsupportedFileType: 'Nicht unterstützter Dateityp. EVB Viewer öffnet PDF-, DjVu- und Bilddateien.',
 
             // DjVu content validation.
             notDjvuHtml:

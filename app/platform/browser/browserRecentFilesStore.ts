@@ -156,21 +156,42 @@ export function pruneRecentFiles(recentFiles: IRecentFile[]) {
     };
 }
 
+export interface ITouchRecentFileOptions {
+    /** Deduplicate non-handle browser picks (e.g. Android/iOS input fallback) that allocate a fresh ref per pick. */
+    deduplicateByNameAndSize?: boolean;
+}
+
 /** Desktop's Recent for the browser: picked files reopen through their stored handles or stored copies. */
 export class BrowserRecentFilesStore {
-    public async touch(ref: TDocumentRef, fileName: string, fileSize: number) {
+    public async touch(ref: TDocumentRef, fileName: string, fileSize: number, options?: ITouchRecentFileOptions) {
+        const normalizedSize = normalizeRecentFileSize(fileSize);
+        const deduplicateByNameAndSize = options?.deduplicateByNameAndSize === true && normalizedSize > 0;
         const evicted = await runSerializedRecentFilesStorageMutation((currentRecentFiles) => {
-            const nextRecentFiles = currentRecentFiles.filter((candidate) => candidate.originalPath !== ref);
+            const replacedDuplicateRefs: string[] = [];
+            const nextRecentFiles = currentRecentFiles.filter((candidate) => {
+                if (candidate.originalPath === ref) {
+                    return false;
+                }
+                if (
+                    deduplicateByNameAndSize &&
+                    candidate.fileName === fileName &&
+                    normalizeRecentFileSize(candidate.fileSize) === normalizedSize
+                ) {
+                    replacedDuplicateRefs.push(candidate.originalPath);
+                    return false;
+                }
+                return true;
+            });
             nextRecentFiles.unshift({
                 originalPath: ref,
                 backend: 'browser',
                 fileName,
                 timestamp: createEpochMs(),
-                fileSize,
+                fileSize: normalizedSize,
                 modifiedAt: createEpochMs(),
             });
             const {recentFiles, evictedRefs} = pruneRecentFiles(nextRecentFiles);
-            return {files: recentFiles, value: evictedRefs};
+            return {files: recentFiles, value: [...replacedDuplicateRefs, ...evictedRefs]};
         });
         await forgetRecentCopies(evicted);
     }

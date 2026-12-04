@@ -23,7 +23,15 @@ import {
     buildOpenPdfPickerTypes,
     buildPdfSaveTypes,
 } from '@app/platform/browser-api/browserFileAccepts';
-import {ensureDocxExtension, ensurePdfExtension, getOptimizedPdfName, isDjvuFileName} from '@app/platform/browser-api/browserFileName';
+import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
+import {
+    ensureDocxExtension,
+    ensurePdfExtension,
+    getOptimizedPdfName,
+    isDjvuFileName,
+    isSupportedBrowserOpenFileName,
+} from '@app/platform/browser-api/browserFileName';
+import {notifyDocumentPickerSelection} from '@app/utils/documentPickerSelection';
 import {analyzeBrowserPdfConformance, validateBrowserPdfData, validateBrowserPdfPath} from '@app/platform/browser-api/browserPdfValidation';
 import {
     openBrowserOutputSink,
@@ -182,8 +190,19 @@ export function createBrowserDocumentsFileCapability(
         });
     }
 
+    function assertSupportedPickedFiles(pickedFiles: IPickedBrowserFile[]) {
+        const unsupported = pickedFiles.find((picked) => !isSupportedBrowserOpenFileName(picked.file.name));
+        if (unsupported) {
+            throw new DocumentOpenRefusalError('unsupported-file-type', `Unsupported file type: ${unsupported.file.name}`, {
+                fileName: unsupported.file.name,
+            });
+        }
+    }
+
     // One picked file opens as itself, saved back to its handle and kept in Recent.
     async function openPickedDocument(picked: IPickedBrowserFile) {
+        assertSupportedPickedFiles([picked]);
+        notifyDocumentPickerSelection({fileName: picked.file.name, fileCount: 1});
         const registered = await browserDocumentStore.registerFileWithOwnership(picked.file, {
             kind: 'source',
             saveKind: 'pdf',
@@ -205,6 +224,11 @@ export function createBrowserDocumentsFileCapability(
 
     // Several picked files open as one generated PDF, in the order given.
     async function openPickedBatch(pickedFiles: IPickedBrowserFile[]) {
+        assertSupportedPickedFiles(pickedFiles);
+        notifyDocumentPickerSelection({
+            fileName: pickedFiles.length === 1 ? (pickedFiles[0]?.file.name ?? null) : null,
+            fileCount: pickedFiles.length,
+        });
         const refs: string[] = [];
         for (const picked of pickedFiles) {
             const ref = await browserDocumentStore.registerFile(picked.file, {
@@ -240,6 +264,7 @@ export function createBrowserDocumentsFileCapability(
             });
             const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
             if (indirectDjvu) {
+                notifyDocumentPickerSelection({fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length});
                 return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);
             }
             if (pickedFiles.length > 1) {

@@ -657,6 +657,8 @@ function openFile() {
 @container (max-width: 640px) {
     .start-shell {
         padding: var(--app-space-3xl);
+        padding-bottom: max(var(--app-space-6xl), env(safe-area-inset-bottom));
+        gap: var(--app-space-4xl);
     }
 
     .start-rail {

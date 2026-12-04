@@ -1550,6 +1550,8 @@ export default {
         workspace: 'Workspace',
         openSubtitle: 'Choose a PDF, DjVu, or image file to start a workspace tab.',
         openFileEllipsis: 'Open File',
+        openingFile: 'Opening {name}...',
+        openingDocument: 'Opening document...',
         clearHistory: 'Clear History',
         clearHistoryConfirmTitle: 'Clear recent files?',
         clearHistoryConfirmDescription: 'This removes all entries from Recent Files. The original documents will not be deleted.',
@@ -1910,6 +1912,7 @@ export default {
         file: {
             open: 'Failed to open file',
             openDescription: 'The file could not be opened. "Copy details" includes the technical reason.',
+            unsupportedFileType: 'Unsupported file type. EVB Viewer opens PDF, DjVu, and image files.',
 
             // DjVu content validation.
             notDjvuHtml:

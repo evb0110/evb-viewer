@@ -103,6 +103,8 @@ export function classifyDocumentOpenError(error: unknown, path: TDocumentRef | n
             case 'invalid-pdf':
             case 'browser-byte-limit':
                 return t('errors.file.invalid');
+            case 'unsupported-file-type':
+                return t('errors.file.unsupportedFileType');
         }
     }
     switch (findStructuredOpenErrorKind(error)) {

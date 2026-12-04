@@ -29,28 +29,37 @@
                 v-if="!isEditing"
                 ref="pageDisplayRef"
                 class="page-controls-display"
+                :class="{'is-loading': !hasPages}"
                 :disabled="disabled || totalPages === 0"
+                :aria-busy="!hasPages ? 'true' : undefined"
                 :style="pageDisplayStyle"
                 @click="startEditing"
             >
-                <span class="page-controls-current">
-                    <span class="page-controls-current-primary">{{ pageIndicatorParts.primary }}</span>
+                <span
+                    v-if="!hasPages"
+                    class="page-controls-skeleton"
+                    aria-hidden="true"
+                />
+                <template v-else>
+                    <span class="page-controls-current">
+                        <span class="page-controls-current-primary">{{ pageIndicatorParts.primary }}</span>
+                        <span
+                            v-if="pageIndicatorParts.secondary"
+                            class="page-controls-current-secondary"
+                            >{{ pageIndicatorParts.secondary }}</span
+                        >
+                    </span>
                     <span
-                        v-if="pageIndicatorParts.secondary"
-                        class="page-controls-current-secondary"
-                        >{{ pageIndicatorParts.secondary }}</span
+                        v-if="showTotalInDisplay"
+                        class="page-controls-slash"
+                        >/</span
                     >
-                </span>
-                <span
-                    v-if="showTotalInDisplay"
-                    :class="['page-controls-slash', {'is-hidden': !hasPages}]"
-                    >/</span
-                >
-                <span
-                    v-if="showTotalInDisplay"
-                    :class="['page-controls-total', {'is-hidden': !hasPages}]"
-                    >{{ totalPages }}</span
-                >
+                    <span
+                        v-if="showTotalInDisplay"
+                        class="page-controls-total"
+                        >{{ totalPages }}</span
+                    >
+                </template>
             </button>
             <div
                 v-else
@@ -62,6 +71,7 @@
                         ref="pageInputRef"
                         v-model="pageInputValue"
                         class="page-controls-inline-input"
+                        :inputmode="effectivePageLabels ? 'text' : 'numeric'"
                         @keydown.enter.prevent="closeByKeyboard(commitPageInput)"
                         @keydown.escape.prevent="closeByKeyboard(cancelEditing)"
                         @blur="commitPageInput"
@@ -327,6 +337,43 @@ onClickOutside(
 
 .page-controls-display:disabled {
     opacity: 0.5;
+}
+
+.page-controls-display.is-loading {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+}
+
+.page-controls-skeleton {
+    width: var(--app-control-height-lg);
+    max-width: 100%;
+    height: var(--app-space-2xl);
+    border-radius: var(--app-radius-full);
+    background: color-mix(in oklab, var(--ui-text-muted) 22%, var(--ui-bg-muted) 78%);
+    animation: page-controls-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes page-controls-skeleton-pulse {
+    0%,
+    100% {
+        opacity: 0.55;
+    }
+
+    50% {
+        opacity: 1;
+    }
+}
+
+html.app-low-graphics .page-controls-skeleton {
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .page-controls-skeleton {
+        animation: none;
+    }
 }
 
 .page-controls-display:focus {

@@ -1196,6 +1196,12 @@
     font-variant-numeric: tabular-nums;
 }
 
+@media (width <= 640px) {
+    .app-toast-viewport {
+        padding-bottom: calc(var(--app-space-5xl) + env(safe-area-inset-bottom));
+    }
+}
+
 /* Selection has two neutral looks and no accent tint. An option inside a
    group (segmented, table or chip choices, grouped toggles) is pressed in with
    the choice fill and border below. A standalone toggle is raised with the

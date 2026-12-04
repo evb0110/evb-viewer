@@ -255,4 +255,18 @@ describe('BrowserRecentFilesStore', () => {
         releaseDirect();
         await expect.poll(async () => getBrowserDjvuComponentGroup('djvu-direct')).toBeNull();
     });
+
+    it('deduplicates non-handle picks with matching name and size and drops the superseded copy', async () => {
+        const store = new BrowserRecentFilesStore();
+        const firstRef = createBrowserDocumentRef('report.pdf', 'copy-1');
+        const secondRef = createBrowserDocumentRef('report.pdf', 'copy-2');
+        const otherSizeRef = createBrowserDocumentRef('report.pdf', 'copy-3');
+
+        await store.touch(firstRef, 'report.pdf', 7200, {deduplicateByNameAndSize: true});
+        await store.touch(secondRef, 'report.pdf', 7200, {deduplicateByNameAndSize: true});
+        await store.touch(otherSizeRef, 'report.pdf', 9100, {deduplicateByNameAndSize: true});
+
+        const entries = store.list();
+        expect(entries.map((entry) => entry.originalPath)).toEqual([otherSizeRef, secondRef]);
+    });
 });

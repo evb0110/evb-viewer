@@ -14,6 +14,7 @@ import {dirtyTabCloseConfirmationKey} from '@app/modules/workspace-shell/composa
 import type {TDirtyTabCloseConfirmation} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
 import {getErrorMessage} from '@app/utils/error';
 import {getDocumentPickerCapability} from '@app/utils/platformDocuments';
+import {onDocumentPickerSelection} from '@app/utils/documentPickerSelection';
 import {didOpenDocument} from '@app/types/documentOpenOutcome';
 import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
 import type {IWorkspaceOpenRequest} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
@@ -69,6 +70,10 @@ export interface IPageFileOperationsDeps {
     emitOpenInNewTab: (pathOrResult: TDocumentRef | TOpenFileResult) => void;
     /** Runs one open as the tab controller's transaction, which ends when the viewer presents it. */
     runDocumentOpen: (request: IWorkspaceOpenRequest, run: () => Promise<TDocumentOpenOutcome>) => Promise<boolean>;
+    /** Claims an open early once the OS file picker returns so browser import shows opening progress immediately. */
+    claimPendingDocumentOpen?: (request: IWorkspaceOpenRequest) => void;
+    /** Releases an early picker claim when preparation cancels or fails before handoff. */
+    cancelPendingDocumentOpen?: () => void;
 }
 
 export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
@@ -99,6 +104,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         closeAllDropdowns,
         emitOpenInNewTab,
         runDocumentOpen,
+        claimPendingDocumentOpen,
+        cancelPendingDocumentOpen,
         runWithDocumentOperationLease,
     } = deps;
     const toast = useToast();
@@ -313,9 +320,28 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         }
 
         let result: TOpenFileResult | null;
+        let claimedSelection = false;
+        const stopObservingSelection = claimPendingDocumentOpen
+            ? onDocumentPickerSelection(({fileName}) => {
+                  claimedSelection = true;
+                  claimPendingDocumentOpen({
+                      kind: 'open',
+                      target: fileName
+                          ? {
+                                originalPath: null,
+                                fileName,
+                                isDjvu: /\.djvu?$/iu.test(fileName),
+                            }
+                          : null,
+                  });
+              })
+            : null;
         try {
             result = await pick();
         } catch (error) {
+            if (claimedSelection) {
+                cancelPendingDocumentOpen?.();
+            }
             // Main refused the chosen file before handing it over. Whatever
             // the tab shows stays; the refusal names the file and says why.
             const refusal = describeRefusedDocumentOpen(error, t);
@@ -328,12 +354,20 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
                 status: 'failed',
                 error: refusal.message,
             });
+        } finally {
+            stopObservingSelection?.();
         }
         if (!result) {
+            if (claimedSelection) {
+                cancelPendingDocumentOpen?.();
+            }
             return recordOpenOutcome({status: 'cancelled'});
         }
 
         if (options.openGeneratedInNewTab && result.kind === 'pdf' && result.isGenerated && hasDocument.value) {
+            if (claimedSelection) {
+                cancelPendingDocumentOpen?.();
+            }
             emitOpenInNewTab(result);
             closeAllDropdowns();
             return recordOpenOutcome({

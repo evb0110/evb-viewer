@@ -1577,6 +1577,8 @@ export default {
         workspace: 'Area di lavoro',
         openSubtitle: 'Scegli un PDF, DjVu o file immagine per iniziare una scheda di lavoro.',
         openFileEllipsis: 'Apri file',
+        openingFile: 'Apertura di {name}...',
+        openingDocument: 'Apertura del documento...',
         clearHistory: 'Cancella cronologia',
         clearHistoryConfirmTitle: 'Cancellare i file recenti?',
         clearHistoryConfirmDescription: 'Verranno rimosse tutte le voci dai file recenti. I documenti originali non saranno eliminati.',
@@ -1939,6 +1941,7 @@ export default {
         file: {
             open: 'Impossibile aprire il file',
             openDescription: 'Impossibile aprire il file. «Copia dettagli» include il motivo tecnico.',
+            unsupportedFileType: 'Tipo di file non supportato. EVB Viewer apre file PDF, DjVu e immagini.',
 
             // DjVu content validation.
             notDjvuHtml:

@@ -575,6 +575,16 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
                   )
                 : file.openFileDirectBatchWithViewerLifecycle(paths),
         runDocumentOpen: (request, run) => document.views.runDocumentOpen(viewContext, request, run),
+        claimPendingDocumentOpen: (request) => {
+            if (!sharesViews.value) {
+                controller.claimOpen(request);
+            }
+        },
+        cancelPendingDocumentOpen: () => {
+            if (!sharesViews.value) {
+                controller.markFailed(null);
+            }
+        },
         closeFile: file.closeFileWithViewerLifecycle,
         closeAllDropdowns: view.closeAllDropdowns,
         emitOpenInNewTab: deps.emitOpenInNewTab,

@@ -50,7 +50,10 @@ import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
 const toasterOptions = {
     position: 'bottom-right' as const,
     max: 3,
-    ui: {base: 'app-toast'},
+    ui: {
+        viewport: 'app-toast-viewport',
+        base: 'app-toast',
+    },
 };
 const DIAGNOSTICS_CONSENT_TOAST_PREFIX = 'diagnostics-consent:';
 
