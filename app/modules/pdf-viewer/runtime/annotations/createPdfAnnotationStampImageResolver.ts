@@ -124,11 +124,7 @@ export function createPdfAnnotationStampImageResolver(documentSession: Pick<TPdf
                 if (controller.signal.aborted) {
                     return null;
                 }
-                BrowserLogger.warn(
-                    'pdf-annotations',
-                    `Failed to resolve persisted stamp image on page ${String(entity.pageIndex + 1)}`,
-                    error,
-                );
+                BrowserLogger.warn('pdf-annotations', 'Failed to resolve persisted stamp image', {pageNumber: entity.pageIndex + 1, error});
                 return null;
             } finally {
                 stopWatchingDocument();

@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {copyFile, mkdtemp, rm, truncate, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {decodeLogRecord} from '@contracts/logRecord';
 import {electronFileLogDir} from '@scripts/electron-run/electronRunSessionPaths';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
@@ -128,11 +129,24 @@ describe('Electron E2E - DjVu Open Cancellation', () => {
             await openingSurface;
             await clickAsUser(session.page, '.tab-list .tab.is-active .tab-close');
 
-            const readNewLog = () => readFileSync(logPath, 'utf8').slice(initialLogLength);
-            await expect.poll(readNewLog, {timeout: DJVU_OPEN_TIMEOUT_MS}).toContain('Cancel result: true');
+            const readNewLog = () => readFileSync(logPath, 'utf8').slice(initialLogLength).split('\n').map(decodeLogRecord);
+            const readCancelResult = () =>
+                readNewLog().find(
+                    (record) => record?.scope === 'djvu-pdfExport' && record.msg === 'Cancel result' && record.data?.canceled === true,
+                );
+            await expect.poll(readCancelResult, {timeout: DJVU_OPEN_TIMEOUT_MS}).toMatchObject({
+                data: {jobId: expect.stringMatching(/^djvu-open-/u), canceled: true},
+            });
+            const jobId = readCancelResult()?.data?.jobId;
             const cancellationLog = readNewLog();
-            expect(cancellationLog).toContain('Cancel requested');
-            expect(cancellationLog).not.toContain('DjVu open failed:');
+            expect(cancellationLog).toContainEqual(
+                expect.objectContaining({
+                    scope: 'djvu-pdfExport',
+                    msg: 'Cancel requested',
+                    data: {jobId},
+                }),
+            );
+            expect(cancellationLog.some((record) => record?.scope === 'djvu-viewing' && record.msg === 'DjVu open failed')).toBe(false);
 
             await session.page.evaluate(
                 () =>

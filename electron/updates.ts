@@ -106,10 +106,14 @@ function runUpdateInstallImmediately(install: () => Promise<void>) {
     // No coordinator is wired up, so nothing awaits the install; its failure has
     // to be reported here or it becomes an unhandled rejection.
     void install().catch((error) => {
-        logger.error(`Update installation action failed: ${getErrorMessage(error)}`, {
-            code: 'MAIN_UPDATE_INSTALL_FAILED',
-            cause: error,
-        });
+        logger.error(
+            'Update installation action failed',
+            {
+                code: 'MAIN_UPDATE_INSTALL_FAILED',
+                cause: error,
+            },
+            {error: getErrorMessage(error)},
+        );
     });
 }
 
@@ -354,7 +358,7 @@ function discardDownloadedCandidateIfNotNewer(context: string) {
 
     const invalidVersion = downloadedVersion;
     clearDownloadedCandidate(invalidVersion);
-    logger.warn(`Discarding downloaded update ${invalidVersion} during ${context}; running version is ${currentVersion}`);
+    logger.warn('Discarding downloaded update', {invalidVersion, context, currentVersion});
     return true;
 }
 
@@ -367,7 +371,7 @@ async function maybeClearSupersededDownloadedVersion() {
         const latestVersion = await fetchLatestReleaseMetadataVersion(config.updates.metadataUrl, logger);
         const comparison = compareVersions(latestVersion, downloadedVersion);
         if (comparison < 0) {
-            logger.warn(`Discarding cached downloaded update ${downloadedVersion}; current metadata rolled back to ${latestVersion}`);
+            logger.warn('Discarding cached downloaded update because release metadata rolled back', {downloadedVersion, latestVersion});
             downloadedVersion = null;
             pendingVersion = latestVersion;
             return true;
@@ -375,7 +379,7 @@ async function maybeClearSupersededDownloadedVersion() {
 
         if (comparison === 0) {
             if (!(await hasUpdaterMetadataForVersion(downloadedVersion))) {
-                logger.warn(`Discarding cached downloaded update ${downloadedVersion}; its updater feed is no longer published`);
+                logger.warn('Discarding cached downloaded update because its updater feed is unavailable', {downloadedVersion});
                 downloadedVersion = null;
                 pendingVersion = null;
                 return true;
@@ -384,18 +388,23 @@ async function maybeClearSupersededDownloadedVersion() {
         }
 
         if (!(await hasUpdaterMetadataForVersion(latestVersion))) {
-            logger.info(
-                `Keeping cached downloaded update ${downloadedVersion}; newer release ${latestVersion} has no ${getUpdaterMetadataAssetName() ?? '<unsupported platform>'} updater feed`,
-            );
+            logger.info('Keeping cached downloaded update because the newer release has no updater feed', {
+                downloadedVersion,
+                latestVersion,
+                assetName: getUpdaterMetadataAssetName() ?? '<unsupported platform>',
+            });
             return false;
         }
 
-        logger.info(`Discarding cached downloaded update ${downloadedVersion} in favor of newer metadata release ${latestVersion}`);
+        logger.info('Discarding cached downloaded update in favor of newer metadata release', {downloadedVersion, latestVersion});
         downloadedVersion = null;
         pendingVersion = latestVersion;
         return true;
     } catch (error) {
-        logger.warn(`Unable to verify whether downloaded update ${downloadedVersion ?? '<unknown>'} is current: ${getErrorMessage(error)}`);
+        logger.warn('Unable to verify whether downloaded update is current', {
+            downloadedVersion: downloadedVersion ?? '<unknown>',
+            error: getErrorMessage(error),
+        });
         return false;
     }
 }
@@ -427,7 +436,7 @@ function schedulePollTimer(delayMs: number, failureLogPrefix: string) {
         }
         void checkForUpdates('auto')
             .catch((error) => {
-                logger.warn(`${failureLogPrefix}: ${getErrorMessage(error)}`);
+                logger.warn('Automatic update check failed', {context: failureLogPrefix, error: getErrorMessage(error)});
             })
             .finally(() => {
                 if (!isShuttingDown) {
@@ -619,7 +628,7 @@ async function finishDownloadedUpdate(requesters: Set<number> | null, completion
             return;
         }
         if (currentCheckOrigin === 'auto' && skippedVersion && skippedVersion === version) {
-            logger.info(`Update ${version} downloaded but skipped for automatic prompts`);
+            logger.info('Downloaded update skipped for automatic prompts', {version});
             updateStatus(
                 {
                     phase: 'idle',
@@ -672,7 +681,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
         latestVersion = await fetchLatestReleaseMetadataVersion(config.updates.metadataUrl, logger);
     } catch (error) {
         const message = isAbortError(error) ? 'Timed out while checking for updates.' : `Update check failed: ${getErrorMessage(error)}`;
-        logger.warn(`Unable to query update metadata: ${message}`);
+        logger.warn('Unable to query update metadata', {error: message});
         return {
             shouldCheck: false,
             targetVersion: null,
@@ -691,7 +700,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
 
     const suppressedVersion = await getSuppressedUpdateVersion(currentVersion);
     if (suppressedVersion === latestVersion) {
-        logger.info(`Suppressing update ${latestVersion} after repeated startup failures; install a newer candidate or update manually`);
+        logger.info('Suppressing update after repeated startup failures; install a newer candidate or update manually', {latestVersion});
         pendingVersion = null;
         return {
             shouldCheck: false,
@@ -701,9 +710,10 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
 
     try {
         if (!(await hasUpdaterMetadataForVersion(latestVersion))) {
-            logger.info(
-                `Release ${latestVersion} has no ${getUpdaterMetadataAssetName() ?? '<unsupported platform>'} updater feed; skipping in-app updater check`,
-            );
+            logger.info('Skipping in-app updater check because the release has no updater feed', {
+                latestVersion,
+                assetName: getUpdaterMetadataAssetName() ?? '<unsupported platform>',
+            });
             pendingVersion = null;
             return {
                 shouldCheck: false,
@@ -716,7 +726,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
         const message = isAbortError(error)
             ? 'Timed out while checking updater metadata.'
             : `Update feed verification failed: ${getErrorMessage(error)}`;
-        logger.warn(`Unable to verify updater metadata for ${latestVersion}: ${message}`);
+        logger.warn('Unable to verify updater metadata', {latestVersion, error: message});
         return {
             shouldCheck: false,
             targetVersion: null,
@@ -732,7 +742,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
     }
 
     if (skippedVersion && skippedVersion === latestVersion) {
-        logger.info(`Skipping automatic prompt for ignored version ${latestVersion}`);
+        logger.info('Skipping automatic prompt for ignored version', {latestVersion});
         pendingVersion = null;
         return {
             shouldCheck: false,
@@ -923,11 +933,12 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
                     updateStatus(pendingStartupFailure, new Set());
                 } else if (marker && marker.startupAttempts >= UPDATE_STARTUP_FAILURE_THRESHOLD) {
                     logger.error(
-                        `Update ${currentVersion} failed to reach renderer readiness on ${marker.startupAttempts} consecutive startups`,
+                        'Update failed to reach renderer readiness on consecutive startups',
                         {
                             code: 'MAIN_UPDATE_STARTUP_FAILED',
                             cause: marker,
                         },
+                        {currentVersion, startupAttempts: marker.startupAttempts},
                     );
                 }
             },
@@ -1194,7 +1205,7 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
     try {
         await writeSkippedVersion(null);
     } catch (error) {
-        logger.warn(`Failed to clear skipped update version before install: ${getErrorMessage(error)}`);
+        logger.warn('Failed to clear skipped update version before install', {error: getErrorMessage(error)});
     }
     // The marker is written here rather than before the quit request, because a
     // quit that is held or superseded never reaches this callback. A marker left

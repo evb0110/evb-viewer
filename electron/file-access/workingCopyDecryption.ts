@@ -209,7 +209,7 @@ export async function decryptWorkingCopyWithWriter(
             recursive: true,
             force: true,
         }).catch((error) => {
-            logger.warn(`Failed to cleanup PDF decrypt scratch directory "${scratchPath}": ${getErrorMessage(error)}`);
+            logger.warn('Failed to clean up PDF decrypt scratch directory', {scratchPath, errorMessage: getErrorMessage(error)});
         });
     }
 }

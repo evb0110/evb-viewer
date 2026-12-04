@@ -70,8 +70,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         # This widens to the pushed head's complete history when the before SHA is
-        # absent or unreachable. That is the fail-closed force-push behavior; see
-        # the publication-policy section of docs/contributing/release-guardrails.md.
+        # absent or unreachable, so a force-push cannot bypass publication checks.
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             node scripts/check-publication-policy.mjs --pushed-range "$PR_BASE_SHA" "$PR_HEAD_SHA"

@@ -575,7 +575,7 @@ async function seedBundledModels(runtimeDir: string) {
     for (const fileName of bundledFiles) {
         const languageCode = fileName.slice(0, -'.traineddata'.length);
         if (!isOcrLanguageModelCode(languageCode)) {
-            log.warn(`Skipping unsupported bundled OCR language model ${fileName}`);
+            log.warn('Skipping unsupported bundled OCR language model', {fileName});
             continue;
         }
         const sourcePath = join(bundledDir, fileName);
@@ -583,7 +583,7 @@ async function seedBundledModels(runtimeDir: string) {
         const stagingPath = `${destinationPath}.seed-${randomUUID()}`;
         try {
             if (!(await verifyInstalledLanguageModel(languageCode, sourcePath))) {
-                log.warn(`Skipping invalid bundled OCR language model ${fileName}`);
+                log.warn('Skipping invalid bundled OCR language model', {fileName});
                 continue;
             }
             if (await verifyInstalledLanguageModel(languageCode, destinationPath)) {
@@ -593,7 +593,7 @@ async function seedBundledModels(runtimeDir: string) {
             await promoteVerifiedModel(languageCode, destinationPath, stagingPath);
         } catch (error) {
             complete = false;
-            log.warn(`Could not seed bundled OCR language model ${fileName}; a later request retries it: ${getErrorMessage(error)}`);
+            log.warn('Could not seed bundled OCR language model, will retry on a later request', {fileName, error: getErrorMessage(error)});
         } finally {
             await rm(stagingPath, {force: true}).catch(() => {});
         }
@@ -686,7 +686,7 @@ async function precheckLanguageDownload(languageCode: string, languageUrl: strin
             throw classified;
         }
 
-        log.warn(`Skipping OCR model precheck strictness for ${languageCode}: ${classified.message}. Continuing with download attempts.`);
+        log.warn('OCR model precheck bypassed, continuing with download attempts', {languageCode, error: classified.message});
     } finally {
         timedSignal.cleanup();
     }
@@ -736,7 +736,7 @@ async function downloadLanguageModelAttempt(
     onProgress?.(progress);
     const stallTimeout = createTimedAbortSignal(DOWNLOAD_STALL_TIMEOUT_MS, signal);
     try {
-        log.info(`Downloading OCR model ${languageCode} (attempt ${attempt}/${DOWNLOAD_RETRIES})`);
+        log.info('Downloading OCR model', {languageCode, attempt, maxAttempts: DOWNLOAD_RETRIES});
         const response = await fetch(languageUrl, {
             method: 'GET',
             signal: stallTimeout.signal,
@@ -812,7 +812,7 @@ async function waitBeforeDownloadRetry(
         );
     }
 
-    log.warn(`Download retry scheduled for OCR model ${languageCode}: ${error.message}`);
+    log.warn('Download retry scheduled for OCR model', {languageCode, error: error.message});
     options.onProgress?.({
         languageCode,
         receivedBytes: 0,
@@ -845,7 +845,7 @@ async function downloadLanguageModel(languageCode: TOcrModelCode, runtimeDir: st
                 attempt,
                 options,
             );
-            log.info(`Downloaded OCR model ${languageCode} (${Math.round(downloadedSize / (1024 * 1024))}MB)`);
+            log.info('Downloaded OCR model', {languageCode, sizeMiB: Math.round(downloadedSize / (1024 * 1024))});
             return;
         } catch (err) {
             if (options.signal?.aborted) {
@@ -863,7 +863,7 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
 
     const bundledPath = getModelPath(getBundledTessdataDir(), languageCode);
     if (!(await verifyInstalledLanguageModel(languageCode, bundledPath, options.signal))) {
-        log.warn(`Bundled OCR language model ${languageCode} is unavailable for offline restore`);
+        log.warn('Bundled OCR language model is unavailable for offline restore', {languageCode});
         return false;
     }
 
@@ -880,13 +880,13 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
         await stageVerifiedModel(languageCode, bundledPath, stagingPath, options.signal);
         promoting = true;
         await promoteVerifiedModel(languageCode, modelPath, stagingPath, options.signal);
-        log.info(`Restored OCR language model ${languageCode} from the packaged bundle`);
+        log.info('Restored OCR language model from the packaged bundle', {languageCode});
         return true;
     } catch (error) {
         if (options.signal?.aborted) {
             throw abortErrorFromSignal(options.signal);
         }
-        log.warn(`Could not restore bundled OCR language model ${languageCode}: ${getErrorMessage(error)}`);
+        log.warn('Could not restore bundled OCR language model', {languageCode, error: getErrorMessage(error)});
         if (promoting && isModelDestinationLockError(error)) {
             throw error;
         }
@@ -907,7 +907,7 @@ function notifyDownloadProgress(listener: IEnsureTessdataLanguagesOptions['onPro
     try {
         listener?.(progress);
     } catch (error) {
-        log.warn(`OCR model download progress listener failed: ${getErrorMessage(error)}`);
+        log.warn('OCR model download progress listener failed', {error: getErrorMessage(error)});
     }
 }
 

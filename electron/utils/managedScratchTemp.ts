@@ -253,7 +253,7 @@ export async function settlePublishedTarget(
     }
     // A target someone changed after the export keeps that change; its original is kept beside it.
     const keptPath = await keepOriginalBeside(backupPath, target);
-    logger.warn(`Kept the original of "${target}" at "${keptPath}": the file changed after the export`);
+    logger.warn('Kept the original because the file changed after export', {target, keptPath});
     return keptPath;
 }
 
@@ -273,12 +273,12 @@ async function applyManagedScratchRecord(scratchPath: string) {
         if (isErrnoException(error) && error.code === 'ENOENT') {
             return true;
         }
-        logger.warn(`Keeping managed scratch record "${recordPath}": ${getErrorMessage(error)}`);
+        logger.warn('Keeping managed scratch record', {recordPath, errorMessage: getErrorMessage(error)});
         return false;
     }
     const entries = text.split('\n').slice(0, -1).map(parseManagedScratchRecordLine);
     if (!entries.every((entry): entry is TManagedScratchRecordEntry => entry !== null)) {
-        logger.warn(`Keeping managed scratch record "${recordPath}": a line is unreadable, so none is applied`);
+        logger.warn('Keeping the entire managed scratch record because a line is unreadable', {recordPath});
         return false;
     }
     const complete = entries.some((entry) => entry.kind === 'complete');
@@ -298,7 +298,7 @@ async function applyManagedScratchRecord(scratchPath: string) {
             await action();
         } catch (error) {
             settled = false;
-            logger.warn(`Failed to recover "${path}" from its managed scratch record: ${getErrorMessage(error)}`);
+            logger.warn('Failed to recover file from managed scratch record', {path, errorMessage: getErrorMessage(error)});
         }
     };
     for (const entry of entries) {
@@ -435,22 +435,27 @@ export async function usingManagedScratchScope<T>(
                 }
                 const keepReason = await finalizeManagedScratchDir(scratchPath);
                 if (keepReason !== undefined) {
-                    logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${keepReason}`);
+                    logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: keepReason});
                 }
             } else if (!scope.unprovable && pendingProofs.length > 0) {
-                logger.warn(`Deferring managed scratch "${scratchPath}" removal until termination proof settles: ${unprovenTermination}`);
+                logger.warn('Deferring managed scratch removal until termination proof settles', {
+                    scratchPath,
+                    reason: unprovenTermination,
+                });
                 const deferredCleanup = (async () => {
                     const settledProofs = await Promise.allSettled(pendingProofs);
                     await Promise.allSettled(childCleanups);
                     const allProven =
                         !scope.unprovable && settledProofs.every((result) => result.status === 'fulfilled' && result.value === true);
                     if (!allProven) {
-                        logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: termination proof did not confirm exit`);
+                        logger.warn('Keeping managed scratch for the stale sweep because termination proof did not confirm exit', {
+                            scratchPath,
+                        });
                         return;
                     }
                     const deferredKeepReason = await finalizeManagedScratchDir(scratchPath);
                     if (deferredKeepReason !== undefined) {
-                        logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${deferredKeepReason}`);
+                        logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: deferredKeepReason});
                     }
                 })();
                 if (scope.parent !== undefined) {
@@ -458,12 +463,12 @@ export async function usingManagedScratchScope<T>(
                 }
                 void deferredCleanup;
             } else {
-                logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${unprovenTermination}`);
+                logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: unprovenTermination});
             }
         } else {
             const keepReason = await finalizeManagedScratchDir(scratchPath);
             if (keepReason !== undefined) {
-                logger.warn(`Keeping managed scratch "${scratchPath}" for the stale sweep: ${keepReason}`);
+                logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: keepReason});
             }
         }
     }
@@ -520,12 +525,12 @@ export async function sweepStaleManagedScratchTempDirs(
             });
             deletedCount += 1;
         } catch (error) {
-            logger.warn(`Failed to remove stale managed scratch directory "${scratchPath}": ${getErrorMessage(error)}`);
+            logger.warn('Failed to remove stale managed scratch directory', {scratchPath, errorMessage: getErrorMessage(error)});
         }
     }
 
     if (deletedCount > 0) {
-        logger.info(`Cleaned up ${deletedCount} stale managed scratch director${deletedCount === 1 ? 'y' : 'ies'}`);
+        logger.info('Cleaned up stale managed scratch directories', {deletedCount});
     }
 
     return deletedCount;

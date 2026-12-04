@@ -53,7 +53,7 @@ function getJobWindow(webContentsId: number) {
 }
 
 function logOcrEventSendFailure(channel: string) {
-    return (err: unknown) => log.debug(`Failed to send IPC message to channel "${channel}": ${getErrorMessage(err)}`);
+    return (err: unknown) => log.debug('Failed to send IPC message', {channel, error: getErrorMessage(err)});
 }
 
 const OCR_TERMINAL_EVENT_RETENTION_MS = 30_000;
@@ -249,9 +249,14 @@ export async function handleOcrCreateSearchablePdfAsync(
     options: IOcrSearchablePdfOptions = {},
     cancellation?: AbortSignal,
 ): Promise<IOcrQueueStartResult> {
-    log.debug(
-        `OCR requested: sourcePdfPath=${sourcePdfPath}, pages=${getOcrPageSelectionCount(pages)}, reqId=${requestId}, dpi=${options.renderDpi ?? 'default'}, profile=${options.qualityProfile ?? 'balanced'}, preprocessing=${options.preprocessingMode ?? 'off'}`,
-    );
+    log.debug('OCR requested', {
+        sourcePdfPath,
+        pageCount: getOcrPageSelectionCount(pages),
+        requestId,
+        dpi: options.renderDpi ?? 'default',
+        profile: options.qualityProfile ?? 'balanced',
+        preprocessing: options.preprocessingMode ?? 'off',
+    });
     if (context.sender.isDestroyed()) {
         return createOcrQueueFailure(requestId, 'Renderer disconnected before OCR request could be queued');
     }
@@ -404,10 +409,14 @@ export async function handleOcrCreateSearchablePdfAsync(
         return await started.promise;
     } catch (error) {
         const message = getErrorMessage(error);
-        log.error(`Failed to start OCR job: ${message}`, {
-            code: 'MAIN_OCR_OPERATION_FAILED',
-            cause: error,
-        });
+        log.error(
+            'Failed to start OCR job',
+            {
+                code: 'MAIN_OCR_OPERATION_FAILED',
+                cause: error,
+            },
+            {message},
+        );
         return createOcrQueueFailure(requestId, message, isOcrErrorEnvelope(error) ? error.code : 'OCR_INTERNAL_ERROR');
     }
 }
@@ -527,7 +536,7 @@ export async function handleOcrAcknowledgeResultFile(
 }
 
 export function handleOcrCancel(context: IOcrManagerContext, requestId: TRequestId): IOcrCancelResult {
-    log.info(`[${requestId}] Cancel requested`);
+    log.info('Cancel requested', {requestId});
     if (ocrJobs.cancel(requestId, toOcrActor(context), 'explicit cancel request')) {
         return {canceled: true};
     }

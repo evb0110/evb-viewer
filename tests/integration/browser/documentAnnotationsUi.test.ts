@@ -17,6 +17,7 @@ import {
 
 describe('browser document lifecycle UI', () => {
     it('retains an editable text draft when native appearance fails after a pointer move', async () => {
+        const canvasFailure = '[pdf-renderer] Failed to render PDF page stage {pageNumber: 1, stage: canvas,';
         const evidenceDir = resolve(process.cwd(), `.devkit/browser-refused-text-pointer-${process.pid}`);
         mkdirSync(evidenceDir, {recursive: true});
         const fixture = resolve(process.cwd(), 'tests/fixtures/electron/semtext/unfilled-black-c.pdf');
@@ -170,8 +171,8 @@ describe('browser document lifecycle UI', () => {
             const refused = await box.boundingBox();
             expect(refused!.x).toBeCloseTo(before.x, 1);
             expect(refused!.y).toBeCloseTo(before.y, 1);
-            expect(problems.filter((problem) => !problem.includes('[pdf-renderer] Failed to render canvas for page 1'))).toEqual([]);
-            expect(problems.filter((problem) => problem.includes('[pdf-renderer] Failed to render canvas for page 1'))).toHaveLength(1);
+            expect(problems.filter((problem) => !problem.includes(canvasFailure))).toEqual([]);
+            expect(problems.filter((problem) => problem.includes(canvasFailure))).toHaveLength(1);
 
             await editor.click();
             await editor.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
@@ -215,7 +216,7 @@ describe('browser document lifecycle UI', () => {
             expect(await reopenedBox.getAttribute('aria-label')).toBe(`${draft}!`);
             await reopened.screenshot({path: resolve(evidenceDir, 'reopened.png')});
             expect(reopenedProblems).toEqual([]);
-            expect(problems.filter((problem) => !problem.includes('[pdf-renderer] Failed to render canvas for page 1'))).toEqual([]);
+            expect(problems.filter((problem) => !problem.includes(canvasFailure))).toEqual([]);
         } finally {
             writeFileSync(resolve(evidenceDir, 'console.json'), JSON.stringify(problems, null, 2));
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
@@ -223,6 +224,7 @@ describe('browser document lifecycle UI', () => {
     }, 90_000);
 
     it('retains the readable page and retries failed annotation interaction', async () => {
+        const annotationLayerFailure = '[pdf-renderer] Failed to render PDF page stage {pageNumber: 2, stage: annotation layer,';
         const pdf = await PDFDocument.create();
         pdf.setCreationDate(new Date('2026-01-01T00:00:00Z'));
         pdf.setModificationDate(new Date('2026-01-01T00:00:00Z'));
@@ -327,9 +329,7 @@ describe('browser document lifecycle UI', () => {
                 state: 'visible',
                 timeout: 30_000,
             });
-            await expect
-                .poll(() => problems.some((problem) => problem.includes('Failed to render annotation layer for page 2')))
-                .toBe(true);
+            await expect.poll(() => problems.some((problem) => problem.includes(annotationLayerFailure))).toBe(true);
             await page.evaluate(
                 () => new Promise<void>((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame()))),
             );
@@ -367,9 +367,7 @@ describe('browser document lifecycle UI', () => {
                 .first()
                 .click();
             await expect.poll(() => canvas.evaluate((element) => (element as HTMLCanvasElement).width)).not.toBe(oldWidth);
-            await expect
-                .poll(() => problems.filter((problem) => problem.includes('Failed to render annotation layer for page 2')).length)
-                .toBe(2);
+            await expect.poll(() => problems.filter((problem) => problem.includes(annotationLayerFailure)).length).toBe(2);
             await expect.poll(() => container.getAttribute('data-page-layer-readiness')).toBe('failed');
             await page.evaluate(() => Reflect.set(window, '__annotationLayerFailure', false));
             await toast
@@ -411,8 +409,8 @@ describe('browser document lifecycle UI', () => {
             await page.keyboard.press('Enter');
             await expect.poll(() => page.locator('.page-controls-current-primary').first().innerText()).toBe('1');
             await page.screenshot({path: resolve(evidenceDir, 'recovered.png')});
-            expect(problems.filter((problem) => !problem.includes('Failed to render annotation layer for page 2'))).toEqual([]);
-            expect(problems.filter((problem) => problem.includes('Failed to render annotation layer for page 2'))).toHaveLength(2);
+            expect(problems.filter((problem) => !problem.includes(annotationLayerFailure))).toEqual([]);
+            expect(problems.filter((problem) => problem.includes(annotationLayerFailure))).toHaveLength(2);
         } finally {
             try {
                 writeFileSync(resolve(evidenceDir, 'console.json'), JSON.stringify(problems, null, 2));

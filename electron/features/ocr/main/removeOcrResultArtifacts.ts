@@ -11,7 +11,7 @@ export async function removeOcrResultArtifacts(path: string, logger: ILogger) {
         if (isErrnoException(error) && error.code === 'ENOENT') {
             return true;
         }
-        logger.warn(`Failed to cleanup OCR temp result file "${path}": ${getErrorMessage(error)}`);
+        logger.warn('Failed to cleanup OCR temp result file', {path, error: getErrorMessage(error)});
         return false;
     }
 }

@@ -68,7 +68,7 @@ function* walkErrors(error: unknown): Generator {
 // temporary files, so it goes to the log only.
 function describeImageExportFailure(cause: unknown) {
     const errors = [...walkErrors(cause)];
-    logger.warn(`Image export failed: ${errors.map((error) => getErrorMessage(error)).join(' <- ')}`);
+    logger.warn('Image export failed', {errors: errors.map((error) => getErrorMessage(error))});
     const primary = errors.find((error) => !(error instanceof AggregateError));
     const fsCode = [...walkErrors(primary)].flatMap((error) => (isErrnoException(error) && error.syscall ? [String(error.code)] : []))[0];
     const reason =
@@ -296,7 +296,7 @@ async function runImageExportJob(
         },
         onCancel: (reason) => {
             cancelNativeCommandGroup(`image-export:${handle.jobId}`);
-            logger.warn(`Canceled image export operation ${handle.jobId}: ${reason}`);
+            logger.warn('Canceled image export operation', {jobId: handle.jobId, reason});
         },
         run: async (job) =>
             run(job, `image-export:${job.jobId}`, (progress) => {

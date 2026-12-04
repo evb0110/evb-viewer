@@ -113,13 +113,13 @@ const shutdownLogger: ILogger = {
     debug: logger.debug,
     info: logger.info,
     warn: logger.warn,
-    error: (message, failure) => {
+    error: (message, failure, data) => {
         const pending = pendingFatalFailure;
         if (pending !== null && pending.reason === message) {
             pendingFatalFailure = null;
-            return logger.error(message, pending.receipt);
+            return logger.error(message, pending.receipt, data);
         }
-        return logger.error(message, failure);
+        return logger.error(message, failure, data);
     },
 };
 
@@ -260,7 +260,7 @@ if (process.platform === 'darwin' && config.automation.noFocus) {
         // Keep automation sessions from becoming the active foreground app on macOS.
         app.setActivationPolicy('accessory');
     } catch (error) {
-        logger.warn(`Failed to switch activation policy for automation mode: ${getErrorMessage(error)}`);
+        logger.warn('Failed to switch activation policy for automation mode', {errorMessage: getErrorMessage(error)});
     }
 }
 
@@ -310,7 +310,7 @@ const externalOpenManager = createExternalOpenManager({
         for (const path of paths) {
             const documentRef = parseDocumentRef(path);
             if (documentRef === null) {
-                logger.warn(`Ignoring unparseable external open path during dispatch: ${path}`);
+                logger.warn('Ignoring unparseable external open path during dispatch', {path});
                 continue;
             }
             validPaths.push(path);
@@ -387,13 +387,21 @@ function preserveCriticalWriteWorkingCopies(operations: readonly IMainOperationS
     for (const operation of operations) {
         if (operation.workingCopyPath) {
             workingCopyCleanupSkipPaths.add(operation.workingCopyPath);
-            logger.error(`Skipping working-copy deletion for ${description} critical write path: ${operation.workingCopyPath}`, {
-                code: 'MAIN_SHUTDOWN_FAILED',
-            });
+            logger.error(
+                'Skipping working-copy deletion for a critical write',
+                {
+                    code: 'MAIN_SHUTDOWN_FAILED',
+                },
+                {description, workingCopyPath: operation.workingCopyPath},
+            );
         } else {
-            logger.error(`A ${description} critical write has no working-copy path; operation=${operation.id}`, {
-                code: 'MAIN_SHUTDOWN_FAILED',
-            });
+            logger.error(
+                'A critical write has no working-copy path',
+                {
+                    code: 'MAIN_SHUTDOWN_FAILED',
+                },
+                {description, operationId: operation.id},
+            );
         }
     }
 }
@@ -431,10 +439,10 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                     }
                     for (const workingCopyPath of result.dirtyWorkingCopyPaths) {
                         workingCopyCleanupSkipPaths.add(workingCopyPath);
-                        logger.warn(`Renderer reported dirty working copy during shutdown; skipping deletion: ${workingCopyPath}`);
+                        logger.warn('Renderer reported dirty working copy during shutdown; skipping deletion', {workingCopyPath});
                     }
                     if (result.flushedWorkingCopyPaths.length > 0) {
-                        logger.info(`Renderer flushed ${result.flushedWorkingCopyPaths.length} working copy path(s) before shutdown`);
+                        logger.info('Renderer flushed working copies before shutdown', {pathCount: result.flushedWorkingCopyPaths.length});
                     }
                 },
             },
@@ -486,9 +494,13 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 run: async () => {
                     const result = await drainCriticalMainOperations({timeoutMs: MAIN_OPERATION_CRITICAL_DRAIN_TIMEOUT_MS});
                     if (!result.completed) {
-                        logger.error(`Timed out waiting for ${result.pending.length} critical main operation(s) during shutdown`, {
-                            code: 'MAIN_SHUTDOWN_FAILED',
-                        });
+                        logger.error(
+                            'Timed out waiting for critical main operations during shutdown',
+                            {
+                                code: 'MAIN_SHUTDOWN_FAILED',
+                            },
+                            {pendingCount: result.pending.length},
+                        );
                         preserveCriticalWriteWorkingCopies(result.pending, 'pending');
                     }
                 },
@@ -631,7 +643,7 @@ configureNativeWindowCloseHandshake({
 process.on('unhandledRejection', (reason) => {
     const decision = decideUnhandledRejection(reason);
     if (decision.action === 'ignore') {
-        logger.info(`Ignoring expected unhandled rejection in main process: ${getErrorMessage(reason)}`);
+        logger.info('Ignoring expected unhandled rejection in main process', {errorMessage: getErrorMessage(reason)});
         return;
     }
     const rejectionMessage = `Unhandled promise rejection in main process: ${reason instanceof Error ? (reason.stack ?? getErrorMessage(reason)) : getErrorMessage(reason)}`;
@@ -642,12 +654,12 @@ process.on('unhandledRejection', (reason) => {
     if (decision.action === 'report') {
         return;
     }
-    const recoveryLoggerError = (message: string) => {
+    const recoveryLoggerError: ILogger['error'] = (message, _failure, data) => {
         const recoveryReceipt = unhandledRecoveryReceipts.get(decision.subsystem);
         if (!recoveryReceipt) {
-            return logger.error(message, {code: 'MAIN_UNHANDLED_REJECTION_RECOVERY'});
+            return logger.error(message, {code: 'MAIN_UNHANDLED_REJECTION_RECOVERY'}, data);
         }
-        const projectedReceipt = logger.error(message, recoveryReceipt);
+        const projectedReceipt = logger.error(message, recoveryReceipt, data);
         unhandledRecoveryReceipts.delete(decision.subsystem);
         return projectedReceipt;
     };
@@ -675,9 +687,10 @@ process.on('unhandledRejection', (reason) => {
 // Node still prints warnings to stderr; this copy carries the stack that
 // locates the source (for example which listener exceeded MaxListeners).
 process.on('warning', (warning) => {
-    logger.warn(`Node warning: ${warning.message}`, {
+    logger.warn('Node warning', {
         name: warning.name,
         stack: warning.stack,
+        message: warning.message,
     });
 });
 disarmStartupCrashMarker();
@@ -897,7 +910,7 @@ void runInitSequence({
                         await shutdownLocalMcpServer();
                     }
                 } catch (error: unknown) {
-                    logger.warn(`External MCP startup sync unavailable; continuing without it: ${getErrorMessage(error)}`);
+                    logger.warn('External MCP startup sync unavailable; continuing without it', {errorMessage: getErrorMessage(error)});
                 }
             },
             {

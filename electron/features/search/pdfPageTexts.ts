@@ -855,7 +855,7 @@ async function* streamPdfPageTextWindows(
                     signal,
                 );
                 if (inspection.status === 'degraded') {
-                    log.warn(`OCR visibility unavailable; reading pages through PDF.js: ${inspection.message}`);
+                    log.warn('OCR visibility unavailable, reading pages through PDF.js', {message: inspection.message});
                     if (inspection.reason !== 'native-tool-failed') {
                         inspectedWindows = windows.length;
                         void visibilitySession.close().catch(() => undefined);
@@ -896,7 +896,9 @@ async function* streamPdfPageTextWindows(
                         }
                         pageSizeStoreFailed = true;
                         cropStatuses.clear();
-                        log.warn(`Visible-page crop geometry unavailable for EVB OCR bypass; using PDF.js: ${getErrorMessage(error)}`);
+                        log.warn('Visible-page crop geometry unavailable for EVB OCR bypass; using PDF.js', {
+                            error: getErrorMessage(error),
+                        });
                         await pageSizeStore.close().catch(() => undefined);
                         pageSizeStore = null;
                     }

@@ -501,17 +501,17 @@ export const usePdfAnnotationLayerRenderer = (deps: {
                 const openLink = () => {
                     const normalizedUrl = normalizeAllowedExternalUrl(url);
                     if (!normalizedUrl) {
-                        BrowserLogger.warn('pdf-annotation-layer', `Blocked unsupported annotation link on page ${pageNumber}: ${url}`);
+                        BrowserLogger.warn('pdf-annotation-layer', 'Blocked unsupported annotation link', {pageNumber, url});
                         return;
                     }
                     void getShellCapability()
                         .openExternal(normalizedUrl)
                         .catch((error) => {
-                            BrowserLogger.warn(
-                                'pdf-annotation-layer',
-                                `Failed to open annotation link on page ${pageNumber}: ${normalizedUrl}`,
+                            BrowserLogger.warn('pdf-annotation-layer', 'Failed to open annotation link', {
+                                pageNumber,
+                                url: normalizedUrl,
                                 error,
-                            );
+                            });
                         });
                 };
 

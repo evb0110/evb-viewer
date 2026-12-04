@@ -47,6 +47,6 @@ describe('Electron translations', () => {
         mocks.loadSettings.mockRejectedValueOnce(new Error('settings unavailable'));
         await initializeElectronTranslations();
         expect(te('assistant.open')).toBe('Open EVB Assistant');
-        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to initialize Electron translations: settings unavailable');
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to initialize Electron translations', {error: 'settings unavailable'});
     });
 });

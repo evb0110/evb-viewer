@@ -127,7 +127,7 @@ export class CodexInstanceRuntime {
         const stopped = client
             .shutdown()
             .catch((error: unknown) => {
-                logger.warn(`Codex process did not stop cleanly: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+                logger.warn('Codex process did not stop cleanly', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
             })
             .finally(() => {
                 this.clients.delete(client);
@@ -341,9 +341,10 @@ export class CodexInstanceRuntime {
                     resumed: true,
                 };
             } catch (error) {
-                logger.info(
-                    `Starting a new Codex thread because ${threadId} could not be resumed: ${sanitizeAssistantProviderText(getErrorMessage(error))}`,
-                );
+                logger.info('Starting a new Codex thread after resume failed', {
+                    threadId,
+                    error: sanitizeAssistantProviderText(getErrorMessage(error)),
+                });
             }
         }
         const response = await client.requestDecoded(

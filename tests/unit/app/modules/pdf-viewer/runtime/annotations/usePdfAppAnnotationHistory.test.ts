@@ -204,7 +204,10 @@ describe('usePdfAppAnnotationHistory', () => {
         expect(markModified).toHaveBeenCalledTimes(2);
         expect(emitAnnotationState).toHaveBeenCalledTimes(2);
         expect(warn).toHaveBeenCalledTimes(2);
-        expect(warn).toHaveBeenCalledWith('annotations', 'Failed to mark the document modified after replay', markFailure);
+        expect(warn).toHaveBeenCalledWith('annotations', 'Annotation history callback failed', {
+            action: 'mark the document modified',
+            error: markFailure,
+        });
     });
 
     it('restores local stacks when history trimming throws after a command applies', () => {

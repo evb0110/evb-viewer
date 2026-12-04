@@ -3,15 +3,15 @@ import {tmpdir} from 'node:os';
 import {join, relative} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
-const logged = vi.hoisted(() => [] as string[]);
+const logged = vi.hoisted(() => [] as Array<[message: string, data: {workingCopyPath: string; reason: string}]>);
 
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
         debug: vi.fn(),
         error: vi.fn(),
         info: vi.fn(),
-        warn: (message: string) => {
-            logged.push(message);
+        warn: (...call: (typeof logged)[number]) => {
+            logged.push(call);
         },
     }),
 }));
@@ -85,7 +85,15 @@ describe('working copy quarantine', () => {
 
         quarantineWorkingCopy('  ./pdf-work-logged/working.pdf  ', 'process tree was not proven dead');
 
-        expect(logged).toEqual(['Quarantined working copy "./pdf-work-logged/working.pdf": process tree was not proven dead']);
+        expect(logged).toEqual([
+            [
+                'Quarantined working copy',
+                {
+                    workingCopyPath: './pdf-work-logged/working.pdf',
+                    reason: 'process tree was not proven dead',
+                },
+            ],
+        ]);
     });
 
     it('keeps distinct reasons in order and records a repeated one once', async () => {

@@ -421,7 +421,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                     document.lifetime.signal.throwIfAborted();
                     document.rasterPageSourceStore = pageSizeStore;
                 } catch (error) {
-                    logger.warn(`Scan cleanup could not open page geometry for raster facts: ${getErrorMessage(error)}`);
+                    logger.warn('Scan cleanup could not open page geometry for raster facts', {error: getErrorMessage(error)});
                 }
                 const rasterPageSizeStore = pageSizeStore?.fork?.() ?? pageSizeStore;
                 if (rasterPageSizeStore !== null && rasterPageSizeStore !== pageSizeStore) {
@@ -492,9 +492,10 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                                 if (document.lifetime.signal.aborted) {
                                     throw error;
                                 }
-                                logger.warn(
-                                    `Scan cleanup could not read page ${String(pageNumber)} geometry for raster facts: ${getErrorMessage(error)}`,
-                                );
+                                logger.warn('Scan cleanup could not read page geometry for raster facts', {
+                                    pageNumber,
+                                    error: getErrorMessage(error),
+                                });
                                 return undefined;
                             }
                         }),
@@ -534,9 +535,9 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                                               ) {
                                                   throw error;
                                               }
-                                              logger.warn(
-                                                  `Scan cleanup could not probe page structure for raster facts: ${getErrorMessage(error)}`,
-                                              );
+                                              logger.warn('Scan cleanup could not probe page structure for raster facts', {
+                                                  error: getErrorMessage(error),
+                                              });
                                               probeError = error;
                                               return undefined;
                                           });

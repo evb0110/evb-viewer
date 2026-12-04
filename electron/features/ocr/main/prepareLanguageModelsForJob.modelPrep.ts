@@ -10,7 +10,7 @@ function logMissingLanguageModels(languages: readonly string[]) {
     const tessdataDir = getRuntimeTessdataDir();
     const missingLanguages = languages.filter((languageCode) => !existsSync(join(tessdataDir, `${languageCode}.traineddata`)));
     if (missingLanguages.length > 0) {
-        log.warn(`Missing OCR language models in ${tessdataDir}; downloading: ${missingLanguages.join(', ')}`);
+        log.warn('Missing OCR language models, downloading', {tessdataDir, missingLanguages});
     }
 }
 

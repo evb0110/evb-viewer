@@ -47,10 +47,14 @@ async function persistPromptSuppression() {
             return {suppressDefaultViewerPrompt: true};
         });
     } catch (err) {
-        logger.error(`Failed to suppress prompt: ${getErrorMessage(err)}`, {
-            code: 'MAIN_DEFAULT_VIEWER_PROMPT_FAILED',
-            cause: err,
-        });
+        logger.error(
+            'Failed to suppress prompt',
+            {
+                code: 'MAIN_DEFAULT_VIEWER_PROMPT_FAILED',
+                cause: err,
+            },
+            {error: getErrorMessage(err)},
+        );
     }
 }
 
@@ -97,7 +101,7 @@ async function showDefaultAppsInstructions(window: BrowserWindow) {
             await setMacDefaultViewer();
             return;
         } catch (err) {
-            logger.warn(`Failed to set macOS default viewer: ${getErrorMessage(err)}`);
+            logger.warn('Failed to set macOS default viewer', {error: getErrorMessage(err)});
         }
         await dialog.showMessageBox(window, {
             type: 'info',
@@ -110,7 +114,7 @@ async function showDefaultAppsInstructions(window: BrowserWindow) {
         try {
             await shell.openExternal('ms-settings:defaultapps');
         } catch (err) {
-            logger.warn(`Failed to open Windows default apps settings: ${getErrorMessage(err)}`);
+            logger.warn('Failed to open Windows default apps settings', {error: getErrorMessage(err)});
             await showWindowsDefaultAppsFallback(window);
         }
     } else {
@@ -136,7 +140,7 @@ async function showDefaultAppsInstructions(window: BrowserWindow) {
             }
             return;
         } catch (err) {
-            logger.warn(`Failed to set Linux default viewer: ${getErrorMessage(err)}`);
+            logger.warn('Failed to set Linux default viewer', {error: getErrorMessage(err)});
         }
         await dialog.showMessageBox(window, {
             type: 'info',

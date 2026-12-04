@@ -367,10 +367,14 @@ describe('codexMcpIntegration', () => {
         expect(result.ok).toBe(false);
         expect(result.error).toContain('Codex registration refused');
         expect(result.error).not.toContain('persisted-token');
-        expect(mocks.logger.error).toHaveBeenCalledWith(expect.stringContaining('Failed to enable Codex MCP integration'), {
-            code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
-            cause: expect.any(Error),
-        });
+        expect(mocks.logger.error).toHaveBeenCalledWith(
+            'Failed to change Codex MCP integration',
+            {
+                code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
+                cause: expect.any(Error),
+            },
+            {action: 'enable', error: 'EVB_MCP_TOKEN=<redacted>\nCodex registration refused'},
+        );
         expect(mocks.logger.error.mock.calls[0]?.[0]).not.toContain('persisted-token');
     });
 
@@ -423,7 +427,9 @@ describe('codexMcpIntegration', () => {
         await expect(syncAgentMcpServerWithSettings()).resolves.toBeUndefined();
         expect(state.settings.agentMcpEnabled).toBe(true);
         expect(mocks.shutdownLocalMcpServer).toHaveBeenCalledOnce();
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining(startupError.message));
+        expect(mocks.logger.warn).toHaveBeenCalledWith('External MCP startup is unavailable; continuing without it', {
+            error: startupError.message,
+        });
 
         await expect(getAgentMcpIntegrationStatus()).resolves.toMatchObject({
             enabled: true,
@@ -445,7 +451,9 @@ describe('codexMcpIntegration', () => {
 
         expect(mocks.startLocalMcpServer).not.toHaveBeenCalled();
         expect(mocks.shutdownLocalMcpServer).not.toHaveBeenCalled();
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Failed to load external MCP setting'));
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to load external MCP setting; continuing without startup sync', {
+            error: 'settings database unavailable',
+        });
     });
 
     it('returns a disable-capable status when token-backed setup snippets fail', async () => {

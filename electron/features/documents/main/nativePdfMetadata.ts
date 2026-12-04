@@ -411,13 +411,13 @@ async function readPdfOpeningGeometry(
                     if (hasNativeErrorCode(error) && (error.code === 'encrypted' || error.code === 'needs-password')) {
                         // Opening geometry runs before the password prompt, so
                         // an encrypted trailer is an expected no-shape outcome.
-                        logger.debug(`PDF opening page geometry skipped for encrypted PDF: ${getErrorMessage(error)}`);
+                        logger.debug('PDF opening page geometry skipped for encrypted PDF', {error: getErrorMessage(error)});
                         return null;
                     }
                     if (hasNativeErrorCode(error) && NON_FATAL_OPENING_GEOMETRY_ERROR_CODES.has(error.code)) {
                         // Leave repairable recovery or malformed refusal to the
                         // ordinary document open flow without an uncertain shape.
-                        logger.warn(`PDF opening page geometry unavailable: ${getErrorMessage(error)}`);
+                        logger.warn('PDF opening page geometry unavailable', {error: getErrorMessage(error)});
                         return null;
                     }
                     throw error;

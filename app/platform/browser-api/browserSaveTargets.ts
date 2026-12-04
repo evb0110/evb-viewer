@@ -183,7 +183,8 @@ async function saveWorkingBytesToSourceWithOutcome(
     let refreshError: unknown = result.acknowledgmentError;
     const recordRefreshFailure = (step: string, error: unknown) => {
         refreshError ??= error;
-        BrowserLogger.warn('browser-save', `Post-publication ${step} failed after the file was saved`, {
+        BrowserLogger.warn('browser-save', 'Post-publication step failed after the file was saved', {
+            step,
             workingCopyPath,
             error: getErrorMessage(error),
         });

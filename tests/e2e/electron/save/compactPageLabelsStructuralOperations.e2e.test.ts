@@ -1472,8 +1472,8 @@ describe('Electron E2E, compact page labels through structural operations', () =
                 frame.mainRaster.aspectError <= 0.08,
         );
         expect(firstFinalScaleFrame, JSON.stringify(postClickFrames.slice(0, 10))).toBeDefined();
-        // 500 ms is the target on the nightly macOS runner, which enforces it;
-        // other hosts report a miss (docs/contributing/ci.md).
+        // The nightly macOS runner enforces the 500 ms target. Other runs report
+        // misses unless EVB_E2E_TIMING_BUDGETS is set to enforce.
         expectWithinTimingBudget(firstFinalScaleFrame?.msSinceClick, 500, JSON.stringify(firstFinalScaleFrame));
         expect(firstFinalScaleFrame?.zoom).toBe(finalFrame.zoom);
         expect(

@@ -535,7 +535,7 @@ export class ClaudeAgentAssistantSession {
 
     async retire(reason: string) {
         await waitForClaudeInterrupt(this.close()).catch((error: unknown) => {
-            logger.warn(`Failed to close Claude assistant session ${reason}: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+            logger.warn('Failed to close Claude assistant session', {reason, error: sanitizeAssistantProviderText(getErrorMessage(error))});
         });
         return !this.isRetiring;
     }
@@ -586,15 +586,19 @@ export class ClaudeAgentAssistantSession {
                 // The SDK's interrupt request has no deadline of its own.
                 await waitForClaudeInterrupt(queryToRetire.interrupt());
             } catch (error) {
-                logger.warn(`Failed to interrupt Claude assistant turn: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+                logger.warn('Failed to interrupt Claude assistant turn', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
             } finally {
                 try {
                     queryToRetire.close();
                 } catch (error) {
-                    logger.warn(`Failed to close retired Claude assistant query: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+                    logger.warn('Failed to close retired Claude assistant query', {
+                        error: sanitizeAssistantProviderText(getErrorMessage(error)),
+                    });
                 }
                 await waitForClaudeInterrupt(streamToRetire ?? Promise.resolve()).catch((error: unknown) => {
-                    logger.warn(`Retired Claude assistant stream did not end: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+                    logger.warn('Retired Claude assistant stream did not end', {
+                        error: sanitizeAssistantProviderText(getErrorMessage(error)),
+                    });
                 });
                 this.options.callbacks.onTurnCompleted(turnId);
                 this.interrupting = false;
@@ -621,7 +625,7 @@ export class ClaudeAgentAssistantSession {
         try {
             this.query?.close();
         } catch (error) {
-            logger.warn(`Failed to close Claude assistant session: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+            logger.warn('Failed to close Claude assistant session', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
         }
         const retirement = this.consumeStreamPromise ?? Promise.resolve();
         const retirementPromise = retirement.finally(() => {
@@ -711,7 +715,7 @@ export class ClaudeAgentAssistantSession {
                 persistSession: true,
                 strictMcpConfig: true,
                 canUseTool,
-                stderr: (message) => logger.info(`[sdk] ${sanitizeAssistantProviderText(message)}`),
+                stderr: (message) => logger.info('Claude SDK stderr', {message: sanitizeAssistantProviderText(message)}),
             },
         });
         this.promptQueue = promptQueue;
@@ -760,7 +764,7 @@ export class ClaudeAgentAssistantSession {
             this.account = normalizeClaudeAccount(await this.query.accountInfo());
             this.publishInitialized();
         } catch (error) {
-            logger.warn(`Failed to read Claude account info: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+            logger.warn('Failed to read Claude account info', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
         }
     }
 
@@ -776,7 +780,7 @@ export class ClaudeAgentAssistantSession {
                 this.publishInitialized();
             }
         } catch (error) {
-            logger.warn(`Failed to read Claude model list: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+            logger.warn('Failed to read Claude model list', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
         }
     }
 
@@ -878,7 +882,9 @@ export class ClaudeAgentAssistantSession {
         try {
             queryToRetire.close();
         } catch (closeError) {
-            logger.warn(`Failed to close unusable Claude assistant query: ${sanitizeAssistantProviderText(getErrorMessage(closeError))}`);
+            logger.warn('Failed to close unusable Claude assistant query', {
+                error: sanitizeAssistantProviderText(getErrorMessage(closeError)),
+            });
         }
         this.options.callbacks.onError(failedTurnId, error);
     }

@@ -281,7 +281,7 @@ export function loadSharedDocumentOcrPage(
             if (pageSnapshots.get(key) === pending) {
                 pageSnapshots.delete(key);
             }
-            BrowserLogger.warn('ocr', `Failed to resolve OCR page ${pageNumber} for PDF viewer`, error);
+            BrowserLogger.warn('ocr', 'Failed to resolve OCR page for PDF viewer', {pageNumber, error});
             return null;
         });
     pageSnapshots.set(key, pending);

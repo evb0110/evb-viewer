@@ -32,7 +32,7 @@ export async function findUnshownUnsavedDirectories({
         entries = await port.list(DOCUMENTS_DIR);
     } catch (error) {
         if (!(isErrnoException(error) && error.code === 'ENOENT')) {
-            log.warn(`Could not scan unshown unsaved documents in ${DOCUMENTS_DIR}: ${getErrorMessage(error)}`);
+            log.warn('Could not scan unshown unsaved documents', {directory: DOCUMENTS_DIR, errorMessage: getErrorMessage(error)});
         }
         return [];
     }

@@ -358,16 +358,20 @@ export async function setAgentMcpIntegrationEnabled(
             status: await getAgentMcpIntegrationStatus(),
         };
     } catch (error) {
-        logger.error(`Failed to ${enabled ? 'enable' : 'disable'} Codex MCP integration: ${getErrorMessage(error)}`, {
-            code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
-            cause: error,
-        });
+        logger.error(
+            'Failed to change Codex MCP integration',
+            {
+                code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
+                cause: error,
+            },
+            {action: enabled ? 'enable' : 'disable', error: getErrorMessage(error)},
+        );
         if (settingChanged) {
             await restoreExternalMcpIntegration(codexPath, previousSettings.agentMcpEnabled).catch((rollbackError: unknown) => {
-                logger.warn(`Failed to restore Codex MCP integration after update failure: ${getErrorMessage(rollbackError)}`);
+                logger.warn('Failed to restore Codex MCP integration after update failure', {error: getErrorMessage(rollbackError)});
             });
             await setAgentMcpSetting(previousSettings.agentMcpEnabled).catch((rollbackError: unknown) => {
-                logger.warn(`Failed to restore persisted Codex MCP setting after update failure: ${getErrorMessage(rollbackError)}`);
+                logger.warn('Failed to restore persisted Codex MCP setting after update failure', {error: getErrorMessage(rollbackError)});
             });
         }
         return {
@@ -380,7 +384,7 @@ export async function setAgentMcpIntegrationEnabled(
 
 export async function syncAgentMcpServerWithSettings() {
     const settings = await loadSettings().catch((error: unknown) => {
-        logger.warn(`Failed to load external MCP setting; continuing without startup sync: ${getErrorMessage(error)}`);
+        logger.warn('Failed to load external MCP setting; continuing without startup sync', {error: getErrorMessage(error)});
         return null;
     });
     if (!settings) {
@@ -395,9 +399,9 @@ export async function syncAgentMcpServerWithSettings() {
         }
     } catch (error) {
         lastExternalMcpStartupError ??= normalizeExternalMcpStartupError(error);
-        logger.warn(`External MCP startup is unavailable; continuing without it: ${getErrorMessage(error)}`);
+        logger.warn('External MCP startup is unavailable; continuing without it', {error: getErrorMessage(error)});
         await shutdownLocalMcpServer().catch((shutdownError: unknown) => {
-            logger.warn(`Failed to clean up external MCP startup: ${getErrorMessage(shutdownError)}`);
+            logger.warn('Failed to clean up external MCP startup', {error: getErrorMessage(shutdownError)});
         });
     }
 }

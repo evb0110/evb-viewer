@@ -147,8 +147,9 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
             'Native image PDF combine fallback is not allowed in tests',
         );
 
-        expect(mocks.warn).toHaveBeenCalledWith(expect.stringContaining('produced invalid PDF output'));
-        expect(mocks.rm).toHaveBeenCalledWith(expect.stringMatching(/^[\\/]tmp[\\/]pdfExport-scope-image-combine-test[\\/].+\.pdf$/u), {
+        const outputPath = expect.stringMatching(/^[\\/]tmp[\\/]pdfExport-scope-image-combine-test[\\/].+\.pdf$/u);
+        expect(mocks.warn).toHaveBeenCalledWith('Native image PDF combine produced invalid PDF output', {outputPath});
+        expect(mocks.rm).toHaveBeenCalledWith(outputPath, {
             force: true,
         });
         expect(mocks.rm).toHaveBeenCalledWith(SCRATCH_DIR, {

@@ -140,7 +140,7 @@ function findVisiblePages(surface: IViewerSurface) {
 }
 
 /**
- * R1 (`docs/architecture/behavior-contract.md`): the page number the toolbar
+ * R1 (visible reading position): the page number the toolbar
  * renders must be a page a reader can actually see. R1 settles the winner
  * among qualifying visible pages (retaining a fully visible current page,
  * otherwise choosing the greatest visible-area fraction with lower page number

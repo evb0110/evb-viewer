@@ -235,7 +235,7 @@ export function sendToWindow<TChannel extends TNativeMenuChannel>(
     } catch (error) {
         const message = getErrorMessage(error);
         // Menu clicks can race with window teardown; avoid surfacing this as a main-process crash.
-        logger.warn(`Failed to send "${channel}" to renderer: ${message}`);
+        logger.warn('Failed to send menu event to renderer', {channel, error: message});
         return false;
     }
 }
@@ -258,7 +258,7 @@ async function isTextEditingFocused(window: BrowserWindow) {
     try {
         return Boolean(await window.webContents.executeJavaScript(TEXT_EDITING_FOCUS_SCRIPT, true));
     } catch (error) {
-        logger.warn(`Failed to inspect focused edit target: ${getErrorMessage(error)}`);
+        logger.warn('Failed to inspect focused edit target', {error: getErrorMessage(error)});
         return false;
     }
 }
@@ -285,7 +285,7 @@ function createTextAwareWindowMenuAction<TChannel extends TNativeMenuChannel>(
                     try {
                         targetWindow.webContents[nativeEditCommand]();
                     } catch (error) {
-                        logger.warn(`Failed to invoke native ${nativeEditCommand}: ${getErrorMessage(error)}`);
+                        logger.warn('Failed to invoke native edit command', {nativeEditCommand, error: getErrorMessage(error)});
                     }
                     return;
                 }
@@ -293,7 +293,7 @@ function createTextAwareWindowMenuAction<TChannel extends TNativeMenuChannel>(
                 if (enabled) {
                     sendToWindow(targetWindow, channel, ...args);
                 }
-            })().catch((error) => logger.warn(`Failed to handle menu action "${channel}": ${getErrorMessage(error)}`));
+            })().catch((error) => logger.warn('Failed to handle menu action', {channel, error: getErrorMessage(error)}));
         },
     };
 }
@@ -515,7 +515,7 @@ function getEditMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                             modifiers: [config.isMac ? 'meta' : 'control'],
                         });
                     } catch (error) {
-                        logger.warn(`Failed to handle Select All: ${getErrorMessage(error)}`);
+                        logger.warn('Failed to handle Select All', {error: getErrorMessage(error)});
                     }
                 },
             },
@@ -810,7 +810,7 @@ function getHelpMenu(): MenuItemConstructorOptions {
                     }
 
                     void targetWindow.webContents.executeJavaScript(OPEN_ACKNOWLEDGEMENTS_PAGE_SCRIPT, true).catch((error) => {
-                        logger.warn(`Failed to open acknowledgements page: ${getErrorMessage(error)}`);
+                        logger.warn('Failed to open acknowledgements page', {error: getErrorMessage(error)});
                     });
                 },
             },
@@ -1194,12 +1194,12 @@ export function activateApplicationMenuItem(
             label,
         };
     }
-    logger.info(`Automation activates menu item "${label}"`);
+    logger.info('Automation activates menu item', {label});
     runItem(() => {
         // The window the key reached closed before the item ran; the item's
         // own fallback would pick another window, which no key press reaches.
         if (window?.isDestroyed()) {
-            logger.warn(`Automation menu item "${label}" skipped: its window closed before it ran`);
+            logger.warn('Automation skipped menu item because its window closed', {label});
             return;
         }
         try {
@@ -1217,10 +1217,14 @@ export function activateApplicationMenuItem(
         } catch (error) {
             // The caller already heard the item ran and waits for its effect,
             // which never comes; the session stays up to show why.
-            logger.error(`Automation menu item "${label}" failed`, {
-                code: 'MAIN_AUTOMATION_MENU_ITEM_FAILED',
-                cause: error,
-            });
+            logger.error(
+                'Automation menu item failed',
+                {
+                    code: 'MAIN_AUTOMATION_MENU_ITEM_FAILED',
+                    cause: error,
+                },
+                {label},
+            );
         }
     });
     return {

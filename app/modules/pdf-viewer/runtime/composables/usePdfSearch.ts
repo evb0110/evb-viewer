@@ -418,7 +418,8 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
                 return;
             }
 
-            BrowserLogger.info('pdf-search', `Processing ${response.results.length} results`, {
+            BrowserLogger.info('pdf-search', 'Processing search results', {
+                resultCount: response.results.length,
                 searchId,
                 query,
             });

@@ -292,7 +292,7 @@ async function getOptionalDjvuPageCount(inputPath: string, signal?: AbortSignal)
         if (signal?.aborted || isAbortError(error)) {
             throw error;
         }
-        log.debug(`Failed to read DjVu page count before native assemble conversion: ${getErrorMessage(error)}`);
+        log.debug('Failed to read DjVu page count before native assemble conversion', {errorMessage: getErrorMessage(error)});
         return 0;
     }
 }
@@ -405,7 +405,7 @@ async function writePdfFromInputPathsNativeWithTempDir(
             }
             throw createNativeCapabilityError('native-failure', `Native PDF assembler failed: ${getErrorMessage(error)}`, error);
         }
-        log.warn(`Native PDF assembler failed, falling back to JS combine: ${getErrorMessage(error)}`);
+        log.warn('Native PDF assembler failed, falling back to JS combine', {errorMessage: getErrorMessage(error)});
         return null;
     }
 }

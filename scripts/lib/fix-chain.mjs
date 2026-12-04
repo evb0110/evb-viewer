@@ -3,7 +3,7 @@
 // touch one product file within seven days, the next fix to that file must be
 // a revert or grow neither the file's line count nor its non-whitespace
 // character count, so code crammed onto fewer, longer lines still counts as
-// growth. The rule is in docs/internal/agents/fix-evidence.md ("Fix chains").
+// growth.
 //
 // A commit may override the rule only with the owner's words in a
 // `Fix-Chain-Override:` trailer. The pre-push hook and the CI publication-policy

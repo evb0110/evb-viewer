@@ -138,17 +138,19 @@ export const usePdfWordBoxes = () => {
         const ocrPageData = await loadOcrPageData(workingCopyPath, documentRevisionToken, pageNumber);
 
         if (!ocrPageData?.render) {
-            BrowserLogger.debug('ocr-debug', `No OCR index found for page ${pageNumber}`);
+            BrowserLogger.debug('ocr-debug', 'No OCR index found', {pageNumber});
             return;
         }
 
         const words = ocrPageData.words;
         if (!words || words.length === 0) {
-            BrowserLogger.debug('ocr-debug', `OCR index found but no words for page ${pageNumber}`);
+            BrowserLogger.debug('ocr-debug', 'OCR index contains no words', {pageNumber});
             return;
         }
 
-        BrowserLogger.debug('ocr-debug', `Rendering ${words.length} OCR debug boxes for page ${pageNumber}`, {
+        BrowserLogger.debug('ocr-debug', 'Rendering OCR debug boxes', {
+            wordCount: words.length,
+            pageNumber,
             imagePx: ocrPageData.render.imagePx,
             dpi: ocrPageData.render.dpi,
             rotation: 0,
@@ -192,7 +194,10 @@ export const usePdfWordBoxes = () => {
         }
 
         const renderedCount = words.length - transformErrors;
-        BrowserLogger.debug('ocr-debug', `Page ${pageNumber}: rendered ${renderedCount}/${words.length} boxes`, {
+        BrowserLogger.debug('ocr-debug', 'Finished rendering OCR debug boxes', {
+            pageNumber,
+            renderedCount,
+            wordCount: words.length,
             transformErrors,
             sampleWord: words[0]
                 ? {

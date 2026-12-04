@@ -2,6 +2,7 @@ import {session} from 'electron';
 import {decodeLatestReleaseTag} from '@electron/updates/decodeLatestReleaseTag';
 import {normalizeVersion} from '@electron/updates/versionCompare';
 import {isAbortError} from '@electron/utils/abort';
+import type {ILogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 
 const METADATA_REQUEST_TIMEOUT_MS = 10_000;
@@ -16,7 +17,7 @@ let releaseCohortCookieLoadPromise: Promise<string | null> | null = null;
 let releaseCohortCookieRetryAt = 0;
 
 interface IReleaseMetadataLogger {
-    warn: (message: string) => void;
+    warn: ILogger['warn'];
 }
 
 interface IResponseHeaders {
@@ -87,7 +88,7 @@ async function loadReleaseCohortCookie(metadataUrl: string, logger: IReleaseMeta
         } catch (error) {
             releaseCohortCookie = undefined;
             releaseCohortCookieRetryAt = Date.now() + RELEASE_COHORT_COOKIE_RETRY_DELAY_MS;
-            logger.warn(`Unable to load release rollout cookie: ${getErrorMessage(error)}`);
+            logger.warn('Unable to load release rollout cookie', {error: getErrorMessage(error)});
         } finally {
             releaseCohortCookieLoadPromise = null;
         }
@@ -129,7 +130,7 @@ async function persistReleaseCohortCookie(value: string, sourceUrl: string, logg
             value,
         });
     } catch (error) {
-        logger.warn(`Unable to persist release rollout cookie: ${getErrorMessage(error)}`);
+        logger.warn('Unable to persist release rollout cookie', {error: getErrorMessage(error)});
     }
 }
 

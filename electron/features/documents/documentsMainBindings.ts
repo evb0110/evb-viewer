@@ -550,7 +550,7 @@ export function registerDocumentsDirectIpc(
         try {
             void attachSerializedPdfPersistencePort(event, sessionId);
         } catch (error) {
-            logger.warn(`[ipc] rejected ${DOCUMENTS_CHANNELS.fileSavePdfDataPort}: ${getErrorMessage(error)}`);
+            logger.warn('IPC request rejected', {channel: DOCUMENTS_CHANNELS.fileSavePdfDataPort, error: getErrorMessage(error)});
         }
     });
 }

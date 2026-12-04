@@ -468,10 +468,14 @@ export function startLocalMcpServer() {
                 }
                 settled = true;
                 if (logFailure) {
-                    logger.error(`Local MCP server failed: ${getErrorMessage(error)}`, {
-                        code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
-                        cause: error,
-                    });
+                    logger.error(
+                        'Local MCP server failed',
+                        {
+                            code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
+                            cause: error,
+                        },
+                        {error: getErrorMessage(error)},
+                    );
                 }
                 if (localMcpServer === server) {
                     localMcpServer = null;
@@ -482,10 +486,14 @@ export function startLocalMcpServer() {
             server.on('error', (error) => {
                 const normalizedError = error instanceof Error ? error : new Error(getErrorMessage(error));
                 if (settled) {
-                    logger.error(`Local MCP server failed: ${getErrorMessage(normalizedError)}`, {
-                        code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
-                        cause: normalizedError,
-                    });
+                    logger.error(
+                        'Local MCP server failed',
+                        {
+                            code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
+                            cause: normalizedError,
+                        },
+                        {error: getErrorMessage(normalizedError)},
+                    );
                     return;
                 }
                 const isCurrentStartup = localMcpDesiredRunning && localMcpGeneration === generation && localMcpServer === server;
@@ -506,7 +514,12 @@ export function startLocalMcpServer() {
 
                 settled = true;
                 const address = server.address() as AddressInfo | null;
-                logger.info(`Local MCP server ${identity.name} listening on http://${DEFAULT_MCP_HOST}:${address?.port ?? port}`);
+                logger.info('Local MCP server listening', {
+                    name: identity.name,
+                    host: DEFAULT_MCP_HOST,
+                    port: address?.port ?? port,
+                    protocol: 'http',
+                });
                 resolve();
             });
         });
@@ -625,10 +638,14 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
                 }
                 settled = true;
                 if (logFailure) {
-                    logger.error(`Embedded MCP server failed: ${getErrorMessage(error)}`, {
-                        code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
-                        cause: error,
-                    });
+                    logger.error(
+                        'Embedded MCP server failed',
+                        {
+                            code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
+                            cause: error,
+                        },
+                        {error: getErrorMessage(error)},
+                    );
                 }
                 if (embeddedMcpServer === server) {
                     embeddedMcpServer = null;
@@ -640,10 +657,14 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
             server.on('error', (error) => {
                 const normalizedError = error instanceof Error ? error : new Error(getErrorMessage(error));
                 if (settled) {
-                    logger.error(`Embedded MCP server failed: ${getErrorMessage(normalizedError)}`, {
-                        code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
-                        cause: normalizedError,
-                    });
+                    logger.error(
+                        'Embedded MCP server failed',
+                        {
+                            code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
+                            cause: normalizedError,
+                        },
+                        {error: getErrorMessage(normalizedError)},
+                    );
                     return;
                 }
                 const isCurrentStartup = embeddedMcpDesiredRunning && embeddedMcpGeneration === generation && embeddedMcpServer === server;
@@ -682,7 +703,7 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
                     url: `http://${identity.host}:${port}`,
                 };
                 settled = true;
-                logger.info(`Embedded MCP server ${identity.name} listening on ${embeddedMcpServerDescriptor.url}`);
+                logger.info('Embedded MCP server listening', {name: identity.name, url: embeddedMcpServerDescriptor.url});
                 resolve({
                     descriptor: embeddedMcpServerDescriptor,
                     token,

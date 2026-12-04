@@ -41,7 +41,7 @@ function createOptimizeProgressReporter(context: IDocumentsDialogContext, reques
         getKey: (payload) => payload.requestId,
         isTerminal: (payload) => payload.phase === 'complete',
         onError: (error) => {
-            logger.debug(`Failed to send PDF optimize progress: ${getErrorMessage(error)}`);
+            logger.debug('Failed to send PDF optimize progress', {error: getErrorMessage(error)});
         },
     });
 

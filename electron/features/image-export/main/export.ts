@@ -398,7 +398,7 @@ async function tryConvertRenderedPpmToPngHostWasm(
         if (error instanceof Error && error.name === 'NativeToolBuildMismatchError') {
             throw error;
         }
-        logger.debug(`Host WASM PPM-to-PNG conversion failed, falling back to JS encoder: ${getErrorMessage(error)}`);
+        logger.debug('Host WASM PPM-to-PNG conversion failed, falling back to JS encoder', {error: getErrorMessage(error)});
         await rm(pngPath, {force: true}).catch(() => undefined);
         return false;
     }
@@ -471,7 +471,7 @@ async function convertRenderedPpmToPng(
                 if (!(error instanceof TiffCombineWorkerStartupError) || signal?.aborted || isAbortError(error)) {
                     throw error;
                 }
-                logger.warn(`PPM-to-PNG fallback worker unavailable, encoding on current thread: ${error.message}`);
+                logger.warn('PPM-to-PNG fallback worker unavailable, encoding on current thread', {error: error.message});
             }
         }
 
@@ -965,7 +965,7 @@ async function detectExportRenderDpi(
             ) {
                 throw error;
             }
-            logger.debug(`Export probe failed: ${getErrorMessage(error)}`);
+            logger.debug('Export probe failed', {error: getErrorMessage(error)});
             return value;
         };
     const probePages = selectDpiProbePages(pageCount);
@@ -1856,11 +1856,11 @@ async function combinePagesIntoMultiPageTiff(
                 TIFF_COMBINE_LOCAL_FALLBACK_MAX_TOTAL_BYTES,
             ))
         ) {
-            logger.warn(`TIFF combine worker unavailable, refusing unsafe local fallback at ${workerPath}`);
+            logger.warn('TIFF combine worker unavailable, refusing unsafe local fallback', {workerPath});
             throw getTiffCombineFallbackDisabledError();
         }
 
-        logger.warn(`TIFF combine worker unavailable, falling back to local combine: missing worker at ${workerPath}`);
+        logger.warn('TIFF combine worker missing, falling back to local combine', {workerPath});
         await runLocalTiffCombine(pagePaths, outputPath, tempPath, signal, deleteSourcePages, defaultDpi, cancelGroup);
         return;
     }
@@ -1931,11 +1931,11 @@ async function combinePagesIntoMultiPageTiff(
                 TIFF_COMBINE_LOCAL_FALLBACK_MAX_TOTAL_BYTES,
             ))
         ) {
-            logger.warn(`TIFF combine worker unavailable, refusing unsafe local fallback: ${error.message}`);
+            logger.warn('TIFF combine worker unavailable, refusing unsafe local fallback', {error: error.message});
             throw getTiffCombineFallbackDisabledError();
         }
 
-        logger.warn(`TIFF combine worker unavailable, falling back to local combine: ${error.message}`);
+        logger.warn('TIFF combine worker unavailable, falling back to local combine', {error: error.message});
         await runLocalTiffCombine(pagePaths, outputPath, tempPath, signal, deleteSourcePages, defaultDpi, cancelGroup);
     }
 

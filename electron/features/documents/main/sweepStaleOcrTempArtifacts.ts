@@ -54,13 +54,13 @@ export async function sweepStaleOcrTempArtifacts(maxAgeMs = OCR_TEMP_STALE_MAX_A
                 });
                 deletedCount += 1;
             } catch (error) {
-                logger.warn(`Failed to remove stale OCR temp artifact "${artifactPath}": ${getErrorMessage(error)}`);
+                logger.warn('Failed to remove stale OCR temp artifact', {artifactPath, error: getErrorMessage(error)});
             }
         }),
     );
 
     if (deletedCount > 0) {
-        logger.info(`Cleaned up ${deletedCount} stale OCR temp artifact(s)`);
+        logger.info('Cleaned up stale OCR temp artifacts', {deletedCount});
     }
 
     return deletedCount;

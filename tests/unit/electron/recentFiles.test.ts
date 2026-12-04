@@ -484,7 +484,9 @@ describe('recentFiles persistence', () => {
         await recentFiles.addRecentFile(workingPath, 42);
 
         expect(recentFiles.getRecentFilesSync()).toEqual([]);
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Refusing to persist unmapped'));
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Refusing to persist unmapped managed working-copy path as recent', {
+            filePath: workingPath,
+        });
     });
 
     it('removes historical unmanaged working-copy entries while loading and rewrites storage', async () => {
@@ -551,7 +553,7 @@ describe('recentFiles persistence', () => {
             },
         ]);
         expect(JSON.parse(readFileSync(storagePath, 'utf-8'))).toEqual(persisted);
-        expect(mocks.logger.warn).toHaveBeenCalledWith('Dropped invalid recent file entry 1');
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Dropped invalid recent file entry', {index: 1});
     });
 
     it('migrates a historical owned working-copy entry to its canonical source while loading', async () => {
@@ -621,8 +623,11 @@ describe('recentFiles persistence', () => {
             version: 1,
             files: [],
         });
-        expect(readdirSync(userDataDir).some((name) => /^recentFiles\.json\.\d+\.corrupt$/u.test(name))).toBe(true);
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Quarantined corrupt recent-files state'));
+        const quarantinedName = readdirSync(userDataDir).find((name) => /^recentFiles\.json\.\d+\.corrupt$/u.test(name));
+        expect(quarantinedName).toBeDefined();
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Quarantined corrupt recent-files state', {
+            path: join(userDataDir, quarantinedName!),
+        });
     });
 
     it('propagates an existing-store read failure instead of returning an empty recent list', async () => {

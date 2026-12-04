@@ -824,7 +824,7 @@ function openBookmarkExternalUrl(url: string) {
     void getShellCapability()
         .openExternal(url)
         .catch((error: unknown) => {
-            BrowserLogger.warn('pdfOutline', `Failed to open bookmark link: ${url}`, error);
+            BrowserLogger.warn('pdfOutline', 'Failed to open bookmark link', {url, error});
         });
 }
 

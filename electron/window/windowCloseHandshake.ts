@@ -64,7 +64,10 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             return;
         }
         clearPendingRequest();
-        options.logger.warn(`[window-close] Renderer ${reason} before deciding; keeping the window open (windowId=${window.id})`);
+        options.logger.warn('[window-close] Renderer became unavailable before deciding; keeping the window open', {
+            reason,
+            windowId: window.id,
+        });
     }
 
     function handleRenderProcessGone() {
@@ -107,14 +110,15 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
                 return;
             }
         } else {
-            options.logger.warn(
-                `[window-close] Renderer could not provide a close decision (${response.reason}); keeping the window open (windowId=${window.id})`,
-            );
+            options.logger.warn('[window-close] Renderer could not provide a close decision; keeping the window open', {
+                reason: response.reason,
+                windowId: window.id,
+            });
             return;
         }
 
         if (window.isDestroyed() || webContents.isDestroyed()) {
-            options.logger.warn(`[window-close] Renderer approved close after the window was destroyed (windowId=${window.id})`);
+            options.logger.warn('[window-close] Renderer approved close after the window was destroyed', {windowId: window.id});
             return;
         }
 
@@ -123,7 +127,7 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             window.close();
         } catch (error) {
             approvedClose = null;
-            options.logger.warn(`[window-close] Approved close failed (windowId=${window.id}): ${String(error)}`);
+            options.logger.warn('[window-close] Approved close failed', {windowId: window.id, errorMessage: String(error)});
         }
     }
 
@@ -142,9 +146,10 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
         try {
             shouldBypass = options.shouldBypass?.() === true;
         } catch (error) {
-            options.logger.warn(
-                `[window-close] Shutdown bypass check failed; keeping the close handshake active (windowId=${window.id}): ${String(error)}`,
-            );
+            options.logger.warn('[window-close] Shutdown bypass check failed; keeping the close handshake active', {
+                windowId: window.id,
+                errorMessage: String(error),
+            });
         }
         if (shouldBypass) {
             return;
@@ -155,7 +160,7 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             return;
         }
         if (window.isDestroyed() || webContents.isDestroyed()) {
-            options.logger.warn(`[window-close] Renderer cannot answer a close request; keeping the window open (windowId=${window.id})`);
+            options.logger.warn('[window-close] Renderer cannot answer a close request; keeping the window open', {windowId: window.id});
             return;
         }
 
@@ -166,9 +171,10 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
                 return;
             }
             clearPendingRequest();
-            options.logger.warn(
-                `[window-close] Renderer close handshake timed out after ${timeoutMs}ms; keeping the window open (windowId=${window.id})`,
-            );
+            options.logger.warn('[window-close] Renderer close handshake timed out; keeping the window open', {
+                timeoutMs,
+                windowId: window.id,
+            });
         }, timeoutMs);
         pendingTimeout.unref();
 
@@ -176,9 +182,10 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             webContents.send(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {requestId});
         } catch (error) {
             clearPendingRequest();
-            options.logger.warn(
-                `[window-close] Failed to send close request; keeping the window open (windowId=${window.id}): ${String(error)}`,
-            );
+            options.logger.warn('[window-close] Failed to send close request; keeping the window open', {
+                windowId: window.id,
+                errorMessage: String(error),
+            });
         }
     }
 
@@ -215,7 +222,7 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             })
             .catch((error: unknown) => {
                 // Failed discard keeps its recovery evidence and forbids byte cleanup.
-                options.logger.warn(`[window-close] Could not retire window resources (windowId=${windowId}): ${String(error)}`);
+                options.logger.warn('[window-close] Could not retire window resources', {windowId, errorMessage: String(error)});
             });
     }
 

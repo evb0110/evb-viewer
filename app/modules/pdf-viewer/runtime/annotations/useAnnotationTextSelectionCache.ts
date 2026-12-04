@@ -204,7 +204,7 @@ export const useAnnotationTextSelectionCache = ({
             try {
                 selection?.removeAllRanges();
             } catch (error) {
-                BrowserLogger.debug('annotations', `Failed to clear consumed text selection: ${errorToLogText(error)}`);
+                BrowserLogger.debug('annotations', 'Failed to clear consumed text selection', {error: errorToLogText(error)});
             }
         }
         cachedSelectionRange = null;
@@ -223,7 +223,7 @@ export const useAnnotationTextSelectionCache = ({
             selection?.removeAllRanges();
             selection?.addRange(activeRange.cloneRange());
         } catch (error) {
-            BrowserLogger.debug('annotations', `Failed to restore current text selection: ${errorToLogText(error)}`);
+            BrowserLogger.debug('annotations', 'Failed to restore current text selection', {error: errorToLogText(error)});
         }
         return selection;
     }
