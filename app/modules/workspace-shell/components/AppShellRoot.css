@@ -197,8 +197,7 @@
     }
 }
 
-/* On phones, drop the idle status strip to reclaim vertical reading space,
-   surfacing it only when background work, unsaved edits, or save errors need attention. */
+/* On phones, extend the status strip below the gesture bar while keeping save state visible. */
 @media (width <= 640px) {
     .editor-global-status-host {
         height: auto;
@@ -206,16 +205,5 @@
         flex: 0 0 auto;
         padding-bottom: env(safe-area-inset-bottom);
         background: var(--app-status-bar-bg);
-    }
-
-    .editor-global-status-host:not(
-        :has(
-            .status-materialization,
-            .status-save-dot-button.is-dirty,
-            .status-save-dot-button.is-failed,
-            .status-save-dot-button.is-saving
-        )
-    ) {
-        display: none;
     }
 }
