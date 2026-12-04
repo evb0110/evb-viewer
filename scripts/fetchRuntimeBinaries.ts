@@ -18,6 +18,7 @@ import {
 } from '@scripts/nativeResourceManifest';
 import {RUNTIME_BINARY_MANIFEST} from '@scripts/runtimeBinaryManifest';
 import {validateRuntimeBinaryArchivePaths} from '@scripts/validateRuntimeBinaryArchivePaths';
+import {resolveLocalArtifactCacheDir} from './lib/local-artifact-cache.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_RUNTIME_BINARY_DOWNLOAD_REDIRECTS = 3;
@@ -178,10 +179,15 @@ async function stageArchive(projectRoot: string, archivePath: string, resourceRo
     }
 }
 
+export function resolveDefaultRuntimeBinaryCacheDirectory(projectRoot = repositoryRoot, env: NodeJS.ProcessEnv = process.env) {
+    const localCacheDir = resolveLocalArtifactCacheDir(env);
+    return localCacheDir ? path.join(localCacheDir, 'runtime-binaries') : path.join(projectRoot, '.cache', 'runtime-binaries');
+}
+
 export async function fetchRuntimeBinaries({
-    cacheDirectory = path.join(repositoryRoot, '.cache', 'runtime-binaries'),
     env = process.env,
     projectRoot = repositoryRoot,
+    cacheDirectory = resolveDefaultRuntimeBinaryCacheDirectory(projectRoot, env),
     targetTag = hostTarget(),
     familyIds,
     dataOnly = false,

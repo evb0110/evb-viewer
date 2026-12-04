@@ -173,6 +173,7 @@ vi.mock('@app/composables/useRuntimeErrorReports', () => ({
         resendPendingDiagnosticOnce: vi.fn(),
     }),
 }));
+const isUpdateSupportedRef = ref(false);
 vi.mock('@app/composables/useAppUpdates', () => ({
     useAppUpdates: () => ({
         checkForUpdates: vi.fn(),
@@ -180,7 +181,7 @@ vi.mock('@app/composables/useAppUpdates', () => ({
         ensureInitialized: async () => undefined,
         installUpdateNow: vi.fn(),
         isCheckInProgress: ref(false),
-        isUpdateSupported: ref(false),
+        isUpdateSupported: isUpdateSupportedRef,
         skipUpdateVersion: vi.fn(),
         status: ref({
             phase: 'idle',
@@ -227,8 +228,8 @@ vi.mock('@app/utils/getAgentCapability', () => ({
 }));
 vi.mock('@app/components/settings/SettingsGeneralPanel.vue', () => ({default: {render: () => h('div')}}));
 vi.mock('@app/components/settings/SettingsPerformancePanel.vue', () => ({default: {render: () => h('div')}}));
-vi.mock('@app/components/settings/SettingsShortcutsPanel.vue', () => ({default: {render: () => h('div')}}));
-vi.mock('@app/components/settings/SettingsUpdatesPanel.vue', () => ({default: {render: () => h('div')}}));
+vi.mock('@app/components/settings/SettingsShortcutsPanel.vue', () => ({default: {render: () => h('div', {'data-panel': 'shortcuts'})}}));
+vi.mock('@app/components/settings/SettingsUpdatesPanel.vue', () => ({default: {render: () => h('div', {'data-panel': 'updates'})}}));
 vi.mock('@app/components/settings/SettingsViewerDefaultsPanel.vue', () => ({default: {render: () => h('div')}}));
 vi.mock('@app/components/settings/SettingsAgentPanel.vue', () => ({
     default: defineComponent({
@@ -239,7 +240,7 @@ vi.mock('@app/components/settings/SettingsAgentPanel.vue', () => ({
             },
         },
         setup: (props) => () =>
-            h('div', [
+            h('div', {'data-panel': 'agent'}, [
                 h('span', {'data-mcp-enabled': ''}, String(props.status?.enabled)),
                 h('span', {'data-mcp-running': ''}, String(props.status?.serverRunning)),
             ]),
@@ -350,6 +351,31 @@ describe('SettingsContent synchronized MCP status', () => {
         await nextTick();
         expect(host.querySelector('[data-mcp-enabled]')?.textContent).toBe('false');
         expect(host.querySelector('[data-mcp-running]')?.textContent).toBe('true');
+    });
+
+    it('renders Shortcuts and Updates panels ahead of the async-hydrating Agent MCP panel', async () => {
+        isUpdateSupportedRef.value = true;
+        mcpStatusRead.mockResolvedValueOnce(createBrowserAgentMcpStatus());
+        const host = document.createElement('div');
+        document.body.append(host);
+        const app = createApp(SettingsContent);
+        for (const name of ['UIcon', 'UButton', 'NuxtLink']) {
+            app.component(name, {render: () => h('span')});
+        }
+        app.component('UFormField', FormFieldStub);
+        app.component('USwitch', SwitchStub);
+        app.mount(host);
+        const unmount = () => {
+            app.unmount();
+            host.remove();
+            activeUnmounts.delete(unmount);
+            isUpdateSupportedRef.value = false;
+        };
+        activeUnmounts.add(unmount);
+        await nextTick();
+
+        const panelOrder = [...host.querySelectorAll('[data-panel]')].map((el) => el.getAttribute('data-panel'));
+        expect(panelOrder).toEqual(['shortcuts', 'updates', 'agent']);
     });
 });
 

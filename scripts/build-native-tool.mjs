@@ -1,6 +1,8 @@
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {spawnSync} from 'node:child_process';
-import {chmod, mkdir, rename, rm, writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {rmSync} from 'node:fs';
+import {chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tsImport} from 'tsx/esm/api';
@@ -22,6 +24,14 @@ import {
     getCargoFingerprintEnvironment,
     readBuildEnvironment,
 } from './lib/build-environment.mjs';
+import {
+    normalizeCacheInputLabel,
+    normalizeProjectRootForCache,
+    pruneLocalCacheDirectory,
+    readLocalCacheFile,
+    resolveLocalArtifactCacheDir,
+    writeLocalCacheFileAtomic,
+} from './lib/local-artifact-cache.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const usage = `Usage: node scripts/build-native-tool.mjs <tool...>|--all [--dry-run]
@@ -122,6 +132,156 @@ export {getCargoBuildEnvironment} from './lib/build-environment.mjs';
 
 export {getCargoFingerprintEnvironment} from './lib/build-environment.mjs';
 
+async function collectFilesForCacheKey(sourcePaths) {
+    const files = [];
+
+    async function visit(sourcePath) {
+        const metadata = await stat(sourcePath);
+        if (metadata.isDirectory()) {
+            const entries = await readdir(sourcePath, {withFileTypes: true});
+            await Promise.all(entries.map((entry) => visit(path.join(sourcePath, entry.name))));
+            return;
+        }
+        if (metadata.isFile()) {
+            files.push(sourcePath);
+        }
+    }
+
+    await Promise.all(sourcePaths.map(visit));
+    return files.sort();
+}
+
+/**
+ * Worktree-independent cache key for a native tool binary. Normalizes checkout
+ * root paths in environment variables and external host config labels so
+ * sibling worktrees share identical native binaries without recompiling.
+ * @param {{
+ *   cargoArgs: string[];
+ *   environment: Record<string, string | undefined>;
+ *   nativeBuildId: string;
+ *   projectRoot: string;
+ *   sourcePaths: string[];
+ *   toolchain: {cargo: string; rustc: string; target: string};
+ * }} options
+ */
+export async function computeNativeToolCacheKey({cargoArgs, environment, nativeBuildId, projectRoot: root, sourcePaths, toolchain}) {
+    const hash = createHash('sha256');
+    hash.update(
+        JSON.stringify({
+            cargoArgs: normalizeProjectRootForCache(cargoArgs, root),
+            environment: normalizeProjectRootForCache(environment, root),
+            nativeBuildId,
+            toolchain,
+        }),
+    );
+    const files = await collectFilesForCacheKey(sourcePaths);
+    const labeled = files
+        .map((filePath) => ({
+            filePath,
+            label: normalizeCacheInputLabel(root, filePath),
+        }))
+        .sort((left, right) => left.label.localeCompare(right.label, 'en'));
+    for (const {filePath, label} of labeled) {
+        hash.update(label);
+        hash.update('\0');
+        hash.update(await readFile(filePath));
+        hash.update('\0');
+    }
+    return hash.digest('hex');
+}
+
+/**
+ * Restores a fingerprinted native binary from the user-level cross-worktree
+ * cache after verifying its SHA-256 digest. Evicts corrupt entries and returns
+ * `false` on miss.
+ * @param {{
+ *   cacheDir: string;
+ *   cacheKey: string;
+ *   plan: {
+ *     binaryName: string;
+ *     destinationPath: string;
+ *     input: {fileCount: number; fingerprint: string};
+ *     platform: string;
+ *     platformArch: string;
+ *     receiptPath: string;
+ *     tool: {familyId: string};
+ *   };
+ *   toolchain: {cargo: string; rustc: string; target: string};
+ * }} options
+ */
+export async function restoreCachedNativeTool({cacheDir, cacheKey, plan, toolchain}) {
+    const toolCacheDir = path.join(cacheDir, 'native', plan.platformArch, plan.tool.familyId);
+    const binPath = path.join(toolCacheDir, `${cacheKey}.bin`);
+    const shaPath = path.join(toolCacheDir, `${cacheKey}.sha256`);
+    const bytes = readLocalCacheFile(binPath);
+    const expectedShaRaw = readLocalCacheFile(shaPath);
+    if (!bytes || !expectedShaRaw) {
+        return false;
+    }
+    const expectedSha = expectedShaRaw.toString('utf8').trim();
+    const actualSha = createHash('sha256').update(bytes).digest('hex');
+    if (!expectedSha || actualSha !== expectedSha) {
+        rmSync(binPath, {force: true});
+        rmSync(shaPath, {force: true});
+        return false;
+    }
+    const stageDir = path.dirname(plan.destinationPath);
+    await rm(stageDir, {
+        recursive: true,
+        force: true,
+    });
+    await mkdir(stageDir, {recursive: true});
+    const temporaryPath = `${plan.destinationPath}.${process.pid}.tmp`;
+    try {
+        await writeFile(temporaryPath, bytes);
+        await rename(temporaryPath, plan.destinationPath);
+    } finally {
+        await rm(temporaryPath, {force: true});
+    }
+    if (plan.platform !== 'win32') {
+        await chmod(plan.destinationPath, 0o755);
+    }
+    await writeCargoBuildReceipt({
+        artifact: {
+            byteLength: bytes.byteLength,
+            sha256: actualSha,
+        },
+        binaryPath: plan.destinationPath,
+        fileCount: plan.input.fileCount,
+        fingerprint: plan.input.fingerprint,
+        receiptPath: plan.receiptPath,
+        toolchain,
+    });
+    return true;
+}
+
+/**
+ * Stores a freshly built native tool binary and its SHA-256 digest in the
+ * user-level cross-worktree cache and prunes older revisions.
+ * @param {{
+ *   cacheDir: string;
+ *   cacheKey: string;
+ *   plan: {destinationPath: string; platformArch: string; tool: {familyId: string}};
+ *   sha256Hex: string;
+ * }} options
+ */
+export function storeCachedNativeTool({cacheDir, cacheKey, plan, sha256Hex}) {
+    const toolCacheDir = path.join(cacheDir, 'native', plan.platformArch, plan.tool.familyId);
+    const binPath = path.join(toolCacheDir, `${cacheKey}.bin`);
+    const shaPath = path.join(toolCacheDir, `${cacheKey}.sha256`);
+    const bytes = readLocalCacheFile(plan.destinationPath);
+    if (!bytes) {
+        return;
+    }
+    if (writeLocalCacheFileAtomic(binPath, bytes) && writeLocalCacheFileAtomic(shaPath, `${sha256Hex}\n`)) {
+        pruneLocalCacheDirectory(toolCacheDir, {
+            keepCount: 3,
+            relatedExtensions: ['.sha256'],
+            suffix: '.bin',
+        });
+    }
+}
+
 async function writeNativeBuildManifest(plans, target) {
     const manifestPath = path.join(projectRoot, '.tmp', 'native-build-manifest', `${target.platformArch}.json`);
     const manifest = {
@@ -199,6 +359,7 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
         rustc: commandVersion('rustc'),
         target: target.rustTarget ?? `${process.platform}-${process.arch}`,
     };
+    const localCacheDir = resolveLocalArtifactCacheDir(process.env);
     const preparedPlans = await Promise.all(
         plans.map(async (plan) => {
             const sourcePaths = collectCargoSourceInputs(metadata, path.join(projectRoot, plan.manifestPath));
@@ -228,17 +389,45 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
                 fingerprint: input.fingerprint,
                 receiptPath,
             });
+            const cacheKey =
+                !receipt && localCacheDir
+                    ? await computeNativeToolCacheKey({
+                          cargoArgs: plan.cargoArgs,
+                          environment,
+                          nativeBuildId: computeNativeBuildId(projectRoot, plan.tool.crateName),
+                          projectRoot,
+                          sourcePaths,
+                          toolchain,
+                      })
+                    : null;
             return {
                 ...plan,
+                cacheKey,
                 input,
                 receipt,
                 receiptPath,
             };
         }),
     );
-    const missingPlans = preparedPlans.filter((plan) => !plan.receipt);
     for (const plan of preparedPlans.filter((candidate) => candidate.receipt)) {
         console.log(`Reusing fingerprinted ${plan.binaryName} (${plan.input.fingerprint.slice(0, 12)}).`);
+    }
+    const missingPlans = [];
+    for (const plan of preparedPlans.filter((candidate) => !candidate.receipt)) {
+        if (
+            localCacheDir &&
+            plan.cacheKey &&
+            (await restoreCachedNativeTool({
+                cacheDir: localCacheDir,
+                cacheKey: plan.cacheKey,
+                plan,
+                toolchain,
+            }))
+        ) {
+            console.log(`Restored cached ${plan.binaryName} for ${plan.platformArch} (${plan.cacheKey.slice(0, 12)}).`);
+            continue;
+        }
+        missingPlans.push(plan);
     }
     if (missingPlans.length === 0) {
         if (request.all) {
@@ -364,6 +553,14 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
             receiptPath: plan.receiptPath,
             toolchain,
         });
+        if (localCacheDir && plan.cacheKey) {
+            storeCachedNativeTool({
+                cacheDir: localCacheDir,
+                cacheKey: plan.cacheKey,
+                plan,
+                sha256Hex: stagedArtifact.sha256,
+            });
+        }
         console.log(
             `Staged ${plan.binaryName} for ${plan.platformArch}: ` +
                 `${path.relative(projectRoot, plan.destinationPath)} (${stagedArtifact.sha256})`,

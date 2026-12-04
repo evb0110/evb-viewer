@@ -71,21 +71,6 @@
             />
         </section>
 
-        <section
-            v-if="isDesktopRuntime"
-            class="settings-card settings-card--span"
-        >
-            <SettingsAgentPanel
-                :assistant-panel-enabled="settings.assistantPanelEnabled"
-                :status="agentMcpStatus"
-                :is-busy="isAgentMcpBusy"
-                @update:assistant-panel-enabled="updateAssistantPanelEnabled"
-                @set-enabled="setAgentMcpEnabled"
-                @refresh="refreshAgentMcpStatus"
-                @open-install="openAgentMcpInstall"
-            />
-        </section>
-
         <section class="settings-card">
             <SettingsShortcutsPanel
                 :description="shortcutsDescription"
@@ -104,6 +89,23 @@
                 @download="handleDownloadUpdate"
                 @install="handleInstallUpdate"
                 @skip="handleSkipUpdate"
+            />
+        </section>
+
+        <!-- Keep the async-hydrating agent MCP panel below static panels so
+             provider/status expansion cannot shift Shortcuts or Updates controls. -->
+        <section
+            v-if="isDesktopRuntime"
+            class="settings-card settings-card--span"
+        >
+            <SettingsAgentPanel
+                :assistant-panel-enabled="settings.assistantPanelEnabled"
+                :status="agentMcpStatus"
+                :is-busy="isAgentMcpBusy"
+                @update:assistant-panel-enabled="updateAssistantPanelEnabled"
+                @set-enabled="setAgentMcpEnabled"
+                @refresh="refreshAgentMcpStatus"
+                @open-install="openAgentMcpInstall"
             />
         </section>
 
