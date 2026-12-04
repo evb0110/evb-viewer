@@ -960,9 +960,9 @@ fn classify_page_images_from_source_matches_replace_page_images_outcomes() {
     assert_eq!(
         all["pages"],
         serde_json::json!([
-            {"pageNumber": 1, "outcome": "eligible"},
-            {"pageNumber": 2, "outcome": "visible-drawing"},
-            {"pageNumber": 3, "outcome": "visible-text"},
+            {"pageNumber": 1, "outcome": "eligible", "sourceDpi": 288.0, "directRecompressEligible": true},
+            {"pageNumber": 2, "outcome": "visible-drawing", "sourceDpi": null, "directRecompressEligible": false},
+            {"pageNumber": 3, "outcome": "visible-text", "sourceDpi": null, "directRecompressEligible": false},
         ])
     );
 
@@ -975,8 +975,8 @@ fn classify_page_images_from_source_matches_replace_page_images_outcomes() {
     assert_eq!(
         subset["pages"],
         serde_json::json!([
-            {"pageNumber": 3, "outcome": "visible-text"},
-            {"pageNumber": 1, "outcome": "eligible"},
+            {"pageNumber": 3, "outcome": "visible-text", "sourceDpi": null, "directRecompressEligible": false},
+            {"pageNumber": 1, "outcome": "eligible", "sourceDpi": 288.0, "directRecompressEligible": true},
         ])
     );
 

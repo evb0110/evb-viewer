@@ -74,9 +74,13 @@ describe('platform API contract parity', () => {
         const descriptorPaths = PLATFORM_API_DESCRIPTOR.methods.map((descriptor) => descriptor.path);
 
         const {diagnostics, ...platformApi} = api;
-        // Electron has no in-process PDF combiner and picks its Optimize target
-        // in the main process.
-        const browserOnlyPaths = new Set(['documentPicker.createCombinedPdfFromFiles', 'documentFiles.prepareOptimizePdfAsCopy']);
+        // Electron has no in-process PDF combiner and picks its Optimize
+        // targets in the main process.
+        const browserOnlyPaths = new Set([
+            'documentPicker.createCombinedPdfFromFiles',
+            'documentFiles.prepareOptimizePdfAsCopy',
+            'documentFiles.prepareSaveOptimizedPdfCandidate',
+        ]);
         expectCallablePathParity(
             platformApi,
             descriptorPaths.filter((path) => !browserOnlyPaths.has(path.join('.'))),

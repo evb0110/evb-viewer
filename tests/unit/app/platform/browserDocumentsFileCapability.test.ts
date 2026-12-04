@@ -129,6 +129,8 @@ const qpdfRun = vi.hoisted(() => vi.fn());
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => ({
     ...(await importOriginal<typeof TBrowserQpdfEngineClient>()),
     runBrowserQpdfCommand: qpdfRun,
+    runBrowserQpdfOptimizeRewrite: (input: Uint8Array, optimize: unknown, options: unknown) =>
+        qpdfRun('optimize-rewrite', input, options, optimize),
 }));
 
 const browserPdfCombineWorkerMock = vi.hoisted(() => ({
@@ -2139,16 +2141,32 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
             onPdfOptimizeProgress((progress) => phases.push(`${progress.phase}:${progress.percent}`));
             const source = await store.createStoredDocument('report.pdf', original, PDF_SOURCE_OPTIONS);
             const working = await store.cloneAsWorkingCopy(source);
-            browserAnnotationParseMock.run.mockImplementation(async () => ({
-                isSigned: outcome === 'signed',
-                isEncrypted: false,
-                isTagged: false,
-                hasAcroForm: false,
-                hasXfa: false,
-            }));
+            const pageOps: string[] = [];
+            browserAnnotationParseMock.run.mockImplementation(async (type: string, payload: {instructions?: unknown}) => {
+                pageOps.push(type);
+                if (type === 'readPageSizes') {
+                    return {pageCount: 1, pages: []};
+                }
+                if (type === 'recompressImages') {
+                    expect(payload.instructions).toEqual({losslessOnly: true, maxByteRatio: 1, stripThumbnails: false});
+                    return {
+                        data: new Uint8Array(),
+                        pageCount: 1,
+                        report: {format: 'evb-pdf-recompress-images', images: [], pages: []},
+                    };
+                }
+                return {
+                    isSigned: outcome === 'signed',
+                    isEncrypted: false,
+                    isTagged: false,
+                    hasAcroForm: false,
+                    hasXfa: false,
+                };
+            });
             let checks = 0;
-            qpdfRun.mockImplementation(async (command) => {
-                if (command === 'lossless-rewrite') {
+            qpdfRun.mockImplementation(async (command, _input, _options, optimize) => {
+                if (command === 'optimize-rewrite') {
+                    expect(optimize).toEqual({compressStreams: true, linearize: false});
                     return {
                         exitCode: 0,
                         stdout: '',
@@ -2158,9 +2176,9 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
                 }
                 checks += 1;
                 return {
-                    exitCode: outcome === 'invalid' && checks === 2 ? 2 : 0,
+                    exitCode: outcome === 'invalid' && checks === 1 ? 2 : 0,
                     stdout: '',
-                    stderr: outcome === 'invalid' && checks === 2 ? 'damaged' : '',
+                    stderr: outcome === 'invalid' && checks === 1 ? 'damaged' : '',
                     output: null,
                 };
             });
@@ -2183,9 +2201,11 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
                     outcome,
                     preset: 'lossless',
                     originalBytes: original.byteLength,
-                    pageCount: null,
+                    pageCount: 1,
                     optimizedPages: 0,
                 });
+                // The lossless image pass ran before the compacting rewrite.
+                expect(pageOps).toEqual(['conformance', 'readPageSizes', 'recompressImages']);
                 if (outcome === 'saved') {
                     expect(result.optimizedBytes).toBe(candidate.byteLength);
                     expect(physical).toEqual(candidate);

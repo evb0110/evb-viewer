@@ -91,6 +91,16 @@ import {
 } from '@electron/features/documents/main/workingCopySave';
 import {handleOptimizePdfAsCopy} from '@electron/features/documents/main/handleOptimizePdfAsCopy';
 import {
+    cancelPdfOptimize,
+    discardOptimizedPdfCandidate,
+    discardOptimizedPdfCandidatesForDocument,
+    inspectPdfForOptimization,
+    prepareOptimizedPdfCandidate,
+    releaseOptimizePdfStateForSender,
+    renderOptimizedPdfPreviewPair,
+    saveOptimizedPdfCandidate,
+} from '@electron/features/documents/main/optimizePdfCandidates';
+import {
     handleNativePdfMutationsApplyToWorkingCopy,
     handleCommitStagedPdfNativeMutations,
 } from '@electron/features/documents/main/nativePdfMutationSaveHandlers';
@@ -157,6 +167,8 @@ function registerDocumentsSenderCleanup(event: Pick<IpcMainInvokeEvent, 'sender'
         rendererFileOpenTokens.delete(senderId);
         cancelMainOperationsForOwner(senderId, reason, lifecycleEvent);
         revokeManagedTempFileHandlesForSender(senderId);
+        // Before the pins go: a staged Optimize candidate holds one.
+        void releaseOptimizePdfStateForSender(senderId);
         void releasePinnedDocumentRevisionsForSender(senderId);
         rendererFileOpenTokenCleanupSenders.delete(senderId);
     };
@@ -377,6 +389,7 @@ export const documentsMainBindings = {
     },
     releasePinnedDocumentRevision: (context, pinnedRef) => handleReleasePinnedDocumentRevision(context, pinnedRef),
     cleanupFile: async (context, workingPath) => {
+        await discardOptimizedPdfCandidatesForDocument(context.senderId, workingPath);
         if (await cleanupWorkingCopy(workingPath, context.senderId)) {
             await discardOcrResultsForDocument(requireDocumentRef(workingPath));
         }
@@ -435,6 +448,26 @@ export const documentsMainBindings = {
             requestId,
             revisionOptions,
         ),
+    inspectPdfForOptimization: (context, workingPath, revisionOptions?) => inspectPdfForOptimization(context, workingPath, revisionOptions),
+    prepareOptimizedPdfCandidate: (context, workingPath, optimizeOptions, requestId?, revisionOptions?) => {
+        // A window that goes away ends its runs and removes its candidates.
+        registerDocumentsSenderCleanup({sender: context.sender}, context.senderId);
+        return prepareOptimizedPdfCandidate(context, workingPath, optimizeOptions, requestId, revisionOptions);
+    },
+    saveOptimizedPdfCandidate: (context, workingPath, candidateId, revisionOptions?) =>
+        saveOptimizedPdfCandidate(
+            {
+                ...context,
+                parentWindow: BrowserWindow.fromWebContents(context.sender),
+            },
+            workingPath,
+            candidateId,
+            revisionOptions,
+        ),
+    discardOptimizedPdfCandidate: (context, candidateId) => discardOptimizedPdfCandidate(context, candidateId),
+    cancelPdfOptimize: (context, requestId) => cancelPdfOptimize(context, requestId),
+    renderOptimizedPdfPreviewPair: (context, workingPath, candidateId, pageNumber) =>
+        renderOptimizedPdfPreviewPair(context, workingPath, candidateId, pageNumber),
     applyPdfNativeMutationsToWorkingCopy: (context, workingPath, mutations, modifiedAt, revisionOptions) =>
         handleNativePdfMutationsApplyToWorkingCopy(context, workingPath, mutations, modifiedAt, revisionOptions),
     commitStagedPdfNativeMutations: (context, workingPath, stagedOutput, revisionOptions?) =>

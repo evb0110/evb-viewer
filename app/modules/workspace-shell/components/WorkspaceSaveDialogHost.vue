@@ -31,10 +31,21 @@
 
         <PdfOptimizeDialog
             :open="presentsDocumentDialogs && optimize.optimizeDialogOpen.value"
+            :file-name="file.fileName.value"
+            :has-unsaved-changes="optimize.hasUnsavedChanges.value"
+            :inspection="optimize.optimizeInspection.value"
             :is-running="optimize.isOptimizeDialogRunning.value"
+            :is-cancelling="optimize.isOptimizeDialogCancelling.value"
+            :is-saving="optimize.isOptimizeDialogSaving.value"
             :progress="optimize.optimizeProgress.value"
             :notice="optimize.optimizeNotice.value"
+            :candidate="optimize.optimizeCandidate.value?.candidate ?? null"
+            :ready-sizes="optimize.optimizeReadySizes.value"
+            :load-preview="optimize.loadOptimizePreview"
             @submit="optimize.handleOptimizeDialogSubmit"
+            @cancel="optimize.handleCancelOptimize"
+            @adjust="optimize.handleAdjustOptimizeSettings"
+            @save-copy="optimize.handleSaveOptimizedCopy"
             @update:open="optimize.handleOptimizeDialogOpenChange"
         />
 

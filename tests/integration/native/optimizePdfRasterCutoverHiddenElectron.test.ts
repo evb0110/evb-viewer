@@ -554,7 +554,13 @@ async function runOptimizeHarnessSlice(
     sliceName: string,
     inputSpec: {
         outputDir: string;
-        cases: Array<{id: string; inputPath: string; outputPath: string; preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite'}>;
+        cases: Array<{
+            id: string;
+            inputPath: string;
+            outputPath: string;
+            preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite';
+            settings?: Record<string, unknown>;
+        }>;
         cancelCase?: {inputPath: string; outputPath: string; preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite'};
     },
 ): Promise<IHarnessOutput> {
@@ -623,6 +629,8 @@ describe('W05-raster Cutover 1 (Optimize) fixture parity and size-growth refusal
                     inputPath: SEARCHABLE_CCITT_FIXTURE,
                     outputPath: join(prep.outputsDir, 'searchable-ccitt-small.pdf'),
                     preset: 'smallScanned',
+                    // Disable lossless 1-bit JBIG2 re-encoding and keep linearization so this case isolates raster size-growth refusal.
+                    settings: {losslessImageOptimization: false, linearize: true},
                 },
                 {
                     id: 'searchable-ccitt-bw',

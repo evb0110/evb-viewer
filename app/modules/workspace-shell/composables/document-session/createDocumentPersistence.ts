@@ -428,6 +428,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             expectedWorkingPath?: TDocumentRef | null;
             onResult?: (result: IPdfOptimizeResult) => void;
             preparedOptimize?: TPreparedPdfOptimizeCopy;
+            isAdoptable?: () => boolean;
             signal?: AbortSignal;
         },
     ): Promise<IPdfPersistResult> {
@@ -438,9 +439,8 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             async (workingPath, markClean) => {
                 const previousWorkingPath = workingPath;
                 const optimizePdfAsCopy = getDocumentFilesCapability().optimizePdfAsCopy;
-                const revisionOptions = createDocumentMutationRevisionOptions(
-                    opts?.expectedDocumentRevisionToken ?? state.documentRevisionToken.value,
-                );
+                const expectedRevisionToken = opts?.expectedDocumentRevisionToken ?? state.documentRevisionToken.value;
+                const revisionOptions = createDocumentMutationRevisionOptions(expectedRevisionToken);
                 // A target picked during the user's click comes with its own Optimize;
                 // desktop picks inside its four-argument call.
                 let optimizeResult: IPdfOptimizeResult;
@@ -460,55 +460,38 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                         }),
                     );
                 }
+                // A copy written while another document took over is still on disk;
+                // the caller learns of it even though this document does not adopt it.
+                opts?.onResult?.(optimizeResult);
                 if (!state.isActiveWorkingCopy(previousWorkingPath)) {
                     return skipStale('optimized-copy completion', previousWorkingPath, requestedSaveMode, true);
                 }
 
-                opts?.onResult?.(optimizeResult);
                 const savedPath = optimizeResult.path;
                 if (savedPath) {
-                    let savedWorkingPath = previousWorkingPath;
-                    // Unlike Save As, the copy holds other bytes than the working
-                    // copy, so the document continues from the copy on every platform.
-                    if (savedPath !== previousWorkingPath) {
-                        const nextWorkingPath = await getDocumentWorkingCopyCapability().createWorkingCopyFromPath(savedPath);
-                        if (!state.isActiveWorkingCopy(previousWorkingPath)) {
-                            BrowserLogger.debug('workspace', 'Skipped stale optimized-copy working-copy refresh', {
-                                workingPath: previousWorkingPath,
-                                currentWorkingPath: state.workingCopyPath.value,
-                                nextWorkingPath,
-                                savedPath,
-                                saveMode: requestedSaveMode,
-                            });
-                            if (!state.isActiveWorkingCopy(nextWorkingPath)) {
-                                void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(nextWorkingPath), {
-                                    category: 'background-diagnostic',
-                                    scope: 'workspace',
-                                    message: 'Failed to cleanup stale optimized working copy',
-                                });
-                            }
-                            return createStalePersistResult(requestedSaveMode, true);
-                        }
-                        state.workingCopyPath.value = nextWorkingPath;
-                        savedWorkingPath = nextWorkingPath;
-                    }
                     try {
-                        state.originalPath.value = savedPath;
-                        state.requiresSaveAsOnFirstSave.value = false;
-                        const committed = await commitPersistedPdfState(undefined, savedWorkingPath, markClean);
-                        if (!committed) {
-                            return createStalePersistResult(requestedSaveMode, true);
+                        return await adoptOptimizedCopy(
+                            savedPath,
+                            previousWorkingPath,
+                            requestedSaveMode,
+                            markClean,
+                            expectedRevisionToken,
+                            opts?.isAdoptable,
+                        );
+                    } catch (error) {
+                        if (isStaleRevisionError(error) || isAbortError(error)) {
+                            throw error;
                         }
-                        state.lastSaveMode.value = requestedSaveMode;
-                        return {...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed};
-                    } finally {
-                        if (previousWorkingPath !== savedWorkingPath) {
-                            void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(previousWorkingPath), {
-                                category: 'background-diagnostic',
-                                scope: 'workspace',
-                                message: 'Failed to cleanup previous saved working copy',
-                            });
-                        }
+                        // The copy is written; only switching this document to it failed.
+                        return createFailedPersistResult(
+                            requestedSaveMode,
+                            true,
+                            refusedPersistFailure('file:optimizePdfAsCopy', 'adopt-copy', 'refresh-failed', {
+                                message: getErrorMessage(error),
+                                cause: error,
+                                externalWriteCommitted: true,
+                            }),
+                        );
                     }
                 }
 
@@ -516,6 +499,64 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             },
             opts?.expectedWorkingPath,
         );
+    }
+
+    /** The document continues from an optimized copy saved at `savedPath`. */
+    async function adoptOptimizedCopy(
+        savedPath: TDocumentRef,
+        previousWorkingPath: TDocumentRef,
+        requestedSaveMode: TPdfSaveMode,
+        markClean: () => Promise<void>,
+        expectedRevisionToken?: TDocumentRevisionToken | null,
+        isAdoptable?: () => boolean,
+    ): Promise<IPdfPersistResult> {
+        let savedWorkingPath = previousWorkingPath;
+        // Unlike Save As, the copy holds other bytes than the working
+        // copy, so the document continues from the copy on every platform.
+        if (savedPath !== previousWorkingPath) {
+            const nextWorkingPath = await getDocumentWorkingCopyCapability().createWorkingCopyFromPath(savedPath);
+            const revisionCurrent =
+                expectedRevisionToken === undefined ||
+                expectedRevisionToken === null ||
+                state.documentRevisionToken.value === expectedRevisionToken;
+            if (!state.isActiveWorkingCopy(previousWorkingPath) || !revisionCurrent || isAdoptable?.() === false) {
+                BrowserLogger.debug('workspace', 'Skipped stale optimized-copy working-copy refresh', {
+                    workingPath: previousWorkingPath,
+                    currentWorkingPath: state.workingCopyPath.value,
+                    nextWorkingPath,
+                    savedPath,
+                    saveMode: requestedSaveMode,
+                });
+                if (!state.isActiveWorkingCopy(nextWorkingPath)) {
+                    void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(nextWorkingPath), {
+                        category: 'background-diagnostic',
+                        scope: 'workspace',
+                        message: 'Failed to cleanup stale optimized working copy',
+                    });
+                }
+                return createStalePersistResult(requestedSaveMode, true);
+            }
+            state.workingCopyPath.value = nextWorkingPath;
+            savedWorkingPath = nextWorkingPath;
+        }
+        try {
+            state.originalPath.value = savedPath;
+            state.requiresSaveAsOnFirstSave.value = false;
+            const committed = await commitPersistedPdfState(undefined, savedWorkingPath, markClean);
+            if (!committed) {
+                return createStalePersistResult(requestedSaveMode, true);
+            }
+            state.lastSaveMode.value = requestedSaveMode;
+            return {...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed};
+        } finally {
+            if (previousWorkingPath !== savedWorkingPath) {
+                void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(previousWorkingPath), {
+                    category: 'background-diagnostic',
+                    scope: 'workspace',
+                    message: 'Failed to cleanup previous saved working copy',
+                });
+            }
+        }
     }
 
     async function trySavePdfNativeMutations(

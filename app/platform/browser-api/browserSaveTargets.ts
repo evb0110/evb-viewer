@@ -31,8 +31,13 @@ import {
 import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
 import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 import {getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES} from '@pdf-core/pdfConformanceHelpers';
-import {isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
-import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
+import {
+    extractQpdfWarnings,
+    isQpdfSuccessExitCode,
+    QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
+    shouldKeepPdfOptimizationCandidate,
+} from '@pdf-core/qpdfCommands';
+import {runBrowserQpdfCommand, runBrowserQpdfOptimizeRewrite} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {repairBrowserPdfBytes} from '@app/platform/browser-api/browserWorkingCopyService';
 import {getBrowserProtectedSignedOriginal} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import {
@@ -110,7 +115,11 @@ async function assertBrowserSaveTargetNotProtectedSignedOriginal(
     const originalHandles = await collectBrowserProtectedOriginalHandles(workingCopyPath);
     for (const candidate of originalHandles) {
         if (await isSameBrowserFileHandle(targetHandle, candidate)) {
-            throw new Error(BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR);
+            throw new Error(
+                protectedOriginal
+                    ? BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR
+                    : 'Cannot overwrite the original PDF with a copy; choose a different file location.',
+            );
         }
     }
 }
@@ -344,6 +353,61 @@ export async function finishBrowserPdfCandidate(
         }
         return null;
     }
+}
+
+/**
+ * Optimize PDF's closing structure pass: qpdf's optimize rewrite
+ * (`getQpdfOptimizeRewriteArgs`) recompresses Flate streams, packs objects and
+ * optionally linearizes. Returns the rewrite, or null to keep `input` when the
+ * rewrite failed or saved nothing. A requested linearization keeps the rewrite
+ * even when it is larger: only it is linearized. When `requireRewrite` is set
+ * (an image pass appended a revision, whose superseded objects only a rewrite
+ * drops), a failed rewrite throws instead of returning null. Abort always
+ * throws. The caller validates what it keeps.
+ */
+export async function finishBrowserPdfOptimizeCandidate(
+    input: Uint8Array,
+    options: {
+        fileName: string;
+        compressStreams: boolean;
+        linearize: boolean;
+        requireRewrite?: boolean;
+        signal?: AbortSignal;
+    },
+): Promise<Uint8Array | null> {
+    const {signal} = options;
+    let failure: string;
+    try {
+        signal?.throwIfAborted();
+        const result = await runBrowserQpdfOptimizeRewrite(
+            input.slice(),
+            {
+                compressStreams: options.compressStreams,
+                linearize: options.linearize,
+            },
+            {
+                timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
+                ...(signal ? {signal} : {}),
+            },
+        );
+        signal?.throwIfAborted();
+        const output = result.output;
+        if (isQpdfSuccessExitCode(result.exitCode) && output?.byteLength) {
+            return options.linearize || output.byteLength < input.byteLength ? output : null;
+        }
+        failure = `qpdf exited with code ${result.exitCode}: ${extractQpdfWarnings(result.stderr).join('; ') || 'no output'}`;
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (isAbortError(error)) {
+            throw error;
+        }
+        failure = getErrorMessage(error);
+    }
+    if (options.requireRewrite) {
+        throw new Error(`Optimize PDF could not compact ${options.fileName}: ${failure}`);
+    }
+    BrowserLogger.warn('browser-save', 'Optimize PDF kept its input after the qpdf rewrite failed', {error: failure});
+    return null;
 }
 
 /** Ordinary Save As skips optional optimization unless strict analysis proves the PDF eligible. */

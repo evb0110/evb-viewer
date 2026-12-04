@@ -309,6 +309,7 @@ export interface IWorkspaceSaveDependencies {
                 expectedDocumentRevisionToken?: TDocumentRevisionToken | null;
                 onResult?: (result: IPdfOptimizeResult) => void;
                 preparedOptimize?: TPreparedPdfOptimizeCopy;
+                isAdoptable?: () => boolean;
                 signal?: AbortSignal;
             },
         ) => Promise<IPdfPersistResult>;

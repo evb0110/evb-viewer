@@ -43,6 +43,24 @@ export function getQpdfLosslessRewriteArgs(inputPath: string, outputPath: string
     return ['--linearize', '--stream-data=preserve', '--object-streams=generate', inputPath, outputPath];
 }
 
+/**
+ * Optimize PDF's closing structure pass. Compressing streams recompresses
+ * every Flate stream at level 9 and compresses uncompressed ones; qpdf leaves
+ * DCT, CCITT, JBIG2 and JPX image data byte for byte, so the pass is lossless.
+ * Object streams pack the remaining objects; linearizing is opt-in because it
+ * adds bytes.
+ */
+export function getQpdfOptimizeRewriteArgs(
+    inputPath: string,
+    outputPath: string,
+    {compressStreams = true, linearize = false}: {compressStreams?: boolean; linearize?: boolean} = {},
+) {
+    const streamArgs = compressStreams
+        ? ['--stream-data=compress', '--recompress-flate', '--compression-level=9']
+        : ['--stream-data=preserve'];
+    return [...streamArgs, '--object-streams=generate', ...(linearize ? ['--linearize'] : []), inputPath, outputPath];
+}
+
 /** The diagnostic lines of a qpdf run, without its progress lines. */
 export function extractQpdfWarnings(text: string) {
     return compact(text.split(/\r?\n/u).map((line) => line.trim())).filter((line) => !/^checking /iu.test(line));

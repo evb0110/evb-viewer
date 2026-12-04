@@ -598,17 +598,22 @@ describe('browser qpdf engine worker', () => {
         await import('@app/platform/browser-api/browserPageOps.worker');
         const pageOpsListener = listener!;
         let nextId = 1;
-        const run = async (command: string, input: Uint8Array | Blob) => {
-            await qpdfListener({data: {id: nextId++, type: 'run', payload: {command, input}}} as MessageEvent<unknown>);
+        const run = async (command: string, input: Uint8Array | Blob, extra: Record<string, unknown> = {}) => {
+            await qpdfListener({data: {id: nextId++, type: 'run', payload: {command, input, ...extra}}} as MessageEvent<unknown>);
             return posted.at(-1) as {ok: boolean; data: {exitCode: number; stdout: string; stderr: string; output: Uint8Array | null}};
         };
         const judgeAdmission = async (source: Blob) => {
             await pageOpsListener({data: {id: nextId++, type: 'appendAdmission', payload: {source}}} as MessageEvent<unknown>);
             return posted.at(-1) as {ok: boolean; data: {verdict: string}};
         };
+        const inspectForOptimize = async (source: Blob) => {
+            await pageOpsListener({data: {id: nextId++, type: 'inspectPdfOptimize', payload: {source}}} as MessageEvent<unknown>);
+            return posted.at(-1) as {ok: boolean; data: Record<string, unknown>};
+        };
         return {
             run,
             judgeAdmission,
+            inspectForOptimize,
             reads,
             fetchedUrls,
         };
@@ -644,6 +649,7 @@ describe('browser qpdf engine worker', () => {
         expect(normalizeTrailerId(rewrittenBlob.data.output)).toEqual(normalizeTrailerId(rewrittenBytes.data.output));
         // The input was read in blocks, never whole, and about twice at most for a rewrite.
         expect(Math.max(...reads)).toBeLessThanOrEqual(256 * 1024);
+        expect(reads.length).toBeGreaterThan(0);
         expect(Math.max(...reads)).toBeLessThan(pdf.byteLength);
         expect(reads.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(3 * pdf.byteLength);
     });
@@ -715,5 +721,50 @@ describe('browser qpdf engine worker', () => {
         expect(conformanceRepaired.data.exitCode).toBe(0);
         expect(conformanceRepaired.data.output).toBeInstanceOf(Uint8Array);
         expect(conformanceRepaired.data.output!.byteLength).toBeGreaterThan(0);
+    });
+    it("runs Optimize's qpdf rewrite from its two flags and refuses a request without them", async () => {
+        const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
+        const {run} = await startEngine();
+
+        const compacted = await run('optimize-rewrite', new SyncReadableBlob(pdf), {optimize: {compressStreams: true, linearize: false}});
+        expect(compacted.ok).toBe(true);
+        expect(compacted.data.exitCode).toBe(0);
+        const compactedText = Buffer.from(compacted.data.output!).toString('latin1');
+        expect(compactedText).toContain('/ObjStm');
+        expect(compactedText).not.toContain('/Linearized');
+
+        const linearized = await run('optimize-rewrite', pdf.slice(), {optimize: {compressStreams: true, linearize: true}});
+        expect(linearized.data.exitCode).toBe(0);
+        expect(Buffer.from(linearized.data.output!).toString('latin1')).toContain('/Linearized');
+
+        const refused = await run('optimize-rewrite', pdf.slice());
+        expect(refused).toMatchObject({ok: false, error: 'Invalid browser qpdf engine request'});
+        const smuggled = await run('optimize-rewrite', pdf.slice(), {
+            optimize: {compressStreams: true, linearize: false, argv: ['--decrypt']},
+        });
+        expect(smuggled).toMatchObject({ok: false, error: 'Invalid browser qpdf engine request'});
+    });
+
+    it('inspects a PDF for Optimize in browserPageOps.worker by bounded ranges without copying it whole', async () => {
+        const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
+        const {inspectForOptimize, reads} = await startEngine();
+        const blob = new SyncReadableBlob(pdf);
+        const arrayBufferSpy = vi.spyOn(blob, 'arrayBuffer').mockImplementation(() => {
+            throw new Error('inspectPdfOptimize must not copy a Blob whole via arrayBuffer()');
+        });
+        reads.length = 0;
+
+        const inspected = await inspectForOptimize(blob);
+
+        expect(arrayBufferSpy).not.toHaveBeenCalled();
+        expect(inspected.ok).toBe(true);
+        expect(inspected.data).toMatchObject({
+            format: 'evb-pdf-inspect-optimize',
+            pageCount: 1,
+            isPartial: false,
+            imageSummary: expect.objectContaining({imageCount: expect.any(Number)}),
+        });
+        expect(reads.length).toBeGreaterThan(0);
+        expect(Math.max(...reads)).toBeLessThan(pdf.byteLength);
     });
 });

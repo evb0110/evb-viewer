@@ -11,10 +11,12 @@ import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {
     getQpdfLosslessRewriteArgs,
+    getQpdfOptimizeRewriteArgs,
     QPDF_SUCCESS_EXIT_CODES,
     QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
     shouldKeepPdfOptimizationCandidate,
 } from '@pdf-core/qpdfCommands';
+import {PDF_OPTIMIZE_PASS_TIMEOUT_MS} from '@pdf-core/pdfOptimization';
 import {analyzePdfConformanceFile, validatePdfFile} from '@electron/features/documents/main/pdfConformance';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
@@ -79,6 +81,34 @@ async function rewritePdfLosslessly(inputPath: string, outputPath: string, label
         ...(signal ? {signal} : {}),
         ...(cancelGroup ? {cancelGroup} : {}),
     });
+}
+
+/**
+ * Optimize PDF's closing structure pass: writes a compacted copy of
+ * `sourcePath` to `outputPath` (`getQpdfOptimizeRewriteArgs`). Unlike the
+ * opportunistic Save As rewrite, it throws when qpdf fails: an image pass
+ * appends a revision whose superseded objects only this rewrite drops.
+ */
+export async function rewritePdfForOptimize(
+    sourcePath: string,
+    outputPath: string,
+    options: {compressStreams: boolean; linearize: boolean; signal?: AbortSignal; cancelGroup?: string},
+) {
+    throwIfAborted(options.signal);
+    await runDesktopQpdfWasm(
+        getQpdfOptimizeRewriteArgs(sourcePath, outputPath, {compressStreams: options.compressStreams, linearize: options.linearize}),
+        {
+            allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
+            commandLabel: 'qpdf(pdf-optimize-final)',
+            timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
+            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+        },
+    );
+    throwIfAborted(options.signal);
+    if ((await stat(outputPath)).size === 0) {
+        throw new Error('qpdf wrote an empty optimized PDF');
+    }
 }
 
 async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOptions = {}): Promise<IPdfValidationResult | null> {

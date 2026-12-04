@@ -180,6 +180,27 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'file:repairPdf': ['/tmp/fixture.pdf'],
     'file:optimizePdfForInteraction': ['/tmp/fixture.pdf'],
     'file:optimizePdfAsCopy': ['/tmp/fixture.pdf', {preset: 'balancedScanned'}],
+    'file:inspectPdfForOptimization': ['/tmp/fixture.pdf', {expectedDocumentRevisionToken: 'drt1:fixture'}],
+    'file:prepareOptimizedPdfCandidate': [
+        '/tmp/fixture.pdf',
+        {
+            preset: 'custom',
+            settings: {
+                mode: 'lossy',
+                maxDpi: 200,
+                jpegQuality: 80,
+                colorMode: 'grayscale',
+                scope: 'embeddedImagesOnly',
+                stripThumbnails: true,
+            },
+        },
+        'optimize-request-1',
+        {expectedDocumentRevisionToken: 'drt1:fixture'},
+    ],
+    'file:saveOptimizedPdfCandidate': ['/tmp/fixture.pdf', 'candidate-fixture', {expectedDocumentRevisionToken: 'drt1:fixture'}],
+    'file:discardOptimizedPdfCandidate': ['candidate-fixture'],
+    'file:cancelPdfOptimize': ['optimize-request-1'],
+    'file:renderOptimizedPdfPreviewPair': ['/tmp/fixture.pdf', 'candidate-fixture', 1],
     'file:applyPdfNativeMutationsToWorkingCopy': [
         '/tmp/fixture.pdf',
         {

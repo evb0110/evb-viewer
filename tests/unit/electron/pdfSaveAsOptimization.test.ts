@@ -280,6 +280,52 @@ describe('pdfSaveAsOptimization', () => {
         await expect(optimizePdfForSaveAs(sourcePath, {optimizeLossless: true}, {outputPath})).resolves.toMatchObject({isValid: true});
         expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
     });
+
+    it('rewrites Optimize candidates with the compacting qpdf arguments and leaves ordinary Save As lossless', async () => {
+        const sourcePath = join(tempRoot, 'image-pass.pdf');
+        const outputPath = join(tempRoot, 'compacted.pdf');
+        writeFileSync(sourcePath, 'appended-image-revision');
+        mocks.runNativeToolCommand.mockImplementation(async (_tool: string, args: string[]) => {
+            await writeFile(args.at(-1)!, 'compacted');
+        });
+        const {optimizePdfForSaveAs, rewritePdfForOptimize} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+
+        await rewritePdfForOptimize(sourcePath, outputPath, {compressStreams: true, linearize: true});
+        expect(mocks.runNativeToolCommand).toHaveBeenLastCalledWith(
+            '/native/qpdf',
+            [
+                '--stream-data=compress',
+                '--recompress-flate',
+                '--compression-level=9',
+                '--object-streams=generate',
+                '--linearize',
+                sourcePath,
+                outputPath,
+            ],
+            expect.objectContaining({commandLabel: 'qpdf(pdf-optimize-final)'}),
+        );
+        expect(readFileSyncUtf8(outputPath)).toBe('compacted');
+
+        await optimizePdfForSaveAs(sourcePath, {optimizeLossless: true});
+        expect(mocks.runNativeToolCommand.mock.lastCall?.[1]).toEqual([
+            '--linearize',
+            '--stream-data=preserve',
+            '--object-streams=generate',
+            sourcePath,
+            `${sourcePath}.optimized`,
+        ]);
+    });
+
+    it('fails an Optimize rewrite that qpdf refuses instead of keeping the uncompacted revision', async () => {
+        const sourcePath = join(tempRoot, 'damaged.pdf');
+        writeFileSync(sourcePath, 'damaged');
+        mocks.runNativeToolCommand.mockRejectedValue(new Error('qpdf exited with code 2'));
+        const {rewritePdfForOptimize} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+
+        await expect(
+            rewritePdfForOptimize(sourcePath, join(tempRoot, 'out.pdf'), {compressStreams: true, linearize: false}),
+        ).rejects.toThrow('qpdf exited with code 2');
+    });
 });
 
 function readFileSyncUtf8(path: string) {

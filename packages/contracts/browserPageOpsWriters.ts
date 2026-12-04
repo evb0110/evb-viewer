@@ -78,10 +78,21 @@ export const OVERLAY_TEXT_INSTRUCTIONS_SCHEMA = v.strictObject({
 export type IOverlayTextInstructions = v.InferOutput<typeof OVERLAY_TEXT_INSTRUCTIONS_SCHEMA>;
 
 export const RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA = v.strictObject({
-    targetDpi: finiteSchema,
-    quality: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(100)),
+    /** Largest DPI an image keeps at the largest size a page shows it; null or omitted keeps every image's pixels. */
+    targetDpi: v.optional(v.nullable(finiteSchema)),
+    /** JPEG quality; the writer's default when omitted, unused by a lossless pass. */
+    quality: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(100))),
+    /** A replacement is kept only at `sourceBytes * maxByteRatio` or fewer bytes; a lossless pass passes 1 and keeps only smaller ones. */
     maxByteRatio: finiteSchema,
     skipPages: v.optional(v.array(positiveIntegerSchema)),
+    /** `grayscale` stores color images as one gray channel. */
+    colorMode: v.optional(v.picklist(['original', 'grayscale'])),
+    /** Also re-encode unmasked 8-bit RGB or gray Flate and raw images as JPEG. */
+    recompressFlateImages: v.optional(v.boolean()),
+    /** Change no pixel: strip JPEG metadata and re-encode one-bit images as JBIG2 or CCITT Group 4. */
+    losslessOnly: v.optional(v.boolean()),
+    /** Remove pages' `/Thumb` thumbnails. */
+    stripThumbnails: v.optional(v.boolean()),
 });
 export type IRecompressImagesInstructions = v.InferOutput<typeof RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA>;
 
@@ -122,6 +133,18 @@ export const RECOMPRESS_IMAGES_REPORT_SCHEMA = v.object({
     ),
     /** Pages whose images were recompressed. */
     pages: v.array(positiveIntegerSchema),
+    /** How many images each kind of rewrite changed, and how many were left as they were. */
+    summary: v.optional(
+        v.object({
+            jpegRecompressed: nonNegativeIntegerSchema,
+            flateConverted: nonNegativeIntegerSchema,
+            losslessJpegStripped: nonNegativeIntegerSchema,
+            losslessBilevelReencoded: nonNegativeIntegerSchema,
+            thumbnailsStripped: nonNegativeIntegerSchema,
+            notSmaller: nonNegativeIntegerSchema,
+            unsupported: nonNegativeIntegerSchema,
+        }),
+    ),
 });
 
 const SOURCE_ONLY_REPLACE_PAGE_OUTCOMES = [
@@ -141,10 +164,54 @@ export const CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA = v.object({
         v.object({
             pageNumber: positiveIntegerSchema,
             outcome: v.picklist(['eligible', ...SOURCE_ONLY_REPLACE_PAGE_OUTCOMES]),
+            /** The lowest physical DPI the page's images are painted at, from the painted CTM and `/UserUnit`; null when unknown. */
+            sourceDpi: v.optional(v.nullable(finiteSchema)),
+            /**
+             * The page paints one unclipped, unmasked image that `recompress-images`
+             * admits, so recompressing that image replaces rendering the page.
+             */
+            directRecompressEligible: v.optional(v.boolean()),
         }),
     ),
 });
 export type IClassifyPageImagesReport = v.InferOutput<typeof CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA>;
+
+/**
+ * What `inspect-pdf-optimize` prints: where a PDF's bytes are and what its
+ * images and pages are like, for choosing an Optimize preset. A stream shared
+ * by several pages is counted once.
+ */
+export const INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA = v.object({
+    format: v.literal('evb-pdf-inspect-optimize'),
+    pageCount: nonNegativeIntegerSchema,
+    bytesBreakdown: v.object({
+        jpegImages: byteCountSchema,
+        flateOrRawImages: byteCountSchema,
+        monochromeImages: byteCountSchema,
+        otherImages: byteCountSchema,
+        fonts: byteCountSchema,
+        contentStreams: byteCountSchema,
+        thumbnails: byteCountSchema,
+        other: byteCountSchema,
+    }),
+    /** The walk stopped at a safety bound, so the counts cover part of the document. */
+    isPartial: v.boolean(),
+    imageSummary: v.object({
+        imageCount: nonNegativeIntegerSchema,
+        jpegCount: nonNegativeIntegerSchema,
+        flateOrRawCount: nonNegativeIntegerSchema,
+        monochromeCount: nonNegativeIntegerSchema,
+        minDpi: v.nullable(finiteSchema),
+        maxDpi: v.nullable(finiteSchema),
+        medianDpi: v.nullable(finiteSchema),
+    }),
+    pageSummary: v.object({
+        scannedEligiblePages: nonNegativeIntegerSchema,
+        mixedPages: nonNegativeIntegerSchema,
+        vectorOrTextOnlyPages: nonNegativeIntegerSchema,
+    }),
+});
+export type IInspectPdfOptimizeReport = v.InferOutput<typeof INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA>;
 
 export const REPLACE_PAGE_IMAGES_REPORT_SCHEMA = v.object({
     format: v.literal('evb-pdf-replace-page-images'),

@@ -29,7 +29,10 @@ import * as v from 'valibot';
 import type {
     IApplicationMenuDocumentState as TPlatformApplicationMenuDocumentState,
     IPdfNativeNoteTextSaveResult as TPlatformPdfNativeNoteTextSaveResult,
+    IPdfOptimizeCandidateResult as TPlatformPdfOptimizeCandidateResult,
+    IPdfOptimizeInspection as TPlatformPdfOptimizeInspection,
     IPdfOptimizeOptions as TPlatformPdfOptimizeOptions,
+    IPdfOptimizePreviewPair as TPlatformPdfOptimizePreviewPair,
     IPdfOptimizeResult as TPlatformPdfOptimizeResult,
     IPdfPrintLayoutReport as TPlatformPdfPrintLayoutReport,
     IPdfPrintLayoutReportEvent as TPlatformPdfPrintLayoutReportEvent,
@@ -56,7 +59,11 @@ export type {
     IApplicationMenuDocumentState,
     IDocumentSaveFailureResult,
     IDocumentSaveSuccessResult,
+    IPdfOptimizeCandidateResult,
+    IPdfOptimizeDiagnostics,
+    IPdfOptimizeInspection,
     IPdfOptimizeOptions,
+    IPdfOptimizePreviewPair,
     IPdfOptimizeResult,
     IPdfPrintLayoutReport,
     IPdfPrintLayoutReportEvent,
@@ -142,7 +149,8 @@ const PDF_OPTIMIZE_PROGRESS_PHASES = [
     'validating',
     'complete',
 ] as const;
-export const PDF_OPTIMIZE_PRESETS = ['lossless', 'balancedScanned', 'smallScanned', 'blackAndWhite'] as const;
+/** `custom` starts from `highQuality`, or from `lossless` when its settings ask for lossless. */
+export const PDF_OPTIMIZE_PRESETS = ['lossless', 'highQuality', 'balancedScanned', 'smallScanned', 'blackAndWhite', 'custom'] as const;
 const OPEN_BATCH_PROGRESS_OPERATIONS = ['document-open', 'page-insert'] as const;
 const requestIdSchema = v.pipe(
     v.string(),
@@ -196,6 +204,55 @@ export type TShowItemInFolderResult = {readonly ok: true} | IPlatformUnsupported
 
 export const PDF_OPTIMIZE_PRESET_SCHEMA = v.picklist(PDF_OPTIMIZE_PRESETS);
 export type TPdfOptimizePreset = v.InferOutput<typeof PDF_OPTIMIZE_PRESET_SCHEMA>;
+
+const PDF_OPTIMIZE_MODES = ['lossless', 'lossy'] as const;
+const PDF_OPTIMIZE_COLOR_MODES = ['original', 'grayscale', 'blackAndWhite'] as const;
+const PDF_OPTIMIZE_SCOPES = ['all', 'embeddedImagesOnly'] as const;
+export type TPdfOptimizeMode = (typeof PDF_OPTIMIZE_MODES)[number];
+export type TPdfOptimizeColorMode = (typeof PDF_OPTIMIZE_COLOR_MODES)[number];
+/** `embeddedImagesOnly` recompresses the images pages draw and never renders a page. */
+export type TPdfOptimizeScope = (typeof PDF_OPTIMIZE_SCOPES)[number];
+
+/** What an Optimize run does; `@pdf-core/pdfOptimization` expands presets into these and bounds them. */
+export interface IPdfOptimizeSettings {
+    mode: TPdfOptimizeMode;
+    /** Largest DPI (72..600) pages and images keep, or null to keep their resolution. Nothing is upscaled. */
+    maxDpi: number | null;
+    /** JPEG quality, 30..95. */
+    jpegQuality: number;
+    colorMode: TPdfOptimizeColorMode;
+    scope: TPdfOptimizeScope;
+    /** Re-encode unmasked 8-bit RGB or gray Flate and raw images as JPEG. */
+    recompressFlateImages: boolean;
+    /** Strip JPEG metadata and re-encode one-bit images as JBIG2 or CCITT Group 4, changing no pixel. */
+    losslessImageOptimization: boolean;
+    /** Remove pages' embedded `/Thumb` thumbnails. */
+    stripThumbnails: boolean;
+    linearize: boolean;
+}
+
+/**
+ * Overrides of a preset's settings as they cross IPC: each is checked for
+ * kind only; `resolvePdfOptimizeSettings` owns the bounds.
+ */
+export const PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA: v.GenericSchema<unknown, Partial<IPdfOptimizeSettings>> = v.strictObject({
+    mode: v.exactOptional(v.picklist(PDF_OPTIMIZE_MODES)),
+    maxDpi: v.exactOptional(v.nullable(v.pipe(v.number(), v.finite()))),
+    jpegQuality: v.exactOptional(v.pipe(v.number(), v.finite())),
+    colorMode: v.exactOptional(v.picklist(PDF_OPTIMIZE_COLOR_MODES)),
+    scope: v.exactOptional(v.picklist(PDF_OPTIMIZE_SCOPES)),
+    recompressFlateImages: v.exactOptional(v.boolean()),
+    losslessImageOptimization: v.exactOptional(v.boolean()),
+    stripThumbnails: v.exactOptional(v.boolean()),
+    linearize: v.exactOptional(v.boolean()),
+});
+
+/** An optimized candidate reports at most this many of its changed pages, for choosing a preview page. */
+export const PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS = 50;
+/** A preview pair's longer side, in pixels. */
+export const PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION = 1200;
+/** Both PNGs of a preview pair together. */
+export const PDF_OPTIMIZE_PREVIEW_MAX_BYTES = 4 * 1024 * 1024;
 
 export function isPdfOptimizePreset(value: unknown): value is TPdfOptimizePreset {
     return v.is(PDF_OPTIMIZE_PRESET_SCHEMA, value);
@@ -617,6 +674,54 @@ export interface IDocumentsFileCapability {
      * in `optimizePdfAsCopy` itself and omits this.
      */
     prepareOptimizePdfAsCopy?: (nameFrom: TDocumentRef) => Promise<TPreparedPdfOptimizeCopy | null>;
+    /** Where the document's bytes are and what its images and pages are like, read from its current revision. */
+    inspectPdfForOptimization?: (
+        path: TDocumentRef,
+        revisionOptions?: IDocumentMutationRevisionOptions,
+    ) => Promise<TPlatformPdfOptimizeInspection>;
+    /**
+     * Optimizes the document's current revision into a staged candidate and
+     * writes nothing the reader sees. A `ready` candidate stays until it is
+     * saved, discarded, or its window closes; `cancelPdfOptimize(requestId)`
+     * ends the run.
+     */
+    prepareOptimizedPdfCandidate?: (
+        path: TDocumentRef,
+        options: TPlatformPdfOptimizeOptions,
+        requestId?: TRequestId,
+        revisionOptions?: IDocumentMutationRevisionOptions,
+    ) => Promise<TPlatformPdfOptimizeCandidateResult>;
+    /**
+     * Saves a ready candidate as a copy the reader picks, when the document is
+     * still at the revision the candidate was made from. Electron opens its
+     * Save dialog here; the browser picks its target in
+     * `prepareSaveOptimizedPdfCandidate`.
+     */
+    saveOptimizedPdfCandidate?: (
+        path: TDocumentRef,
+        candidateId: string,
+        revisionOptions?: IDocumentMutationRevisionOptions,
+    ) => Promise<TPlatformPdfOptimizeResult>;
+    /**
+     * Browser only. Opens the Save As picker synchronously, inside the
+     * caller's user gesture, then resolves to a save bound to the chosen
+     * target, or null when the picker was canceled.
+     */
+    prepareSaveOptimizedPdfCandidate?: (nameFrom: TDocumentRef) => Promise<TPreparedPdfOptimizeCandidateSave | null>;
+    /** Removes a staged candidate; false when it was already gone. */
+    discardOptimizedPdfCandidate?: (candidateId: string) => Promise<boolean>;
+    /** Ends the `prepareOptimizedPdfCandidate` run started with `requestId`, removing what it staged. */
+    cancelPdfOptimize?: (requestId: TRequestId) => Promise<{canceled: boolean}>;
+    /**
+     * One page of the document and of a ready candidate, rendered the same
+     * way without annotations, for comparing them; null when the page or
+     * candidate is gone.
+     */
+    renderOptimizedPdfPreviewPair?: (
+        path: TDocumentRef,
+        candidateId: string,
+        pageNumber: number,
+    ) => Promise<TPlatformPdfOptimizePreviewPair | null>;
     applyPdfNativeMutationsToWorkingCopy?: (
         path: TDocumentRef,
         mutations: IPdfNativeMutationSet,
@@ -742,6 +847,14 @@ export interface IDocumentsPdfValidationCapability extends Pick<IDocumentsFileCa
 export type TPreparedPdfOptimizeCopy = (
     ...args: [...Parameters<NonNullable<IDocumentsFileCapability['optimizePdfAsCopy']>>, signal?: AbortSignal]
 ) => Promise<TPlatformPdfOptimizeResult>;
+/**
+ * A renderer-local save of an optimized candidate bound to the target its
+ * preparation picked: the `saveOptimizedPdfCandidate` arguments. Never a
+ * worker or IPC wire shape.
+ */
+export type TPreparedPdfOptimizeCandidateSave = (
+    ...args: Parameters<NonNullable<IDocumentsFileCapability['saveOptimizedPdfCandidate']>>
+) => Promise<TPlatformPdfOptimizeResult>;
 
 export interface IDocumentsPdfExternalCapability extends Pick<
     IDocumentsFileCapability,
@@ -760,6 +873,13 @@ export interface IDocumentsPdfPersistenceCapability extends Pick<
     | 'optimizePdfForInteraction'
     | 'optimizePdfAsCopy'
     | 'prepareOptimizePdfAsCopy'
+    | 'inspectPdfForOptimization'
+    | 'prepareOptimizedPdfCandidate'
+    | 'saveOptimizedPdfCandidate'
+    | 'prepareSaveOptimizedPdfCandidate'
+    | 'discardOptimizedPdfCandidate'
+    | 'cancelPdfOptimize'
+    | 'renderOptimizedPdfPreviewPair'
     | 'applyPdfNativeMutationsToWorkingCopy'
     | 'commitStagedPdfNativeMutations'
     | 'cloneStagedPdfNativeMutationToWorkingCopy'

@@ -9,10 +9,7 @@ import type {
     IDocumentsRecentFilesCapability,
     IDocumentsWindowCapability,
     IDocumentsWorkingCopyCapability,
-    IPdfOptimizeOptions,
-    TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
-import {isPdfOptimizePreset} from '@contracts/electronApiDocuments';
 import type {
     DOCUMENT_MENU_PLATFORM_FEATURE,
     DOCUMENT_OPEN_PLATFORM_FEATURE,
@@ -39,12 +36,8 @@ import {
     configureBrowserFilePickerDescriptions,
     type TBrowserFilePickerDescriptionKey,
 } from '@app/platform/browser-api/browserFileAccepts';
-import {
-    ensureDocxExtension,
-    ensurePdfExtension,
-    getOptimizedPdfName,
-    isSupportedBrowserOpenFileName,
-} from '@app/platform/browser-api/browserFileName';
+import {ensureDocxExtension, ensurePdfExtension, isSupportedBrowserOpenFileName} from '@app/platform/browser-api/browserFileName';
+import {browserOptimizeMethods} from '@app/platform/browser-api/browserOptimizeMethods';
 import {notifyDocumentPickerSelection} from '@app/utils/documentPickerSelection';
 import {
     configureBrowserFilePickerMessages,
@@ -148,26 +141,6 @@ const BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS = {
     pngImages: 'browser.filePicker.pngImages',
     tiffImages: 'browser.filePicker.tiffImages',
 } as const satisfies Record<TBrowserFilePickerDescriptionKey, TTranslationKey>;
-
-function pickOptimizeTarget(nameFrom: string) {
-    return pickSaveTarget({
-        suggestedName: getOptimizedPdfName(getBrowserDocumentFileName(nameFrom)),
-        pickerTypes: buildPdfSaveTypes(),
-    });
-}
-
-function bindOptimizeTarget(target: TPickedSaveTarget): TPreparedPdfOptimizeCopy {
-    return async (path, optimizeOptions, requestId, revisionOptions, signal) => {
-        if (!isPdfOptimizePreset((optimizeOptions as Partial<IPdfOptimizeOptions> | undefined)?.preset)) {
-            throw new Error('Invalid PDF optimize options');
-        }
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
-        return optimizeBrowserPdfAsCopy(path, {preset: optimizeOptions.preset}, requestId, revisionOptions, {
-            target,
-            ...(signal ? {signal} : {}),
-        });
-    };
-}
 
 export function createBrowserDocumentsCapability(options: ICreateBrowserDocumentsCapabilityOptions): IBrowserDocumentCapabilities {
     configureBrowserFilePickerMessages({
@@ -524,13 +497,8 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 : loadFileCapability().then((capability) =>
                       capability.cloneStagedPdfNativeMutationToWorkingCopy!(stagedOutput, originalPath),
                   ),
-        // Invoke the save picker synchronously in the caller's task before loading the optimizer.
-        optimizePdfAsCopy: async (path, optimizeOptions, requestId, revisionOptions) => {
-            const target = await pickOptimizeTarget(path);
-            return bindOptimizeTarget(target)(path, optimizeOptions, requestId, revisionOptions);
-        },
-        prepareOptimizePdfAsCopy: (nameFrom) =>
-            pickOptimizeTarget(nameFrom).then((target) => (target.canceled ? null : bindOptimizeTarget(target))),
+        // Pickers open synchronously in the caller's task before the optimizer loads.
+        ...browserOptimizeMethods,
         applyPdfNativeMutationsToWorkingCopy: (path, mutations, modifiedAt, mutationOptions) =>
             loadedFileCapability
                 ? loadedFileCapability.applyPdfNativeMutationsToWorkingCopy!(path, mutations, modifiedAt, mutationOptions)
