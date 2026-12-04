@@ -155,9 +155,173 @@ const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/*
 
 const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**']);
 
+const ALL_UNIT_PROJECTS = Object.freeze(['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy']);
+
+const LOCAL_PRELAND_LINUX_HOST_PATTERNS = Object.freeze([
+    'app/assets/css/**',
+    'app/components/toolbar/**',
+    'app/modules/pdf-viewer/**',
+    'app/modules/document-viewer/**',
+    'app/modules/workspace-shell/components/**',
+    'electron/**',
+    'native/**',
+    'nuxt.config.ts',
+    'scripts/electron-run/**',
+    'scripts/test-electron-e2e-headless.sh',
+    'scripts/run-browser-integration.mjs',
+]);
+
+/** @type {readonly {patterns: readonly string[], browserSpecs?: readonly string[], electronLanes?: readonly string[]}[]} */
+const LOCAL_PRELAND_AREA_RULES = Object.freeze([
+    {
+        patterns: [
+            'app/assets/css/**',
+            'app/components/toolbar/**',
+            'app/modules/workspace-shell/components/**',
+            'app/modules/workspace-shell/menu/**',
+            'app/app.vue',
+            'nuxt.config.ts',
+        ],
+        browserSpecs: [
+            'tests/integration/browser/responsiveWorkspaceUi.test.ts',
+            'tests/integration/browser/workspaceMenuCommandsUi.test.ts',
+            'tests/integration/browser/documentStartupUi.test.ts',
+            'tests/integration/browser/documentReadingViewUi.test.ts',
+        ],
+        electronLanes: ['e2e-viewer'],
+    },
+    {
+        patterns: ['app/modules/pdf-viewer/**', 'app/modules/document-viewer/**'],
+        browserSpecs: [
+            'tests/integration/browser/documentReadingViewUi.test.ts',
+            'tests/integration/browser/responsiveWorkspaceUi.test.ts',
+            'tests/integration/browser/viewerInvariants.test.ts',
+        ],
+        electronLanes: ['e2e-viewer'],
+    },
+    {
+        patterns: [
+            '**/*optimize*',
+            '**/*Optimize*',
+            '**/*optimization*',
+            '**/*Optimization*',
+            '**/*save*',
+            '**/*Save*',
+            '**/*workingCopy*',
+            '**/*WorkingCopy*',
+            '**/*pageOps*',
+            '**/*PageOps*',
+            'packages/document-store/**',
+        ],
+        browserSpecs: [
+            'tests/integration/browser/documentOptimizeSaveUi.test.ts',
+            'tests/integration/browser/browserDocumentSaveUi.test.ts',
+            'tests/integration/browser/documentPhysicalSourceSaveUi.test.ts',
+        ],
+        electronLanes: ['e2e-save'],
+    },
+    {
+        patterns: ['**/*recovery*', '**/*Recovery*', '**/*draft*', '**/*Draft*', '**/*lease*', '**/*Lease*'],
+        browserSpecs: [
+            'tests/integration/browser/documentRecoveryUi.test.ts',
+            'tests/integration/browser/browserDocumentCrashRecoveryUi.test.ts',
+        ],
+        electronLanes: ['e2e-save'],
+    },
+    {
+        patterns: [
+            'electron/features/documents/**',
+            'electron/bootstrap/externalOpen.ts',
+            'app/modules/workspace-shell/composables/**',
+            'app/modules/workspace-shell/document-session/**',
+            '**/*recent*',
+            '**/*Recent*',
+            '**/*bookmark*',
+            '**/*Bookmark*',
+            '**/*Tabs*',
+        ],
+        browserSpecs: ['tests/integration/browser/browserRecentFilesUi.test.ts', 'tests/integration/browser/documentStartupUi.test.ts'],
+        electronLanes: ['e2e-documents'],
+    },
+    {
+        patterns: ['electron/features/djvu/**', '**/*djvu*', '**/*Djvu*'],
+        browserSpecs: ['tests/integration/browser/browserDjvuConversionUi.test.ts'],
+        electronLanes: ['e2e-documents'],
+    },
+    {
+        patterns: [
+            '**/*annotation*',
+            '**/*Annotation*',
+            '**/*stamp*',
+            '**/*Stamp*',
+            '**/*highlight*',
+            '**/*Highlight*',
+            'electron/features/ocr/**',
+            '**/*ocr*',
+            '**/*Ocr*',
+        ],
+        browserSpecs: [
+            'tests/integration/browser/documentAnnotationsUi.test.ts',
+            'tests/integration/browser/documentAnnotationSaveUi.test.ts',
+            'tests/integration/browser/documentOcrProgressUi.test.ts',
+        ],
+        electronLanes: ['e2e-annotations'],
+    },
+    {
+        patterns: ['**/*drawing*', '**/*Drawing*', '**/*shape*', '**/*Shape*', '**/*ink*', '**/*Ink*'],
+        electronLanes: ['e2e-drawing'],
+    },
+    {
+        patterns: [
+            'app/modules/scan-cleanup/**',
+            'packages/scan-cleanup/**',
+            'electron/features/scan-cleanup/**',
+            '**/*scan-cleanup*',
+            '**/*scanCleanup*',
+            '**/*ScanCleanup*',
+            '**/*assistant*',
+            '**/*Assistant*',
+        ],
+        browserSpecs: ['tests/integration/browser/browserScanCleanupUi.test.ts'],
+        electronLanes: ['e2e-scan-cleanup'],
+    },
+    {
+        patterns: ['**/*search*', '**/*Search*'],
+        browserSpecs: [
+            'tests/integration/browser/documentSearchBoxesUi.test.ts',
+            'tests/integration/browser/documentSearchHighlightsUi.test.ts',
+        ],
+    },
+    {
+        patterns: ['**/*print*', '**/*Print*'],
+        browserSpecs: ['tests/integration/browser/documentPrintUi.test.ts'],
+        electronLanes: ['e2e-viewer'],
+    },
+    {
+        patterns: ['**/*settings*', '**/*Settings*'],
+        browserSpecs: ['tests/integration/browser/documentSettingsUi.test.ts'],
+    },
+    {
+        patterns: ['scripts/run-browser-integration.mjs', 'tests/integration/browser/browserIntegrationChromium.ts'],
+        browserSpecs: ['tests/integration/browser/documentStartupUi.test.ts'],
+    },
+    {
+        patterns: [
+            'electron/bootstrap/**',
+            'electron/main.ts',
+            'electron/preload*',
+            'packages/contracts/**',
+            'scripts/build-electron.mjs',
+            'scripts/run-build-strict.mjs',
+        ],
+        electronLanes: ['e2e-smoke'],
+    },
+]);
+
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
 /** @typedef {IChangedRealAppTests & {lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, recommend_linux_host: boolean, commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -421,6 +585,205 @@ export function classifyChangedFiles(files, options = {}) {
     };
 }
 
+/** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {ILocalPrelandPlan} */
+export function selectLocalPrelandChecks(files, options = {}) {
+    const availableLanes = options.lanes ?? listRequiredElectronE2ELanes();
+    const availableLaneNames = new Set(availableLanes.map((lane) => lane.name));
+    const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
+    const ciSelection = classifyChangedFiles(files, {...options, event: 'pull_request', fastGateOnly: false});
+
+    /** @type {Set<string>} */
+    const unitProjects = new Set();
+    /** @type {Set<string>} */
+    const browserSpecs = new Set();
+    /** @type {Set<string>} */
+    const electronLanes = new Set();
+    let recommendLinuxHost = false;
+
+    if (files === null) {
+        for (const project of ALL_UNIT_PROJECTS) {
+            unitProjects.add(project);
+        }
+        for (const laneName of ciSelection.lanes) {
+            electronLanes.add(laneName);
+        }
+        recommendLinuxHost = true;
+    } else {
+        const normalizedFiles = [...new Set(files.map(normalizePath).filter(Boolean))];
+        if (normalizedFiles.length > 20) {
+            recommendLinuxHost = true;
+        }
+        for (const file of normalizedFiles) {
+            if (isDocsPath(file)) {
+                continue;
+            }
+            if (matchesAny(file, ['packages/**', 'types/**', 'tests/unit/packages/**', 'tests/unit/core/**'])) {
+                unitProjects.add('unit-core');
+            }
+            if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**'])) {
+                unitProjects.add('unit-app');
+            }
+            if (
+                matchesAny(file, [
+                    'electron/**',
+                    'server/**',
+                    'native/**',
+                    'packages/node-runtime/**',
+                    'packages/document-store/**',
+                    'tests/unit/electron/**',
+                ])
+            ) {
+                unitProjects.add('unit-electron');
+            }
+            if (matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', 'tests/unit/scripts/**'])) {
+                unitProjects.add('unit-scripts');
+            }
+            if (
+                matchesAny(file, [
+                    'packages/i18n*/**',
+                    'scripts/check*',
+                    'scripts/lib/**',
+                    'oxlint*',
+                    '.oxlintrc.json',
+                    'stylelint*',
+                    '.dependency-cruiser.cjs',
+                    'package.json',
+                    'tests/unit/policy/**',
+                ])
+            ) {
+                unitProjects.add('unit-policy');
+            }
+            if (matchesAny(file, ['package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'vitest*.ts'])) {
+                for (const project of ALL_UNIT_PROJECTS) {
+                    unitProjects.add(project);
+                }
+            }
+
+            if (file.startsWith('tests/integration/browser/') && file.endsWith('.test.ts') && file !== LANDING_BROWSER_ENTRY_TEST) {
+                if (fileExists(file)) {
+                    browserSpecs.add(file);
+                }
+            }
+            const directLane = availableLanes.find((lane) => matchesChangedAreaPattern(file, `${lane.directory}/**`));
+            if (directLane) {
+                electronLanes.add(directLane.name);
+            }
+
+            // Skip subsystem fan-out for direct test file edits (already added above),
+            // except shared browser integration helpers which should run a smoke browser spec.
+            if (file.startsWith('tests/') && file !== 'tests/integration/browser/browserIntegrationChromium.ts') {
+                continue;
+            }
+            if (matchesAny(file, LOCAL_PRELAND_LINUX_HOST_PATTERNS)) {
+                recommendLinuxHost = true;
+            }
+            for (const rule of LOCAL_PRELAND_AREA_RULES) {
+                if (!matchesAny(file, rule.patterns)) {
+                    continue;
+                }
+                for (const spec of rule.browserSpecs ?? []) {
+                    if (fileExists(spec)) {
+                        browserSpecs.add(spec);
+                    }
+                }
+                for (const laneName of rule.electronLanes ?? []) {
+                    if (availableLaneNames.has(laneName)) {
+                        electronLanes.add(laneName);
+                    }
+                }
+            }
+        }
+        if (normalizedFiles.length > 30 && ciSelection.selected.includes('electron_e2e') && availableLaneNames.has('e2e-smoke')) {
+            electronLanes.add('e2e-smoke');
+        }
+    }
+
+    if (ciSelection.selected.includes('electron_e2e') && electronLanes.size === 0) {
+        if (ciSelection.lanes.length > 0 && ciSelection.lanes.length <= 2) {
+            for (const laneName of ciSelection.lanes) {
+                electronLanes.add(laneName);
+            }
+        } else if (availableLaneNames.has('e2e-smoke')) {
+            electronLanes.add('e2e-smoke');
+        }
+    }
+
+    if (ciSelection.selected.includes('browser_integration') && browserSpecs.size === 0) {
+        const smokeBrowserSpec = 'tests/integration/browser/documentStartupUi.test.ts';
+        if (fileExists(smokeBrowserSpec)) {
+            browserSpecs.add(smokeBrowserSpec);
+        }
+    }
+
+    const sortedUnitProjects = ALL_UNIT_PROJECTS.filter((project) => unitProjects.has(project));
+    const sortedBrowserSpecs = [...browserSpecs].sort();
+    const sortedElectronLanes = [...electronLanes].sort();
+    const normalizedForChecks = files === null ? null : files.map(normalizePath).filter((file) => Boolean(file) && !isDocsPath(file));
+    const needsRust = normalizedForChecks === null || normalizedForChecks.some((file) => matchesAny(file, NATIVE_PATTERNS));
+    const needsNativeIntegration =
+        normalizedForChecks === null ||
+        normalizedForChecks.some((file) => matchesAny(file, [...PRODUCT_PATTERNS, ...NATIVE_PATTERNS, ...SCOPED_NATIVE_TEST_PATTERNS]));
+    const needsScanCleanupOracles =
+        normalizedForChecks === null ||
+        normalizedForChecks.some((file) => matchesAny(file, [...NATIVE_PATTERNS, ...SCAN_CLEANUP_PATTERNS]));
+    const needsWasm =
+        needsRust ||
+        needsNativeIntegration ||
+        needsScanCleanupOracles ||
+        sortedBrowserSpecs.length > 0 ||
+        sortedElectronLanes.length > 0 ||
+        sortedUnitProjects.some((project) => project !== 'unit-policy' && project !== 'unit-scripts');
+    const needsDesktopBuild = sortedElectronLanes.length > 0 || needsNativeIntegration || needsScanCleanupOracles;
+    const shouldRecommendLinuxHost = recommendLinuxHost && (sortedBrowserSpecs.length > 0 || sortedElectronLanes.length > 0 || needsRust);
+
+    /** @type {string[]} */
+    const commands = [];
+    if (sortedUnitProjects.length > 0 || sortedBrowserSpecs.length > 0 || sortedElectronLanes.length > 0 || needsRust) {
+        commands.push('pnpm run lint && pnpm run typecheck');
+    }
+    if (sortedUnitProjects.length > 0) {
+        const projectFlags = sortedUnitProjects.map((project) => `--project ${project}`).join(' ');
+        commands.push(
+            needsWasm
+                ? `node scripts/ensure-wasm-artifacts.mjs && pnpm exec vitest run ${projectFlags}`
+                : `pnpm exec vitest run ${projectFlags}`,
+        );
+    }
+    if (needsRust) {
+        commands.push('pnpm run lint:rust && pnpm run test:rust');
+    }
+    if (needsDesktopBuild) {
+        commands.push('pnpm run build:desktop');
+    }
+    if (needsNativeIntegration) {
+        commands.push('pnpm exec vitest run --project native-integration');
+    }
+    if (needsScanCleanupOracles) {
+        commands.push('pnpm run test:scan-cleanup:affected-oracles');
+    }
+    if (sortedBrowserSpecs.length > 0) {
+        commands.push(
+            `node scripts/ensure-wasm-artifacts.mjs --browser-only && node scripts/run-browser-integration.mjs ${sortedBrowserSpecs.join(' ')}`,
+        );
+    }
+    for (const laneName of sortedElectronLanes) {
+        commands.push(`bash scripts/test-electron-e2e-headless.sh --no-build ${laneName}`);
+    }
+
+    return {
+        unit_projects: sortedUnitProjects,
+        browser_specs: sortedBrowserSpecs,
+        electron_lanes: sortedElectronLanes,
+        needs_wasm: needsWasm,
+        needs_rust: needsRust,
+        needs_desktop_build: needsDesktopBuild,
+        needs_native_integration: needsNativeIntegration,
+        needs_scan_cleanup_oracles: needsScanCleanupOracles,
+        recommend_linux_host: shouldRecommendLinuxHost,
+        commands,
+    };
+}
+
 /** @param {string[]} argv @param {string} name @returns {string[]} */
 function readArgValues(argv, name) {
     const prefix = `--${name}=`;
@@ -671,13 +1034,39 @@ export function getChangedFiles({base, head, includeWorktree = false}) {
     }
 }
 
-/** @param {{argv?: string[], outputFile?: string | undefined}} options @returns {IChangedAreaSelection} */
+/** @param {{argv?: string[], outputFile?: string | undefined}} options @returns {IChangedAreaSelection | ILocalPrelandPlan} */
 export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFile = process.env.GITHUB_OUTPUT} = {}) {
+    const localPreland = argv.includes('--local-preland');
     const event = readSingleArg(argv, 'event') ?? '';
-    const base = readSingleArg(argv, 'base');
-    const head = readSingleArg(argv, 'head');
-    const includeWorktree = argv.includes('--include-worktree');
+    const base = readSingleArg(argv, 'base') ?? (localPreland ? 'origin/main' : undefined);
+    const head = readSingleArg(argv, 'head') ?? (localPreland ? 'HEAD' : undefined);
+    const includeWorktree = argv.includes('--include-worktree') || (localPreland && readSingleArg(argv, 'head') === undefined);
     const explicitFiles = readArgValues(argv, 'file');
+    if (localPreland) {
+        const files =
+            explicitFiles.length > 0
+                ? explicitFiles
+                : getChangedFiles({
+                      base,
+                      head,
+                      includeWorktree,
+                  });
+        const plan = selectLocalPrelandChecks(files);
+        process.stdout.write(
+            `${JSON.stringify(
+                {
+                    base,
+                    head,
+                    includeWorktree,
+                    files,
+                    ...plan,
+                },
+                null,
+                2,
+            )}\n`,
+        );
+        return plan;
+    }
     const isVerifiedTree =
         event === 'push' &&
         !includeWorktree &&

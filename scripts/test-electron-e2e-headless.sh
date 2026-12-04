@@ -37,10 +37,10 @@ case "$node_platform:$(locale charmap 2>/dev/null || true)" in
   linux:*) export LANG=C.UTF-8 LC_ALL=C.UTF-8 ;;
 esac
 
-# Parallel files per lane. CI runs two on Linux, where each Vitest worker
-# starts a private X server; elsewhere concurrent apps share one desktop.
+# Parallel files per lane on Linux, where each Vitest worker starts a private
+# Xvfb display; elsewhere concurrent apps share one desktop.
 default_max_workers=1
-if [ -n "${CI:-}" ] && [ "$node_platform" = "linux" ]; then
+if [ "$host_display_isolation" = "xvfb" ]; then
   default_max_workers=2
 fi
 max_workers="${EVB_E2E_MAX_WORKERS:-$default_max_workers}"
