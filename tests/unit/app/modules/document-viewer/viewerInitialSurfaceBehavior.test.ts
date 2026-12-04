@@ -99,8 +99,8 @@ describe('viewer initial-surface behavior', () => {
         const defaultSkeleton = defaultHarness.host.querySelector<HTMLElement>('.document-page-skeleton');
         expect(defaultSkeleton?.getAttribute('style')).toBeNull();
         // Fixed 2 paragraphs + repeatParagraphs for 760px with 0 explicit paddingY:
-        // floor((760 - 17.4 * 16) / (5.05 * 16)) = floor(481.6 / 80.8) = 5 -> 7 total paragraphs.
-        expect(defaultHarness.host.querySelectorAll('.document-page-skeleton .paragraph')).toHaveLength(7);
+        // floor((760 - 12.52 * 16) / (3.49 * 16)) = floor(559.68 / 55.84) = 10 -> 12 total paragraphs.
+        expect(defaultHarness.host.querySelectorAll('.document-page-skeleton .paragraph')).toHaveLength(12);
         defaultHarness.unmount();
 
         const paddedHarness = mount(
@@ -119,8 +119,17 @@ describe('viewer initial-surface behavior', () => {
         );
         const paddedSkeleton = paddedHarness.host.querySelector<HTMLElement>('.document-page-skeleton');
         expect(paddedSkeleton?.style.padding).toBe('56px 40px');
-        // floor((760 - 112 - 278.4) / 80.8) = floor(369.6 / 80.8) = 4 -> 6 total paragraphs.
-        expect(paddedHarness.host.querySelectorAll('.document-page-skeleton .paragraph')).toHaveLength(6);
+        // floor((760 - 112 - 200.32) / 55.84) = floor(447.68 / 55.84) = 8 -> 10 total paragraphs.
+        expect(paddedHarness.host.querySelectorAll('.document-page-skeleton .paragraph')).toHaveLength(10);
         paddedHarness.unmount();
+
+        const compactHarness = mount(
+            defineComponent({
+                setup: () => () => h(DocumentPageSkeleton, {contentHeight: 210}),
+            }),
+        );
+        // Compact scaled page keeps proportional paragraph density instead of collapsing to 2 paragraphs.
+        expect(compactHarness.host.querySelectorAll('.document-page-skeleton .paragraph').length).toBeGreaterThan(4);
+        compactHarness.unmount();
     });
 });
