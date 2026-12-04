@@ -494,7 +494,7 @@ describe('DjVu conversion lifecycle', () => {
         } finally {
             await loadingTask.destroy();
         }
-        expect(readFileSync(join(artifactRoot, 'session.log'), 'utf8')).toContain('Source text notice probe failed:');
+        expect(readFileSync(join(artifactRoot, 'session.log'), 'utf8')).toMatch(/Source text notice probe failed\b.*error=/u);
         expect(sha256(textSource)).toBe(boundedSourceSha);
         await session.page.screenshot({path: join(artifactRoot, 'source-text-read-failure.png')});
         copyFileSync(textSource, join(artifactRoot, 'source.djvu'));
