@@ -187,7 +187,7 @@ function readCheckpointFaultState(page: Page) {
 
 describe('browser document lifecycle UI', () => {
     it.each(['Menu', 'Start-page'] as const)(
-        '#1612 %s Recent activates the recovered PDF and keeps its unsaved note',
+        '%s Recent opens a second tab and keeps the unsaved note in the recovered tab',
         async (route) => {
             const book = await createReadingBook('Crash recovery', FILE_NAME);
             mkdirSync(join(process.cwd(), '.devkit'), {recursive: true});
@@ -235,6 +235,9 @@ describe('browser document lifecycle UI', () => {
 
                 await page.getByRole('button', {name: 'New Tab', exact: true}).click();
                 await recentRow().waitFor({state: 'visible'});
+                const activeTab = page.locator('[data-tab-list] [role="tab"][aria-selected="true"]');
+                const newTabId = await activeTab.getAttribute('data-tab-id');
+                expect(newTabId).not.toBe(recoveredTabId);
                 if (route === 'Menu') {
                     await page.getByRole('button', {name: 'Menu', exact: true}).click();
                     await page.getByRole('menuitem', {name: 'Open Recent', exact: true}).click();
@@ -242,11 +245,14 @@ describe('browser document lifecycle UI', () => {
                 } else {
                     await recentRow().click();
                 }
-                const activeTab = page.locator('[data-tab-list] [role="tab"][aria-selected="true"]');
                 await expect.poll(() => activeTab.textContent(), {timeout: 15_000}).toContain(FILE_NAME);
                 await settleActiveOpen(page);
-                expect(await sourceTabs().count(), 'Recent must reuse the recovered source tab').toBe(1);
-                expect(await activeTab.getAttribute('data-tab-id')).toBe(recoveredTabId);
+                expect(await activeTab.getAttribute('data-tab-id')).toBe(newTabId);
+                expect(await sourceTabs().count()).toBe(2);
+                expect(await page.getByRole('button', {name: 'Open Note', exact: true}).count()).toBe(0);
+                await sourceTabs()
+                    .and(page.locator(`[data-tab-id="${recoveredTabId}"]`))
+                    .click();
                 await expectNote();
             } finally {
                 await context?.close().catch(() => undefined);

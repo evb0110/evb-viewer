@@ -899,6 +899,59 @@ describe('Electron E2E - Recent Files', () => {
 
     const sessionFixture = createElectronE2ESessionFixture({sessionName});
 
+    it('opens the same Recent PDF in the selected new tab with its own reading position', async () => {
+        const session = sessionFixture.getSession();
+        const {page} = session;
+        const fixturePath = await createMultiPageTextFixturePdf(`recent-second-tab-${Date.now()}.pdf`, 6);
+        const activeTab = '.editor-pane.is-active .tab.is-active';
+        const readActiveTabId = () => page.$eval(activeTab, (tab) => tab.getAttribute('data-tab-id'));
+
+        await openPdfInApp(page, fixturePath);
+        await waitForPdfLoaded(page);
+        await goToPageViaToolbar(page, 4);
+        const firstTabId = await readActiveTabId();
+
+        await clickAsUser(page, '.editor-pane.is-active .tab-new');
+        await waitForRecentFileRow(session, fixturePath);
+        const secondTabId = await readActiveTabId();
+        expect(secondTabId).not.toBe(firstTabId);
+        await clickRecentFile(session, fixturePath);
+        await waitForRecentPdfOpen(session, fixturePath);
+        expect(await readActiveTabId(), 'Recent must open in the selected tab').toBe(secondTabId);
+
+        await goToPageViaToolbar(page, 2);
+        await clickAsUser(page, `.tab[data-tab-id="${firstTabId}"]`);
+        await waitForToolbarCurrentPage(page, 4);
+        await clickAsUser(page, `.tab[data-tab-id="${secondTabId}"]`);
+        await waitForToolbarCurrentPage(page, 2);
+    });
+
+    it('reports a missing Recent source while its original tab is still open', async () => {
+        const session = sessionFixture.getSession();
+        const {page} = session;
+        const fixturePath = await createMultiPageTextFixturePdf(`recent-missing-source-${Date.now()}.pdf`, 1);
+        const activeTab = '.editor-pane.is-active .tab.is-active';
+        const readActiveTabId = () => page.$eval(activeTab, (tab) => tab.getAttribute('data-tab-id'));
+
+        await openPdfInApp(page, fixturePath);
+        await waitForPdfLoaded(page);
+        await clickAsUser(page, '.editor-pane.is-active .tab-new');
+        const emptyTabId = await readActiveTabId();
+        await waitForRecentFileRow(session, fixturePath);
+        rmSync(fixturePath);
+
+        await clickRecentFile(session, fixturePath);
+        await waitForFunctionInPage(page, () => document.body.innerText.includes('Recent file is no longer available'), {
+            timeout: RECENT_ROW_TIMEOUT_MS,
+        });
+        expect(await readActiveTabId()).toBe(emptyTabId);
+        expect(await page.$eval(`${activeTab} .tab-label`, (label) => label.textContent)).toBe('New Tab');
+        const listedSources = await page.$$eval('.editor-pane.is-active .recent-row--data', (rows) =>
+            rows.map((row) => row.getAttribute('data-recent-source')),
+        );
+        expect(listedSources).not.toContain(fixturePath);
+    });
+
     it('keeps Start state through document opens and releases it with the tab', async () => {
         const pickedPath = createFixturePath(`start-picked-${Date.now()}.pdf`);
         const session = await sessionFixture.restart({

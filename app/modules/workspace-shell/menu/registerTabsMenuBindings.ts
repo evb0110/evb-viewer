@@ -67,8 +67,7 @@ export interface ITabsMenuBindingDeps {
     createTab: () => {id: string};
     handleCloseTab: (tabId: string) => Promise<void>;
     handleFallbackToolbarOpenFile: () => Promise<void>;
-    /** A Recent file: shows the tab that shows it, otherwise opens it. */
-    openRecentInAppropriateTab: (path: TDocumentRef) => Promise<boolean>;
+    openPathInAppropriateTab: (path: TDocumentRef) => Promise<boolean>;
     openPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<void>;
     clearRecentFiles: () => Promise<void>;
     loadRecentFiles: () => Promise<void>;
@@ -229,7 +228,7 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
         ...registerWorkspaceMenuActions(api, deps, runMenuAction),
         documentMenu?.onMenuOpenRecentFile?.((path) => {
             runMenuAction('open-recent-file', () =>
-                enqueueDocumentOpenAction('open-recent-file', () => deps.openRecentInAppropriateTab(path)),
+                enqueueDocumentOpenAction('open-recent-file', () => deps.openPathInAppropriateTab(path)),
             );
         }),
         documentMenu?.onMenuOpenExternalPaths?.((paths) => {
