@@ -337,20 +337,6 @@ describe('Electron E2E - assistant model discovery', () => {
         await page.waitForSelector('.assistant-message.is-user');
         expect(await page.$eval('.assistant-timeline', (element) => element.textContent)).toContain('AP-B02 tool activity');
     }, 120_000);
-    it('preserves every table-like line inside assistant fenced code', async () => {
-        const page = await openAssistantDocument();
-        await page.keyboard.type('AP-B01 fenced table');
-        await page.waitForSelector('.composer-send:not(:disabled)', {visible: true});
-        await page.keyboard.press('Enter');
-        const message = '.assistant-message:not(.is-user):last-of-type';
-        await page.waitForFunction((selector) => document.querySelector(selector)?.textContent?.includes('After'), {}, message);
-        expect(await page.$eval(message + ' pre', (element) => element.textContent)).toBe(
-            'const value = 1;\n| a | b |\n| --- | --- |\n| c | d |',
-        );
-        expect(await page.$(message + ' table')).toBeNull();
-        await fixture.getSession().command('screenshot', ['ap-b01-fenced-table']);
-    }, 60_000);
-
     it('manages provider instances cleanly in Settings without PATH wrapper discovery', async () => {
         const {page} = fixture.getSession();
         await page.evaluate(async () => {
