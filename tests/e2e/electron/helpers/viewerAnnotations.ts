@@ -407,9 +407,8 @@ export async function createCanonicalTextBoxWithPointer(
             const host = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
             const container = host?.querySelector<HTMLElement>(selector);
             const layer = container?.querySelector<HTMLElement>('.pdf-annotation-editor-layer');
-            const background = layer?.querySelector<HTMLElement>('.pdf-annotation-editor-surface__background');
             const rect = layer?.getBoundingClientRect();
-            const backgroundStyle = background ? window.getComputedStyle(background) : null;
+            const layerStyle = layer ? window.getComputedStyle(layer) : null;
             return Boolean(
                 container?.classList.contains('page_container--rendered') &&
                 container.dataset.pageLayerReadiness !== 'canvas-only' &&
@@ -419,7 +418,7 @@ export async function createCanonicalTextBoxWithPointer(
                 rect.width > 0 &&
                 rect.height > 0 &&
                 layer.classList.contains('is-interactive') &&
-                backgroundStyle?.pointerEvents === 'auto',
+                layerStyle?.pointerEvents === 'auto',
             );
         },
         {timeout: 30_000},

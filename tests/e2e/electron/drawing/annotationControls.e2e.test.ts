@@ -249,9 +249,8 @@ async function waitForAnnotationPointerReady(page: Page, timeoutMs = POINTER_REA
             const host = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host');
             const pageContainer = host?.querySelector<HTMLElement>('.page_container[data-page="1"]');
             const layer = pageContainer?.querySelector<HTMLElement>('.pdf-annotation-editor-layer');
-            const background = layer?.querySelector<HTMLElement>('.pdf-annotation-editor-surface__background');
             const rect = layer?.getBoundingClientRect();
-            const backgroundStyle = background ? window.getComputedStyle(background) : null;
+            const layerStyle = layer ? window.getComputedStyle(layer) : null;
             return Boolean(
                 pageContainer?.classList.contains('page_container--rendered') &&
                 pageContainer.dataset.pageLayerReadiness !== 'canvas-only' &&
@@ -261,7 +260,7 @@ async function waitForAnnotationPointerReady(page: Page, timeoutMs = POINTER_REA
                 rect.width > 0 &&
                 rect.height > 0 &&
                 layer.classList.contains('is-interactive') &&
-                backgroundStyle?.pointerEvents === 'auto',
+                layerStyle?.pointerEvents === 'auto',
             );
         },
         {timeout: timeoutMs},
