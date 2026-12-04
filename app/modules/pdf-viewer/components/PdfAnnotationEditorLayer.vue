@@ -21,9 +21,10 @@
         @keydown="keyboardCommands.handleKeydown"
     >
         <div
-            v-if="isInteractive"
+            v-if="isPlacementTool"
             class="pdf-annotation-editor-surface__background"
-            :style="{zIndex: 'var(--app-z-pdf-annotation-editor-layer)'}"
+            :data-placement-tool="surface.activeTool.value"
+            :style="{zIndex: 'var(--app-z-pdf-text-layer)'}"
             aria-hidden="true"
         />
         <svg
@@ -312,13 +313,14 @@ const keyboardCommands = useAnnotationKeyboardCommands({
         return true;
     },
 });
+const isPlacementTool = computed(
+    () => surface.activeTool.value === 'text' || surface.activeTool.value === 'note' || isShapeTool(surface.activeTool.value),
+);
 const isInteractive = computed(
     () =>
         surface.activeTool.value === 'select' ||
         surface.activeTool.value === 'none' ||
-        surface.activeTool.value === 'text' ||
-        surface.activeTool.value === 'note' ||
-        isShapeTool(surface.activeTool.value) ||
+        isPlacementTool.value ||
         pointerGesture.isActive.value,
 );
 const entities = computed(() => surface.getEntitiesForPage(pageIndex));

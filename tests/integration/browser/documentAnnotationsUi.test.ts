@@ -967,9 +967,13 @@ describe('browser document lifecycle UI', () => {
                 await reopened.mouse.up();
                 await expect.poll(() => reopened.evaluate(() => document.getSelection()?.toString())).toBe(foreignText);
                 expect(await reopened.locator('.popupAnnotation:visible, .popup:visible, .commentPopup:visible').count()).toBe(0);
+                // Click blank page space to clear the prior text selection and its cache before arming Highlight drag mode.
+                await reopened.mouse.click(lineBounds.x, Math.max(4, lineBounds.y - 24));
+                await expect.poll(() => reopened.evaluate(() => document.getSelection()?.toString() ?? '')).toBe('');
                 // A markup tool selects through the existing highlight to create
                 // a stacked markup, while ordinary selection still hits markup.
                 await reopened.locator('.tool-button[data-tool="highlight"]').click();
+                await reopened.locator('.notes-panel .swatch:not(.is-active)').first().click();
                 const stackedLine = reopened.locator('.text-layer span').filter({hasText: ownText}).first();
                 const stackedBounds = await stackedLine.boundingBox();
                 if (!stackedBounds) {
@@ -1174,4 +1178,265 @@ describe('browser document lifecycle UI', () => {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
     }, 240_000);
+
+    it('keeps drawings painted on canvas-only raster frames, resets drawing tools by default, and preserves PDF link clicks', async () => {
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        const page1 = pdf.addPage([612, 792]);
+        const page2 = pdf.addPage([612, 792]);
+        page1.drawText('Link A (top)', {
+            x: 120,
+            y: 660,
+            size: 16,
+            font,
+        });
+        page1.drawText('Link B (inside hollow box)', {
+            x: 180,
+            y: 360,
+            size: 16,
+            font,
+        });
+        page2.drawText('Destination Page 2', {
+            x: 120,
+            y: 660,
+            size: 18,
+            font,
+        });
+        const goToPage2 = pdf.context.obj({
+            Type: 'Action',
+            S: 'GoTo',
+            D: [page2.ref, PDFName.of('Fit')],
+        });
+        const linkA = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Link',
+                Rect: [110, 648, 260, 684],
+                Border: [0, 0, 0],
+                A: goToPage2,
+            }),
+        );
+        const linkB = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Link',
+                Rect: [170, 348, 410, 384],
+                Border: [0, 0, 0],
+                A: goToPage2,
+            }),
+        );
+        page1.node.set(PDFName.of('Annots'), pdf.context.obj([linkA, linkB]));
+
+        const page = await lifecycle.browser.newPage({
+            viewport: {
+                width: 1_280,
+                height: 900,
+            },
+        });
+        const consoleProblems = collectConsoleProblems(page);
+        try {
+            await page.addInitScript(() => {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                Reflect.set(window, 'showSaveFilePicker', undefined);
+                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+            });
+            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await waitForOpenFileReady(page);
+            keepFileChooserInterceptionEnabled(page);
+
+            const chooserPromise = page.waitForEvent('filechooser');
+            await page
+                .getByRole('button', {
+                    name: 'Open File',
+                    exact: true,
+                })
+                .first()
+                .click();
+            await (
+                await chooserPromise
+            ).setFiles({
+                name: 'links-and-drawings.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await pdf.save()),
+            });
+
+            await page.locator('.page_container[data-page="1"].page_container--rendered canvas').waitFor({
+                state: 'visible',
+                timeout: 30_000,
+            });
+            await page.locator('.page_container[data-page="1"] .annotation-layer .linkAnnotation > a').nth(1).waitFor({
+                state: 'visible',
+                timeout: 30_000,
+            });
+
+            await page
+                .getByRole('button', {
+                    name: 'Toggle Sidebar',
+                    exact: true,
+                })
+                .click();
+            await page
+                .getByRole('tab', {
+                    name: 'Annotations',
+                    exact: true,
+                })
+                .click();
+
+            const keepActiveCheckbox = page
+                .locator('.annotation-tool-options [role="checkbox"], .annotation-tool-options input[type="checkbox"]')
+                .first();
+            await keepActiveCheckbox.waitFor({state: 'visible'});
+            expect(
+                await keepActiveCheckbox.evaluate((el) =>
+                    el instanceof HTMLInputElement ? el.checked : el.getAttribute('aria-checked') === 'true',
+                ),
+            ).toBe(false);
+
+            const rectTool = page.locator('.notes-panel .tool-button[data-tool="rectangle"]').first();
+            await rectTool.click();
+            await expect.poll(() => rectTool.getAttribute('aria-pressed')).toBe('true');
+
+            // While Rectangle is armed: empty page shows crosshair, distant links stay hit-testable with pointer cursor.
+            const armedProbe = await page.evaluate(() => {
+                const container = document.querySelector<HTMLElement>('.page_container[data-page="1"]')!;
+                const box = container.getBoundingClientRect();
+                const blankHit = document.elementFromPoint(box.left + box.width * 0.85, box.top + box.height * 0.15);
+                const links = Array.from(container.querySelectorAll<HTMLAnchorElement>('.annotation-layer .linkAnnotation > a'));
+                const topLink = links.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0]!;
+                const linkBox = topLink.getBoundingClientRect();
+                const linkHit = document.elementFromPoint(linkBox.left + linkBox.width / 2, linkBox.top + linkBox.height / 2);
+                return {
+                    blankIsBackground: blankHit?.classList.contains('pdf-annotation-editor-surface__background') ?? false,
+                    blankCursor: blankHit ? getComputedStyle(blankHit).cursor : null,
+                    linkIsAnchor: linkHit === topLink,
+                    linkCursor: linkHit ? getComputedStyle(linkHit).cursor : null,
+                };
+            });
+            expect(armedProbe).toEqual({
+                blankIsBackground: true,
+                blankCursor: 'crosshair',
+                linkIsAnchor: true,
+                linkCursor: 'pointer',
+            });
+
+            // Draw a hollow rectangle around Link B (bottom link).
+            const dragBounds = await page.evaluate(() => {
+                const container = document.querySelector<HTMLElement>('.page_container[data-page="1"]')!;
+                const links = Array.from(container.querySelectorAll<HTMLAnchorElement>('.annotation-layer .linkAnnotation > a')).sort(
+                    (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+                );
+                const bottomBox = links[1]!.getBoundingClientRect();
+                return {
+                    startX: bottomBox.left - 36,
+                    startY: bottomBox.top - 42,
+                    endX: bottomBox.right + 36,
+                    endY: bottomBox.bottom + 42,
+                    linkCenterX: bottomBox.left + bottomBox.width / 2,
+                    linkCenterY: bottomBox.top + bottomBox.height / 2,
+                };
+            });
+            await page.mouse.move(dragBounds.startX, dragBounds.startY);
+            await page.mouse.down();
+            await page.mouse.move(dragBounds.endX, dragBounds.endY, {steps: 10});
+            await page.mouse.up();
+
+            // Tool deactivates immediately to Select by default.
+            await expect
+                .poll(() => page.locator('.notes-panel .tool-button[data-tool="select"]').first().getAttribute('aria-pressed'))
+                .toBe('true');
+            const shapeLocator = page.locator('.page_container[data-page="1"] g[data-annotation-kind="shape"]').first();
+            await shapeLocator.waitFor({state: 'attached'});
+
+            // Drawings stay visible on canvas-only raster frames (data-page-raster present before page_container--rendered).
+            const rasterVisibility = await page.evaluate(() => {
+                const container = document.querySelector<HTMLElement>('.page_container[data-page="1"]')!;
+                const layer = container.querySelector<HTMLElement>('.pdf-annotation-editor-layer')!;
+                const hadRendered = container.classList.contains('page_container--rendered');
+                const previousRaster = container.getAttribute('data-page-raster');
+                container.classList.remove('page_container--rendered');
+                const canvasOnly = {
+                    visibility: getComputedStyle(layer).visibility,
+                    opacity: getComputedStyle(layer).opacity,
+                };
+                container.removeAttribute('data-page-raster');
+                const withoutRaster = {
+                    opacity: getComputedStyle(layer).opacity,
+                    pointerEvents: getComputedStyle(layer).pointerEvents,
+                };
+                if (previousRaster !== null) {
+                    container.setAttribute('data-page-raster', previousRaster);
+                }
+                if (hadRendered) {
+                    container.classList.add('page_container--rendered');
+                }
+                return {
+                    canvasOnly,
+                    withoutRaster,
+                };
+            });
+            expect(rasterVisibility).toEqual({
+                canvasOnly: {
+                    visibility: 'visible',
+                    opacity: '1',
+                },
+                withoutRaster: {
+                    opacity: '0',
+                    pointerEvents: 'none',
+                },
+            });
+
+            // Hollow interior passes hits through to Link B, while the border stroke selects the shape.
+            const interiorHit = await page.evaluate(
+                ({x, y}) => {
+                    const hit = document.elementFromPoint(x, y);
+                    return Boolean(hit?.closest('.annotation-layer .linkAnnotation > a'));
+                },
+                {
+                    x: dragBounds.linkCenterX,
+                    y: dragBounds.linkCenterY,
+                },
+            );
+            expect(interiorHit).toBe(true);
+
+            // Clicking the top edge of the hollow rectangle selects it.
+            await page.mouse.click((dragBounds.startX + dragBounds.endX) / 2, dragBounds.startY);
+            await expect.poll(() => shapeLocator.evaluate((el) => el.classList.contains('is-selected'))).toBe(true);
+
+            // Re-arming Rectangle with keep-active enabled still lets a real click on Link A navigate to page 2.
+            await keepActiveCheckbox.click();
+            await rectTool.click();
+            await expect.poll(() => rectTool.getAttribute('aria-pressed')).toBe('true');
+
+            const topLinkCenter = await page.evaluate(() => {
+                const container = document.querySelector<HTMLElement>('.page_container[data-page="1"]')!;
+                const topLink = Array.from(container.querySelectorAll<HTMLAnchorElement>('.annotation-layer .linkAnnotation > a')).sort(
+                    (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+                )[0]!;
+                const rect = topLink.getBoundingClientRect();
+                return {
+                    x: rect.left + rect.width / 2,
+                    y: rect.top + rect.height / 2,
+                };
+            });
+            await page.mouse.click(topLinkCenter.x, topLinkCenter.y);
+            await expect
+                .poll(() =>
+                    page.evaluate(() => {
+                        const page2Container = document.querySelector<HTMLElement>('.page_container[data-page="2"]');
+                        const viewer = document.querySelector<HTMLElement>('#pdf-viewer');
+                        if (!page2Container || !viewer) {
+                            return false;
+                        }
+                        const pageRect = page2Container.getBoundingClientRect();
+                        const viewerRect = viewer.getBoundingClientRect();
+                        return pageRect.top < viewerRect.bottom && pageRect.bottom > viewerRect.top;
+                    }),
+                )
+                .toBe(true);
+
+            expect(consoleProblems).toEqual([]);
+        } finally {
+            await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
+        }
+    });
 });

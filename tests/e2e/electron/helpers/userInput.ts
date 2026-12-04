@@ -89,16 +89,34 @@ function findPointerStep(target: Element | string | null | undefined): IPointerS
         if (!box) {
             continue;
         }
-        const x = (box.left + box.right) / 2;
-        const y = (box.top + box.bottom) / 2;
-        const hit = document.elementFromPoint(x, y);
-        if (hit && candidate.contains(hit)) {
-            return {
-                x,
-                y,
-                deltaX: 0,
-                deltaY: 0,
-            };
+        const points: Array<[number, number]> = [[(box.left + box.right) / 2, (box.top + box.bottom) / 2]];
+        if (candidate instanceof SVGElement) {
+            const rect = candidate.getBoundingClientRect();
+            for (const [rx, ry] of [
+                [0.5, 0],
+                [0, 0.5],
+                [1, 0.5],
+                [0.5, 1],
+                [0.25, 0],
+                [0.854, 0.854],
+            ] as const) {
+                const px = rect.left + rect.width * rx;
+                const py = rect.top + rect.height * ry;
+                if (px >= box.left && px <= box.right && py >= box.top && py <= box.bottom) {
+                    points.push([px, py]);
+                }
+            }
+        }
+        for (const [x, y] of points) {
+            const hit = document.elementFromPoint(x, y);
+            if (hit && candidate.contains(hit)) {
+                return {
+                    x,
+                    y,
+                    deltaX: 0,
+                    deltaY: 0,
+                };
+            }
         }
     }
     const distance = (start: number, end: number, boxStart: number, boxEnd: number) =>

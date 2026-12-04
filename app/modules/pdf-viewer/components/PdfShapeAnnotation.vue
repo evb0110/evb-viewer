@@ -4,6 +4,7 @@
         :class="{
             'is-selected': selected,
             'is-original-appearance': originalAppearance,
+            'has-fill': hasFill,
         }"
         :data-annotation-id="entity.identity.id"
         :data-pdf-annotation-id="entity.identity.pdfRef"
@@ -70,6 +71,7 @@ const {entity, selected, originalAppearance, pageSize} = defineProps<{
     pageSize?: IAnnotationPageDimensions;
 }>();
 const renderPasses = ['hit', 'visual'] as const;
+const hasFill = computed(() => Boolean(entity.fill && entity.fill !== 'none' && entity.fill !== 'transparent'));
 const strokePointSets = computed(() => (entity.strokes?.length ? entity.strokes : entity.points ? [entity.points] : []));
 const drawStrokeTag = computed(() => (entity.pdfSubtype === 'Polygon' ? 'polygon' : 'polyline'));
 const drawableStrokePoints = computed(() => strokePointSets.value.filter((points) => points.length > 1).map(formatPoints));

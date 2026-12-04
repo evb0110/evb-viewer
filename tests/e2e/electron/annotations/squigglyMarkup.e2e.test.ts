@@ -625,7 +625,11 @@ describe('Electron E2E - EVB text markup', () => {
             await waitForWorkspaceToolbarSnapshot(page, {effectiveZoom: 0.75}, {timeoutMs: 20_000});
             await waitForPageWidthAtZoom(page, 612, 0.75);
             await waitForViewerInteractive(page);
-            await clickAnnotationTool(page, 'Highlight');
+            await openAnnotationsTab(page);
+            await clickVisibleAnnotationControl(
+                page,
+                '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .notes-panel .tool-button[data-tool="highlight"]',
+            );
             await waitForEvbTextMarkupVisualCount(page, 1);
         } finally {
             await page.evaluate(() => {

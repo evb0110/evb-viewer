@@ -453,6 +453,10 @@ export async function createCanonicalTextBoxWithPointer(
     } finally {
         await page.keyboard.up(modifier);
     }
+    await page.waitForSelector(editorSelector, {
+        hidden: true,
+        timeout: 30_000,
+    });
     await page.waitForFunction(
         (expectedText: string) =>
             Array.from(

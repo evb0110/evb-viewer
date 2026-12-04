@@ -34,7 +34,7 @@ export const usePdfViewerPropModel = (props: Readonly<IPdfViewerProps>) => {
         isResizing: computed(() => props.isResizing ?? false),
         annotationTool: computed<TAnnotationTool>(() => props.annotationTool ?? 'none'),
         annotationCursorMode: computed(() => props.annotationCursorMode ?? false),
-        annotationKeepActive: computed(() => props.annotationKeepActive ?? true),
+        annotationKeepActive: computed(() => props.annotationKeepActive ?? false),
         annotationSettings: computed<IAnnotationSettings | null>(() => props.annotationSettings ?? null),
         searchPageMatches: computed(() => props.searchPageMatches ?? emptyAnnotationMatches),
         currentSearchMatch: computed(() => props.currentSearchMatch ?? null),

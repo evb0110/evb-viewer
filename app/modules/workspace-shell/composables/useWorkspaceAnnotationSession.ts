@@ -93,7 +93,7 @@ export const useWorkspaceAnnotationSession = (options: IWorkspaceAnnotationSessi
         resetAnnotationRevisionTracking();
     }
 
-    const annotationKeepActiveStorage = useStorage<string>(STORAGE_KEYS.ANNOTATION_KEEP_ACTIVE, '1', getLocalStorageForVueUse(), {
+    const annotationKeepActiveStorage = useStorage<string>(STORAGE_KEYS.ANNOTATION_KEEP_ACTIVE, '0', getLocalStorageForVueUse(), {
         initOnMounted: true,
     });
     syncRef(annotationKeepActive, annotationKeepActiveStorage, {

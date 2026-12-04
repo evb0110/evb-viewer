@@ -31,6 +31,12 @@ function createHarness() {
 }
 
 describe('usePageAnnotationTools', () => {
+    it('defaults keep-active off so creation tools return to select after placement', () => {
+        const {tools} = createHarness();
+
+        expect(tools.annotationKeepActive.value).toBe(false);
+    });
+
     it('keeps shape defaults separate from the current selection', () => {
         const {tools} = createHarness();
 

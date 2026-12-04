@@ -454,6 +454,22 @@ describe('browser recovery diagnostics', () => {
         expect(claimed?.tabs[0]?.annotationRecovery?.workingCopyRef).toBe(ref);
     });
 
+    it('serializes startup checkpoint claims behind the shared recovery lock', async () => {
+        stubBrowserGlobals();
+        try {
+            const {store} = await recovery();
+            const ref = await closedWindowDraft(store);
+            const locks = await import('@app/platform/browser/runBrowserLock');
+            const {browserWindowTabsCapability} = await import('@app/platform/browserWindowTabs');
+            const runLockSpy = vi.spyOn(locks, 'runBrowserLock');
+            const claimed = await browserWindowTabsCapability.claimWorkspaceCheckpoint?.();
+            expect(runLockSpy).toHaveBeenCalledWith('evb-workspace-recovery', expect.any(Function));
+            expect(claimed?.tabs[0]?.annotationRecovery?.workingCopyRef).toBe(ref);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("recovers a closed window's notes when its document lease outlives its window lock", async () => {
         const {store, api} = await recovery();
         const ref = await closedWindowDraft(store);
