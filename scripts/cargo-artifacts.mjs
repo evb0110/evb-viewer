@@ -107,7 +107,7 @@ function sha256(bytes) {
     return createHash('sha256').update(bytes).digest('hex');
 }
 
-async function collectFiles(sourcePaths) {
+export async function collectFiles(sourcePaths) {
     const files = [];
 
     async function visit(sourcePath) {

@@ -1,13 +1,16 @@
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
 import {
     assertWasmArtifactsCurrent,
+    computeWasmCacheKey,
     ensurePrebuiltWasmFiles,
     findPrebuiltWasmFilesToFetch,
     findWasmArtifactsToBuild,
+    restoreCachedWasmArtifact,
+    storeCachedWasmArtifact,
 } from '@scripts/ensure-wasm-artifacts.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
@@ -132,5 +135,123 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         const djvuModule = PREBUILT_WASM_FILES.find((file) => file.publicRelativePath === 'public/wasm/evb-djvulibre.mjs');
         expect(djvuWasm?.url).toContain(`evb-djvulibre-${DJVU_ENGINE_REVISION}.wasm`);
         expect(djvuModule?.url).toContain(`evb-djvulibre-${DJVU_ENGINE_REVISION}.mjs`);
+    });
+
+    it('shares verified prebuilt WASM bytes across sibling worktrees via the local artifact cache', async () => {
+        const sharedCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-shared-wasm-cache-'));
+        tempRoots.push(sharedCacheDir);
+        const env = {EVB_LOCAL_ARTIFACT_CACHE_DIR: sharedCacheDir};
+
+        const rootA = createCurrentRoot();
+        const fetchA = vi.fn();
+        vi.stubGlobal('fetch', fetchA);
+        await ensurePrebuiltWasmFiles(rootA, {env});
+        expect(fetchA).not.toHaveBeenCalled();
+
+        // A fresh second worktree with empty public/ and .cache/ restores from the shared cache with zero network fetches.
+        const rootB = mkdtempSync(path.join(tmpdir(), 'evb-ensure-wasm-b-'));
+        tempRoots.push(rootB);
+        const fetchB = vi.fn();
+        vi.stubGlobal('fetch', fetchB);
+        await ensurePrebuiltWasmFiles(rootB, {env});
+        expect(fetchB).not.toHaveBeenCalled();
+        expect(findPrebuiltWasmFilesToFetch(rootB)).toEqual([]);
+
+        // Corrupting a shared cache entry falls back to fetch and heals the shared cache atomically.
+        const file = PREBUILT_WASM_FILES.find((entry) => entry.revisionedPublicRelativePath === revisionedEnginePath)!;
+        const sharedPath = path.join(sharedCacheDir, 'wasm', 'prebuilt', file.sha256);
+        writeFileSync(sharedPath, Buffer.alloc(file.bytes));
+        const rootC = mkdtempSync(path.join(tmpdir(), 'evb-ensure-wasm-c-'));
+        tempRoots.push(rootC);
+        const fetchC = vi.fn().mockResolvedValue(new Response(fakeBytes(file.label)));
+        vi.stubGlobal('fetch', fetchC);
+        await ensurePrebuiltWasmFiles(rootC, {env});
+        expect(fetchC).toHaveBeenCalledExactlyOnceWith(file.url, {signal: expect.any(AbortSignal)});
+        expect(readFileSync(sharedPath, 'utf8')).toBe(fakeBytes(file.label));
+    });
+
+    it('stores, validates, restores, and evicts corrupt built WASM modules in the local cache', () => {
+        const sharedCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-cache-'));
+        const rootA = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-a-'));
+        const rootB = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-b-'));
+        tempRoots.push(sharedCacheDir, rootA, rootB);
+
+        // Minimal valid WebAssembly module exporting a single empty function named `ping`.
+        const minimalWasm = Uint8Array.from([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x08, 0x01,
+            0x04, 0x70, 0x69, 0x6e, 0x67, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+        ]);
+        const artifact = {
+            builtFileName: 'demo.wasm',
+            crateName: 'demo',
+            id: 'demo-wasm',
+            label: 'Demo WASM',
+            lowerBulkMemory: false,
+            manifestPath: 'native/demo/Cargo.toml',
+            packageName: 'demo',
+            publicRelativePath: 'public/wasm/demo.wasm',
+            requiredExports: ['ping'],
+            rustTarget: 'wasm32-unknown-unknown',
+            rustflags: [],
+        };
+
+        mkdirSync(path.join(rootA, 'public', 'wasm'), {recursive: true});
+        writeFileSync(path.join(rootA, artifact.publicRelativePath), minimalWasm);
+        storeCachedWasmArtifact({
+            artifact,
+            cacheDir: sharedCacheDir,
+            cacheKey: 'key-1',
+            root: rootA,
+        });
+
+        expect(
+            restoreCachedWasmArtifact({
+                artifact,
+                cacheDir: sharedCacheDir,
+                cacheKey: 'key-1',
+                root: rootB,
+            }),
+        ).toBe(true);
+        expect(readFileSync(path.join(rootB, artifact.publicRelativePath)).equals(Buffer.from(minimalWasm))).toBe(true);
+
+        // Corrupt cached bytes must be rejected and evicted rather than staged.
+        const cachedPath = path.join(sharedCacheDir, 'wasm', 'built', artifact.id, 'key-1.wasm');
+        writeFileSync(cachedPath, Buffer.from('not-a-valid-wasm-binary'));
+        expect(
+            restoreCachedWasmArtifact({
+                artifact,
+                cacheDir: sharedCacheDir,
+                cacheKey: 'key-1',
+                root: rootB,
+            }),
+        ).toBe(false);
+        expect(existsSync(cachedPath)).toBe(false);
+    });
+
+    it('computes identical WASM cache keys across sibling worktrees and invalidates on source or flag changes', () => {
+        const rootA = mkdtempSync(path.join(tmpdir(), 'evb-wasm-key-a-'));
+        const rootB = mkdtempSync(path.join(tmpdir(), 'evb-wasm-key-b-'));
+        tempRoots.push(rootA, rootB);
+
+        const artifact = WASM_ARTIFACTS.find((entry) => entry.id === 'evb-raster-io')!;
+        for (const root of [rootA, rootB]) {
+            mkdirSync(path.join(root, 'native', artifact.crateName, 'src'), {recursive: true});
+            writeFileSync(path.join(root, 'native', 'Cargo.toml'), '[workspace]\nmembers = ["raster-io"]\n');
+            writeFileSync(path.join(root, 'native', 'Cargo.lock'), '# lock\n');
+            writeFileSync(path.join(root, 'native', 'rust-toolchain.toml'), '[toolchain]\nchannel = "1.85.0"\n');
+            writeFileSync(path.join(root, 'native', artifact.crateName, 'Cargo.toml'), '[package]\nname = "evb-raster-io"\n');
+            writeFileSync(path.join(root, 'native', artifact.crateName, 'src', 'lib.rs'), 'pub fn a() -> u32 { 1 }\n');
+        }
+
+        const keyA = computeWasmCacheKey(rootA, artifact, {});
+        const keyB = computeWasmCacheKey(rootB, artifact, {});
+        expect(keyA).toBe(keyB);
+
+        // Changing RUSTFLAGS must invalidate the cache key.
+        expect(computeWasmCacheKey(rootB, artifact, {RUSTFLAGS: '-C opt-level=z'})).not.toBe(keyB);
+
+        // Changing native source bytes must invalidate the cache key.
+        writeFileSync(path.join(rootB, 'native', artifact.crateName, 'src', 'lib.rs'), 'pub fn a() -> u32 { 2 }\n');
+        expect(computeWasmCacheKey(rootB, artifact, {})).not.toBe(keyB);
     });
 });
