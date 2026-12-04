@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import {appendFileSync} from 'node:fs';
+import {appendFileSync, statSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -155,8 +155,9 @@ const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/*
 
 const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**']);
 
-/** @typedef {{lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
+/** @typedef {IChangedRealAppTests & {lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -223,8 +224,11 @@ function finalizeSelectedJobs(selected) {
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
+    /** @type {IChangedRealAppTests} */
+    const changedTests = {changed_electron_tests: {}, changed_browser_tests: []};
     if (event === 'pull_request' && options.fastGateOnly === true) {
         return {
+            ...changedTests,
             lanes: [],
             selected: finalizeSelectedJobs(new Set(['publication_policy', 'lint', 'unit', 'build_wasm'])),
             verifiedTree: false,
@@ -237,6 +241,7 @@ export function classifyChangedFiles(files, options = {}) {
 
     if (event === 'workflow_dispatch') {
         return {
+            ...changedTests,
             lanes: allLaneNames,
             selected: [...ALL_GATED_JOBS],
             verifiedTree: false,
@@ -249,6 +254,7 @@ export function classifyChangedFiles(files, options = {}) {
             selected.add('publication_policy');
         }
         return {
+            ...changedTests,
             lanes: [],
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
@@ -261,6 +267,7 @@ export function classifyChangedFiles(files, options = {}) {
             selected.add('publication_policy');
         }
         return {
+            ...changedTests,
             lanes: allLaneNames,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
@@ -272,6 +279,27 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     const normalizedFiles = files.map(normalizePath).filter(Boolean);
+    // The job classifier keeps deletions. Burn-in only runs files present in the checkout.
+    if (event === 'pull_request') {
+        const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
+        for (const file of [...new Set(normalizedFiles)].sort()) {
+            if (file.endsWith('.e2e.test.ts') && !file.startsWith('tests/e2e/electron/nightly/')) {
+                const lane = availableLanes.find(({directory}) => path.posix.dirname(file) === directory);
+                if (lane && fileExists(file)) {
+                    (changedTests.changed_electron_tests[lane.name] ??= []).push(file);
+                }
+            }
+            if (
+                file.startsWith('tests/integration/browser/') &&
+                file.endsWith('.test.ts') &&
+                file !== LANDING_BROWSER_ENTRY_TEST &&
+                fileExists(file)
+            ) {
+                changedTests.changed_browser_tests.push(file);
+            }
+        }
+    }
+
     const selected = new Set(['lint', 'unit']);
     if (includePublicationPolicy) {
         selected.add('publication_policy');
@@ -384,6 +412,7 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     return {
+        ...changedTests,
         lanes: [...selectedLanes].sort(),
         selected: finalizeSelectedJobs(selected),
         verifiedTree: false,
@@ -459,7 +488,12 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
         verifiedTree: isVerifiedTree,
     });
-    const outputLines = [`selected=${JSON.stringify(selection.selected)}`, `lanes=${JSON.stringify(selection.lanes)}`];
+    const outputLines = [
+        `selected=${JSON.stringify(selection.selected)}`,
+        `lanes=${JSON.stringify(selection.lanes)}`,
+        `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
+        `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,
+    ];
 
     if (outputFile) {
         appendFileSync(outputFile, `${outputLines.join('\n')}\n`);
@@ -469,9 +503,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
             {
                 event: event || undefined,
                 files,
-                lanes: selection.lanes,
-                selected: selection.selected,
-                verifiedTree: selection.verifiedTree,
+                ...selection,
             },
             null,
             2,

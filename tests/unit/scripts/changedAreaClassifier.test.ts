@@ -11,6 +11,8 @@ const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
 const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs');
 
 interface IChangedAreaSelection {
+    changed_electron_tests: Record<string, string[]>;
+    changed_browser_tests: string[];
     lanes: string[];
     selected: string[];
     verifiedTree: boolean;
@@ -28,6 +30,7 @@ interface IChangedAreaClassifierModule {
         options?: {
             event?: string;
             fastGateOnly?: boolean;
+            fileExists?: (file: string) => boolean;
             lanes?: IElectronLane[];
             verifiedTree?: boolean;
         },
@@ -68,6 +71,7 @@ function runClassifierForRange(
     options: {
         event?: string;
         includeWorktree?: boolean;
+        outputFile?: string;
     } = {},
 ) {
     const arguments_ = [classifierPath, `--base=${base}`, `--head=${head}`];
@@ -80,14 +84,10 @@ function runClassifierForRange(
     const result = spawnSync(process.execPath, arguments_, {
         cwd: root,
         encoding: 'utf8',
+        env: {...process.env, GITHUB_OUTPUT: options.outputFile},
     });
     expect(result.status, result.stderr).toBe(0);
-    return JSON.parse(result.stdout) as {
-        files: string[] | null;
-        lanes: string[];
-        selected: string[];
-        verifiedTree: boolean;
-    };
+    return JSON.parse(result.stdout) as IChangedAreaSelection & {files: string[] | null};
 }
 
 function runPushDiffBase(root: string, before: string, head: string, extraEnv: Record<string, string> = {}) {
@@ -120,12 +120,16 @@ const PRODUCT_JOBS = [
     'browser_integration',
     'electron_e2e',
 ];
+const NO_BURN_IN = {changed_electron_tests: {}, changed_browser_tests: []};
+const ELECTRON_TEST = 'tests/e2e/electron/smoke/newDocument.e2e.test.ts';
+const BROWSER_TEST = 'tests/integration/browser/documentLifecycle.test.ts';
 
 describe('changed-area classifier', () => {
     it.each(['electron/main.ts', 'native/pdf-page-ops/src/incremental.rs', null])(
         'selects draft_gates jobs for draft PRs or PRs without land with %s',
         (file) => {
             expect(classifyChangedFiles(file === null ? null : [file], {event: 'pull_request', fastGateOnly: true})).toEqual({
+                ...NO_BURN_IN,
                 lanes: [],
                 selected: BASE_JOBS,
                 verifiedTree: false,
@@ -138,6 +142,49 @@ describe('changed-area classifier', () => {
         expect(selection.selected).toEqual(PRODUCT_JOBS);
         expect(selection.lanes).toEqual(ALL_LANES);
     });
+
+    it('selects sorted, unique tests for admission burn-in on a PR labeled land', () => {
+        const nestedElectronTest = 'tests/e2e/electron/smoke/nested/save.e2e.test.ts';
+        const nestedBrowserTest = 'tests/integration/browser/nested/zoom.test.ts';
+        const electronTestsByLane = Object.fromEntries(
+            listRequiredElectronE2ELanes().map(({name, directory}) => [name, [`${directory}/changed.e2e.test.ts`]]),
+        );
+        electronTestsByLane['e2e-smoke']!.push(ELECTRON_TEST);
+        const selection = classifyChangedFiles(
+            [
+                '.github/workflows/ci.yml',
+                ...Object.values(electronTestsByLane).flat(),
+                ELECTRON_TEST,
+                nestedElectronTest,
+                nestedBrowserTest,
+                BROWSER_TEST,
+                'tests/e2e/electron/nightly/search/query.e2e.test.ts',
+                'tests/e2e/electron/smoke/fixtures.ts',
+                'tests/integration/browser/landingBrowserEntry.test.ts',
+                'tests/integration/browser/browserIntegrationChromium.ts',
+            ],
+            {event: 'pull_request', fastGateOnly: false, fileExists: () => true},
+        );
+        expect(selection.changed_electron_tests).toEqual(electronTestsByLane);
+        expect(selection.changed_browser_tests).toEqual([BROWSER_TEST, nestedBrowserTest]);
+        expect(selection.selected).toEqual(['publication_policy', ...ALL_GATED_JOBS]);
+    });
+
+    it.each([
+        {event: 'pull_request', fastGateOnly: true},
+        {event: 'push'},
+        {event: 'workflow_dispatch'},
+        {event: 'pull_request', verifiedTree: true},
+    ])('omits admission burn-in for %j even when real-app tests change', (options) => {
+        expect(classifyChangedFiles([ELECTRON_TEST, BROWSER_TEST], {...options, fileExists: () => true})).toMatchObject(NO_BURN_IN);
+    });
+
+    it.each([{files: ['app/app.vue', 'native/pdf-page-ops/src/incremental.rs']}, {files: null}])(
+        'omits admission burn-in for a PR diff of $files',
+        ({files}) => {
+            expect(classifyChangedFiles(files, {event: 'pull_request', fileExists: () => true})).toMatchObject(NO_BURN_IN);
+        },
+    );
 
     it('keeps docs, markdown, hooks, and non-ci workflows to lint, unit, and build_wasm', () => {
         for (const file of [
@@ -478,7 +525,7 @@ describe('changed-area classifier', () => {
         {flag: '--fast-gate-only=false', selected: LANDING_JOBS},
         {flag: '--draft=true', selected: BASE_JOBS},
         {flag: '--draft=false', selected: LANDING_JOBS},
-    ])('writes selected and lanes JSON outputs to GITHUB_OUTPUT with $flag', ({flag, selected}) => {
+    ])('writes job and burn-in JSON outputs to GITHUB_OUTPUT with $flag', ({flag, selected}) => {
         const tempDir = mkdtempSync(join(tmpdir(), 'evb-changed-areas-'));
         const outputPath = join(tempDir, 'github-output');
         try {
@@ -496,9 +543,48 @@ describe('changed-area classifier', () => {
 
             expect(result.status, result.stderr).toBe(0);
             const lines = readFileSync(outputPath, 'utf8').trim().split('\n');
-            expect(lines).toEqual([`selected=${JSON.stringify(selected)}`, 'lanes=[]']);
+            expect(lines).toEqual([
+                `selected=${JSON.stringify(selected)}`,
+                'lanes=[]',
+                'changed_electron_tests={}',
+                'changed_browser_tests=[]',
+            ]);
         } finally {
             removeTemporaryDirectorySync(tempDir);
+        }
+    });
+
+    it('keeps test deletions in the Git diff and writes only runnable changed tests to GITHUB_OUTPUT', () => {
+        const root = createTempRepository();
+        const removedElectronTest = 'tests/e2e/electron/smoke/removed.e2e.test.ts';
+        const removedBrowserTest = 'tests/integration/browser/removed.test.ts';
+        const outputFile = join(root, 'github-output');
+        try {
+            for (const file of [removedElectronTest, removedBrowserTest, BROWSER_TEST]) {
+                const filePath = join(root, file);
+                mkdirSync(resolve(filePath, '..'), {recursive: true});
+                writeFileSync(filePath, 'export {};\n');
+            }
+            const base = commitAll(root, 'add real-app tests');
+            rmSync(join(root, removedElectronTest));
+            rmSync(join(root, removedBrowserTest));
+            writeFileSync(join(root, ELECTRON_TEST), 'export {};\n');
+            writeFileSync(join(root, BROWSER_TEST), 'export const updated = true;\n');
+            const head = commitAll(root, 'change real-app tests');
+
+            const classification = runClassifierForRange(root, base, head, {event: 'pull_request', outputFile});
+
+            expect(classification.files).toEqual(expect.arrayContaining([removedElectronTest, removedBrowserTest]));
+            expect(classification.changed_electron_tests).toEqual({'e2e-smoke': [ELECTRON_TEST]});
+            expect(classification.changed_browser_tests).toEqual([BROWSER_TEST]);
+            expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
+                `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS)}`,
+                'lanes=["e2e-smoke"]',
+                `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
+                `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
+            ]);
+        } finally {
+            removeTemporaryDirectorySync(root);
         }
     });
 
