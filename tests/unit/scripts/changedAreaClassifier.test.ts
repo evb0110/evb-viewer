@@ -23,6 +23,19 @@ interface IElectronLane {
     name: string;
 }
 
+interface ILocalPrelandPlan {
+    browser_specs: string[];
+    commands: string[];
+    electron_lanes: string[];
+    needs_desktop_build: boolean;
+    needs_native_integration: boolean;
+    needs_rust: boolean;
+    needs_scan_cleanup_oracles: boolean;
+    needs_wasm: boolean;
+    recommend_linux_host: boolean;
+    unit_projects: string[];
+}
+
 interface IChangedAreaClassifierModule {
     ALL_GATED_JOBS: readonly string[];
     classifyChangedFiles: (
@@ -36,6 +49,13 @@ interface IChangedAreaClassifierModule {
             verifiedTree?: boolean;
         },
     ) => IChangedAreaSelection;
+    selectLocalPrelandChecks: (
+        files: string[] | null,
+        options?: {
+            fileExists?: (file: string) => boolean;
+            lanes?: IElectronLane[];
+        },
+    ) => ILocalPrelandPlan;
 }
 
 interface IElectronLanesModule {
@@ -105,7 +125,9 @@ function runPushDiffBase(root: string, before: string, head: string, extraEnv: R
     return result.stdout.trim();
 }
 
-const {ALL_GATED_JOBS, classifyChangedFiles} = (await import(pathToFileURL(classifierPath).href)) as IChangedAreaClassifierModule;
+const {ALL_GATED_JOBS, classifyChangedFiles, selectLocalPrelandChecks} = (await import(
+    pathToFileURL(classifierPath).href
+)) as IChangedAreaClassifierModule;
 const {listRequiredElectronE2ELanes} = (await import(pathToFileURL(lanesModulePath).href)) as IElectronLanesModule;
 const ALL_LANES = listRequiredElectronE2ELanes()
     .map((lane) => lane.name)
@@ -1166,5 +1188,67 @@ exec "${process.execPath}" --input-type=module -e '
                 }
             },
         );
+    });
+
+    describe('selectLocalPrelandChecks (--local-preland)', () => {
+        it('selects affected browser specs and full Electron E2E lanes for UI, save/optimize, and DjVu edits', () => {
+            const mobileLayout = selectLocalPrelandChecks([
+                'app/modules/workspace-shell/components/AppShellRoot.css',
+                'app/modules/workspace-shell/components/DocumentWorkspaceTab.vue',
+                'app/components/toolbar/ToolbarAppMenu.vue',
+            ]);
+            expect(mobileLayout.unit_projects).toEqual(['unit-app']);
+            expect(mobileLayout.browser_specs).toEqual(
+                expect.arrayContaining([
+                    'tests/integration/browser/responsiveWorkspaceUi.test.ts',
+                    'tests/integration/browser/workspaceMenuCommandsUi.test.ts',
+                ]),
+            );
+            expect(mobileLayout.electron_lanes).toEqual(['e2e-viewer']);
+            expect(mobileLayout.recommend_linux_host).toBe(true);
+
+            const optimizeSave = selectLocalPrelandChecks([
+                'app/modules/pdf-viewer/components/PdfOptimizeDialog.vue',
+                'electron/features/documents/main/pdfOptimization.ts',
+            ]);
+            expect(optimizeSave.electron_lanes).toEqual(expect.arrayContaining(['e2e-save', 'e2e-viewer', 'e2e-documents']));
+            expect(optimizeSave.browser_specs).toContain('tests/integration/browser/documentOptimizeSaveUi.test.ts');
+            expect(optimizeSave.needs_native_integration).toBe(true);
+
+            const djvuLogging = selectLocalPrelandChecks(['electron/features/djvu/main/djvuConversion.ts']);
+            expect(djvuLogging.electron_lanes).toEqual(['e2e-documents']);
+            expect(djvuLogging.browser_specs).toContain('tests/integration/browser/browserDjvuConversionUi.test.ts');
+        });
+
+        it('keeps docs-only and direct test-only edits surgical without false fan-out', () => {
+            const docsOnly = selectLocalPrelandChecks(['README.md']);
+            expect(docsOnly.unit_projects).toEqual([]);
+            expect(docsOnly.browser_specs).toEqual([]);
+            expect(docsOnly.electron_lanes).toEqual([]);
+            expect(docsOnly.recommend_linux_host).toBe(false);
+            expect(docsOnly.commands).toEqual([]);
+
+            const directBrowserTest = selectLocalPrelandChecks(['tests/integration/browser/browserDocumentCrashRecoveryUi.test.ts']);
+            expect(directBrowserTest.browser_specs).toEqual(['tests/integration/browser/browserDocumentCrashRecoveryUi.test.ts']);
+            expect(directBrowserTest.electron_lanes).toEqual([]);
+        });
+
+        it('emits JSON local pre-land plan from the CLI --local-preland flag', () => {
+            const result = spawnSync(
+                process.execPath,
+                [classifierPath, '--local-preland', '--file=app/modules/pdf-viewer/components/PdfViewerPage.vue'],
+                {encoding: 'utf8'},
+            );
+            expect(result.status, result.stderr).toBe(0);
+            const parsed = JSON.parse(result.stdout) as ILocalPrelandPlan;
+            expect(parsed.unit_projects).toEqual(['unit-app']);
+            expect(parsed.electron_lanes).toEqual(['e2e-viewer']);
+            expect(parsed.commands).toEqual(
+                expect.arrayContaining([
+                    'pnpm run lint && pnpm run typecheck',
+                    'bash scripts/test-electron-e2e-headless.sh --no-build e2e-viewer',
+                ]),
+            );
+        });
     });
 });
