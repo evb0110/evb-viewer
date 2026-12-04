@@ -43,8 +43,10 @@ import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/pol
 import {
     resolveScanCleanupDocumentCanvasDpi,
     resolveScanCleanupDocumentCanvasFromAccumulator,
+    resolveScanCleanupMatchedSizeReviewFromAccumulator,
     resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
+import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {
     resolveSourceMrcLayerRejection,
     resolveSourceMrcReuseRejection,
@@ -264,6 +266,25 @@ export async function scanCleanupPreviewRenderer(
                     rasterMaxPixels,
                 )
               : null;
+        // A base preview replans the matched canvas under the current request,
+        // so it is the one preview that may publish what causes that size; a
+        // detail tile replays its frozen base and publishes nothing.
+        const matchedSizeReview =
+            base === undefined && request.detail === undefined && request.options.matchPageSize && boundedGeometry !== null
+                ? resolveScanCleanupMatchedSizeReviewFromAccumulator({
+                      accumulator: boundedGeometry.accumulator,
+                      renderDpi: previewRasterPlan.dpi,
+                      options: request.options,
+                      layoutEvidenceComplete: request.layoutDetectionComplete === true,
+                      provisional: true,
+                      identity: {
+                          ownerId: request.ownerId,
+                          documentRevision: request.documentRevision,
+                          matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
+                      },
+                      ...(rasterMaxPixels === undefined ? {} : {rasterMaxPixels}),
+                  })
+                : null;
         const matchingCanvas =
             request.options.preserveOriginalQuality === true && request.options.matchPageSize && boundedGeometry !== null
                 ? (documentCanvas ??
@@ -690,7 +711,7 @@ export async function scanCleanupPreviewRenderer(
             baseRenderDpi: renderDpi,
         });
         pruneBaseAnalysisCache(baseAnalysisCache, scheduleBaseAnalysisRemoval);
-        return {...result, basePreviewId: id};
+        return {...result, basePreviewId: id, ...(matchedSizeReview === null ? {} : {matchedSizeReview})};
     } catch (error) {
         unprovenTermination = getUnprovenNativeTerminationDetail(error) !== undefined;
         throw error;

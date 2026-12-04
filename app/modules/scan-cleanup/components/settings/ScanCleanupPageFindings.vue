@@ -1,7 +1,9 @@
 <template>
     <div
         v-if="part === 'hints' && attentionHints.length > 0"
+        ref="findingsRoot"
         class="scan-cleanup-page-findings"
+        tabindex="-1"
         :data-page-findings="pageNumber"
     >
         <div
@@ -26,7 +28,7 @@
                         size="xs"
                         :label="action.label"
                         :data-page-finding-action="action.key"
-                        @click="action.run()"
+                        @click="answer(action.run)"
                     />
                 </div>
             </div>
@@ -72,8 +74,15 @@
 </template>
 
 <script setup lang="ts">
-import type {TScanCleanupPageLayoutOverride, TScanCleanupPageRotation} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {
+    IScanCleanupKeepHalfSuggestion,
+    TScanCleanupOutputHalf,
+    TScanCleanupPageLayoutOverride,
+    TScanCleanupPageRotation,
+} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
+    scanCleanupFindingClassification,
+    scanCleanupLayoutFindingAnswers,
     scanCleanupPageAttentionHints,
     scanCleanupPageDiagnosticGroups,
     type IScanCleanupPageFacts,
@@ -91,38 +100,109 @@ const {facts, pageNumber, part} = defineProps<{
 const emit = defineEmits<{
     layout: [value: TScanCleanupPageLayoutOverride];
     rotate: [degrees: TScanCleanupPageRotation];
+    'check-crop': [half: TScanCleanupOutputHalf];
+    'keep-size': [];
+    'keep-half': [suggestion: IScanCleanupKeepHalfSuggestion];
 }>();
 const {t} = useTypedI18n();
+const findingsRoot = useTemplateRef<HTMLElement>('findingsRoot');
+
+interface IFindingAction {
+    key: string;
+    label: string;
+    run: () => void;
+}
+
+const LAYOUT_ANSWER_KEYS = {
+    'keep-left': 'scanCleanup.pages.override.keepLeft',
+    'keep-right': 'scanCleanup.pages.override.keepRight',
+} as const;
+
+// A layout answer names what it does to this page: an automatic spread is
+// kept as a spread or made one page, an automatic single page is kept on
+// purpose or split.
+function layoutActions(): IFindingAction[] {
+    const classification = scanCleanupFindingClassification(facts);
+    const automaticSpread = classification === 'two-page-spread';
+    const automaticSingle = classification === 'single-uncut-page' || classification === 'page-with-offcut';
+    return scanCleanupLayoutFindingAnswers(facts).map((answer) => ({
+        key: answer,
+        label:
+            answer === 'spread'
+                ? t(automaticSpread ? 'scanCleanup.pages.keepAsSpread' : 'scanCleanup.pages.override.spread')
+                : answer === 'single'
+                  ? t(automaticSingle ? 'scanCleanup.pages.keepAsSingle' : 'scanCleanup.pages.override.single')
+                  : t(LAYOUT_ANSWER_KEYS[answer]),
+        run: () => {
+            // A kept half is offered only with the cut it was verified at,
+            // and keeps it there rather than at the middle of the sheet.
+            const suggestion = facts.suggestedKeepHalf;
+            if ((answer === 'keep-left' || answer === 'keep-right') && suggestion !== undefined) {
+                emit('keep-half', suggestion);
+                return;
+            }
+            emit('layout', answer);
+        },
+    }));
+}
+
 // Each finding carries the answers that settle it, so the page is fixed where
 // the question is asked; an answer clears the finding it came from.
-const findingActions = computed<Record<TScanCleanupPageFinding, Array<{key: string; label: string; run: () => void}>>>(() => ({
-    'low-confidence-layout': [
-        {
-            key: 'single',
-            label: t('scanCleanup.pages.classification.single'),
-            run: () => emit('layout', 'single'),
-        },
-        {
-            key: 'spread',
-            label: t('scanCleanup.pages.classification.spread'),
-            run: () => emit('layout', 'spread'),
-        },
-    ],
-    'sideways-text': [
-        {
-            key: 'rotate-left',
-            label: t('scanCleanup.pages.rotateLeft'),
-            run: () => emit('rotate', 270),
-        },
-        {
-            key: 'rotate-right',
-            label: t('scanCleanup.pages.rotateRight'),
-            run: () => emit('rotate', 90),
-        },
-    ],
-}));
+const findingActions = computed<Record<TScanCleanupPageFinding, IFindingAction[]>>(() => {
+    const layout = layoutActions();
+    const half = facts.sizeReview?.half === 'whole' ? 'full' : (facts.sizeReview?.half ?? 'full');
+    return {
+        'cohort-conflict': layout,
+        'layout-fallback': layout,
+        'low-confidence-layout': layout,
+        'layout-size': layout,
+        'matched-size': [
+            {
+                key: 'check-crop',
+                label: t('scanCleanup.pages.checkCrop'),
+                run: () => emit('check-crop', half),
+            },
+            {
+                key: 'keep-size',
+                label: t('scanCleanup.pages.keepThisSize'),
+                run: () => emit('keep-size'),
+            },
+        ],
+        'sideways-text': [
+            {
+                key: 'rotate-left',
+                label: t('scanCleanup.pages.rotateLeft'),
+                run: () => emit('rotate', 270),
+            },
+            {
+                key: 'rotate-right',
+                label: t('scanCleanup.pages.rotateRight'),
+                run: () => emit('rotate', 90),
+            },
+        ],
+    };
+});
 const attentionHints = computed(() => (part === 'hints' ? scanCleanupPageAttentionHints(t, facts) : []));
 const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDiagnosticGroups(t, facts) : []));
+
+// An answer usually removes the button that gave it. Focus then lands on the
+// page's layout control, the next thing to check, or on what remains of the
+// findings, never on the document body. An answer that moves focus on
+// purpose, such as Check crop, keeps it where it went.
+async function answer(run: () => void) {
+    const panel = findingsRoot.value?.closest<HTMLElement>('[data-settings-tab-panel]') ?? null;
+    run();
+    await nextTick();
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
+        return;
+    }
+    const target =
+        panel?.querySelector<HTMLElement>('[data-page-layout-control]') ??
+        findingsRoot.value ??
+        panel?.querySelector<HTMLElement>('[data-settings-tab="pages"]');
+    target?.focus({preventScroll: false});
+}
 </script>
 
 <style scoped>
@@ -131,6 +211,13 @@ const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDia
     gap: var(--app-space-3xl);
     padding-block-start: var(--app-space-12xl);
     font-size: var(--app-text-size-body-sm);
+}
+
+/* The review jump focuses the findings themselves, so they show where it landed. */
+.scan-cleanup-page-findings:focus-visible {
+    border-radius: var(--app-radius-lg);
+    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline-offset: var(--app-space-xs);
 }
 
 /* A finding is a quiet warning card: its sentence, then the answers that

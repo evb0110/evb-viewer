@@ -69,6 +69,37 @@
     gap: var(--app-space-9xl);
 }
 
+/* The matched-size explanation sits between the header and the viewport, so
+   it never covers the page or the progress caption, and wraps on a narrow
+   preview instead of pushing its action out of reach. */
+.preview-size-review {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-sm) var(--app-space-5xl);
+    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    background: color-mix(in oklab, var(--ui-warning) 8%, var(--ui-bg));
+    padding: var(--app-space-sm) var(--app-space-12xl);
+    color: var(--ui-text);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-body);
+}
+
+.preview-size-review-icon {
+    flex: none;
+    color: var(--ui-warning);
+}
+
+.preview-size-review-text {
+    min-width: 0;
+    flex: 1 1 12rem;
+}
+
+.preview-size-review-action {
+    flex: none;
+}
+
 .page-label {
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-secondary);

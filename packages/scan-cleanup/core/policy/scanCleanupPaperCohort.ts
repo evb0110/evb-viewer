@@ -57,6 +57,11 @@ function cohortKey(widthStep: number, heightStep: number) {
     return `${String(widthStep)}:${String(heightStep)}`;
 }
 
+/** The grid cell a paper rectangle is tallied in. */
+export function resolveScanCleanupPaperCohortKey(rect: IScanCleanupPaperRect) {
+    return cohortKey(...cohortCoordinates(rect));
+}
+
 /** Larger by area, then width, then height: one answer for any arrival order. */
 export function isLargerScanCleanupPaperRect(candidate: IScanCleanupPaperRect, current: IScanCleanupPaperRect | null) {
     if (current === null) {
@@ -136,26 +141,30 @@ export function mergeScanCleanupPaperCohortTallies(tallies: readonly IScanCleanu
 }
 
 /**
- * The paper at least three quarters of the tallied pages share, as the largest
- * actual rectangle among them, or null when no size holds that share. A
- * size and its immediate grid neighbours count as one cohort, so a size that
- * straddles a grid line is not split in two.
+ * The cohort at least three quarters of the tallied pages share: its grid
+ * cells and the largest actual rectangle among them, or null when no size
+ * holds that share. A size and its immediate grid neighbours count as one
+ * cohort, so a size that straddles a grid line is not split in two.
  */
-export function resolveScanCleanupDominantPaperRect(tally: IScanCleanupPaperCohortTally): IScanCleanupPaperRect | null {
+export function resolveScanCleanupDominantPaperCohort(tally: IScanCleanupPaperCohortTally) {
     let best: {
         count: number;
         rect: IScanCleanupPaperRect;
+        keys: Set<string>;
     } | null = null;
     for (const key of tally.cohorts.keys()) {
         const [widthStep, heightStep] = key.split(':').map(Number) as [number, number];
         let count = 0;
         let rect: IScanCleanupPaperRect | null = null;
+        const keys = new Set<string>();
         for (let dx = -1; dx <= 1; dx += 1) {
             for (let dy = -1; dy <= 1; dy += 1) {
-                const neighbour = tally.cohorts.get(cohortKey(widthStep + dx, heightStep + dy));
+                const neighbourKey = cohortKey(widthStep + dx, heightStep + dy);
+                const neighbour = tally.cohorts.get(neighbourKey);
                 if (neighbour === undefined) {
                     continue;
                 }
+                keys.add(neighbourKey);
                 count += neighbour.count;
                 if (isLargerScanCleanupPaperRect(neighbour.rect, rect)) {
                     rect = neighbour.rect;
@@ -169,10 +178,21 @@ export function resolveScanCleanupDominantPaperRect(tally: IScanCleanupPaperCoho
             best = {
                 count,
                 rect,
+                keys,
             };
         }
     }
-    return best !== null && best.count * 4 >= tally.total * 3 ? {...best.rect} : null;
+    return best !== null && best.count * 4 >= tally.total * 3
+        ? {
+              rect: {...best.rect},
+              keys: best.keys,
+          }
+        : null;
+}
+
+/** The dominant cohort's paper: see {@link resolveScanCleanupDominantPaperCohort}. */
+export function resolveScanCleanupDominantPaperRect(tally: IScanCleanupPaperCohortTally): IScanCleanupPaperRect | null {
+    return resolveScanCleanupDominantPaperCohort(tally)?.rect ?? null;
 }
 
 /**

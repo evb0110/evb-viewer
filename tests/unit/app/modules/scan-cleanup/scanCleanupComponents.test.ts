@@ -41,6 +41,7 @@ import ZoneEditorControls from '@app/modules/scan-cleanup/components/preview/Zon
 import ZoneEditorOverlay from '@app/modules/scan-cleanup/components/preview/ZoneEditorOverlay.vue';
 import ScanCleanupActivityMeter from '@app/modules/scan-cleanup/components/ScanCleanupActivityMeter.vue';
 import ScanCleanupPageFindings from '@app/modules/scan-cleanup/components/settings/ScanCleanupPageFindings.vue';
+import type {IScanCleanupPageFacts, IScanCleanupSizeReviewJump} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import ScanCleanupToolbar from '@app/modules/scan-cleanup/components/ScanCleanupToolbar.vue';
 import ScanCleanupWorkspace from '@app/modules/scan-cleanup/components/ScanCleanupWorkspace.vue';
 import {resolveScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
@@ -68,6 +69,7 @@ const realWorkspaceSession = vi.hoisted(() => ({
     value: null as ReturnType<typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession> | null,
 }));
 const realWorkspaceFindings = vi.hoisted(() => ({value: false}));
+const realWorkspaceSizeFinding = vi.hoisted(() => ({value: false}));
 const workspaceSessionOptions = vi.hoisted(() => ({
     value: null as Parameters<typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession>[0] | null,
 }));
@@ -88,6 +90,52 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                     textAxisByPage: computed(() => new Map([[1, {sideways: true, confidence: 0.98}]])),
                     reviewEvidenceByPage: computed(() => new Map()),
                 });
+            }
+            // Page 1 kept whole against a spread cohort while its crop sets
+            // the matched width: one layout finding with its size cause.
+            if (realWorkspaceSizeFinding.value) {
+                Object.assign(realWorkspaceSession.value.detection, {
+                    confidenceByPage: computed(() => new Map([[1, 0.97]])),
+                    layoutReviewByPage: computed(
+                        () =>
+                            new Map([
+                                [
+                                    1,
+                                    {
+                                        decisionBasis: 'abstention-fallback' as const,
+                                        cohortConflict: {
+                                            expectedClassification: 'spread' as const,
+                                            supportCount: 40,
+                                            consideredCount: 42,
+                                            reason: 'no-safe-cutter' as const,
+                                        },
+                                        // The right column starts at 43% of
+                                        // the sheet, short of its middle.
+                                        suggestedKeepHalf: {side: 'right' as const, cutterRatio: 0.42},
+                                    },
+                                ],
+                            ]),
+                    ),
+                });
+                realWorkspaceSession.value.review = {
+                    ...realWorkspaceSession.value.review,
+                    sizeReviewByPage: computed(
+                        () =>
+                            new Map([
+                                [
+                                    1,
+                                    {
+                                        pageNumber: requirePageNumber(1),
+                                        half: 'whole' as const,
+                                        axes: 'width' as const,
+                                        role: 'sets-size' as const,
+                                        widthPoints: 890,
+                                        heightPoints: 686,
+                                    },
+                                ],
+                            ]),
+                    ),
+                };
             }
             return realWorkspaceSession.value;
         }
@@ -168,6 +216,12 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                 recommendedOutputModeReasonByPage: computed(() => unref(session.recommendedOutputModeReasonByPage) ?? new Map()),
                 textAxisByPage: computed(() => unref(session.detectedTextAxisByPage) ?? new Map()),
                 reviewEvidenceByPage: computed(() => new Map()),
+                layoutReviewByPage: computed(() => unref(session.layoutReviewByPage) ?? new Map()),
+            },
+            review: {
+                matchedSizeReview: computed(() => null),
+                sizeReviewByPage: computed(() => unref(session.sizeReviewByPage) ?? new Map()),
+                acknowledgeSizeOutlier: session.acknowledgeSizeOutlier ?? vi.fn(),
             },
             preview: {
                 clearDetail: session.clearPreviewDetail,
@@ -387,6 +441,9 @@ const translations: Record<string, string> = {
     'common.close': 'Close',
     ...flattenMessages('scanCleanup.pages', EN_MESSAGES.scanCleanup.pages),
     ...flattenMessages('scanCleanup.activity', EN_MESSAGES.scanCleanup.activity),
+    ...flattenMessages('scanCleanup.preview.sizeReview', EN_MESSAGES.scanCleanup.preview.sizeReview),
+    'scanCleanup.preview.sizeReview.multiple': '{count} pages affect the matched page size.',
+    'scanCleanup.preview.sizeReview.reviewPages': 'Review {count} pages',
 };
 
 function flattenMessages(prefix: string, messages: object): Record<string, string> {
@@ -1415,6 +1472,7 @@ afterEach(() => {
     localStorage.clear();
     resetScanCleanupPreferencesStore();
     realWorkspaceFindings.value = false;
+    realWorkspaceSizeFinding.value = false;
     realWorkspaceSession.create = null;
     realWorkspaceSession.value = null;
     vi.useRealTimers();
@@ -1688,6 +1746,291 @@ describe('Scan cleanup components', () => {
         }
         expect(onRotate.mock.calls).toEqual([[270], [90]]);
         expect(onLayout.mock.calls).toEqual([['single'], ['spread']]);
+    });
+
+    describe('layout and matched-size findings', () => {
+        const wideDriver = {
+            pageNumber: requirePageNumber(72),
+            half: 'whole' as const,
+            axes: 'width' as const,
+            role: 'sets-size' as const,
+            widthPoints: 890,
+            heightPoints: 686,
+        };
+        function findingFacts(overrides: Partial<IScanCleanupPageFacts> = {}): IScanCleanupPageFacts {
+            return {
+                classification: 'single-uncut-page',
+                layoutConfidence: 0.97,
+                override: createScanCleanupPageOverride(),
+                textAxis: undefined,
+                diagnostics: undefined,
+                recommendedOutputMode: undefined,
+                recommendedOutputModeConfidence: undefined,
+                recommendedOutputModeReason: undefined,
+                ...overrides,
+            };
+        }
+        function actionLabels(host: HTMLElement) {
+            return [...host.querySelectorAll<HTMLButtonElement>('[data-page-finding-action]')].map((button) => [
+                button.dataset.pageFindingAction,
+                button.textContent?.trim(),
+            ]);
+        }
+
+        it('explains a cohort conflict with its size cause and offers the conservative layout answers', () => {
+            const onLayout = vi.fn();
+            const onKeepHalf = vi.fn();
+            const harness = mount(
+                defineComponent(
+                    () => () =>
+                        h(ScanCleanupPageFindings, {
+                            part: 'hints',
+                            pageNumber: 72,
+                            onLayout,
+                            onKeepHalf,
+                            facts: findingFacts({
+                                decisionBasis: 'abstention-fallback',
+                                cohortConflict: {
+                                    expectedClassification: 'spread',
+                                    supportCount: 68,
+                                    consideredCount: 72,
+                                    reason: 'no-safe-cutter',
+                                },
+                                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+                                sizeReview: wideDriver,
+                            }),
+                        }),
+                ),
+            );
+            const notices = harness.host.querySelectorAll('[data-page-finding]');
+            expect(notices).toHaveLength(1);
+            expect(notices[0]?.getAttribute('data-page-finding')).toBe('cohort-conflict');
+            expect(notices[0]?.textContent).toContain(
+                "Kept as one page, while most sheets of this size are two-page spreads. This page's crop sets the matched width.",
+            );
+            expect(notices[0]?.textContent).not.toContain('%');
+            expect(actionLabels(harness.host)).toEqual([
+                ['spread', 'Two-page spread'],
+                ['keep-left', 'Keep left half'],
+                ['single', 'Keep as single'],
+            ]);
+            for (const action of ['spread', 'keep-left', 'single']) {
+                harness.host.querySelector<HTMLButtonElement>(`[data-page-finding-action="${action}"]`)!.click();
+            }
+            // The kept half travels with the cut it was verified at.
+            expect(onLayout.mock.calls).toEqual([['spread'], ['single']]);
+            expect(onKeepHalf.mock.calls).toEqual([[{side: 'left', cutterRatio: 0.55}]]);
+        });
+
+        it('offers Keep as spread for an unsure automatic spread', () => {
+            const harness = mount(
+                defineComponent(
+                    () => () =>
+                        h(ScanCleanupPageFindings, {
+                            part: 'hints',
+                            pageNumber: 4,
+                            facts: findingFacts({classification: 'two-page-spread', layoutConfidence: 0.3}),
+                        }),
+                ),
+            );
+            expect(actionLabels(harness.host)).toEqual([
+                ['spread', 'Keep as spread'],
+                ['single', 'Single page'],
+            ]);
+        });
+
+        it('offers Check crop and Keep this size for a chosen layout that still sets the size', () => {
+            const onCheckCrop = vi.fn();
+            const onKeepSize = vi.fn();
+            const harness = mount(
+                defineComponent(
+                    () => () =>
+                        h(ScanCleanupPageFindings, {
+                            part: 'hints',
+                            pageNumber: 72,
+                            onCheckCrop,
+                            onKeepSize,
+                            facts: findingFacts({
+                                override: createScanCleanupPageOverride({layoutOverride: 'single'}),
+                                sizeReview: {...wideDriver, half: 'left'},
+                            }),
+                        }),
+                ),
+            );
+            expect(harness.host.querySelector('[data-page-finding]')?.getAttribute('data-page-finding')).toBe('matched-size');
+            expect(harness.host.textContent).toContain("This page's crop sets the matched width.");
+            expect(harness.host.textContent).not.toContain('Detected as');
+            harness.host.querySelector<HTMLButtonElement>('[data-page-finding-action="check-crop"]')!.click();
+            harness.host.querySelector<HTMLButtonElement>('[data-page-finding-action="keep-size"]')!.click();
+            expect(onCheckCrop).toHaveBeenCalledExactlyOnceWith('left');
+            expect(onKeepSize).toHaveBeenCalledOnce();
+        });
+
+        it('moves focus to the page layout control when an answer removes its finding', async () => {
+            const facts = ref(findingFacts({layoutConfidence: 0.2}));
+            const harness = mount(
+                defineComponent(
+                    () => () =>
+                        h('div', {'data-settings-tab-panel': 'pages'}, [
+                            h(ScanCleanupPageFindings, {
+                                part: 'hints',
+                                pageNumber: 2,
+                                facts: facts.value,
+                                onLayout: (layoutOverride: 'single' | 'spread' | 'keep-left' | 'keep-right' | 'auto') => {
+                                    facts.value = {...facts.value, override: createScanCleanupPageOverride({layoutOverride})};
+                                },
+                            }),
+                            h('button', {'data-page-layout-control': ''}, 'Page layout'),
+                        ]),
+                ),
+            );
+            const answer = harness.host.querySelector<HTMLButtonElement>('[data-page-finding-action="single"]')!;
+            answer.focus();
+            answer.click();
+            await vi.waitFor(() => expect(document.activeElement?.hasAttribute('data-page-layout-control')).toBe(true));
+            expect(harness.host.querySelector('[data-page-findings]')).toBeNull();
+        });
+
+        it('shows one quiet size line in the preview that sends the user to its page, and none on a clean document', async () => {
+            const jump = ref<IScanCleanupSizeReviewJump | null>({page: 72, entry: wideDriver, count: 4, uniqueDriver: true});
+            const disabled = ref(false);
+            const onReviewSize = vi.fn();
+            const harness = mount(
+                defineComponent(
+                    () => () =>
+                        h(ScanCleanupPreviewPane, {
+                            result: spreadPreviewResult(),
+                            loading: false,
+                            error: '',
+                            matchPageSize: true,
+                            alignment: 'top-center',
+                            pageNumber: 1,
+                            totalPages: 144,
+                            manualSplit: null,
+                            readingOrder: 'ltr',
+                            disabled: disabled.value,
+                            sizeReviewJump: jump.value,
+                            onReviewSize,
+                        }),
+                ),
+            );
+            const notice = () => harness.host.querySelector<HTMLElement>('[data-size-review-notice]');
+            expect(notice()?.textContent).toContain('Page 72 sets the matched width.');
+            const action = () => notice()!.querySelector<HTMLButtonElement>('[data-size-review-action]')!;
+            expect(action().textContent).toBe('Review 4 pages');
+            // Above the viewport, never over the page or its caption.
+            expect(notice()?.compareDocumentPosition(harness.host.querySelector('.preview-surface')!)).toBe(
+                Node.DOCUMENT_POSITION_FOLLOWING,
+            );
+            action().click();
+            expect(onReviewSize).toHaveBeenCalledExactlyOnceWith(72);
+
+            disabled.value = true;
+            await nextTick();
+            expect(action().disabled).toBe(true);
+
+            jump.value = null;
+            await nextTick();
+            expect(notice()).toBeNull();
+        });
+
+        it('jumps from the preview to the driving page: filters the rail, opens Page N and focuses its finding', async () => {
+            const selectionLeader = ref(1);
+            const settingsTab = ref<'document' | 'pages'>('document');
+            const acknowledgeSizeOutlier = vi.fn();
+            const sizeReviewByPage = shallowRef(new Map([[3, {...wideDriver, pageNumber: requirePageNumber(3)}]]));
+            workspaceSession.value = createWorkspaceEntrySession({
+                detectionPending: ref(false),
+                previewLoading: ref(false),
+                previewResult: shallowRef(spreadPreviewResult()),
+                selectionLeader,
+                settingsTab,
+                selectPage: (page: number) => {
+                    selectionLeader.value = page;
+                },
+                setSettingsTab: (tab: 'document' | 'pages') => {
+                    settingsTab.value = tab;
+                },
+                authoritativeLayoutByPage: reactive(new Map([[3, 'single-uncut-page']])),
+                sizeReviewByPage,
+                acknowledgeSizeOutlier,
+            });
+            const harness = mount(
+                defineComponent(
+                    () => () =>
+                        h(ScanCleanupWorkspace, {
+                            sourcePath: requireDocumentRef('/docs/size-jump.pdf'),
+                            totalPages: 3,
+                            pageSource: {...previewPageSource(500, 700), pageCount: 3},
+                        }),
+                ),
+            );
+            await nextTick();
+            const notice = harness.host.querySelector<HTMLElement>('[data-size-review-notice]');
+            expect(notice?.textContent).toContain('Page 3 sets the matched width.');
+            expect(harness.host.querySelector('[data-needs-review-toggle]')?.getAttribute('aria-pressed')).toBe('false');
+
+            notice!.querySelector<HTMLButtonElement>('[data-size-review-action]')!.click();
+            await vi.waitFor(() => expect(document.activeElement?.getAttribute('data-page-findings')).toBe('3'));
+            expect(selectionLeader.value).toBe(3);
+            expect(settingsTab.value).toBe('pages');
+            expect(harness.host.querySelector('[data-needs-review-toggle]')?.getAttribute('aria-pressed')).toBe('true');
+            // The user is on the only affected page now, so the line steps aside.
+            expect(harness.host.querySelector('[data-size-review-notice]')).toBeNull();
+            const finding = harness.host.querySelector<HTMLElement>('[data-page-finding="layout-size"]');
+            expect(finding?.textContent).toContain("Detected as a single page. This page's crop sets the matched width.");
+
+            sizeReviewByPage.value = new Map();
+            await nextTick();
+            expect(harness.host.querySelector('[data-page-findings]')).toBeNull();
+            harness.unmount();
+        });
+
+        it('clears the layout finding with an explicit layout, keeps the size question, and restores both on undo', async () => {
+            realWorkspaceSizeFinding.value = true;
+            const ledger = useWorkspaceCommandLedger();
+            const harness = await mountRealWorkspace('size-finding-undo', ledger);
+            harness.session.selection.setSettingsTab('pages');
+            await nextTick();
+            const finding = () => harness.host.querySelector<HTMLElement>('[data-page-finding]');
+            expect(finding()?.dataset.pageFinding).toBe('cohort-conflict');
+            expect(finding()?.textContent).toContain("This page's crop sets the matched width.");
+
+            harness.host.querySelector<HTMLButtonElement>('[data-page-finding-action="single"]')!.click();
+            await nextTick();
+            expect(getScanCleanupPageOverride(harness.session.settings.values.pageOverrides, requirePageNumber(1)).layoutOverride).toBe(
+                'single',
+            );
+            expect(finding()?.dataset.pageFinding).toBe('matched-size');
+            expect(finding()?.textContent).not.toContain('two-page spreads');
+
+            await ledger.undoTimeline();
+            await nextTick();
+            expect(finding()?.dataset.pageFinding).toBe('cohort-conflict');
+        });
+
+        it('keeps a suggested half at its verified cut in one undoable edit', async () => {
+            realWorkspaceSizeFinding.value = true;
+            const ledger = useWorkspaceCommandLedger();
+            const harness = await mountRealWorkspace('keep-half-undo', ledger);
+            harness.session.selection.setSettingsTab('pages');
+            await nextTick();
+            const override = () => getScanCleanupPageOverride(harness.session.settings.values.pageOverrides, requirePageNumber(1));
+            const kept = () => ({layoutOverride: override().layoutOverride, manualSplit: override().manualSplit});
+
+            harness.host.querySelector<HTMLButtonElement>('[data-page-finding-action="keep-right"]')!.click();
+            await nextTick();
+            // Keeping the right half at the middle would slice the column
+            // that starts before it; the verified cut keeps all of it.
+            expect(kept()).toEqual({layoutOverride: 'keep-right', manualSplit: {xNormalized: 0.42, rotationDegrees: 0}});
+
+            await ledger.undoTimeline();
+            await nextTick();
+            expect(kept()).toEqual({layoutOverride: 'auto', manualSplit: null});
+            await ledger.redoTimeline();
+            await nextTick();
+            expect(kept()).toEqual({layoutOverride: 'keep-right', manualSplit: {xNormalized: 0.42, rotationDegrees: 0}});
+        });
     });
 
     it('omits diagnostic rows the analysis never produced instead of listing them as unavailable', async () => {

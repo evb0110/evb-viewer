@@ -1,5 +1,6 @@
 import type {
     IScanCleanupDetectionResult,
+    IScanCleanupOptions,
     IScanCleanupPagePlanEvidence,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -72,6 +73,15 @@ function normalizeDetectionContentBox(
         heightNormalized: bottomNormalized - topNormalized,
         rotationDegrees,
     };
+}
+
+/**
+ * Whether detection reports automatic content boxes. Dewarping may move the
+ * content after analysis, so with Auto Dewarp on every automatic box is
+ * withheld, and a leaf without one is unmeasured rather than blank.
+ */
+export function scanCleanupDetectionReportsContentBoxes(options: Pick<IScanCleanupOptions, 'autoDewarp'>) {
+    return options.autoDewarp !== true;
 }
 
 function createDetectionPagePlanEvidence(
@@ -162,6 +172,7 @@ export function deriveScanCleanupAnalysisVerdict(metadata: INativeScanCleanupPag
                           ? {}
                           : {strokeWidthMedianPx: metadata.documentPrior.strokeWidthMedianPx}),
                       ...(metadata.documentPrior.xHeightMedianPx == null ? {} : {xHeightMedianPx: metadata.documentPrior.xHeightMedianPx}),
+                      ...(metadata.documentPrior.cutterCorridor == null ? {} : {cutterCorridor: metadata.documentPrior.cutterCorridor}),
                   },
               }),
         ...(metadata.textAxis == null ? {} : {textAxis: metadata.textAxis}),
@@ -241,6 +252,7 @@ export function projectScanCleanupDetectionResult({
                       cutterRatioMedian: metadata.documentPrior.cutterRatioMedian ?? null,
                       strokeWidthMedianPx: metadata.documentPrior.strokeWidthMedianPx ?? undefined,
                       xHeightMedianPx: metadata.documentPrior.xHeightMedianPx ?? undefined,
+                      cutterCorridor: metadata.documentPrior.cutterCorridor ?? undefined,
                   },
         ...recommendationFields(verdict),
         ...(sourceDpi === undefined
@@ -256,6 +268,18 @@ export function projectScanCleanupDetectionResult({
     result.pagePlanEvidence = createDetectionPagePlanEvidence(result, metadata, includeContentBoxes);
     if (metadata.splitDiagnostics !== undefined) {
         result.splitDiagnostics = metadata.splitDiagnostics;
+    }
+    if (metadata.layoutDecisionBasis !== undefined) {
+        result.layoutDecisionBasis = metadata.layoutDecisionBasis;
+    }
+    if (metadata.firstPassConfidence !== undefined) {
+        result.firstPassConfidence = metadata.firstPassConfidence;
+    }
+    if (metadata.cohortConflict !== undefined) {
+        result.cohortConflict = metadata.cohortConflict;
+    }
+    if (metadata.suggestedKeepHalf !== undefined) {
+        result.suggestedKeepHalf = metadata.suggestedKeepHalf;
     }
     return result;
 }

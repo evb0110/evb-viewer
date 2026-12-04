@@ -115,6 +115,32 @@
                 </template>
             </div>
         </header>
+        <!-- One quiet line when the matched page size depends on a page that
+             needs review: it names that page and goes to it. -->
+        <div
+            v-if="sizeReviewNotice"
+            class="preview-size-review"
+            role="status"
+            data-size-review-notice
+        >
+            <UIcon
+                name="i-ph-warning"
+                class="preview-size-review-icon"
+                aria-hidden="true"
+            />
+            <span class="preview-size-review-text">{{ sizeReviewNotice.message }}</span>
+            <UButton
+                type="button"
+                class="preview-size-review-action"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                :label="sizeReviewNotice.action"
+                :disabled="disabled"
+                data-size-review-action
+                @click="emit('reviewSize', sizeReviewNotice.page)"
+            />
+        </div>
         <ZoneEditorControls
             v-if="zoneEditing"
             :inert="!previewEditsEnabled"
@@ -559,6 +585,7 @@ import {useScanCleanupPreviewOverlayGeometry} from '@app/modules/scan-cleanup/co
 import type {IScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import {formatScanCleanupDuration, resolveScanCleanupStageWidestText} from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 import type {IScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import {scanCleanupSizeReviewJumpText, type IScanCleanupSizeReviewJump} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 
 interface IUseScanCleanupZoneEditorOptions {
     editing: MaybeRefOrGetter<boolean | undefined>;
@@ -707,6 +734,7 @@ const {
     rotationDegrees,
     activity,
     activityTimeline,
+    sizeReviewJump = null,
 } = defineProps<{
     result: IScanCleanupPreviewResult | null;
     resultCurrent?: boolean;
@@ -738,8 +766,11 @@ const {
     rotationDegrees?: TScanCleanupPageRotation;
     activity?: IScanCleanupActivity | null;
     activityTimeline?: IScanCleanupActivityTimeline | null;
+    /** The page the matched size most depends on, while that needs review. */
+    sizeReviewJump?: IScanCleanupSizeReviewJump | null;
 }>();
 const emit = defineEmits<{
+    reviewSize: [page: number];
     previous: [];
     next: [];
     retry: [];
@@ -754,6 +785,9 @@ const emit = defineEmits<{
     requestDetail: [viewports: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports']];
 }>();
 const {t} = useTypedI18n();
+const sizeReviewNotice = computed(() =>
+    sizeReviewJump === null ? null : {page: sizeReviewJump.page, ...scanCleanupSizeReviewJumpText(t, sizeReviewJump)},
+);
 const previewSurface = ref<HTMLElement | null>(null);
 const cutterStage = ref<HTMLElement | null>(null);
 const dragTransaction = useScanCleanupDragTransaction<TScanCleanupDragGeometry>();
@@ -1808,7 +1842,36 @@ function nudgePlacement(event: KeyboardEvent, output: IRenderedScanCleanupOutput
     emit('update:placement', output.metadata.half, next as TScanCleanupPageAlignment);
 }
 
+// Check crop: the cleaned view is where a crop is edited, so it comes
+// forward and focus lands on the content box of the half in question, whose
+// handles are then a Tab away. A page that is still being drawn has no box
+// yet, so the request waits for this page's editable frame; turning to
+// another page drops it.
+const pendingContentBoxFocus = ref<TScanCleanupOutputHalf | null>(null);
+async function focusPendingContentBox() {
+    const half = pendingContentBoxFocus.value;
+    if (half === null) {
+        return;
+    }
+    await nextTick();
+    const boxes = [...(previewSurface.value?.querySelectorAll<HTMLElement>('.content-overlay') ?? [])];
+    const label = contentGroupLabels.value[half];
+    const target = boxes.find((box) => box.getAttribute('aria-label') === label) ?? boxes[0];
+    if (target && previewEditsEnabled.value && pendingContentBoxFocus.value === half) {
+        pendingContentBoxFocus.value = null;
+        target.focus();
+    }
+}
+function focusContentBox(half: TScanCleanupOutputHalf) {
+    if (chosenViewMode.value !== 'cleaned') {
+        emit('update:viewMode', 'cleaned');
+    }
+    pendingContentBoxFocus.value = half;
+    void focusPendingContentBox();
+}
+
 defineExpose({
+    focusContentBox,
     revealLatestFrame,
     scheduleDetailRequest,
 });
@@ -2166,6 +2229,14 @@ function placementOverlayOutputFor(half: TScanCleanupOutputHalf) {
     const output = placementOverlayOutputs.value.find((candidate) => candidate.metadata.half === half);
     return output ? [output] : [];
 }
+// A pending Check crop focus lands once this page's editable frame is drawn.
+watch([previewEditsEnabled, cleanedLayerVisible, () => renderedOutputs.value], () => void focusPendingContentBox(), {flush: 'post'});
+watch(
+    () => pageNumber,
+    () => {
+        pendingContentBoxFocus.value = null;
+    },
+);
 </script>
 
 <style src="./PreviewShell.css"></style>

@@ -104,6 +104,110 @@ pub struct DocumentPrior {
     #[cfg_attr(test, ts(optional = nullable))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_height_median_px: Option<f64>,
+    /// Present only on a spread prior whose cohort passed the gate that lets
+    /// it back a cut on a page whose own evidence abstained: enough accepted
+    /// spread anchors, a dominant share of the informative votes and a stable
+    /// band of cutters. The page still has to show a clean cut inside it.
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutter_corridor: Option<CutterCorridor>,
+}
+
+/// Where a spread cohort's accepted cutters fall, as ratios of the oriented
+/// analysis width, and where this page's nearest anchors put it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CutterCorridor {
+    pub low_ratio: f64,
+    pub high_ratio: f64,
+    pub expected_ratio: f64,
+    pub anchor_count: usize,
+    pub considered_count: usize,
+}
+
+impl CutterCorridor {
+    fn validate(self) -> Result<(), String> {
+        let ratios = [self.low_ratio, self.expected_ratio, self.high_ratio];
+        if ratios
+            .iter()
+            .any(|ratio| !ratio.is_finite() || !(0.20..=0.80).contains(ratio))
+            || self.low_ratio > self.expected_ratio
+            || self.expected_ratio > self.high_ratio
+        {
+            return Err("A cutter corridor needs ordered ratios within 0.20..=0.80".into());
+        }
+        if self.anchor_count == 0 || self.anchor_count > self.considered_count {
+            return Err("A cutter corridor needs anchors within its considered votes".into());
+        }
+        Ok(())
+    }
+}
+
+/// What a page's layout rests on. A fallback is not proof: the detector
+/// looked for a spread, could not verify one, and kept the whole sheet.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutDecisionBasis {
+    #[default]
+    LocalEvidence,
+    ExplicitOverride,
+    CohortReconciled,
+    AbstentionFallback,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum CohortExpectedLayout {
+    Single,
+    Spread,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum CohortConflictReason {
+    NoSafeCutter,
+    ContentCrossesGutter,
+    AmbiguousLayout,
+}
+
+/// One leaf of a sheet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum LeafSide {
+    Left,
+    Right,
+}
+
+/// On a whole-sheet fallback only: the one leaf a verified clean cut leaves
+/// holding content, the other being empty paper, and that cut as a fraction of
+/// the sheet's width. Keeping the half anywhere else, such as the middle of an
+/// off-center sheet, could slice the content the cut was verified to clear.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeepHalfSuggestion {
+    pub side: LeafSide,
+    pub cutter_ratio: f64,
+}
+
+/// A sheet that stayed whole although a strong cohort of same-geometry sheets
+/// says it is a spread, because no cut could be verified on its own pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CohortConflict {
+    pub expected_classification: CohortExpectedLayout,
+    pub support_count: usize,
+    pub considered_count: usize,
+    pub reason: CohortConflictReason,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_safe_cutter_ratio: Option<f64>,
 }
 
 impl DocumentPrior {
@@ -138,6 +242,12 @@ impl DocumentPrior {
             && self.cutter_ratio_median.is_none()
         {
             return Err("A spread document prior requires a cutter ratio".into());
+        }
+        if let Some(corridor) = self.cutter_corridor {
+            if self.dominant_layout != LayoutClassification::TwoPageSpread {
+                return Err("Only a spread document prior carries a cutter corridor".into());
+            }
+            corridor.validate()?;
         }
         Ok(())
     }
@@ -359,6 +469,11 @@ pub struct SplitResult {
     pub split_seam: Option<SplitSeamPolyline>,
     pub diagnostics: SplitDiagnostics,
     pub reconciliation: ReconciliationMetadata,
+    pub decision_basis: LayoutDecisionBasis,
+    pub cohort_conflict: Option<CohortConflict>,
+    /// On a whole-sheet fallback only: the one leaf that holds content when a
+    /// clean cut was verified and the other leaf is empty paper.
+    pub suggested_keep_half: Option<KeepHalfSuggestion>,
 }
 
 impl SplitResult {
@@ -395,14 +510,15 @@ impl SplitResult {
         height: usize,
         prior: DocumentPrior,
     ) {
-        let candidate_ratio = (self.diagnostics.decision_x > 0.0)
-            .then_some(self.diagnostics.decision_x / width.max(1) as f64);
+        // A spread this pass admitted only through the prior's corridor was
+        // a whole-sheet fallback on its own evidence; record it that way.
+        let cohort_cut = self.decision_basis == LayoutDecisionBasis::CohortReconciled
+            && self.classification == LayoutClassification::TwoPageSpread;
         let decision = reconcile_layout_decision(
             self.classification,
             self.confidence,
             self.cutter_x,
-            candidate_ratio,
-            self.diagnostics.whitespace_score,
+            self.decision_basis != LayoutDecisionBasis::AbstentionFallback,
             width,
             height,
             prior,
@@ -413,6 +529,14 @@ impl SplitResult {
         self.confidence = decision.confidence;
         self.cutter_x = decision.cutter_x;
         self.reconciliation = decision.reconciliation;
+        self.decision_basis = reconciled_decision_basis(self.decision_basis, &decision, prior);
+        if self.decision_basis != LayoutDecisionBasis::AbstentionFallback {
+            self.suggested_keep_half = None;
+        }
+        if cohort_cut {
+            self.reconciliation.tier1_verdict = LayoutClassification::SingleUncutPage;
+            self.reconciliation.reconciled = true;
+        }
         self.diagnostics.evidence_product = decision.confidence;
         // A shadow measured for one cutter says nothing about a different one,
         // and a prior-forced split never observed a fold shadow at all. Carry
@@ -519,6 +643,9 @@ struct SoftGutterCandidate {
 struct AnalysisImage<'a> {
     gray: Cow<'a, GrayImage>,
     binary: BinaryImage,
+    /// The analysis level before deskew, kept only when deskew rotated it.
+    /// Every emitted cutter is a straight column on this raster.
+    unrotated_binary: Option<BinaryImage>,
     cleaned: BinaryImage,
     dpi: f64,
     deskew_angle_degrees: f64,
@@ -532,6 +659,16 @@ struct AnalysisImage<'a> {
 impl AnalysisImage<'_> {
     fn fold_votes(&self) -> &FoldVotes {
         self.fold_votes.get_or_init(|| build_fold_votes(&self.gray))
+    }
+
+    /// Protected content on the raster a cutter actually cuts. A cut found
+    /// on the deskewed plane is a slanted line there once it is emitted as a
+    /// source column, so cuts are verified on the unrotated level.
+    fn source_gutter(&self) -> GutterProfile {
+        GutterProfile::measure(
+            self.unrotated_binary.as_ref().unwrap_or(&self.binary),
+            self.dpi,
+        )
     }
 }
 
@@ -654,7 +791,7 @@ fn detect_split_impl(
         } else {
             FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable)
         };
-        return split_at(
+        let mut result = split_at(
             gray.width(),
             gray.height(),
             cutter,
@@ -663,9 +800,11 @@ fn detect_split_impl(
             1.0,
             SplitDiagnostics::default(),
         );
+        result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        return result;
     }
     if !matches!(mode, LayoutMode::Auto) {
-        return if matches!(mode, LayoutMode::Single) {
+        let mut result = if matches!(mode, LayoutMode::Single) {
             single(
                 gray.width(),
                 gray.height(),
@@ -683,6 +822,8 @@ fn detect_split_impl(
                 SplitDiagnostics::default(),
             )
         };
+        result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        return result;
     }
 
     let analysis = prepare_analysis(gray, dpi, already_bounded, threshold);
@@ -762,6 +903,39 @@ fn detect_split_impl(
     diagnostics.abstained = whitespace.is_some() || offcut_whitespace.is_some() || fold.is_some();
     let confidence = single_confidence(&diagnostics);
     diagnostics.alternative_product = diagnostics.evidence_product;
+    // Portrait geometry is itself single-page evidence. A landscape sheet is
+    // proven single only by content across its middle: an unobserved spread
+    // cue, after an early exit or a prior-restricted search, is unknown.
+    if aspect_ratio >= 1.0 {
+        let gutter = analysis.source_gutter();
+        if let Some(prior) = document_prior.filter(|prior| {
+            prior.validate().is_ok() && prior.dominant_layout == LayoutClassification::TwoPageSpread
+        }) {
+            return resolve_against_spread_prior(
+                gray,
+                &analysis,
+                &gutter,
+                prior,
+                confidence,
+                diagnostics,
+            );
+        }
+        let width = gutter.width() as f64;
+        if let GutterProbe::Cut {
+            x,
+            left_occupied,
+            right_occupied,
+        } = gutter.probe(
+            OPEN_GUTTER_BAND.0 * width,
+            OPEN_GUTTER_BAND.1 * width,
+            0.5 * width,
+        ) {
+            let mut result = abstaining_single(gray, confidence, diagnostics);
+            result.suggested_keep_half =
+                keep_half_suggestion(left_occupied, right_occupied, x / width.max(1.0));
+            return result;
+        }
+    }
     diagnostics.evidence_product = confidence;
     single(gray.width(), gray.height(), confidence, diagnostics)
 }
@@ -783,13 +957,11 @@ fn prepare_analysis(
     // comparatively expensive global deskew pass for spread-shaped geometry.
     let should_deskew = working.width() as f64 / working.height().max(1) as f64 >= 1.15;
     let deskew = should_deskew.then(|| detect_skew(&working, analysis_dpi));
-    let deskewed = if deskew.is_some_and(|result| result.accepted) {
-        Cow::Owned(rotate_gray(
-            &working,
-            -deskew.map_or(0.0, |result| result.angle_degrees),
-        ))
+    let (deskewed, unrotated) = if deskew.is_some_and(|result| result.accepted) {
+        let rotated = rotate_gray(&working, -deskew.map_or(0.0, |result| result.angle_degrees));
+        (Cow::Owned(rotated), Some(working))
     } else {
-        working
+        (working, None)
     };
     let threshold = if deskew.is_some_and(|result| result.accepted) {
         otsu_threshold(&deskewed)
@@ -797,10 +969,12 @@ fn prepare_analysis(
         threshold.unwrap_or_else(|| otsu_threshold(&deskewed))
     };
     let binary = threshold_global(&deskewed, threshold);
+    let unrotated_binary = unrotated.map(|source| threshold_global(&source, threshold));
     let cleaned = shadow_cleaned_binary(&binary, analysis_dpi);
     AnalysisImage {
         gray: deskewed,
         binary,
+        unrotated_binary,
         cleaned,
         dpi: analysis_dpi,
         deskew_angle_degrees: deskew.map_or(0.0, |result| result.angle_degrees),
@@ -1519,6 +1693,312 @@ fn candidate_prior_ratio(prior: Option<DocumentPrior>) -> Option<(f64, f64)> {
                 .cutter_ratio_median
                 .map(|ratio| (ratio, prior.agreement_strength))
         })
+}
+
+/// The band a landscape sheet without a cohort is searched for an open
+/// gutter: a clean, cuttable corridor near its middle that the local spread
+/// gates could not confirm or rule out.
+const OPEN_GUTTER_BAND: (f64, f64) = (0.40, 0.60);
+/// A whole-sheet fallback reports this at most. It looked for a spread and
+/// could not decide, which is not evidence for a single page.
+const ABSTENTION_MAX_CONFIDENCE: f64 = 0.50;
+/// The local confidence of a cut admitted through the cohort corridor, before
+/// the cohort's agreement is folded in by [`SplitResult::apply_document_prior`].
+const COHORT_CUT_CONFIDENCE: f64 = 0.60;
+/// Content filling at least this share of the corridor's columns crosses the
+/// gutter decisively: the sheet is one page, whatever its cohort says.
+const CROSSING_COLUMN_SHARE: f64 = 0.50;
+const CROSSING_SINGLE_CONFIDENCE: f64 = 0.75;
+/// A cut keeps this share of the sheet width clear of protected content on
+/// both sides.
+const SAFE_CUT_CLEARANCE_FRACTION: f64 = 0.01;
+/// Leaf occupancy ignores the outer acquisition strip and the seam zone, where
+/// scanner edges and binding marks live.
+const LEAF_OUTER_STRIP_FRACTION: f64 = 0.05;
+const LEAF_SEAM_ZONE_FRACTION: f64 = 0.04;
+
+/// Protected material per column of a sheet, for deciding where, if anywhere,
+/// a cut can run without touching it. Unlike the shadow-cleaned plane this
+/// keeps solid pictures, which must never be cut, and drops only what cannot
+/// be a page's content: specks, tall narrow seam or fold lines, and bars
+/// along the top or bottom acquisition edge.
+struct GutterProfile {
+    content: BinaryImage,
+    columns: Vec<usize>,
+    clean_limit: usize,
+    quiet_limit: usize,
+    clearance: usize,
+    dpi: f64,
+}
+
+enum GutterProbe {
+    /// A cut in a clean run, as far from protected content as the corridor
+    /// allows, with each leaf's occupancy outside the seam zone.
+    Cut {
+        x: f64,
+        left_occupied: bool,
+        right_occupied: bool,
+    },
+    /// Protected content fills the corridor: one page.
+    Crossing,
+    /// No cut could be verified, and the content in the way is not decisive.
+    Blocked { sparse_content: bool },
+}
+
+impl GutterProfile {
+    fn measure(binary: &BinaryImage, dpi: f64) -> Self {
+        let width = binary.width() as f64;
+        let height = binary.height() as f64;
+        let min_area = ((dpi / SPLIT_ANALYSIS_DPI).powi(2) * 6.0).round().max(3.0) as usize;
+        let content = ComponentMap::from_binary(binary).retain(|component| {
+            let component_width = (component.right - component.left + 1) as f64;
+            let component_height = (component.bottom - component.top + 1) as f64;
+            let seam_line = component_height >= height * 0.35 && component_width <= width * 0.04;
+            let edge_bar = (component.top == 0 || component.bottom + 1 >= binary.height())
+                && component_height <= height * 0.08;
+            component.area >= min_area && !seam_line && !edge_bar
+        });
+        let columns = column_counts(&content);
+        Self {
+            clean_limit: (height * 0.002).round().max(1.0) as usize,
+            quiet_limit: (height * 0.012).ceil() as usize,
+            clearance: (width * SAFE_CUT_CLEARANCE_FRACTION).round().max(4.0) as usize,
+            content,
+            columns,
+            dpi,
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.content.width()
+    }
+
+    /// The cut nearest `expected` inside `[low, high]` that keeps the
+    /// clearance from every protected column. Each clean run is a maximal run
+    /// of columns at most `clean_limit` deep; `end` is exclusive, so content
+    /// sits at `start - 1` and at `end`.
+    fn safe_cut(&self, low: f64, high: f64, expected: f64) -> Option<f64> {
+        let clearance = self.clearance as f64;
+        let mut best: Option<f64> = None;
+        let mut start = None;
+        for x in 0..=self.columns.len() {
+            let clean = x < self.columns.len() && self.columns[x] <= self.clean_limit;
+            match (clean, start) {
+                (true, None) => start = Some(x),
+                (false, Some(run_start)) => {
+                    start = None;
+                    // A run touching the raster edge has no content on that
+                    // side to keep clear of.
+                    let first = if run_start == 0 {
+                        0.0
+                    } else {
+                        run_start as f64 + clearance
+                    };
+                    let last = if x == self.columns.len() {
+                        x as f64
+                    } else {
+                        x as f64 - clearance
+                    };
+                    let (from, to) = (first.max(low), last.min(high));
+                    if from <= to {
+                        let cut = expected.clamp(from, to);
+                        if best.is_none_or(|current| {
+                            (cut - expected).abs() < (current - expected).abs()
+                        }) {
+                            best = Some(cut);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        best
+    }
+
+    /// No protected column between `left` and `right`.
+    fn clean(&self, left: f64, right: f64) -> bool {
+        let left = left.max(0.0).floor() as usize;
+        let right = (right.ceil() as usize).min(self.width());
+        self.columns[left.min(right)..right]
+            .iter()
+            .all(|&count| count <= self.clean_limit)
+    }
+
+    fn occupied(&self, left: f64, right: f64) -> bool {
+        let left = left.max(0.0).round() as usize;
+        let right = (right.round() as usize).min(self.width());
+        if left >= right {
+            return false;
+        }
+        let ink = self.columns[left..right].iter().sum::<usize>();
+        let area = (right - left) * self.content.height();
+        let speck_budget = (16.0 * (self.dpi / SPLIT_ANALYSIS_DPI).powi(2)).round() as usize;
+        ink > speck_budget.max((area as f64 * 0.0002).round() as usize)
+    }
+
+    fn probe(&self, low: f64, high: f64, expected: f64) -> GutterProbe {
+        let width = self.width() as f64;
+        if let Some(x) = self.safe_cut(low, high, expected) {
+            let outer = width * LEAF_OUTER_STRIP_FRACTION;
+            let seam = width * LEAF_SEAM_ZONE_FRACTION;
+            return GutterProbe::Cut {
+                x,
+                left_occupied: self.occupied(outer, x - seam),
+                right_occupied: self.occupied(x + seam, width - outer),
+            };
+        }
+        let from = low.max(0.0).floor() as usize;
+        let to = (high.ceil() as usize).min(self.width());
+        let corridor = &self.columns[from.min(to)..to];
+        let inked = corridor
+            .iter()
+            .filter(|&&count| count > self.quiet_limit)
+            .count();
+        if !corridor.is_empty() && inked as f64 >= corridor.len() as f64 * CROSSING_COLUMN_SHARE {
+            GutterProbe::Crossing
+        } else {
+            GutterProbe::Blocked {
+                sparse_content: corridor.iter().any(|&count| count > self.clean_limit),
+            }
+        }
+    }
+}
+
+/// How a page abstaining on its own spread evidence resolves against a spread
+/// prior: a verified cut through the prior's corridor, a positive single page
+/// when protected content fills that corridor, or an honest fallback that
+/// names the conflict when the prior's cohort was strong enough to expect a
+/// spread.
+fn resolve_against_spread_prior(
+    original: &GrayImage,
+    analysis: &AnalysisImage<'_>,
+    gutter: &GutterProfile,
+    prior: DocumentPrior,
+    fallback_confidence: f64,
+    mut diagnostics: SplitDiagnostics,
+) -> SplitResult {
+    let width = gutter.width() as f64;
+    let median = prior
+        .cutter_ratio_median
+        .expect("a validated spread prior has a cutter");
+    // A prior without a corridor never passed the cohort gate. It may still
+    // back a cut between two page bodies close to its median, the observed
+    // valley an older reconciliation accepted, but not a one-sided sheet.
+    let (low, high, expected) = prior.cutter_corridor.map_or_else(
+        || {
+            let tolerance = match prior.agreement_strength {
+                strength if strength >= 0.80 => 0.10,
+                strength if strength >= 0.45 => 0.06,
+                _ => 0.035,
+            };
+            (median - tolerance, median + tolerance, median)
+        },
+        |corridor| {
+            (
+                corridor.low_ratio,
+                corridor.high_ratio,
+                corridor.expected_ratio,
+            )
+        },
+    );
+    let (low, high) = (low.max(0.28) * width, high.min(0.72) * width);
+    let expected = (expected * width).clamp(low, high);
+    let conflict = |reason, safe_cut: Option<f64>| {
+        prior.cutter_corridor.map(|corridor| CohortConflict {
+            expected_classification: CohortExpectedLayout::Spread,
+            support_count: corridor.anchor_count,
+            considered_count: corridor.considered_count,
+            reason,
+            verified_safe_cutter_ratio: safe_cut.map(|x| x / width.max(1.0)),
+        })
+    };
+    let mut suggested_keep_half = None;
+    let (reason, safe_cut) = match gutter.probe(low, high, expected) {
+        GutterProbe::Cut {
+            x,
+            left_occupied,
+            right_occupied,
+        } => {
+            let two_bodies = left_occupied && right_occupied;
+            let one_sided = left_occupied != right_occupied;
+            suggested_keep_half =
+                keep_half_suggestion(left_occupied, right_occupied, x / width.max(1.0));
+            if two_bodies || (one_sided && prior.cutter_corridor.is_some()) {
+                diagnostics.decision_x = x;
+                diagnostics.abstained = false;
+                diagnostics.evidence_product = COHORT_CUT_CONFIDENCE;
+                let mut result =
+                    spread_at(original, analysis, x, COHORT_CUT_CONFIDENCE, &diagnostics);
+                // The shadow band was read on the deskewed plane. Whatever
+                // it drops must be paper on the source raster as well, or
+                // the leaves meet at the verified column alone.
+                let (left_edge, right_edge) = result
+                    .diagnostics
+                    .fold_band
+                    .edges(result.cutter_x.unwrap_or_default(), original.width());
+                let to_gutter = |edge| scale_x(edge, original.width(), gutter.width());
+                if !gutter.clean(to_gutter(left_edge), to_gutter(right_edge)) {
+                    result = split_at(
+                        original.width(),
+                        original.height(),
+                        scale_x(x, gutter.width(), original.width()),
+                        fold_band_without_measurement(&diagnostics),
+                        LayoutClassification::TwoPageSpread,
+                        COHORT_CUT_CONFIDENCE,
+                        diagnostics,
+                    );
+                }
+                result.decision_basis = LayoutDecisionBasis::CohortReconciled;
+                return result;
+            }
+            (CohortConflictReason::AmbiguousLayout, Some(x))
+        }
+        GutterProbe::Crossing => {
+            let confidence = fallback_confidence.max(CROSSING_SINGLE_CONFIDENCE);
+            diagnostics.evidence_product = confidence;
+            return single(original.width(), original.height(), confidence, diagnostics);
+        }
+        GutterProbe::Blocked { sparse_content } => (
+            if sparse_content {
+                CohortConflictReason::ContentCrossesGutter
+            } else {
+                CohortConflictReason::NoSafeCutter
+            },
+            None,
+        ),
+    };
+    let mut result = abstaining_single(original, fallback_confidence, diagnostics);
+    result.cohort_conflict = conflict(reason, safe_cut);
+    result.suggested_keep_half = suggested_keep_half;
+    result
+}
+
+/// The leaf to keep, at the verified clean cut, when exactly one side of it
+/// holds content and the other is empty paper; never a guess from sparse ink.
+fn keep_half_suggestion(
+    left_occupied: bool,
+    right_occupied: bool,
+    cutter_ratio: f64,
+) -> Option<KeepHalfSuggestion> {
+    let side = match (left_occupied, right_occupied) {
+        (true, false) => LeafSide::Left,
+        (false, true) => LeafSide::Right,
+        _ => return None,
+    };
+    Some(KeepHalfSuggestion { side, cutter_ratio })
+}
+
+fn abstaining_single(
+    original: &GrayImage,
+    fallback_confidence: f64,
+    mut diagnostics: SplitDiagnostics,
+) -> SplitResult {
+    let confidence = fallback_confidence.min(ABSTENTION_MAX_CONFIDENCE);
+    diagnostics.abstained = true;
+    diagnostics.evidence_product = confidence;
+    let mut result = single(original.width(), original.height(), confidence, diagnostics);
+    result.decision_basis = LayoutDecisionBasis::AbstentionFallback;
+    result
 }
 
 fn whitespace_candidate(
@@ -3088,13 +3568,20 @@ fn strongest_three_product<const N: usize>(mut scores: [f64; N]) -> f64 {
     scores[N.saturating_sub(3)..].iter().product()
 }
 
+/// Reconciles one page's layout with its cohort's. `authoritative` is false
+/// for a whole-sheet fallback: it can never claim the confident-minority
+/// protection a positively proven local layout keeps, whatever its score.
+///
+/// A spread prior never switches a page to a spread here. That needs a cut
+/// verified on the page's own pixels, which only detection can measure (see
+/// [`detect_split_at_analysis_level_with_raw`]), so a cohort can never graft
+/// its median onto a sheet whose content sits there.
 #[allow(clippy::too_many_arguments)]
 pub fn reconcile_layout_decision(
     tier1_classification: LayoutClassification,
     tier1_confidence: f64,
     tier1_cutter_x: Option<f64>,
-    candidate_cutter_ratio: Option<f64>,
-    whitespace_score: f64,
+    authoritative: bool,
     width: usize,
     height: usize,
     prior: DocumentPrior,
@@ -3124,48 +3611,13 @@ pub fn reconcile_layout_decision(
         return decision;
     }
 
-    if tier1_confidence >= minimum_confidence {
+    if authoritative && tier1_confidence >= minimum_confidence {
         return decision;
     }
 
-    let reconciled_cutter = match prior.dominant_layout {
-        LayoutClassification::TwoPageSpread => {
-            let median = prior
-                .cutter_ratio_median
-                .expect("validated spread prior has a cutter");
-            candidate_cutter_ratio.and_then(|ratio| {
-                let has_plausible_valley =
-                    whitespace_score >= 0.15 && (0.28..=0.72).contains(&ratio);
-                if !has_plausible_valley {
-                    return None;
-                }
-                if (ratio - median).abs() <= 0.035 {
-                    return Some(ratio * width as f64);
-                }
-                if whitespace_score >= 0.65 && agreement >= 0.45 && (ratio - median).abs() <= 0.06 {
-                    return Some(ratio * width as f64);
-                }
-                // A strong cluster prior already incorporates both dominant
-                // layout support and cutter consistency. On sparse pages the
-                // broadest quiet run can sit away from a faint physical seam;
-                // accept any still-nearby observed valley, but use the stable
-                // document median rather than the ambiguous local midpoint.
-                (agreement >= 0.80 && (ratio - median).abs() <= 0.10)
-                    .then_some(median * width as f64)
-            })
-        }
-        LayoutClassification::SingleUncutPage => None,
-        LayoutClassification::PageWithOffcut => {
-            decision.confidence *= 1.0 - agreement * 0.5;
-            decision.reconciliation.cluster_agreement = -agreement;
-            return decision;
-        }
-    };
-    let can_reconcile = prior.dominant_layout == LayoutClassification::SingleUncutPage
-        || reconciled_cutter.is_some();
-    if can_reconcile {
+    if prior.dominant_layout == LayoutClassification::SingleUncutPage {
         decision.classification = prior.dominant_layout;
-        decision.cutter_x = reconciled_cutter;
+        decision.cutter_x = None;
         decision.confidence = confidence_with_document_agreement(decision.confidence, agreement);
         decision.reconciliation.reconciled = true;
         decision.reconciliation.cluster_agreement = agreement;
@@ -3175,6 +3627,27 @@ pub fn reconcile_layout_decision(
     }
     decision
 }
+
+/// The cohort backs a page's layout when it changed that layout, or when it
+/// strongly agrees with a whole-sheet fallback that could not prove its own.
+pub(crate) fn reconciled_decision_basis(
+    local: LayoutDecisionBasis,
+    decision: &LayoutDecision,
+    prior: DocumentPrior,
+) -> LayoutDecisionBasis {
+    let backs_fallback = local == LayoutDecisionBasis::AbstentionFallback
+        && decision.classification == prior.dominant_layout
+        && decision.reconciliation.cluster_agreement >= COHORT_BACKED_FALLBACK_AGREEMENT;
+    if decision.reconciliation.reconciled || backs_fallback {
+        LayoutDecisionBasis::CohortReconciled
+    } else {
+        local
+    }
+}
+
+/// How strongly a cohort must agree before it vouches for a fallback page
+/// that already holds the cohort's layout.
+const COHORT_BACKED_FALLBACK_AGREEMENT: f64 = 0.60;
 
 fn confidence_with_document_agreement(page_confidence: f64, agreement: f64) -> f64 {
     1.0 - (1.0 - page_confidence.clamp(0.0, 1.0)) * (1.0 - agreement.clamp(0.0, 1.0))
@@ -3730,7 +4203,9 @@ fn scale_x(x: f64, from_width: usize, to_width: usize) -> f64 {
 /// The result detection returns for an already-resolved single-region layout,
 /// without inspecting pixels.
 pub(crate) fn single_page(width: usize, height: usize) -> SplitResult {
-    single(width, height, 1.0, SplitDiagnostics::default())
+    let mut result = single(width, height, 1.0, SplitDiagnostics::default());
+    result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+    result
 }
 
 fn single(
@@ -3753,6 +4228,9 @@ fn single(
         split_seam: None,
         diagnostics,
         reconciliation,
+        decision_basis: LayoutDecisionBasis::LocalEvidence,
+        cohort_conflict: None,
+        suggested_keep_half: None,
     }
 }
 
@@ -3779,6 +4257,9 @@ fn split_at(
         split_seam: None,
         diagnostics,
         reconciliation,
+        decision_basis: LayoutDecisionBasis::LocalEvidence,
+        cohort_conflict: None,
+        suggested_keep_half: None,
     }
 }
 
@@ -4503,6 +4984,7 @@ mod tests {
                     agreement_strength: 0.9,
                     stroke_width_median_px: None,
                     x_height_median_px: None,
+                    cutter_corridor: None,
                 },
             );
             assert_eq!(local.classification, layout);
@@ -4703,7 +5185,10 @@ mod tests {
             agreement_strength: 0.90,
             stroke_width_median_px: None,
             x_height_median_px: None,
+            cutter_corridor: None,
         };
+        // A weak spread a single-page cohort reconciles loses its cutter; the
+        // shadow measured at that cutter must not survive it.
         let mut moved = split_at(
             1200,
             800,
@@ -4717,15 +5202,23 @@ mod tests {
                 ..SplitDiagnostics::default()
             },
         );
-        moved.classification = LayoutClassification::SingleUncutPage;
-        moved.apply_document_prior(1200, 800, prior);
-        assert_eq!(moved.cutter_x, Some(600.0));
+        moved.apply_document_prior(
+            1200,
+            800,
+            DocumentPrior {
+                dominant_layout: LayoutClassification::SingleUncutPage,
+                cutter_ratio_median: None,
+                ..prior
+            },
+        );
+        assert_eq!(moved.classification, LayoutClassification::SingleUncutPage);
+        assert_eq!(moved.cutter_x, None);
         assert_eq!(
             moved.diagnostics.fold_band,
             FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated)
         );
-        assert_eq!(moved.pages[0].points[1].x, 600.0);
-        assert_eq!(moved.pages[1].points[0].x, 600.0);
+        assert_eq!(moved.pages.len(), 1);
+        assert_eq!(moved.pages[0].points[1].x, 1200.0);
 
         let mut kept = split_at(
             1200,
@@ -4758,7 +5251,10 @@ mod tests {
             agreement_strength: 0.90,
             stroke_width_median_px: None,
             x_height_median_px: None,
+            cutter_corridor: None,
         };
+        // A weak spread a single-page cohort reconciles loses its cutter; the
+        // shadow measured at that cutter must not survive it.
         let mut moved = split_at(
             1200,
             800,
@@ -4772,8 +5268,15 @@ mod tests {
                 ..SplitDiagnostics::default()
             },
         );
-        moved.classification = LayoutClassification::SingleUncutPage;
-        moved.apply_document_prior(1200, 800, prior);
+        moved.apply_document_prior(
+            1200,
+            800,
+            DocumentPrior {
+                dominant_layout: LayoutClassification::SingleUncutPage,
+                cutter_ratio_median: None,
+                ..prior
+            },
+        );
 
         let diagnostics = serde_json::to_value(moved.diagnostics).unwrap();
         assert_eq!(diagnostics["foldBand"]["reason"], "cutter-invalidated");
@@ -5201,7 +5704,7 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_layout_decision_accepts_corroborated_central_valley_within_six_percent() {
+    fn a_spread_prior_never_grafts_its_median_onto_a_weak_single_page() {
         let prior = DocumentPrior {
             dominant_layout: LayoutClassification::TwoPageSpread,
             cutter_ratio_median: Some(0.50),
@@ -5209,30 +5712,305 @@ mod tests {
                 width: 1200.0,
                 height: 800.0,
             },
-            agreement_strength: 0.60,
+            agreement_strength: 0.90,
             stroke_width_median_px: None,
             x_height_median_px: None,
+            cutter_corridor: None,
         };
-        let reconciled = reconcile_layout_decision(
+        // Only detection can verify a cut on the page's own pixels; the
+        // reconciliation arithmetic keeps the page whole and records that it
+        // disagrees with its cohort.
+        let kept = reconcile_layout_decision(
             LayoutClassification::SingleUncutPage,
             0.35,
             None,
-            Some(0.545), // 0.045 from 0.50 median -> inside 0.06 wide tolerance
-            0.72,        // strong whitespace valley (>= 0.65)
+            true,
             1200,
             800,
             prior,
             0.60,
         );
-        assert_eq!(
-            reconciled.classification,
+        assert_eq!(kept.classification, LayoutClassification::SingleUncutPage);
+        assert_eq!(kept.cutter_x, None);
+        assert!(!kept.reconciliation.reconciled);
+        assert!(kept.reconciliation.cluster_agreement < 0.0);
+
+        // A whole-sheet fallback never holds the confident-minority guarantee,
+        // whatever score it carries.
+        let fallback = reconcile_layout_decision(
             LayoutClassification::TwoPageSpread,
-            "corroborated central valley within 6% of cohort median must reconcile to spread: {reconciled:#?}"
+            0.95,
+            Some(600.0),
+            false,
+            1200,
+            800,
+            DocumentPrior {
+                dominant_layout: LayoutClassification::SingleUncutPage,
+                cutter_ratio_median: None,
+                ..prior
+            },
+            0.60,
         );
-        let cutter = reconciled.cutter_x.expect("reconciled spread has a cutter");
+        assert_eq!(
+            fallback.classification,
+            LayoutClassification::SingleUncutPage
+        );
+        assert!(fallback.reconciliation.reconciled);
+    }
+
+    fn cohort_prior(corridor: Option<CutterCorridor>) -> DocumentPrior {
+        DocumentPrior {
+            dominant_layout: LayoutClassification::TwoPageSpread,
+            cutter_ratio_median: Some(0.53),
+            cluster_dims: ClusterDimensions {
+                width: 980.0,
+                height: 684.0,
+            },
+            agreement_strength: 0.85,
+            stroke_width_median_px: None,
+            x_height_median_px: None,
+            cutter_corridor: corridor,
+        }
+    }
+
+    const CPA_CORRIDOR: CutterCorridor = CutterCorridor {
+        low_ratio: 0.44,
+        high_ratio: 0.58,
+        expected_ratio: 0.53,
+        anchor_count: 8,
+        considered_count: 9,
+    };
+
+    fn resolve_with_prior(gray: &GrayImage, prior: DocumentPrior) -> SplitResult {
+        let analysis = prepare_analysis(gray, 150.0, true, None);
+        let gutter = analysis.source_gutter();
+        resolve_against_spread_prior(
+            gray,
+            &analysis,
+            &gutter,
+            prior,
+            0.0,
+            SplitDiagnostics::default(),
+        )
+    }
+
+    #[test]
+    fn a_cohort_cut_stays_in_the_sheets_own_gutter_instead_of_the_median() {
+        // CPA page 48: the right leaf starts before the cohort's median
+        // cutter. Cutting at the median would slice its first column.
+        let mut gray = GrayImage::new(980, 684, 245);
+        add_text_lines(&mut gray, 60, 436);
+        add_text_lines(&mut gray, 492, 920);
+        let result = resolve_with_prior(&gray, cohort_prior(Some(CPA_CORRIDOR)));
+        assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+        assert_eq!(result.decision_basis, LayoutDecisionBasis::CohortReconciled);
+        let cutter = result.cutter_x.unwrap();
         assert!(
-            (cutter - 654.0).abs() <= 1.0,
-            "reconciled cutter {cutter} should use the valley at 654.0"
+            (446.0..=482.0).contains(&cutter),
+            "the cut keeps a clearance from both columns: {cutter}"
         );
+        assert!(result.cohort_conflict.is_none());
+    }
+
+    #[test]
+    fn a_cohort_cut_on_a_skewed_sheet_never_slices_source_space_ink() {
+        // A right-only leaf scanned 3 degrees off: its text block starts left
+        // of the median cutter at the top and right of it at the bottom. The
+        // cutter is a straight source-space column, so the cut it emits must
+        // clear the block on the unrotated pixels, not only after deskew.
+        let mut level = GrayImage::new(980, 684, 245);
+        add_text_lines(&mut level, 470, 920);
+        let tilted = rotate_gray(&level, 3.0);
+        let result = resolve_with_prior(&tilted, cohort_prior(Some(CPA_CORRIDOR)));
+        let ink_left_of = |edge: f64| {
+            (0..tilted.height())
+                .flat_map(|y| (0..tilted.width()).map(move |x| (x, y)))
+                .filter(|&(x, y)| (x as f64) < edge && tilted.get(x, y) < 128)
+                .count()
+        };
+        match result.classification {
+            LayoutClassification::TwoPageSpread => {
+                let right_leaf_left = result.pages[1].points[0].x;
+                assert_eq!(ink_left_of(right_leaf_left), 0, "{result:?}");
+            }
+            _ => assert_eq!(result.pages.len(), 1, "{result:?}"),
+        }
+    }
+
+    #[test]
+    fn a_keep_half_suggestion_carries_the_verified_cut_of_an_off_center_sheet() {
+        // A blank left side and a text block starting at x=438, short of the
+        // middle: keeping the right half at 50% would slice 52 px of text.
+        let mut gray = GrayImage::new(980, 684, 245);
+        add_text_lines(&mut gray, 438, 920);
+        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
+        assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
+        let suggestion = result.suggested_keep_half.expect("{result:?}");
+        assert_eq!(suggestion.side, LeafSide::Right);
+        let cutter = suggestion.cutter_ratio * 980.0;
+        assert!(
+            cutter < 438.0,
+            "the kept half starts before its text: {cutter}"
+        );
+        let mut mirrored = GrayImage::new(980, 684, 245);
+        add_text_lines(&mut mirrored, 60, 542);
+        let mirrored = detect_split(&mirrored, 150.0, LayoutMode::Auto, None);
+        let suggestion = mirrored.suggested_keep_half.expect("{mirrored:?}");
+        assert_eq!(suggestion.side, LeafSide::Left);
+        assert!(
+            suggestion.cutter_ratio * 980.0 > 980.0 - 438.0,
+            "{suggestion:?}"
+        );
+    }
+
+    #[test]
+    fn a_cohort_admits_a_one_sided_leaf_only_when_its_corridor_passed_the_gate() {
+        // CPA page 72: two columns on the left leaf, nothing on the right.
+        let mut gray = GrayImage::new(980, 684, 245);
+        add_text_lines(&mut gray, 66, 228);
+        add_text_lines(&mut gray, 262, 440);
+        let gated = resolve_with_prior(&gray, cohort_prior(Some(CPA_CORRIDOR)));
+        assert_eq!(gated.classification, LayoutClassification::TwoPageSpread);
+        assert!(gated.cutter_x.unwrap() > 450.0);
+
+        // A prior that never passed the cohort gate cannot vouch for a blank
+        // leaf, and it names no conflict it was not strong enough to hold.
+        assert_eq!(gated.suggested_keep_half, None);
+        let ungated = resolve_with_prior(&gray, cohort_prior(None));
+        let suggestion = ungated.suggested_keep_half.unwrap();
+        assert_eq!(suggestion.side, LeafSide::Left);
+        // The suggestion carries its verified cut, clear of the left column.
+        assert!(suggestion.cutter_ratio * 980.0 >= 440.0, "{suggestion:?}");
+        assert_eq!(
+            ungated.classification,
+            LayoutClassification::SingleUncutPage
+        );
+        assert_eq!(
+            ungated.decision_basis,
+            LayoutDecisionBasis::AbstentionFallback
+        );
+        assert!(ungated.confidence <= ABSTENTION_MAX_CONFIDENCE);
+        assert!(ungated.cohort_conflict.is_none());
+
+        // Two page bodies near its median are what an ungated prior accepted.
+        let mut bilateral = gray.clone();
+        add_text_lines(&mut bilateral, 560, 920);
+        let two_bodies = resolve_with_prior(&bilateral, cohort_prior(None));
+        assert_eq!(
+            two_bodies.classification,
+            LayoutClassification::TwoPageSpread
+        );
+    }
+
+    #[test]
+    fn content_across_the_corridor_is_single_page_proof_and_sparse_content_a_conflict() {
+        let mut crossing = GrayImage::new(980, 684, 245);
+        add_text_lines(&mut crossing, 60, 920);
+        let proven = resolve_with_prior(&crossing, cohort_prior(Some(CPA_CORRIDOR)));
+        assert_eq!(proven.classification, LayoutClassification::SingleUncutPage);
+        assert_eq!(proven.decision_basis, LayoutDecisionBasis::LocalEvidence);
+        assert!(proven.confidence >= CROSSING_SINGLE_CONFIDENCE);
+        assert!(proven.cohort_conflict.is_none());
+
+        // One title line across the middle blocks every cut without proving
+        // one page: the sheet stays whole and names the conflict.
+        let mut sparse = GrayImage::new(980, 684, 245);
+        for x in 300..700 {
+            sparse.set(x, 300, 20);
+            sparse.set(x, 301, 20);
+        }
+        let unresolved = resolve_with_prior(&sparse, cohort_prior(Some(CPA_CORRIDOR)));
+        assert_eq!(
+            unresolved.classification,
+            LayoutClassification::SingleUncutPage
+        );
+        assert_eq!(
+            unresolved.decision_basis,
+            LayoutDecisionBasis::AbstentionFallback
+        );
+        let conflict = unresolved.cohort_conflict.unwrap();
+        assert_eq!(conflict.reason, CohortConflictReason::ContentCrossesGutter);
+        assert_eq!(
+            conflict.expected_classification,
+            CohortExpectedLayout::Spread
+        );
+        assert_eq!((conflict.support_count, conflict.considered_count), (8, 9));
+        assert_eq!(conflict.verified_safe_cutter_ratio, None);
+    }
+
+    #[test]
+    fn an_unobserved_spread_cue_is_never_single_page_certainty() {
+        // CPA page 54: the widest quiet run sits outside the central gate, so
+        // the spread gates never measure anything. The fallback abstains.
+        let mut gray = GrayImage::new(980, 684, 245);
+        for x in 704..772 {
+            for y in 66..82 {
+                if x % 13 < 2 || y < 68 {
+                    gray.set(x, y, 20);
+                }
+            }
+        }
+        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
+        assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
+        assert_eq!(
+            result.decision_basis,
+            LayoutDecisionBasis::AbstentionFallback
+        );
+        assert!(result.confidence <= ABSTENTION_MAX_CONFIDENCE, "{result:?}");
+        // The empty left leaf is measured, not inferred from sparse ink.
+        assert_eq!(
+            result.suggested_keep_half.map(|suggestion| suggestion.side),
+            Some(LeafSide::Right)
+        );
+
+        // Portrait geometry and text across the middle are positive proof.
+        let mut portrait = GrayImage::new(684, 980, 245);
+        add_text_lines(&mut portrait, 60, 620);
+        let portrait = detect_split(&portrait, 150.0, LayoutMode::Auto, None);
+        assert_eq!(portrait.decision_basis, LayoutDecisionBasis::LocalEvidence);
+        let mut crossing = GrayImage::new(980, 684, 245);
+        add_text_lines(&mut crossing, 60, 920);
+        let crossing = detect_split(&crossing, 150.0, LayoutMode::Auto, None);
+        assert_eq!(crossing.decision_basis, LayoutDecisionBasis::LocalEvidence);
+        assert!(crossing.confidence >= 0.60, "{crossing:?}");
+
+        // An explicit choice says so.
+        let forced = detect_split(&gray, 150.0, LayoutMode::Single, None);
+        assert_eq!(forced.decision_basis, LayoutDecisionBasis::ExplicitOverride);
+    }
+
+    #[test]
+    fn a_corridor_validates_its_order_and_only_rides_on_a_spread_prior() {
+        assert!(cohort_prior(Some(CPA_CORRIDOR)).validate().is_ok());
+        for corridor in [
+            CutterCorridor {
+                expected_ratio: 0.60,
+                ..CPA_CORRIDOR
+            },
+            CutterCorridor {
+                anchor_count: 0,
+                ..CPA_CORRIDOR
+            },
+            CutterCorridor {
+                anchor_count: 10,
+                ..CPA_CORRIDOR
+            },
+            CutterCorridor {
+                low_ratio: f64::NAN,
+                ..CPA_CORRIDOR
+            },
+        ] {
+            assert!(
+                cohort_prior(Some(corridor)).validate().is_err(),
+                "{corridor:?}"
+            );
+        }
+        assert!(DocumentPrior {
+            dominant_layout: LayoutClassification::SingleUncutPage,
+            cutter_ratio_median: None,
+            ..cohort_prior(Some(CPA_CORRIDOR))
+        }
+        .validate()
+        .is_err());
     }
 }

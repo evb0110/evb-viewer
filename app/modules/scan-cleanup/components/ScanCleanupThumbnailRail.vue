@@ -218,6 +218,7 @@ import type {
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {getScanCleanupPageOverride, isScanCleanupPageOverrideInherited} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
@@ -226,6 +227,7 @@ import type {IDocumentPageSource} from '@app/modules/document-viewer/public';
 import {
     isScanCleanupPageFlagged,
     resolveScanCleanupPageFindingEvidence,
+    type IScanCleanupPageLayoutReview,
     scanCleanupLayoutLabel,
     scanCleanupOutputModeShortLabel,
     scanCleanupPageAttentionHints,
@@ -257,6 +259,8 @@ const {
     recommendedOutputModes = undefined,
     textAxes = undefined,
     reviewEvidence = undefined,
+    layoutReviews = undefined,
+    sizeReviews = undefined,
     disabled,
     canRedetect = false,
     processedPages = undefined,
@@ -281,6 +285,10 @@ const {
     textAxes?: ReadonlyMap<number, IScanCleanupTextAxis>;
     /** Every page detection left a question about, including pages without a current result. */
     reviewEvidence?: ReadonlyMap<number, IScanCleanupPageReviewEvidence>;
+    /** Pages whose current result leaves a layout question, with its evidence. */
+    layoutReviews?: ReadonlyMap<number, IScanCleanupPageLayoutReview>;
+    /** Each page's open, settled effect on the matched page size. */
+    sizeReviews?: ReadonlyMap<number, IScanCleanupMatchedSizeReviewEntry>;
     disabled: boolean;
     canRedetect?: boolean;
     processedPages?: ReadonlySet<number>;
@@ -307,15 +315,24 @@ function isRailPage(page: number) {
     return Number.isInteger(page) && page >= 1 && page <= railPageCount.value;
 }
 
-function findingEvidence(page: number) {
-    return resolveScanCleanupPageFindingEvidence(page, confidences, textAxes, reviewEvidence);
+// The facts the page's findings are about. A page that left the bounded
+// result window keeps the verdict its review evidence recorded.
+function findingFacts(page: number, override: IScanCleanupPageOverride) {
+    const evidence = resolveScanCleanupPageFindingEvidence(page, confidences, textAxes, reviewEvidence, layoutReviews);
+    return {
+        ...evidence,
+        classification: classifications.get(page) ?? evidence.classification,
+        override,
+        sizeReview: sizeReviews?.get(page),
+    };
 }
 
-// Only pages detection has reported on can need review, so the flag test runs
-// over those entries, never over every page of a large document.
+// Only pages detection or the matched-size plan has named can need review, so
+// the flag test runs over those entries, never over every page of a large
+// document.
 const flaggedPages = computed(() => {
     const candidates = new Set<number>();
-    for (const pages of [confidences.keys(), textAxes?.keys() ?? [], reviewEvidence?.keys() ?? []]) {
+    for (const pages of [confidences.keys(), textAxes?.keys() ?? [], reviewEvidence?.keys() ?? [], sizeReviews?.keys() ?? []]) {
         for (const page of pages) {
             if (isRailPage(page)) {
                 candidates.add(page);
@@ -323,12 +340,7 @@ const flaggedPages = computed(() => {
         }
     }
     return [...candidates]
-        .filter((page) =>
-            isScanCleanupPageFlagged({
-                ...findingEvidence(page),
-                override: pageOverride(page),
-            }),
-        )
+        .filter((page) => isScanCleanupPageFlagged(findingFacts(page, pageOverride(page))))
         .sort((left, right) => left - right);
 });
 const flaggedCount = computed(() => flaggedPages.value.length);
@@ -412,6 +424,15 @@ const orderedSource = computed<IDocumentPageSource | null>(() => {
     };
 });
 const leaderPosition = computed(() => Math.max(1, orderedPages.value.positionOf(selectionLeader)));
+
+defineExpose({
+    /** Narrows the rail to the pages that need review, as its own toggle does. */
+    showNeedsReview() {
+        if (!disabled && flaggedCount.value > 0) {
+            needsReviewOnly.value = true;
+        }
+    },
+});
 
 const railRoot = useTemplateRef<HTMLElement>('railRoot');
 const thumbnailList = useTemplateRef<{revealPage?: (position: number) => Promise<unknown>}>('thumbnailList');
@@ -565,11 +586,7 @@ function statusSummary(page: number, override: IScanCleanupPageOverride) {
 }
 
 function attentionText(page: number, override: IScanCleanupPageOverride) {
-    return scanCleanupPageAttentionHints(t, {
-        ...findingEvidence(page),
-        classification: classifications.get(page),
-        override,
-    })
+    return scanCleanupPageAttentionHints(t, findingFacts(page, override))
         .map((hint) => hint.text)
         .join(' ');
 }

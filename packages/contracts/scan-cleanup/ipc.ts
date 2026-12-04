@@ -3,9 +3,12 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
 import type {
+    IScanCleanupCohortConflict,
+    IScanCleanupKeepHalfSuggestion,
     IScanCleanupDocumentPrior,
     TScanCleanupBinarizationMethod,
     TScanCleanupLayoutClassification,
+    TScanCleanupLayoutDecisionBasis,
     TScanCleanupOutputHalf,
     TScanCleanupOutputMode,
     TScanCleanupOutputModeRecommendationReason,
@@ -26,6 +29,7 @@ import type {
 } from '@contracts/scan-cleanup/nativeWire.generated';
 import type {TScanCleanupProgress} from '@contracts/scan-cleanup/progress';
 import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type {IScanCleanupMatchedSizeReview} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import type {TJobId, TRequestId} from '@contracts/shared';
 import type {TEpochMs} from '@contracts/timestamps';
 import type {TPageNumber} from '@contracts/pageNumbers';
@@ -264,6 +268,11 @@ interface IScanCleanupPreviewWire {
     pageMetadata: IScanCleanupPreviewPageMetadata;
     /** Names this completed base, so a detail request refines exactly it. */
     basePreviewId?: string;
+    /**
+     * Which outputs cause the matched page size this base was planned on. Only
+     * a base preview of the current request carries it; detail tiles never do.
+     */
+    matchedSizeReview?: IScanCleanupMatchedSizeReview;
 }
 /** `staleBase`: the host no longer holds the base a detail request named. */
 export type TScanCleanupPreviewWireResult = {canceled: true; staleBase?: true} | IScanCleanupPreviewWire;
@@ -323,6 +332,14 @@ export interface IScanCleanupDetectionResult {
     sourcePageMetadata?: IScanCleanupSourcePageMetadata;
     pagePlanEvidence?: IScanCleanupPagePlanEvidence;
     splitDiagnostics?: SplitDiagnostics;
+    /** What the layout rests on. Absent from results recorded before it existed: unknown, never proof. */
+    layoutDecisionBasis?: TScanCleanupLayoutDecisionBasis;
+    /** The page's own first-pass confidence, beside the reconciled `confidence`. */
+    firstPassConfidence?: number;
+    /** Present only while the page stays unresolved against a strong same-geometry cohort. */
+    cohortConflict?: IScanCleanupCohortConflict;
+    /** On a whole-sheet fallback only: the half to keep, at its verified cut. */
+    suggestedKeepHalf?: IScanCleanupKeepHalfSuggestion;
 }
 
 /** Why a job failed, in a form the renderer localizes. */
@@ -345,6 +362,11 @@ export type TScanCleanupDetectionJobState = {
      * still names a page whose full result left the renderer.
      */
     reviewEvidence?: IScanCleanupPageReviewEvidence[];
+    /**
+     * Which outputs cause the matched page size, from the completed run's
+     * settled canvas decision. Only a completed job carries it.
+     */
+    matchedSizeReview?: IScanCleanupMatchedSizeReview;
     detectionResultStoreId?: string;
     placementAnchorSummary?: IScanCleanupPlacementAnchorSummary;
     results: IScanCleanupDetectionResult[];

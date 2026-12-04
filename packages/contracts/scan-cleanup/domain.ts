@@ -24,6 +24,26 @@ const safeFiniteNumber = v.pipe(
     v.check((value) => Math.abs(value) <= Number.MAX_SAFE_INTEGER),
 );
 const positiveFiniteNumber = v.pipe(safeFiniteNumber, v.minValue(Number.MIN_VALUE));
+const cutterRatio = v.pipe(v.number(), v.finite(), v.minValue(0.2), v.maxValue(0.8));
+const voteCount = v.pipe(v.number(), v.finite(), v.integer(), v.minValue(0), v.maxValue(Number.MAX_SAFE_INTEGER));
+
+/**
+ * Where a spread cohort's accepted cutters fall and where this page's nearest
+ * anchors put its own. Only a cohort that passed the native gate carries it.
+ */
+const SCAN_CLEANUP_CUTTER_CORRIDOR_SCHEMA = v.pipe(
+    v.strictObject({
+        lowRatio: cutterRatio,
+        highRatio: cutterRatio,
+        expectedRatio: cutterRatio,
+        anchorCount: v.pipe(voteCount, v.minValue(1)),
+        consideredCount: voteCount,
+    }),
+    v.check(
+        (value) =>
+            value.lowRatio <= value.expectedRatio && value.expectedRatio <= value.highRatio && value.anchorCount <= value.consideredCount,
+    ),
+);
 
 export const SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA = v.message(
     v.pipe(
@@ -37,13 +57,61 @@ export const SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA = v.message(
             agreementStrength: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)),
             strokeWidthMedianPx: v.optional(positiveFiniteNumber),
             xHeightMedianPx: v.optional(positiveFiniteNumber),
+            cutterCorridor: v.optional(SCAN_CLEANUP_CUTTER_CORRIDOR_SCHEMA),
         }),
         v.check((value) => value.dominantLayout !== 'two-page-spread' || value.cutterRatioMedian !== null),
+        v.check((value) => value.cutterCorridor === undefined || value.dominantLayout === 'two-page-spread'),
     ),
     'invalid scan-cleanup document prior',
 );
 
 export type IScanCleanupDocumentPrior = v.InferOutput<typeof SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA>;
+
+/**
+ * What a page's layout rests on. A fallback is not proof: detection looked for
+ * a spread, could not verify one, and kept the whole sheet.
+ */
+export const SCAN_CLEANUP_LAYOUT_DECISION_BASES = [
+    'local-evidence',
+    'explicit-override',
+    'cohort-reconciled',
+    'abstention-fallback',
+] as const;
+export type TScanCleanupLayoutDecisionBasis = (typeof SCAN_CLEANUP_LAYOUT_DECISION_BASES)[number];
+
+/**
+ * A sheet kept whole although a strong same-geometry cohort expects a spread,
+ * because no cut could be verified on its own pixels.
+ */
+export const SCAN_CLEANUP_COHORT_CONFLICT_SCHEMA = v.message(
+    v.pipe(
+        v.strictObject({
+            expectedClassification: v.picklist(['single', 'spread'] as const),
+            supportCount: voteCount,
+            consideredCount: voteCount,
+            reason: v.picklist(['no-safe-cutter', 'content-crosses-gutter', 'ambiguous-layout'] as const),
+            verifiedSafeCutterRatio: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1))),
+        }),
+        v.check((value) => value.supportCount <= value.consideredCount),
+    ),
+    'invalid scan-cleanup cohort conflict',
+);
+export type IScanCleanupCohortConflict = v.InferOutput<typeof SCAN_CLEANUP_COHORT_CONFLICT_SCHEMA>;
+
+/**
+ * On a whole-sheet fallback only: the one half a verified clean cut leaves
+ * holding content, the other being measured empty paper, and that cut as a
+ * fraction of the sheet's width. Keeping the half anywhere else could slice
+ * the content the cut was verified to clear.
+ */
+export const SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA = v.message(
+    v.strictObject({
+        side: v.picklist(['left', 'right'] as const),
+        cutterRatio: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)),
+    }),
+    'invalid scan-cleanup keep-half suggestion',
+);
+export type IScanCleanupKeepHalfSuggestion = v.InferOutput<typeof SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA>;
 
 export const SCAN_CLEANUP_LAYOUT_MODES = ['auto', 'force-single', 'force-two-page'] as const;
 export type TScanCleanupLayoutMode = (typeof SCAN_CLEANUP_LAYOUT_MODES)[number];

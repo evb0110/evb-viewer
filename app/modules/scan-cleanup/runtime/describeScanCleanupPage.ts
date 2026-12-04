@@ -1,24 +1,35 @@
 import type {TTranslateFn, TTranslationKey} from '@i18n-app';
 import type {
+    IScanCleanupCohortConflict,
     IScanCleanupContentAcceptedTrim,
+    IScanCleanupKeepHalfSuggestion,
     IScanCleanupContentBlockEvidence,
     IScanCleanupPageOutputDiagnostics,
     IScanCleanupPageOverride,
     IScanCleanupPreviewMetadata,
     IScanCleanupPreviewPageMetadata,
     IScanCleanupTextAxis,
+    TScanCleanupLayoutDecisionBasis,
     TScanCleanupOutputMode,
     TScanCleanupOutputModeRecommendationReason,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     type IScanCleanupPageReviewEvidence,
-    SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE,
+    resolveScanCleanupPageReviewReasons,
 } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 
 type TLayoutClassification = IScanCleanupPreviewMetadata['layoutClassification'];
 
+/** The layout evidence behind a page's open layout question, when detection left one. */
+export interface IScanCleanupPageLayoutReview {
+    decisionBasis?: TScanCleanupLayoutDecisionBasis | undefined;
+    cohortConflict?: IScanCleanupCohortConflict | undefined;
+    suggestedKeepHalf?: IScanCleanupKeepHalfSuggestion | undefined;
+}
+
 /** What detection and the user's edits say about one source page. */
-export interface IScanCleanupPageFacts {
+export interface IScanCleanupPageFacts extends IScanCleanupPageLayoutReview {
     classification: TLayoutClassification | undefined;
     diagnostics: IScanCleanupPreviewPageMetadata | undefined;
     layoutConfidence: number | undefined;
@@ -27,6 +38,11 @@ export interface IScanCleanupPageFacts {
     recommendedOutputModeConfidence: number | undefined;
     recommendedOutputModeReason: TScanCleanupOutputModeRecommendationReason | undefined;
     textAxis: IScanCleanupTextAxis | undefined;
+    /**
+     * The page's settled, unacknowledged effect on the matched page size, when
+     * the planner that chose that size named it.
+     */
+    sizeReview?: IScanCleanupMatchedSizeReviewEntry | undefined;
 }
 
 export interface IScanCleanupPageDiagnosticGroup {
@@ -103,29 +119,74 @@ function formatConfidence(t: TTranslateFn, value: number | null | undefined) {
     return value === null || value === undefined ? t('scanCleanup.pages.diagnostics.unavailable') : `${Math.round(value * 100)}%`;
 }
 
-/** An open question about one page that the person cleaning it should answer. */
-export type TScanCleanupPageFinding = 'low-confidence-layout' | 'sideways-text';
+/**
+ * An open question about one page that the person cleaning it should answer.
+ * A page has at most one layout finding: the strongest reason its automatic
+ * layout is unsettled, or `layout-size` when an automatic single page has no
+ * other question but materially changes the matched page size. A size effect
+ * on a page whose layout is settled or chosen is `matched-size`. Sideways text
+ * is independent of both.
+ */
+export type TScanCleanupLayoutFinding = 'cohort-conflict' | 'layout-fallback' | 'low-confidence-layout' | 'layout-size';
+export type TScanCleanupPageFinding = TScanCleanupLayoutFinding | 'matched-size' | 'sideways-text';
 
-type TScanCleanupPageFindingFacts = Pick<IScanCleanupPageFacts, 'layoutConfidence' | 'override' | 'textAxis'>;
+type TScanCleanupPageFindingFacts = Pick<IScanCleanupPageFacts, 'layoutConfidence' | 'override' | 'textAxis'> &
+    Partial<Pick<IScanCleanupPageFacts, 'classification' | 'decisionBasis' | 'cohortConflict' | 'sizeReview'>>;
 
 /**
- * The one test of whether a page needs review: a layout detection was unsure
- * about while the page still follows it, or text that runs sideways on an
- * unrotated page. Choosing a layout or a rotation answers the question. It
- * translates nothing, so the rail can run it over every page detection has
- * reported on, and the rail's filter, its warning marks and the Pages tab's
- * findings can never disagree.
+ * The automatic layout a finding is about. A page whose result left the
+ * bounded window may have no verdict here, but a size entry still proves it:
+ * a leaf comes from a spread, a whole-sheet output from a single page.
+ */
+export function scanCleanupFindingClassification(
+    facts: Partial<Pick<IScanCleanupPageFacts, 'classification' | 'sizeReview'>>,
+): TLayoutClassification | undefined {
+    if (facts.classification !== undefined || facts.sizeReview === undefined) {
+        return facts.classification;
+    }
+    return facts.sizeReview.half === 'whole' ? 'single-uncut-page' : 'two-page-spread';
+}
+
+function isAutomaticSpread(facts: Partial<Pick<TScanCleanupPageFindingFacts, 'classification' | 'sizeReview'>>) {
+    return scanCleanupFindingClassification(facts) === 'two-page-spread';
+}
+
+/**
+ * The one test of whether a page needs review, and why. Detection's open
+ * layout questions (an unsure verdict, a whole-sheet fallback, a sheet that
+ * disagrees with its same-size cohort) hold while the page still follows
+ * detection; sideways text holds while it is unturned; a settled effect on
+ * the matched page size holds while the page is in the output and the user
+ * has not kept that size. A layout question and a size effect on the same
+ * page are one finding, so a page is counted once. It translates nothing, so
+ * the rail can run it over every page detection has reported on, and the
+ * rail's filter, its warning marks and the Page tab's findings can never
+ * disagree.
  */
 export function scanCleanupPageFindings(facts: TScanCleanupPageFindingFacts): TScanCleanupPageFinding[] {
+    const reasons = resolveScanCleanupPageReviewReasons(
+        {
+            confidence: facts.layoutConfidence ?? 1,
+            ...(facts.textAxis === undefined ? {} : {textAxis: facts.textAxis}),
+            ...(facts.decisionBasis === undefined ? {} : {decisionBasis: facts.decisionBasis}),
+            ...(facts.cohortConflict === undefined ? {} : {cohortConflict: facts.cohortConflict}),
+        },
+        {
+            layoutChosen: facts.override.layoutOverride !== 'auto',
+            rotated: facts.override.rotationDegrees !== 0,
+        },
+    );
+    const sizeReview = facts.override.excluded ? undefined : facts.sizeReview;
     const findings: TScanCleanupPageFinding[] = [];
-    if (
-        facts.layoutConfidence !== undefined &&
-        facts.layoutConfidence < SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE &&
-        facts.override.layoutOverride === 'auto'
-    ) {
-        findings.push('low-confidence-layout');
+    const layoutReason = (['cohort-conflict', 'layout-fallback', 'low-confidence-layout'] as const).find((reason) =>
+        reasons.includes(reason),
+    );
+    if (layoutReason !== undefined) {
+        findings.push(layoutReason);
+    } else if (sizeReview !== undefined) {
+        findings.push(facts.override.layoutOverride === 'auto' && !isAutomaticSpread(facts) ? 'layout-size' : 'matched-size');
     }
-    if (facts.override.rotationDegrees === 0 && facts.textAxis?.sideways === true) {
+    if (reasons.includes('sideways-text')) {
         findings.push('sideways-text');
     }
     return findings;
@@ -135,41 +196,221 @@ export function scanCleanupPageFindings(facts: TScanCleanupPageFindingFacts): TS
  * The detection facts a page's findings read: its current result, or, while
  * the page has none, the review evidence detection left for it, so a page that
  * left the bounded result window or is being measured again keeps its
- * questions.
+ * questions and the verdict they are about.
  */
 export function resolveScanCleanupPageFindingEvidence(
     page: number,
     confidences: ReadonlyMap<number, number>,
     textAxes: ReadonlyMap<number, IScanCleanupTextAxis> | undefined,
     reviewEvidence: ReadonlyMap<number, IScanCleanupPageReviewEvidence> | undefined,
-): Pick<IScanCleanupPageFacts, 'layoutConfidence' | 'textAxis'> {
+    layoutReviews?: ReadonlyMap<number, IScanCleanupPageLayoutReview>,
+): Pick<IScanCleanupPageFacts, 'layoutConfidence' | 'textAxis' | 'decisionBasis' | 'cohortConflict' | 'suggestedKeepHalf'> & {
+    classification?: TLayoutClassification | undefined;
+} {
     const evidence = confidences.has(page) || textAxes?.has(page) === true ? undefined : reviewEvidence?.get(page);
-    return evidence
-        ? {
-              layoutConfidence: evidence.confidence,
-              textAxis: evidence.textAxis,
-          }
-        : {
-              layoutConfidence: confidences.get(page),
-              textAxis: textAxes?.get(page),
-          };
+    if (evidence) {
+        return {
+            layoutConfidence: evidence.confidence,
+            textAxis: evidence.textAxis,
+            classification: evidence.classification,
+            decisionBasis: evidence.decisionBasis,
+            cohortConflict: evidence.cohortConflict,
+            suggestedKeepHalf: evidence.suggestedKeepHalf,
+        };
+    }
+    const layoutReview = layoutReviews?.get(page);
+    return {
+        layoutConfidence: confidences.get(page),
+        textAxis: textAxes?.get(page),
+        decisionBasis: layoutReview?.decisionBasis,
+        cohortConflict: layoutReview?.cohortConflict,
+        suggestedKeepHalf: layoutReview?.suggestedKeepHalf,
+    };
 }
 
 export function isScanCleanupPageFlagged(facts: TScanCleanupPageFindingFacts) {
     return scanCleanupPageFindings(facts).length > 0;
 }
 
+const SIZE_SENTENCE_KEYS = {
+    'sets-size': {
+        width: 'scanCleanup.pages.size.setsWidth',
+        height: 'scanCleanup.pages.size.setsHeight',
+        both: 'scanCleanup.pages.size.setsBoth',
+    },
+    'oversized-peer': {
+        width: 'scanCleanup.pages.size.widerThanPeers',
+        height: 'scanCleanup.pages.size.tallerThanPeers',
+        both: 'scanCleanup.pages.size.largerThanPeers',
+    },
+    'fitted-to-canvas': {
+        width: 'scanCleanup.pages.size.fittedWidth',
+        height: 'scanCleanup.pages.size.fittedHeight',
+        both: 'scanCleanup.pages.size.fittedBoth',
+    },
+} as const satisfies Record<
+    IScanCleanupMatchedSizeReviewEntry['role'],
+    Record<IScanCleanupMatchedSizeReviewEntry['axes'], TTranslationKey>
+>;
+
+/** Why the page matters to the matched page size, in one sentence. */
+export function scanCleanupPageSizeSentence(t: TTranslateFn, entry: Pick<IScanCleanupMatchedSizeReviewEntry, 'role' | 'axes'>) {
+    return t(SIZE_SENTENCE_KEYS[entry.role][entry.axes]);
+}
+
+function detectedLayoutSentence(t: TTranslateFn, classification: TLayoutClassification | undefined) {
+    if (classification === 'two-page-spread') {
+        return t('scanCleanup.pages.detectedSpread');
+    }
+    if (classification === 'page-with-offcut') {
+        return t('scanCleanup.pages.detectedOffcut');
+    }
+    return t('scanCleanup.pages.detectedSingle');
+}
+
+function layoutFindingLead(
+    t: TTranslateFn,
+    finding: TScanCleanupLayoutFinding,
+    facts: Pick<IScanCleanupPageFacts, 'classification' | 'layoutConfidence' | 'cohortConflict' | 'sizeReview'>,
+    withSize: boolean,
+) {
+    if (finding === 'cohort-conflict') {
+        return facts.cohortConflict?.expectedClassification === 'single'
+            ? t('scanCleanup.pages.cohortConflictSingleHint')
+            : t('scanCleanup.pages.cohortConflictSpreadHint');
+    }
+    if (finding === 'layout-fallback') {
+        return t('scanCleanup.pages.layoutFallbackHint');
+    }
+    // A size effect is explained by the layout it was measured with, never by
+    // a confidence percentage.
+    if (finding === 'layout-size' || withSize) {
+        return detectedLayoutSentence(t, scanCleanupFindingClassification(facts));
+    }
+    const classification = [classificationLabel(t, facts.classification), formatConfidence(t, facts.layoutConfidence)].join(' · ');
+    return t('scanCleanup.pages.lowConfidenceHint', {classification});
+}
+
 /** The page's findings, each with the sentence that tells it. */
 export function scanCleanupPageAttentionHints(
     t: TTranslateFn,
-    facts: Pick<IScanCleanupPageFacts, 'classification' | 'layoutConfidence' | 'override' | 'textAxis'>,
+    facts: Pick<IScanCleanupPageFacts, 'classification' | 'layoutConfidence' | 'override' | 'textAxis'> &
+        Partial<Pick<IScanCleanupPageFacts, 'decisionBasis' | 'cohortConflict' | 'sizeReview'>>,
 ) {
-    const classification = [classificationLabel(t, facts.classification), formatConfidence(t, facts.layoutConfidence)].join(' · ');
-    return scanCleanupPageFindings(facts).map((finding) => ({
-        finding,
-        text:
-            finding === 'sideways-text' ? t('scanCleanup.pages.textAxisHint') : t('scanCleanup.pages.lowConfidenceHint', {classification}),
-    }));
+    const sizeReview = facts.override.excluded ? undefined : facts.sizeReview;
+    return scanCleanupPageFindings(facts).map((finding) => {
+        if (finding === 'sideways-text') {
+            return {finding, text: t('scanCleanup.pages.textAxisHint')};
+        }
+        if (finding === 'matched-size') {
+            return {finding, text: sizeReview === undefined ? '' : scanCleanupPageSizeSentence(t, sizeReview)};
+        }
+        const lead = layoutFindingLead(t, finding, facts, sizeReview !== undefined);
+        return {
+            finding,
+            text: sizeReview === undefined ? lead : `${lead} ${scanCleanupPageSizeSentence(t, sizeReview)}`,
+        };
+    });
+}
+
+/**
+ * The answers a layout finding offers, as the page override each writes. An
+ * automatic single page can become a spread, keep the half a verified cut
+ * found content on, or stay single on purpose; an automatic spread can stay a
+ * spread or become one page.
+ */
+export function scanCleanupLayoutFindingAnswers(
+    facts: Pick<IScanCleanupPageFacts, 'classification' | 'suggestedKeepHalf'> & Partial<Pick<IScanCleanupPageFacts, 'sizeReview'>>,
+): Array<'spread' | 'single' | 'keep-left' | 'keep-right'> {
+    if (isAutomaticSpread(facts)) {
+        return ['spread', 'single'];
+    }
+    return [
+        'spread',
+        ...(facts.suggestedKeepHalf?.side === 'left' ? (['keep-left'] as const) : []),
+        ...(facts.suggestedKeepHalf?.side === 'right' ? (['keep-right'] as const) : []),
+        'single',
+    ];
+}
+
+/** The source page the matched size most depends on, and how many pages affect it. */
+export interface IScanCleanupSizeReviewJump {
+    page: number;
+    entry: IScanCleanupMatchedSizeReviewEntry;
+    count: number;
+    /** `page` is the one output that sets the matched size. */
+    uniqueDriver: boolean;
+}
+
+const SIZE_ROLE_RANK = {
+    'sets-size': 0,
+    'oversized-peer': 1,
+    'fitted-to-canvas': 2,
+} as const satisfies Record<IScanCleanupMatchedSizeReviewEntry['role'], number>;
+
+/** The entry that says most about a page: what sets the size before what only exceeds or was fitted to it. */
+export function selectScanCleanupPrincipalSizeEntry<TEntry extends Pick<IScanCleanupMatchedSizeReviewEntry, 'role'>>(
+    entries: readonly TEntry[],
+): TEntry | undefined {
+    return entries.reduce<TEntry | undefined>(
+        (best, entry) => (best === undefined || SIZE_ROLE_RANK[entry.role] < SIZE_ROLE_RANK[best.role] ? entry : best),
+        undefined,
+    );
+}
+
+/**
+ * Where the preview's size explanation sends the user: the first page that
+ * sets the matched size, else the first affected page, in source order.
+ */
+export function resolveScanCleanupSizeReviewJump(
+    sizeReviewByPage: ReadonlyMap<number, IScanCleanupMatchedSizeReviewEntry>,
+): IScanCleanupSizeReviewJump | null {
+    const pages = [...sizeReviewByPage.keys()].sort((left, right) => left - right);
+    const drivers = pages.filter((page) => sizeReviewByPage.get(page)?.role === 'sets-size');
+    const page = drivers[0] ?? pages[0];
+    const entry = page === undefined ? undefined : sizeReviewByPage.get(page);
+    if (page === undefined || entry === undefined) {
+        return null;
+    }
+    return {
+        page,
+        entry,
+        count: pages.length,
+        uniqueDriver: drivers.length === 1,
+    };
+}
+
+const JUMP_SENTENCE_KEYS = {
+    'sets-size': {
+        width: 'scanCleanup.preview.sizeReview.setsWidth',
+        height: 'scanCleanup.preview.sizeReview.setsHeight',
+        both: 'scanCleanup.preview.sizeReview.setsBoth',
+    },
+    'fitted-to-canvas': {
+        width: 'scanCleanup.preview.sizeReview.fittedWidth',
+        height: 'scanCleanup.preview.sizeReview.fittedHeight',
+        both: 'scanCleanup.preview.sizeReview.fittedBoth',
+    },
+} as const satisfies Partial<
+    Record<IScanCleanupMatchedSizeReviewEntry['role'], Record<IScanCleanupMatchedSizeReviewEntry['axes'], TTranslationKey>>
+>;
+
+/** The preview's one-line explanation of the matched size and its review action. */
+export function scanCleanupSizeReviewJumpText(t: TTranslateFn, jump: IScanCleanupSizeReviewJump) {
+    const named = jump.count === 1 || (jump.uniqueDriver && jump.entry.role === 'sets-size');
+    const role = jump.entry.role === 'oversized-peer' ? undefined : JUMP_SENTENCE_KEYS[jump.entry.role];
+    const message = !named
+        ? t('scanCleanup.preview.sizeReview.multiple', {count: jump.count})
+        : role === undefined
+          ? t('scanCleanup.preview.sizeReview.affects', {page: jump.page})
+          : t(role[jump.entry.axes], {page: jump.page});
+    return {
+        message,
+        action:
+            jump.count === 1
+                ? t('scanCleanup.preview.sizeReview.reviewPage', {page: jump.page})
+                : t('scanCleanup.preview.sizeReview.reviewPages', {count: jump.count}),
+    };
 }
 
 function definedRows(rows: ReadonlyArray<readonly [string, string | null]>) {

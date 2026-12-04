@@ -48,6 +48,9 @@ pub(crate) fn analyze_page(
                 cluster_agreement: 0.0,
             },
             split_diagnostics: SplitDiagnostics::default(),
+            decision_basis: crate::split::LayoutDecisionBasis::ExplicitOverride,
+            cohort_conflict: None,
+            suggested_keep_half: None,
             rotated_width: source.width(),
             rotated_height: source.height(),
             calibration_stroke_width_px: None,
@@ -90,6 +93,9 @@ pub(crate) fn analyze_page(
             rotation: options.rotation,
             reconciliation: split.reconciliation,
             split_diagnostics: split.diagnostics,
+            decision_basis: split.decision_basis,
+            cohort_conflict: split.cohort_conflict,
+            suggested_keep_half: split.suggested_keep_half,
             rotated_width: prepared.full_width,
             rotated_height: prepared.full_height,
             calibration_stroke_width_px: prepared
@@ -282,6 +288,9 @@ pub(crate) fn analyze_page(
         rotation: options.rotation,
         reconciliation: split.reconciliation,
         split_diagnostics: split.diagnostics,
+        decision_basis: split.decision_basis,
+        cohort_conflict: split.cohort_conflict,
+        suggested_keep_half: split.suggested_keep_half,
         rotated_width: prepared.full_width,
         rotated_height: prepared.full_height,
         calibration_stroke_width_px: prepared
@@ -366,8 +375,16 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
     });
     render_policy.check_canceled()?;
     let split = analysis.split.clone();
-    let candidate_cutter_ratio = (split.diagnostics.decision_x > 0.0)
-        .then_some(split.diagnostics.decision_x / analysis.normalized.width().max(1) as f64);
+    // A spread's candidate is the line it was decided at. A sheet kept whole
+    // offers the quiet valley it observed: its decision line can be the edge
+    // of a justified column, which says nothing about where the leaves meet.
+    let candidate_x = if split.classification == LayoutClassification::TwoPageSpread {
+        split.diagnostics.decision_x
+    } else {
+        split.diagnostics.whitespace_x
+    };
+    let candidate_cutter_ratio =
+        (candidate_x > 0.0).then_some(candidate_x / analysis.normalized.width().max(1) as f64);
     let whitespace_score = split.diagnostics.whitespace_score;
     Ok(PreparedAnalysis {
         normalized: Arc::clone(&analysis.normalized),

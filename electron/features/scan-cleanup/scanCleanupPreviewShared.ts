@@ -362,6 +362,7 @@ export async function hasBoundedMatchedRasterResample(input: {
 export interface IDetectionResult {
     blankPageCount: number;
     reviewEvidence: NonNullable<TScanCleanupDetectionJobState['reviewEvidence']>;
+    matchedSizeReview?: TScanCleanupDetectionJobState['matchedSizeReview'];
     results: TScanCleanupDetectionJobState['results'];
     resultStore: IScanCleanupDetectionResultStore;
     resultStoreId?: string;

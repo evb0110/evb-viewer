@@ -93,3 +93,43 @@ export function createScanCleanupPlacementAnchorCalibrationSignature(options: IS
         }),
     );
 }
+
+function matchedSizeOverrideSignature(override: IScanCleanupPageOverride) {
+    return {
+        excluded: override.excluded,
+        manualContentBoxes: override.manualContentBoxes ?? {},
+        marginsMm: override.marginsMm ?? null,
+        outputModeOverride: override.outputModeOverride ?? null,
+    };
+}
+
+/**
+ * Identifies the settings and page edits the matched page size depends on:
+ * the detection evidence, plus inclusion, manual crops, per-page margins and
+ * the matching policy. A matched-size review names this signature so a
+ * renderer can drop one measured under other settings.
+ */
+export function createScanCleanupMatchedSizeSignature(options: IScanCleanupOptions) {
+    attachScanCleanupPageOverrideDefaults(options.pageOverrides, options.pageOverrideDefaults, options.marginsMm);
+    const defaults = getScanCleanupPageOverrideDefaults(options.pageOverrides);
+    const defaultSignature = JSON.stringify(matchedSizeOverrideSignature(defaults));
+    const pageOverrides = Object.keys(options.pageOverrides)
+        .map((pageKey) => {
+            const signature = JSON.stringify(
+                matchedSizeOverrideSignature(getScanCleanupPageOverride(options.pageOverrides, requirePageNumber(Number(pageKey)))),
+            );
+            return signature === defaultSignature ? null : [pageKey, signature];
+        })
+        .filter((entry): entry is [string, string] => entry !== null)
+        .sort(([left], [right]) => Number(left) - Number(right));
+    return scanCleanupSignatureToken(
+        JSON.stringify({
+            detection: createScanCleanupDetectionSignature(options),
+            matchPageSize: options.matchPageSize,
+            outputMode: options.outputMode,
+            skipBlankPages: options.skipBlankPages,
+            defaults: matchedSizeOverrideSignature(defaults),
+            pageOverrides,
+        }),
+    );
+}

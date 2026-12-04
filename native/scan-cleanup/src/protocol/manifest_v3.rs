@@ -616,8 +616,16 @@ fn allowed_manifest_fields(kind: &str) -> &'static [&'static str] {
             "agreementStrength",
             "strokeWidthMedianPx",
             "xHeightMedianPx",
+            "cutterCorridor",
         ],
         "cluster" => &["widthPx", "heightPx"],
+        "corridor" => &[
+            "lowRatio",
+            "highRatio",
+            "expectedRatio",
+            "anchorCount",
+            "consideredCount",
+        ],
         "options" => &[
             "dpi",
             "sourceDpi",
@@ -727,6 +735,7 @@ fn sanitize_manifest_value(
         ("page", "outputs") => Some("output[]"),
         ("detail", "sourceCrop" | "renderRegion" | "sampledRegion") => Some("rect"),
         ("prior", "clusterDims") => Some("cluster"),
+        ("prior", "cutterCorridor") => Some("corridor"),
         ("options", "renderCrop") => Some("normalizedRect"),
         ("options", "manualSplit" | "automaticSplit") => Some("normalizedSplit"),
         ("options", "manualContentBoxes" | "automaticContentBoxes") => Some("contentBoxes"),
@@ -1524,6 +1533,7 @@ mod tests {
             ("options", wire_fields::<crate::CleanupOptions>()),
             ("page", wire_fields::<Page>()),
             ("prior", wire_fields::<crate::split::DocumentPrior>()),
+            ("corridor", wire_fields::<crate::split::CutterCorridor>()),
         ] {
             let allowed = allowed_manifest_fields(kind);
             let dropped = fields

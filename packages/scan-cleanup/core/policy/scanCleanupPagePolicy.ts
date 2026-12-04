@@ -695,16 +695,18 @@ export function estimateScanCleanupOutputPages(
             };
         }
         const layout = resolveScanCleanupPageLayout(options.layoutMode, override.layoutOverride);
-        if (layout === 'force-two-page' || override.manualSplit !== null) {
-            return {
-                automatic: false,
-                count: 2,
-            };
-        }
+        // A kept half or a forced single page is one output whatever cut it
+        // keeps, as in the page's own output halves.
         if (layout === 'force-single' || layout === 'keep-left' || layout === 'keep-right') {
             return {
                 automatic: false,
                 count: 1,
+            };
+        }
+        if (layout === 'force-two-page' || override.manualSplit !== null) {
+            return {
+                automatic: false,
+                count: 2,
             };
         }
         return {

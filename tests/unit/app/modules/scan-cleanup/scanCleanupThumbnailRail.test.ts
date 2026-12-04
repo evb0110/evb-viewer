@@ -13,6 +13,7 @@ import type {
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
 import {
@@ -411,6 +412,7 @@ function mountRail(
         preserveOriginalQuality?: boolean;
         textAxes?: ReadonlyMap<number, IScanCleanupTextAxis>;
         reviewEvidence?: ReadonlyMap<number, IScanCleanupPageReviewEvidence>;
+        sizeReviews?: ReadonlyMap<number, IScanCleanupMatchedSizeReviewEntry>;
         overrides?: TScanCleanupPageOverrides;
         pageOverrideDefaults?: IScanCleanupPageOverride;
         marginsMm?: IScanCleanupMarginsMm;
@@ -432,12 +434,14 @@ function mountRail(
     const inspectedPages: number[] = [];
     const redetect = vi.fn();
     const exclusionUpdates: Array<[readonly number[], boolean]> = [];
+    const rail = ref<{showNeedsReview: () => void} | null>(null);
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(
         defineComponent({
             setup: () => () =>
                 h(ScanCleanupThumbnailRail, {
+                    ref: rail,
                     source,
                     canRedetect: (options.canRedetect ?? true) && !disabled.value,
                     onInspectPage: (page: number) => inspectedPages.push(page),
@@ -461,6 +465,7 @@ function mountRail(
                     diagnostics: options.diagnostics ?? new Map(),
                     textAxes: options.textAxes ?? new Map(),
                     reviewEvidence: options.reviewEvidence,
+                    sizeReviews: options.sizeReviews,
                     activePages: activePages.value,
                     processedPages: processed.value,
                     disabled: disabled.value,
@@ -505,6 +510,7 @@ function mountRail(
         exclusionUpdates,
         inspectedPages,
         processed,
+        rail,
         redetect,
         selected,
     };
@@ -593,6 +599,84 @@ describe('ScanCleanupThumbnailRail', () => {
         expect(harness.host.querySelector('[data-needs-review-toggle]')).toBeNull();
         expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
         confidences.set(4, 0.2);
+        await nextTick();
+        expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it('counts a page with a layout question and a size effect once, and a size-only page beside it', async () => {
+        const sizeReviews = reactive(
+            new Map<number, IScanCleanupMatchedSizeReviewEntry>([
+                [
+                    2,
+                    {
+                        pageNumber: requirePageNumber(2),
+                        half: 'whole',
+                        axes: 'width',
+                        role: 'oversized-peer',
+                        widthPoints: 700,
+                        heightPoints: 686,
+                    },
+                ],
+                [
+                    5,
+                    {
+                        pageNumber: requirePageNumber(5),
+                        half: 'whole',
+                        axes: 'width',
+                        role: 'sets-size',
+                        widthPoints: 890,
+                        heightPoints: 686,
+                    },
+                ],
+            ]),
+        );
+        const overrides = reactive<TScanCleanupPageOverrides>({});
+        const harness = mountRail({
+            confidences: new Map([[2, 0.2]]),
+            classifications: new Map([
+                [2, 'single-uncut-page'],
+                [5, 'two-page-spread'],
+            ]),
+            sizeReviews,
+            overrides,
+        });
+        const toggle = () => harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]');
+        expect(toggle()?.getAttribute('aria-label')).toBe('Needs review · 2');
+        toggle()!.click();
+        await nextTick();
+        expect(naturalOrder(harness.host)).toEqual([1, 2, 5]);
+        expect(pageRow(harness.host, 5).querySelector('.scan-thumbnail-attention')).not.toBeNull();
+
+        // Excluding the page removes its effect on the size, so it leaves the count.
+        overrides['5'] = createScanCleanupPageOverride({excluded: true});
+        await nextTick();
+        expect(toggle()?.getAttribute('aria-label')).toBe('Needs review · 1');
+        sizeReviews.delete(2);
+        overrides['2'] = createScanCleanupPageOverride({layoutOverride: 'single'});
+        await nextTick();
+        expect(toggle()).toBeNull();
+    });
+
+    it('narrows to the pages that need review on request and keeps the inspected page in view', async () => {
+        const sizeReviews = new Map<number, IScanCleanupMatchedSizeReviewEntry>([
+            [4, {pageNumber: requirePageNumber(4), half: 'whole', axes: 'width', role: 'sets-size', widthPoints: 890, heightPoints: 686}],
+        ]);
+        const harness = mountRail({leader: 1, confidences: new Map([[2, 0.2]]), sizeReviews});
+        expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
+        harness.leader.value = 4;
+        harness.rail.value!.showNeedsReview();
+        await nextTick();
+        expect(harness.host.querySelector('[data-needs-review-toggle]')?.getAttribute('aria-pressed')).toBe('true');
+        expect(naturalOrder(harness.host)).toEqual([2, 4]);
+        expect(pageRow(harness.host, 4).dataset.current).toBe('true');
+
+        // A rail locked by a running cleanup ignores the request.
+        harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]')!.click();
+        await vi.waitFor(() => expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]));
+        harness.disabled.value = true;
+        await nextTick();
+        harness.rail.value!.showNeedsReview();
+        await nextTick();
         await nextTick();
         expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
     });

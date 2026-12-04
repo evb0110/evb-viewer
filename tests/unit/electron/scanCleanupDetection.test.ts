@@ -17,6 +17,7 @@ import type {
     TNativeScanCleanupProgressV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {decodeNativeScanCleanupPageMetadata} from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {compactScanCleanupDetectionVerdicts} from '@scripts/scanCleanupCliAdapters';
 import {isPathWithinRoot} from '@tests/helpers/isPathWithinRoot';
 import {SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES} from '@evb/scan-cleanup/core/pageBatches';
@@ -269,6 +270,8 @@ function createStagedSidecar(
         pageComplete?: (pageNumber: number) => Partial<TNativeScanCleanupProgressV3>;
         /** A layout reconciliation rewrites into the page's metadata before its final verdict. */
         reconciledLayout?: TScanCleanupLayoutClassification;
+        /** Extra fields reconciliation writes into the page's final metadata. */
+        finalMetadata?: (pageNumber: number) => Record<string, unknown>;
     } = {},
 ) {
     const leaseHistory: Array<{
@@ -370,13 +373,14 @@ function createStagedSidecar(
                 await release(pageNumber);
             }
             for (const page of manifest.pages) {
-                if (options.reconciledLayout !== undefined) {
+                if (options.reconciledLayout !== undefined || options.finalMetadata !== undefined) {
                     const metadata = JSON.parse(await readFile(page.pageMetadataPath, 'utf8')) as Record<string, unknown>;
                     await writeFile(
                         page.pageMetadataPath,
                         JSON.stringify({
                             ...metadata,
-                            layoutClassification: options.reconciledLayout,
+                            ...(options.reconciledLayout === undefined ? {} : {layoutClassification: options.reconciledLayout}),
+                            ...options.finalMetadata?.(page.sourcePageIndex + 1),
                         }),
                     );
                 }
@@ -583,6 +587,65 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         resultStores.push(detection.resultStore);
 
         expect(detection.blankPageCount).toBe(1);
+    });
+
+    it('carries a whole-sheet fallback and its cohort conflict into results, review evidence and the size review', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-fallback-test-'));
+        dirs.push(tempDir);
+        const cohortConflict = {
+            expectedClassification: 'spread',
+            supportCount: 51,
+            consideredCount: 52,
+            reason: 'ambiguous-layout',
+            verifiedSafeCutterRatio: 0.52,
+        } as const;
+        const harness = createSinglePageDetectionHarness(tempDir, createLazyPageSizeStore(1), {
+            finalMetadata: () => ({
+                layoutConfidence: 0.0003,
+                layoutDecisionBasis: 'abstention-fallback',
+                firstPassConfidence: 0.0003,
+                cohortConflict,
+                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+            }),
+        });
+        const request = createRequest();
+        const detection = await runScanCleanupDetection(
+            request,
+            new AbortController().signal,
+            harness.retention,
+            harness.dependencies,
+            {rasterConcurrency: 1},
+            () => undefined,
+        );
+        resultStores.push(detection.resultStore);
+
+        expect(detection.results[0]).toMatchObject({
+            layoutDecisionBasis: 'abstention-fallback',
+            firstPassConfidence: 0.0003,
+            cohortConflict,
+            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+        });
+        expect(detection.reviewEvidence).toEqual([
+            {
+                pageNumber: 1,
+                confidence: 0.0003,
+                classification: 'single-uncut-page',
+                decisionBasis: 'abstention-fallback',
+                cohortConflict,
+                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+            },
+        ]);
+        // The settled size review names the request it describes.
+        expect(detection.matchedSizeReview).toMatchObject({
+            identity: {
+                ownerId: request.ownerId,
+                documentRevision: request.documentRevision,
+                matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
+            },
+            settled: true,
+            entries: [],
+            totalCount: 0,
+        });
     });
 
     it('publishes the matched canvas of the reconciled layout, not the first pass', async () => {

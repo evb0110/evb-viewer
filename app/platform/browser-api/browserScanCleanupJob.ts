@@ -84,8 +84,10 @@ import {
 import {
     resolveScanCleanupDocumentCanvasDpi,
     resolveScanCleanupDocumentCanvasFromAccumulator,
+    resolveScanCleanupMatchedSizeReviewFromAccumulator,
     resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
+import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {resolveReusablePagePlan} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import type {IPageRasterDetectionResult} from '@evb/scan-cleanup/core/sourceRasterFacts';
@@ -460,14 +462,37 @@ export async function renderBrowserScanCleanupWorkspacePreview(
         resolvedOutputMode: request.outputModeRecommendation,
         retainBase: true,
     };
+    // The base preview replans the matched canvas under the current request,
+    // so it publishes what causes that size; detail tiles never do.
+    const matchedSizeReview =
+        accumulator === null
+            ? null
+            : resolveScanCleanupMatchedSizeReviewFromAccumulator({
+                  accumulator,
+                  renderDpi: previewDpi,
+                  options: request.options,
+                  layoutEvidenceComplete: request.layoutDetectionComplete === true,
+                  provisional: true,
+                  identity: {
+                      ownerId: request.ownerId,
+                      documentRevision: request.documentRevision,
+                      matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
+                  },
+              });
+    const withMatchedSizeReview = (rendering: IBrowserScanCleanupPreviewRendering): IBrowserScanCleanupPreviewRendering =>
+        matchedSizeReview === null || rendering.result.canceled === true
+            ? rendering
+            : {...rendering, result: {...rendering.result, matchedSizeReview}};
     if (lossless) {
-        return renderBase(input, pageSize, {
-            ...basePlan,
-            rawPng: await rawPngPromise,
-        });
+        return withMatchedSizeReview(
+            await renderBase(input, pageSize, {
+                ...basePlan,
+                rawPng: await rawPngPromise,
+            }),
+        );
     }
     const [rendering] = await Promise.all([renderBase(input, pageSize, basePlan), rawPngPromise]);
-    return rendering;
+    return withMatchedSizeReview(rendering);
 }
 
 interface IBaseRenderPlan {

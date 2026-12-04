@@ -5,6 +5,11 @@ import {
     resolveScanCleanupDocumentInkAnchors,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {isScanCleanupSourceSha256, toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
+import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import type {IScanCleanupMatchedSizeReview, IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import {requirePageNumber} from '@contracts/pageNumbers';
+import {selectScanCleanupPrincipalSizeEntry} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import {isScanCleanupRunning} from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
 import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
 import {useScanCleanupDocumentSettings} from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
@@ -231,6 +236,102 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
             });
     });
 
+    // What causes the matched page size. The completed detection job and the
+    // current base preview each report it for the inputs they planned; a
+    // report is kept only for this owner and revision and once the layouts it
+    // was planned on are settled, and it is shown only while the current
+    // settings still name its signature. Earlier settings keep theirs, so an
+    // undo brings its explanation straight back, while an edit hides a driver
+    // the new plan has not confirmed yet.
+    const MATCHED_SIZE_REVIEWS_KEPT = 8;
+    const matchedSizeReviews = shallowRef<ReadonlyMap<string, IScanCleanupMatchedSizeReview>>(new Map());
+    const matchedSizeSignature = computed(() => createScanCleanupMatchedSizeSignature(resolvedOptions.value));
+    function acceptMatchedSizeReview(review: IScanCleanupMatchedSizeReview | null | undefined) {
+        if (!review?.settled || review.identity.ownerId !== ownerId || review.identity.documentRevision !== documentRevision.value) {
+            return;
+        }
+        const next = new Map(matchedSizeReviews.value);
+        next.delete(review.identity.matchedSizeSignature);
+        next.set(review.identity.matchedSizeSignature, review);
+        for (const signature of next.keys()) {
+            if (next.size <= MATCHED_SIZE_REVIEWS_KEPT) {
+                break;
+            }
+            next.delete(signature);
+        }
+        matchedSizeReviews.value = next;
+    }
+    watch(detection.matchedSizeReview, acceptMatchedSizeReview, {immediate: true});
+    // Only the base preview on screen for the current request: a detail tile
+    // is a separate result and never carries one.
+    watch(() => (previewResult.resultCurrent.value ? previewResult.result.value?.matchedSizeReview : undefined), acceptMatchedSizeReview, {
+        immediate: true,
+    });
+    const matchedSizeReview = computed(() =>
+        settings.values.matchPageSize ? (matchedSizeReviews.value.get(matchedSizeSignature.value) ?? null) : null,
+    );
+    // "Keep this size" holds for the page's measured effect it was given for:
+    // a different crop, role or matched size asks again, as does another
+    // source, revision or matching policy.
+    const acknowledgedSizeOutliers = shallowRef<ReadonlySet<string>>(new Set());
+    function sizeOutlierKey(entry: IScanCleanupMatchedSizeReviewEntry, review: IScanCleanupMatchedSizeReview) {
+        return [
+            entry.pageNumber,
+            entry.half,
+            entry.role,
+            entry.axes,
+            entry.widthPoints.toFixed(1),
+            entry.heightPoints.toFixed(1),
+            review.targetWidthPoints.toFixed(1),
+            review.targetHeightPoints.toFixed(1),
+        ].join(':');
+    }
+    watch(lifecycleDocumentKey, () => {
+        matchedSizeReviews.value = new Map();
+    });
+    watch([lifecycleDocumentKey, () => settings.values.matchPageSize, () => settings.values.crop], () => {
+        acknowledgedSizeOutliers.value = new Set();
+    });
+    // Each source page's principal effect on the matched size, for pages in the
+    // output whose effect is still an open question.
+    const sizeReviewByPage = computed<ReadonlyMap<number, IScanCleanupMatchedSizeReviewEntry>>(() => {
+        const review = matchedSizeReview.value;
+        const byPage = new Map<number, IScanCleanupMatchedSizeReviewEntry[]>();
+        for (const entry of review?.entries ?? []) {
+            if (review === null || acknowledgedSizeOutliers.value.has(sizeOutlierKey(entry, review))) {
+                continue;
+            }
+            const override = getScanCleanupPageOverride(
+                settings.values.pageOverrides,
+                requirePageNumber(entry.pageNumber),
+                settings.values.pageOverrideDefaults,
+                settings.values.marginsMm,
+            );
+            if (!override.excluded) {
+                byPage.set(entry.pageNumber, [...(byPage.get(entry.pageNumber) ?? []), entry]);
+            }
+        }
+        const principal = new Map<number, IScanCleanupMatchedSizeReviewEntry>();
+        for (const [page, entries] of byPage) {
+            const entry = selectScanCleanupPrincipalSizeEntry(entries);
+            if (entry !== undefined) {
+                principal.set(page, entry);
+            }
+        }
+        return principal;
+    });
+    function acknowledgeSizeOutlier(page: number) {
+        const review = matchedSizeReview.value;
+        const entries = review?.entries.filter((entry) => entry.pageNumber === page) ?? [];
+        if (review === null || entries.length === 0) {
+            return;
+        }
+        acknowledgedSizeOutliers.value = new Set([
+            ...acknowledgedSizeOutliers.value,
+            ...entries.map((entry) => sizeOutlierKey(entry, review)),
+        ]);
+    }
+
     const activity = computed(() =>
         resolveScanCleanupActivity({
             detection: {
@@ -268,6 +369,11 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         settings,
         detection,
         preview,
+        review: {
+            matchedSizeReview,
+            sizeReviewByPage,
+            acknowledgeSizeOutlier,
+        },
         run: {
             ...run,
             ownerId,

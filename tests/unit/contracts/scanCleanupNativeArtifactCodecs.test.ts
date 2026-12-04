@@ -281,6 +281,42 @@ describe('scan-cleanup native artifact codecs', () => {
         });
     });
 
+    it('decodes layout basis, first-pass confidence, cohort conflict and keep-half, and reads their absence as unknown', () => {
+        const page = {
+            ...pageMetadata(),
+            layoutDecisionBasis: 'abstention-fallback',
+            firstPassConfidence: 0.000_336,
+            cohortConflict: {
+                expectedClassification: 'spread',
+                supportCount: 51,
+                consideredCount: 52,
+                reason: 'no-safe-cutter',
+            },
+            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+        };
+        expect(decodeNativeScanCleanupPageMetadata(page)).toMatchObject({
+            layoutDecisionBasis: 'abstention-fallback',
+            firstPassConfidence: 0.000_336,
+            cohortConflict: {reason: 'no-safe-cutter'},
+            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+        });
+        const legacy = decodeNativeScanCleanupPageMetadata(pageMetadata());
+        expect(legacy.layoutDecisionBasis).toBeUndefined();
+        expect(legacy.cohortConflict).toBeUndefined();
+        for (const malformed of [
+            {...page, layoutDecisionBasis: 'guess'},
+            {...page, firstPassConfidence: 1.5},
+            {...page, cohortConflict: {...page.cohortConflict, supportCount: 60}},
+            {...page, cohortConflict: {...page.cohortConflict, reason: 'cohort-says-so'}},
+            {...page, suggestedKeepHalf: 'full'},
+            {...page, suggestedKeepHalf: 'left'},
+            {...page, suggestedKeepHalf: {side: 'left', cutterRatio: 1.5}},
+            {...page, suggestedKeepHalf: {side: 'left'}},
+        ]) {
+            expect(() => decodeNativeScanCleanupPageMetadata(malformed)).toThrow();
+        }
+    });
+
     it('decodes native ink consistency diagnostics and rejects malformed values', () => {
         const diagnostics = {
             priorSampleCount: 12,

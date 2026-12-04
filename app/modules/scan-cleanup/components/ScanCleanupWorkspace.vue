@@ -109,11 +109,15 @@
                         @update-rotation="handleScopeRotation"
                         @update-setting="updateDocumentSetting"
                         @update:tab="setSettingsTab"
+                        @check-crop="checkCrop"
+                        @keep-size="keepSize"
+                        @keep-half="keepSuggestedHalf"
                     />
                 </fieldset>
             </div>
 
             <ScanCleanupThumbnailRail
+                ref="thumbnailRail"
                 :active="workspaceActive"
                 :source="pageSource"
                 :source-pending="pageSourcePending"
@@ -130,6 +134,8 @@
                 :recommended-output-modes="recommendedOutputModeByPage"
                 :text-axes="detectedTextAxisByPage"
                 :review-evidence="reviewEvidenceByPage"
+                :layout-reviews="layoutReviewByPage"
+                :size-reviews="sizeReviewByPage"
                 :disabled="isRunning"
                 :can-redetect="canDetectAll && !detectionPending"
                 :processed-pages="processedPages"
@@ -174,6 +180,8 @@
                     :disabled="isRunning"
                     :activity="activity"
                     :activity-timeline="activityTimeline"
+                    :size-review-jump="sizeReviewJump"
+                    @review-size="reviewSizePage"
                     @previous="navigatePreview(-1)"
                     @next="navigatePreview(1)"
                     @retry="retryPreview"
@@ -201,6 +209,7 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {
     IScanCleanupOptions,
+    TScanCleanupOutputHalf,
     TScanCleanupOutputMode,
     TScanCleanupPageLayoutOverride,
     TScanCleanupPageRotation,
@@ -238,6 +247,7 @@ import {
 import {useScanCleanupWorkspaceSession} from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
 import {
     resolveScanCleanupPageFindingEvidence,
+    resolveScanCleanupSizeReviewJump,
     scanCleanupOutputModeLabel,
     type IScanCleanupPageFacts,
 } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
@@ -261,7 +271,8 @@ const {
     bounds: SCAN_CLEANUP_SETTINGS_BOUNDS,
     edge: 'start',
 });
-useResizeObserver(useTemplateRef<HTMLElement>('workspaceSurface'), (entries) => {
+const workspaceSurface = useTemplateRef<HTMLElement>('workspaceSurface');
+useResizeObserver(workspaceSurface, (entries) => {
     const width = entries[0]?.contentRect.width;
     if (width !== undefined) {
         setSettingsContainerWidth(width);
@@ -305,7 +316,11 @@ onMounted(() => emit('ready'));
 // not: toolbar ownership is the shell's existing signal that this workspace is
 // the visible tab.
 const workspaceActive = computed(() => sourcePath !== null && toolbarActive);
-const previewPane = ref<{scheduleDetailRequest: () => void} | null>(null);
+const previewPane = ref<{
+    scheduleDetailRequest: () => void;
+    focusContentBox: (half: TScanCleanupOutputHalf) => Promise<void>;
+} | null>(null);
+const thumbnailRail = ref<{showNeedsReview: () => void} | null>(null);
 const workspaceSession = useScanCleanupWorkspaceSession({
     // Losing the source ends the session: detection and preview cancel instead
     // of queueing IPC against a working copy the main process has already
@@ -355,6 +370,7 @@ const {
     applyLeaderOverrides,
     currentPageOverride,
     inspectPage: inspectSelectionPage,
+    keepSuggestedHalf,
     leader: selectionLeader,
     pageTabPageNumbers,
     resetControlOverride,
@@ -397,8 +413,10 @@ const {
     recommendedOutputModeConfidenceByPage,
     recommendedOutputModeReasonByPage,
     reviewEvidenceByPage,
+    layoutReviewByPage,
     textAxisByPage: detectedTextAxisByPage,
 } = workspaceSession.detection;
+const {acknowledgeSizeOutlier, sizeReviewByPage} = workspaceSession.review;
 const {
     clearDetail: clearPreviewDetail,
     error: previewError,
@@ -904,19 +922,54 @@ function inspectPage(page: number) {
     }
 }
 
+// The preview names the page the matched size depends on unless that page is
+// the one on screen and the only one.
+const sizeReviewJump = computed(() => {
+    const jump = resolveScanCleanupSizeReviewJump(sizeReviewByPage.value);
+    return jump === null || (jump.count === 1 && jump.page === previewPage.value) ? null : jump;
+});
+
+// The jump from the preview narrows the rail to the pages that need review,
+// keeps their source order, and opens the principal page with its findings
+// focused, so a stacked layout scrolls them into view.
+async function reviewSizePage(page: number) {
+    if (isRunning.value) {
+        return;
+    }
+    inspectPage(page);
+    thumbnailRail.value?.showNeedsReview();
+    await nextTick();
+    const surface = workspaceSurface.value;
+    (
+        surface?.querySelector<HTMLElement>(`[data-page-findings="${String(page)}"]`) ??
+        surface?.querySelector<HTMLElement>('[data-settings-tab-panel="pages"]')
+    )?.focus();
+}
+
+function checkCrop(half: TScanCleanupOutputHalf) {
+    void previewPane.value?.focusContentBox(half);
+}
+
+function keepSize() {
+    acknowledgeSizeOutlier(selectionLeader.value);
+}
+
 const pageFacts = computed<IScanCleanupPageFacts | null>(() => {
     if (!singlePageTab.value) {
         return null;
     }
     const page = selectionLeader.value;
+    const evidence = resolveScanCleanupPageFindingEvidence(
+        page,
+        detectedLayoutConfidenceByPage.value,
+        detectedTextAxisByPage.value,
+        reviewEvidenceByPage.value,
+        layoutReviewByPage.value,
+    );
     return {
-        ...resolveScanCleanupPageFindingEvidence(
-            page,
-            detectedLayoutConfidenceByPage.value,
-            detectedTextAxisByPage.value,
-            reviewEvidenceByPage.value,
-        ),
-        classification: authoritativeLayoutByPage.value.get(page),
+        ...evidence,
+        classification: authoritativeLayoutByPage.value.get(page) ?? evidence.classification,
+        sizeReview: sizeReviewByPage.value.get(page),
         diagnostics: previewMetadataByPage.get(page),
         override: currentPageOverride.value,
         recommendedOutputMode: recommendedOutputModeByPage.value.get(page),

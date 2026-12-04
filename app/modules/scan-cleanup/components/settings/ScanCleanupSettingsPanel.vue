@@ -23,6 +23,9 @@
                 :page-number="pageNumber"
                 @layout="emit('update-layout', $event)"
                 @rotate="emit('update-rotation', $event)"
+                @check-crop="emit('check-crop', $event)"
+                @keep-size="emit('keep-size')"
+                @keep-half="emit('keep-half', $event)"
             />
 
             <section
@@ -156,6 +159,7 @@
                         :items="layoutItems"
                         value-key="value"
                         class="w-full"
+                        data-page-layout-control
                         :aria-label="t('scanCleanup.layout.label')"
                         @update:model-value="emit('update-layout', $event)"
                     />
@@ -629,6 +633,7 @@
 
 <script setup lang="ts">
 import type {
+    IScanCleanupKeepHalfSuggestion,
     IScanCleanupMarginsMm,
     IScanCleanupNormalizedRect,
     IScanCleanupNormalizedSplit,
@@ -762,6 +767,9 @@ const {
     totalPages: number;
 }>();
 const emit = defineEmits<{
+    'check-crop': [half: TScanCleanupOutputHalf];
+    'keep-size': [];
+    'keep-half': [suggestion: IScanCleanupKeepHalfSuggestion];
     'margin-interaction': [active: boolean];
     'reset-control-override': [control: TScanCleanupOverrideControl];
     'reset-content-boxes': [];
