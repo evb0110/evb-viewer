@@ -86,6 +86,8 @@ jobs:
     outputs:
       selected: ${{ steps.classify.outputs.selected }}
       lanes: ${{ steps.classify.outputs.lanes }}
+      changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
+      changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
 
     steps:
       - name: Checkout
@@ -539,7 +541,8 @@ jobs:
     # in every shard. Heavy browser specs contend on the shared Chromium server
     # and four-CPU runner under maxWorkers=2, so run files one at a time across
     # six shards to save two runners while keeping every shard well inside limit.
-    timeout-minutes: 15
+    # Allow time for the normal shard and an admission burn-in pass.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -568,8 +571,21 @@ jobs:
         # Vitest reports the other store-port engines as not selected. Their
         # acceptance cases run with their installed engines in CI Nightly.
         run: >-
-          pnpm run test:integration:browser -- --shard=${{ matrix.shard }}/6 --maxWorkers=1
+          pnpm run test:integration:browser --shard=${{ matrix.shard }}/6 --maxWorkers=1
           --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
+
+      - name: Admission burn-in (one extra pass on each of the first four shards)
+        if: >-
+          ${{ matrix.shard <= 4 && github.event_name == 'pull_request' && !github.event.pull_request.draft
+          && contains(github.event.pull_request.labels.*.name, 'land')
+          && needs.changed_areas.outputs.changed_browser_tests != '[]' }}
+        timeout-minutes: 12
+        env:
+          CHANGED_TESTS_JSON: ${{ needs.changed_areas.outputs.changed_browser_tests }}
+        run: |
+          mapfile -d '' -t files < <(node -e 'for (const file of JSON.parse(process.env.CHANGED_TESTS_JSON)) process.stdout.write(file + "\0");')
+          ((${#files[@]} > 0)) || exit 1
+          pnpm run test:integration:browser --maxWorkers=1 "${files[@]}" --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
 
   scan_cleanup_oracles:
     name: Scan Cleanup Export Oracles
@@ -700,6 +716,23 @@ jobs:
 
       - name: Electron E2E ${{ matrix.lane }}
         run: bash scripts/test-electron-e2e-headless.sh --no-build "${{ matrix.lane }}" --reporter verbose
+
+      - name: Admission burn-in (4x extra passes for changed Electron tests)
+        if: >-
+          ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft
+          && contains(github.event.pull_request.labels.*.name, 'land')
+          && needs.changed_areas.outputs.changed_electron_tests != '{}'
+          && fromJSON(needs.changed_areas.outputs.changed_electron_tests)[matrix.lane] != null }}
+        env:
+          CHANGED_TESTS_JSON: ${{ needs.changed_areas.outputs.changed_electron_tests }}
+          LANE: ${{ matrix.lane }}
+        run: |
+          mapfile -d '' -t files < <(node -e 'for (const file of JSON.parse(process.env.CHANGED_TESTS_JSON)[process.env.LANE] ?? []) process.stdout.write(file + "\0");')
+          ((${#files[@]} > 0)) || exit 0
+          for attempt in 2 3 4 5; do
+            echo "Admission burn-in pass $attempt of 5"
+            bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${files[@]}" --reporter verbose || exit 1
+          done
 
       - name: Upload Electron E2E artifacts
         if: ${{ always() }}
