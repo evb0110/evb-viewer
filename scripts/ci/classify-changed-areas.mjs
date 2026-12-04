@@ -176,9 +176,8 @@ const LOCAL_PRELAND_AREA_RULES = Object.freeze([
     {
         patterns: [
             'app/assets/css/**',
-            'app/components/toolbar/**',
+            'app/components/toolbar/ToolbarOverflowMenu.vue',
             'app/modules/workspace-shell/components/**',
-            'app/modules/workspace-shell/menu/**',
             'app/app.vue',
             'nuxt.config.ts',
         ],
@@ -189,6 +188,11 @@ const LOCAL_PRELAND_AREA_RULES = Object.freeze([
             'tests/integration/browser/documentReadingViewUi.test.ts',
         ],
         electronLanes: ['e2e-viewer'],
+    },
+    {
+        patterns: ['app/components/toolbar/ToolbarAppMenu.vue', 'app/modules/workspace-shell/menu/**'],
+        browserSpecs: ['tests/integration/browser/workspaceMenuCommandsUi.test.ts', 'tests/integration/browser/documentStartupUi.test.ts'],
+        electronLanes: ['e2e-smoke'],
     },
     {
         patterns: ['app/modules/pdf-viewer/**', 'app/modules/document-viewer/**'],
