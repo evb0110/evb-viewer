@@ -1,5 +1,4 @@
 import type {CDPSession, Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
 
 // macOS keeps delivering wheel events for one to three seconds after the
 // fingers leave the trackpad, with deltas that decay towards zero, and it
@@ -63,31 +62,80 @@ export async function startTrustedWheelFling(page: Page, options: ITrustedWheelF
     const {decayPerMs, initialMagnitude, sign} = resolveBurstShape(options);
     const startedAt = Date.now();
     let stopped = false;
+    let stopTimer: (() => void) | null = null;
 
+    // Pipeline wheel packets at the target cadence without awaiting each
+    // individual CDP acknowledgement. Awaiting per-packet acks stalls the
+    // producer whenever the renderer is busy (e.g. jumping pages on a loaded
+    // 2-worker Linux Xvfb runner), introducing >200 ms gaps that exceed
+    // WHEEL_GESTURE_IDLE_MS and split one synthetic fling into two gestures.
     const finished = (async () => {
         let dispatched = 0;
+        const pending: Array<Promise<void>> = [];
+        const failures: unknown[] = [];
         try {
-            for (let tick = 0; !stopped; tick += 1) {
-                const elapsedMs = tick * intervalMs;
-                if (elapsedMs >= options.durationMs) {
-                    break;
-                }
-                await client.send('Input.dispatchMouseEvent', {
-                    type: 'mouseWheel',
-                    x: options.x,
-                    y: options.y,
-                    deltaX: 0,
-                    deltaY: sign * initialMagnitude * Math.exp(-decayPerMs * elapsedMs),
-                    pointerType: 'mouse',
-                });
-                dispatched += 1;
-                const remainingMs = startedAt + (tick + 1) * intervalMs - Date.now();
-                if (remainingMs > 0) {
-                    await delay(remainingMs);
-                }
-            }
+            await new Promise<void>((resolve) => {
+                let settled = false;
+                let tick = 0;
+                let timer: ReturnType<typeof setInterval> | null = null;
+                const finish = () => {
+                    if (settled) {
+                        return;
+                    }
+                    settled = true;
+                    if (timer !== null) {
+                        clearInterval(timer);
+                        timer = null;
+                    }
+                    resolve();
+                };
+                stopTimer = finish;
+
+                const dispatchTick = () => {
+                    const elapsedMs = tick * intervalMs;
+                    if (stopped || elapsedMs >= options.durationMs) {
+                        finish();
+                        return;
+                    }
+                    try {
+                        pending.push(
+                            client
+                                .send('Input.dispatchMouseEvent', {
+                                    type: 'mouseWheel',
+                                    x: options.x,
+                                    y: options.y,
+                                    deltaX: 0,
+                                    deltaY: sign * initialMagnitude * Math.exp(-decayPerMs * elapsedMs),
+                                    pointerType: 'mouse',
+                                })
+                                .then(
+                                    () => undefined,
+                                    (error: unknown) => {
+                                        failures.push(error);
+                                    },
+                                ),
+                        );
+                        dispatched += 1;
+                        tick += 1;
+                        if (tick * intervalMs >= options.durationMs) {
+                            finish();
+                        }
+                    } catch (error) {
+                        failures.push(error);
+                        finish();
+                    }
+                };
+
+                timer = setInterval(dispatchTick, intervalMs);
+                dispatchTick();
+            });
+            await Promise.all(pending);
         } finally {
+            stopTimer = null;
             await detachQuietly(client);
+        }
+        if (failures.length > 0) {
+            throw failures[0];
         }
         return dispatched;
     })();
@@ -97,6 +145,7 @@ export async function startTrustedWheelFling(page: Page, options: ITrustedWheelF
         finished,
         stop: () => {
             stopped = true;
+            stopTimer?.();
         },
     };
 }
