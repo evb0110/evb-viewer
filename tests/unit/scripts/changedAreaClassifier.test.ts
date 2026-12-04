@@ -31,6 +31,7 @@ interface IChangedAreaClassifierModule {
             event?: string;
             fastGateOnly?: boolean;
             fileExists?: (file: string) => boolean;
+            hasBurnInChanges?: (file: string) => boolean;
             lanes?: IElectronLane[];
             verifiedTree?: boolean;
         },
@@ -177,6 +178,21 @@ describe('changed-area classifier', () => {
         {event: 'pull_request', verifiedTree: true},
     ])('omits admission burn-in for %j even when real-app tests change', (options) => {
         expect(classifyChangedFiles([ELECTRON_TEST, BROWSER_TEST], {...options, fileExists: () => true})).toMatchObject(NO_BURN_IN);
+    });
+
+    it('keeps the regular jobs and lane for tests with no burn-in changes', () => {
+        expect(
+            classifyChangedFiles([ELECTRON_TEST, BROWSER_TEST], {
+                event: 'pull_request',
+                fileExists: () => true,
+                hasBurnInChanges: () => false,
+            }),
+        ).toEqual({
+            ...NO_BURN_IN,
+            selected: BROWSER_AND_ELECTRON_JOBS,
+            lanes: ['e2e-smoke'],
+            verifiedTree: false,
+        });
     });
 
     it.each([{files: ['app/app.vue', 'native/pdf-page-ops/src/incremental.rs']}, {files: null}])(
@@ -587,6 +603,111 @@ describe('changed-area classifier', () => {
             removeTemporaryDirectorySync(root);
         }
     });
+
+    it.each([false, true])('burns in only additions and edits to real-app tests (includeWorktree=%s)', (includeWorktree) => {
+        const root = createTempRepository();
+        const viewerTest = 'tests/e2e/electron/viewer/viewerSmoke.e2e.test.ts';
+        const newViewerTest = 'tests/e2e/electron/viewer/printNativeFallback.e2e.test.ts';
+        const keptTest = "it('kept', () => expect(true).toBe(true));\n";
+        const removedTest = "it('removed', () => expect(false).toBe(false));\n";
+        const originalImport = "import {expect, it, vi} from 'vitest';\n";
+        const shrunkImport = "import {expect, it} from 'vitest';\n";
+        try {
+            for (const file of [viewerTest, ELECTRON_TEST, BROWSER_TEST]) {
+                const filePath = join(root, file);
+                mkdirSync(resolve(filePath, '..'), {recursive: true});
+                writeFileSync(filePath, originalImport + keptTest + removedTest);
+            }
+            const base = commitAll(root, 'add real-app tests');
+            writeFileSync(join(root, viewerTest), shrunkImport + keptTest);
+            writeFileSync(join(root, BROWSER_TEST), originalImport + keptTest);
+            writeFileSync(join(root, ELECTRON_TEST), originalImport + keptTest.replace('true', 'false') + removedTest);
+            writeFileSync(join(root, newViewerTest), shrunkImport + removedTest);
+            const head = includeWorktree ? base : commitAll(root, 'extract and update real-app tests');
+
+            const classification = runClassifierForRange(root, base, head, {event: 'pull_request', includeWorktree});
+
+            expect(classification.selected).toEqual(BROWSER_AND_ELECTRON_JOBS);
+            expect(classification.lanes).toEqual(['e2e-smoke', 'e2e-viewer']);
+            expect(classification.changed_electron_tests).toEqual({
+                'e2e-smoke': [ELECTRON_TEST],
+                'e2e-viewer': [newViewerTest],
+            });
+            expect(classification.changed_browser_tests).toEqual([]);
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
+    it.each([false, true])(
+        'burns in import-shaped edits inside multiline fixture strings while skipping real preamble shrinks (includeWorktree=%s)',
+        (includeWorktree) => {
+            const root = createTempRepository();
+            const viewerTest = 'tests/e2e/electron/viewer/viewerSmoke.e2e.test.ts';
+            const headerWithMultilineImport = [
+                '/* file header comment */',
+                'import {',
+                '    describe,',
+                "} from 'vitest';",
+                "import {expect, it, vi} from 'vitest';",
+                '',
+            ].join('\n');
+            const shrunkHeader = headerWithMultilineImport.replace(
+                "import {expect, it, vi} from 'vitest';",
+                "import {expect, it} from 'vitest';",
+            );
+            const columnZeroFixtureBefore = [
+                "import {expect, it} from 'vitest';",
+                'const fixture = `',
+                "import {expect, it, vi} from 'vitest';",
+                '`;',
+                "it('checks fixture', () => expect(fixture.length).toBeGreaterThan(0));",
+                '',
+            ].join('\n');
+            const columnZeroFixtureAfter = columnZeroFixtureBefore.replace(
+                "import {expect, it, vi} from 'vitest';",
+                "import {expect, it} from 'vitest';",
+            );
+            const indentedFixtureBefore = [
+                "import {expect, it} from 'vitest';",
+                'const fixture = `',
+                "    import {expect, it, vi} from 'vitest';",
+                '`;',
+                "it('checks indented fixture', () => expect(fixture.length).toBeGreaterThan(0));",
+                '',
+            ].join('\n');
+            const indentedFixtureAfter = indentedFixtureBefore.replace(
+                "    import {expect, it, vi} from 'vitest';",
+                "    import {expect, it} from 'vitest';",
+            );
+            try {
+                for (const {file, content} of [
+                    {
+                        file: viewerTest,
+                        content: `${headerWithMultilineImport}it('kept', () => expect(true).toBe(true));\nit('removed', () => expect(false).toBe(false));\n`,
+                    },
+                    {file: ELECTRON_TEST, content: columnZeroFixtureBefore},
+                    {file: BROWSER_TEST, content: indentedFixtureBefore},
+                ]) {
+                    const filePath = join(root, file);
+                    mkdirSync(resolve(filePath, '..'), {recursive: true});
+                    writeFileSync(filePath, content);
+                }
+                const base = commitAll(root, 'add fixture and preamble tests');
+                writeFileSync(join(root, viewerTest), `${shrunkHeader}it('kept', () => expect(true).toBe(true));\n`);
+                writeFileSync(join(root, ELECTRON_TEST), columnZeroFixtureAfter);
+                writeFileSync(join(root, BROWSER_TEST), indentedFixtureAfter);
+                const head = includeWorktree ? base : commitAll(root, 'edit fixture strings and shrink preamble import');
+
+                const classification = runClassifierForRange(root, base, head, {event: 'pull_request', includeWorktree});
+
+                expect(classification.changed_electron_tests).toEqual({'e2e-smoke': [ELECTRON_TEST]});
+                expect(classification.changed_browser_tests).toEqual([BROWSER_TEST]);
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
+        },
+    );
 
     it('classifies deletion of a landing source from an executable git diff', () => {
         const root = createTempRepository();

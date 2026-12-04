@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtempSync, realpathSync, rmSync, writeFileSync} from 'fs';
-import {join} from 'path';
+import {mkdtempSync, rmSync, writeFileSync} from 'fs';
+import {join, resolve} from 'path';
 import {tmpdir} from 'os';
 
 const mocks = vi.hoisted(() => ({
@@ -73,7 +73,7 @@ describe('documents show item in folder', () => {
 
         await expect(handleShowItemInFolder({}, filePath)).resolves.toBe(true);
 
-        expect(mocks.showItemInFolder).toHaveBeenCalledWith(realpathSync.native(filePath));
+        expect(mocks.showItemInFolder).toHaveBeenCalledWith(resolve(filePath));
     });
 
     it('reveals paths trusted by a reveal-only capability', async () => {
@@ -87,7 +87,7 @@ describe('documents show item in folder', () => {
 
         await expect(handleShowItemInFolder({}, filePath)).resolves.toBe(true);
 
-        expect(mocks.showItemInFolder).toHaveBeenCalledWith(realpathSync.native(filePath));
+        expect(mocks.showItemInFolder).toHaveBeenCalledWith(resolve(filePath));
     });
 
     it('does not reveal arbitrary existing paths without a capability', async () => {

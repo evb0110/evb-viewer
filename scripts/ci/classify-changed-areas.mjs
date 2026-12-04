@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import {appendFileSync, statSync} from 'node:fs';
+import {appendFileSync, readFileSync, statSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -157,7 +157,7 @@ const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**'
 
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
 /** @typedef {IChangedRealAppTests & {lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -279,13 +279,14 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     const normalizedFiles = files.map(normalizePath).filter(Boolean);
-    // The job classifier keeps deletions. Burn-in only runs files present in the checkout.
+    // The job classifier keeps deletions. Burn-in runs surviving tests with added or changed code.
     if (event === 'pull_request') {
         const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
+        const hasBurnInChanges = options.hasBurnInChanges ?? (() => true);
         for (const file of [...new Set(normalizedFiles)].sort()) {
             if (file.endsWith('.e2e.test.ts') && !file.startsWith('tests/e2e/electron/nightly/')) {
                 const lane = availableLanes.find(({directory}) => path.posix.dirname(file) === directory);
-                if (lane && fileExists(file)) {
+                if (lane && fileExists(file) && hasBurnInChanges(file)) {
                     (changedTests.changed_electron_tests[lane.name] ??= []).push(file);
                 }
             }
@@ -293,7 +294,8 @@ export function classifyChangedFiles(files, options = {}) {
                 file.startsWith('tests/integration/browser/') &&
                 file.endsWith('.test.ts') &&
                 file !== LANDING_BROWSER_ENTRY_TEST &&
-                fileExists(file)
+                fileExists(file) &&
+                hasBurnInChanges(file)
             ) {
                 changedTests.changed_browser_tests.push(file);
             }
@@ -435,6 +437,220 @@ function readNullDelimitedGitOutput(arguments_) {
     return execFileSync('git', arguments_, {encoding: 'utf8'}).split('\0').filter(Boolean);
 }
 
+const namedImportLine = /^import\s*(type\s+)?\{([^{}]+)\}\s*from\s*('[^']+'|"[^"]+")\s*;?\s*$/u;
+const namedImportBinding = /^(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?$/u;
+const hunkHeaderPattern = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u;
+const directiveLine = /^(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*;?$/u;
+const sideEffectImportLine = /^import\s*(?:'[^']+'|"[^"]+")\s*;?$/u;
+const singleLineImport = /^import(?:\s+type)?(?:\s+|\s*(?=\{))[$\w*,\s{}]+\bfrom\s*(?:'[^']+'|"[^"]+")\s*;?$/u;
+const multilineImportStart = /^import(?:\s+type)?(?:\s+[$\w]+\s*,)?\s*\{[$\w,\s]*$/u;
+const multilineImportBody = /^(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?(?:\s*,\s*(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?)*,?\s*$/u;
+const multilineImportEnd = /^(?:(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?,?\s*)*\}\s*from\s*(?:'[^']+'|"[^"]+")\s*;?$/u;
+
+/** @param {string} line @param {boolean} inBlockComment @returns {{code: string, inBlockComment: boolean}} */
+function stripCommentsFromLine(line, inBlockComment) {
+    let code = '';
+    let activeBlockComment = inBlockComment;
+    /** @type {string | null} */
+    let quote = null;
+
+    for (let index = 0; index < line.length; index += 1) {
+        const char = line[index] ?? '';
+        const next = line[index + 1] ?? '';
+
+        if (activeBlockComment) {
+            if (char === '*' && next === '/') {
+                activeBlockComment = false;
+                index += 1;
+            }
+            continue;
+        }
+
+        if (quote !== null) {
+            code += char;
+            if (char === '\\' && index + 1 < line.length) {
+                code += next;
+                index += 1;
+            } else if (char === quote) {
+                quote = null;
+            }
+            continue;
+        }
+
+        if (char === '/' && next === '/') {
+            break;
+        }
+        if (char === '/' && next === '*') {
+            activeBlockComment = true;
+            index += 1;
+            continue;
+        }
+        if (char === "'" || char === '"') {
+            quote = char;
+        }
+        code += char;
+    }
+
+    return {code: code.trim(), inBlockComment: activeBlockComment};
+}
+
+/** @param {string[]} sourceLines @param {number} targetLineNumber @returns {boolean} */
+function isInStaticImportPreamble(sourceLines, targetLineNumber) {
+    if (targetLineNumber < 1 || targetLineNumber > sourceLines.length) {
+        return false;
+    }
+
+    let inBlockComment = false;
+    let inMultilineImport = false;
+
+    for (let index = 0; index < targetLineNumber - 1; index += 1) {
+        let rawLine = sourceLines[index] ?? '';
+        if (index === 0) {
+            rawLine = rawLine.replace(/^\uFEFF/u, '');
+            if (rawLine.startsWith('#!')) {
+                continue;
+            }
+        }
+
+        const {code, inBlockComment: nextBlockComment} = stripCommentsFromLine(rawLine, inBlockComment);
+        inBlockComment = nextBlockComment;
+        if (code.length === 0) {
+            continue;
+        }
+
+        if (inMultilineImport) {
+            if (multilineImportEnd.test(code)) {
+                inMultilineImport = false;
+                continue;
+            }
+            if (multilineImportBody.test(code)) {
+                continue;
+            }
+            return false;
+        }
+
+        if (directiveLine.test(code) || sideEffectImportLine.test(code) || singleLineImport.test(code)) {
+            continue;
+        }
+        if (multilineImportStart.test(code)) {
+            inMultilineImport = true;
+            continue;
+        }
+        return false;
+    }
+
+    return !inBlockComment && !inMultilineImport;
+}
+
+/** @param {string} before @param {string} after @returns {boolean} */
+function isNamedImportShrink(before, after) {
+    const oldImport = namedImportLine.exec(before);
+    const newImport = namedImportLine.exec(after);
+    if (!oldImport || !newImport || oldImport[1] !== newImport[1] || oldImport[3] !== newImport[3]) {
+        return false;
+    }
+
+    const oldBindings = (oldImport[2] ?? '')
+        .replace(/,\s*$/u, '')
+        .split(',')
+        .map((binding) => binding.trim());
+    const newBindings = (newImport[2] ?? '')
+        .replace(/,\s*$/u, '')
+        .split(',')
+        .map((binding) => binding.trim());
+    return (
+        newBindings.length < oldBindings.length &&
+        oldBindings.every((binding) => namedImportBinding.test(binding)) &&
+        oldBindings.filter((binding) => newBindings.includes(binding)).join(',') === newBindings.join(',')
+    );
+}
+
+/** @param {string} file @param {string} base @param {string} head @param {boolean} includeWorktree @returns {boolean} */
+function testDiffHasBurnInChanges(file, base, head, includeWorktree) {
+    try {
+        const mergeBase = execFileSync('git', ['merge-base', base, head], {encoding: 'utf8'}).trim();
+        const range = includeWorktree ? mergeBase : `${base}...${head}`;
+        const patch = execFileSync(
+            'git',
+            ['diff', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', range, '--', file],
+            {encoding: 'utf8'},
+        );
+        /** @type {Array<{removed: Array<{text: string, lineNumber: number}>, added: Array<{text: string, lineNumber: number}>}>} */
+        const hunks = [];
+        /** @type {{removed: Array<{text: string, lineNumber: number}>, added: Array<{text: string, lineNumber: number}>, oldLine: number, newLine: number} | null} */
+        let currentHunk = null;
+
+        for (const line of patch.split('\n')) {
+            const header = hunkHeaderPattern.exec(line);
+            if (header) {
+                currentHunk = {
+                    removed: [],
+                    added: [],
+                    oldLine: Number(header[1]),
+                    newLine: Number(header[2]),
+                };
+                hunks.push(currentHunk);
+                continue;
+            }
+            if (!currentHunk) {
+                continue;
+            }
+            if (line.startsWith('-')) {
+                currentHunk.removed.push({text: line.slice(1), lineNumber: currentHunk.oldLine});
+                currentHunk.oldLine += 1;
+            } else if (line.startsWith('+')) {
+                currentHunk.added.push({text: line.slice(1), lineNumber: currentHunk.newLine});
+                currentHunk.newLine += 1;
+            } else if (line.startsWith(' ')) {
+                currentHunk.oldLine += 1;
+                currentHunk.newLine += 1;
+            }
+        }
+
+        /** @type {string[] | null} */
+        let baseLines = null;
+        /** @type {string[] | null} */
+        let headLines = null;
+        const getBaseLines = () => {
+            baseLines ??= execFileSync('git', ['show', `${mergeBase}:${file}`], {encoding: 'utf8'}).split('\n');
+            return baseLines;
+        };
+        const getHeadLines = () => {
+            if (headLines === null) {
+                if (includeWorktree) {
+                    const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {encoding: 'utf8'}).trim();
+                    headLines = readFileSync(path.resolve(repoRoot, file), 'utf8').split('\n');
+                } else {
+                    headLines = execFileSync('git', ['show', `${head}:${file}`], {encoding: 'utf8'}).split('\n');
+                }
+            }
+            return headLines;
+        };
+
+        // An untracked file has no patch. Keep it and other files without a textual diff in burn-in.
+        return (
+            hunks.length === 0 ||
+            hunks.some(({removed, added}) =>
+                added.some((after) => {
+                    const index = removed.findIndex(
+                        (before) =>
+                            isNamedImportShrink(before.text, after.text) &&
+                            isInStaticImportPreamble(getBaseLines(), before.lineNumber) &&
+                            isInStaticImportPreamble(getHeadLines(), after.lineNumber),
+                    );
+                    if (index < 0) {
+                        return true;
+                    }
+                    removed.splice(0, index + 1);
+                    return false;
+                }),
+            )
+        );
+    } catch {
+        return true;
+    }
+}
+
 /** @param {{base?: string | undefined, head?: string | undefined, includeWorktree?: boolean}} options @returns {string[] | null} */
 export function getChangedFiles({base, head, includeWorktree = false}) {
     if (!base || !head) {
@@ -486,6 +702,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     const selection = classifyChangedFiles(files, {
         event,
         fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
+        ...(base && head ? {hasBurnInChanges: (file) => testDiffHasBurnInChanges(file, base, head, includeWorktree)} : {}),
         verifiedTree: isVerifiedTree,
     });
     const outputLines = [
