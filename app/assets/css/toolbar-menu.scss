@@ -90,10 +90,16 @@
     font-size: var(--app-text-size-kicker);
 }
 
-// A touch screen has no keyboard to press the shortcut on.
+// A touch screen has no keyboard to press the shortcut on, and fingers need taller rows.
 @media (hover: none) and (pointer: coarse) {
     .toolbar-menu-shortcut {
         display: none;
+    }
+}
+
+@media (pointer: coarse) {
+    .toolbar-menu-item {
+        min-height: var(--app-tabbar-height);
     }
 }
 

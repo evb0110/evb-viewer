@@ -196,3 +196,14 @@
         display: none;
     }
 }
+
+/* On phones, extend the status strip below the gesture bar while keeping save state visible. */
+@media (width <= 640px) {
+    .editor-global-status-host {
+        height: auto;
+        min-height: var(--app-statusbar-height);
+        flex: 0 0 auto;
+        padding-bottom: env(safe-area-inset-bottom);
+        background: var(--app-status-bar-bg);
+    }
+}

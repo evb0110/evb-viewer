@@ -1593,6 +1593,8 @@ export default {
         workspace: 'Рабочая область',
         openSubtitle: 'Выберите PDF, DjVu или изображение, чтобы начать работу во вкладке.',
         openFileEllipsis: 'Открыть файл',
+        openingFile: 'Открытие «{name}»...',
+        openingDocument: 'Открытие документа...',
         clearHistory: 'Очистить историю',
         clearHistoryConfirmTitle: 'Очистить недавние файлы?',
         clearHistoryConfirmDescription: 'Все записи будут удалены из списка недавних файлов. Исходные документы не будут удалены.',
@@ -1971,6 +1973,7 @@ export default {
         file: {
             open: 'Не удалось открыть файл',
             openDescription: 'Не удалось открыть файл. Техническая причина есть в «Копировать подробности».',
+            unsupportedFileType: 'Неподдерживаемый тип файла. EVB Viewer открывает файлы PDF, DjVu и изображения.',
 
             // DjVu content validation.
             notDjvuHtml:

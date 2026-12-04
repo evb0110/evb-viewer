@@ -1,8 +1,9 @@
+import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentDirectOpenRequest, TOpenFileResult} from '@contracts/electronApiDocuments';
 import {normalizeNonEmptyStringPaths} from '@contracts/shared';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {ensurePdfExtension, isDjvuFileName, isPdfFileName} from '@app/platform/browser-api/browserFileName';
+import {ensurePdfExtension, isDjvuFileName, isPdfFileName, isSupportedBrowserOpenFileName} from '@app/platform/browser-api/browserFileName';
 import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import {decryptBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
@@ -165,6 +166,14 @@ export async function openDocumentPaths(
                 await browserDocumentStore.remove(workingPath).catch(() => undefined);
             }
         }
+    }
+
+    const unsupportedPath = normalizedPaths.find((path) => !isSupportedBrowserOpenFileName(getBrowserDocumentFileName(path)));
+    if (unsupportedPath) {
+        const unsupportedFileName = getBrowserDocumentFileName(unsupportedPath);
+        throw new DocumentOpenRefusalError('unsupported-file-type', `Unsupported file type: ${unsupportedFileName}`, {
+            fileName: unsupportedFileName,
+        });
     }
 
     const {createCombinedPdfFromPaths} = await import('@app/platform/browser-api/createCombinedPdfFromPaths');

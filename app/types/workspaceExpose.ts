@@ -32,6 +32,7 @@ export interface IWorkspaceToolbarSnapshot {
     ocrTriggerDisabled: boolean;
     scanCleanupDisabled: boolean;
     initialVisualReady: boolean;
+    hasOpeningPageShell?: boolean;
     viewerCapabilities: IWorkspaceViewerCapabilities;
     hasOpenError: boolean;
     isPreparingPrint: boolean;

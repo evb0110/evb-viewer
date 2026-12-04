@@ -16,18 +16,43 @@
             <button
                 v-if="disabled"
                 class="zoom-controls-display"
+                :class="{'is-loading': !hasZoom}"
+                :aria-busy="!hasZoom ? 'true' : undefined"
                 disabled
             >
-                <span class="zoom-controls-display-value">{{ zoomDisplay }}</span>
+                <span
+                    v-if="!hasZoom"
+                    class="zoom-controls-skeleton"
+                    aria-hidden="true"
+                />
+                <span
+                    v-else
+                    class="zoom-controls-display-value"
+                    >{{ zoomDisplay }}</span
+                >
             </button>
 
             <UPopover
                 v-else
                 v-model:open="isOpen"
                 mode="click"
+                :content="{collisionPadding: 8}"
             >
-                <button class="zoom-controls-display">
-                    <span class="zoom-controls-display-value">{{ zoomDisplay }}</span>
+                <button
+                    class="zoom-controls-display"
+                    :class="{'is-loading': !hasZoom}"
+                    :aria-busy="!hasZoom ? 'true' : undefined"
+                >
+                    <span
+                        v-if="!hasZoom"
+                        class="zoom-controls-skeleton"
+                        aria-hidden="true"
+                    />
+                    <span
+                        v-else
+                        class="zoom-controls-display-value"
+                        >{{ zoomDisplay }}</span
+                    >
                 </button>
 
                 <template #content>
@@ -227,7 +252,7 @@ watch(
         if (opened || zoomChanged) {
             customZoomValue.value = formatZoomValue(effectiveZoomValue);
         }
-        if (opened) {
+        if (opened && !isCoarsePointer()) {
             void nextTick(() => {
                 customInputRef.value?.focus();
                 customInputRef.value?.select();
@@ -236,6 +261,10 @@ watch(
     },
     {immediate: true},
 );
+
+function isCoarsePointer() {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+}
 
 function formatZoomValue(value: number) {
     return Math.round(value * 100).toString();
@@ -566,5 +595,39 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-toggle-btn.is-active .zoom-badge {
     color: var(--ui-text);
+}
+
+.zoom-controls-display.is-loading {
+    opacity: 1;
+}
+
+.zoom-controls-skeleton {
+    width: var(--app-control-height-md);
+    max-width: 100%;
+    height: var(--app-space-2xl);
+    border-radius: var(--app-radius-full);
+    background: color-mix(in oklab, var(--ui-text-muted) 22%, var(--ui-bg-muted) 78%);
+    animation: zoom-controls-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes zoom-controls-skeleton-pulse {
+    0%,
+    100% {
+        opacity: 0.55;
+    }
+
+    50% {
+        opacity: 1;
+    }
+}
+
+html.app-low-graphics .zoom-controls-skeleton {
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .zoom-controls-skeleton {
+        animation: none;
+    }
 }
 </style>

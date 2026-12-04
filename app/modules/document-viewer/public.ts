@@ -105,6 +105,7 @@ export {
 export {
     createDocumentWheelZoomHandler,
     DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
+    resolveDocumentPinchZoomDeltaPx,
     resolveDocumentWheelInteraction,
     resolveDocumentWheelZoomTarget,
     type IDocumentWheelInteraction,

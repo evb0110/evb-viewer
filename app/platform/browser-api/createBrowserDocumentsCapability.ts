@@ -24,6 +24,7 @@ import type {TPageOpsPageSelection} from '@contracts/electronApiPageOps';
 import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
 import type {IImageExportCapability} from '@contracts/imageExportPlatformFeature';
 import type {IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
+import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IRecentFile} from '@contracts/shared';
 import {
@@ -38,7 +39,13 @@ import {
     configureBrowserFilePickerDescriptions,
     type TBrowserFilePickerDescriptionKey,
 } from '@app/platform/browser-api/browserFileAccepts';
-import {ensureDocxExtension, ensurePdfExtension, getOptimizedPdfName} from '@app/platform/browser-api/browserFileName';
+import {
+    ensureDocxExtension,
+    ensurePdfExtension,
+    getOptimizedPdfName,
+    isSupportedBrowserOpenFileName,
+} from '@app/platform/browser-api/browserFileName';
+import {notifyDocumentPickerSelection} from '@app/utils/documentPickerSelection';
 import {
     configureBrowserFilePickerMessages,
     pickFiles,
@@ -280,7 +287,18 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         await Promise.all(paths.map((path) => browserDocumentStore.remove(path).catch(() => undefined)));
     }
 
+    function assertSupportedPickedFiles(pickedFiles: IPickedBrowserFile[]) {
+        const unsupported = pickedFiles.find((picked) => !isSupportedBrowserOpenFileName(picked.file.name));
+        if (unsupported) {
+            throw new DocumentOpenRefusalError('unsupported-file-type', `Unsupported file type: ${unsupported.file.name}`, {
+                fileName: unsupported.file.name,
+            });
+        }
+    }
+
     async function openPickedDocument(picked: IPickedBrowserFile) {
+        assertSupportedPickedFiles([picked]);
+        notifyDocumentPickerSelection({fileName: picked.file.name, fileCount: 1});
         const registered = await browserDocumentStore.registerFileWithOwnership(picked.file, {
             kind: 'source',
             saveKind: 'pdf',
@@ -299,6 +317,11 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
     }
 
     async function openPickedBatch(pickedFiles: IPickedBrowserFile[]) {
+        assertSupportedPickedFiles(pickedFiles);
+        notifyDocumentPickerSelection({
+            fileName: pickedFiles.length === 1 ? (pickedFiles[0]?.file.name ?? null) : null,
+            fileCount: pickedFiles.length,
+        });
         const refs: string[] = [];
         try {
             for (const picked of pickedFiles) {
@@ -354,6 +377,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 const {findIndirectDjvuSelection, openPickedIndirectDjvu} = await import('@app/platform/browser-api/browserDjvuComponents');
                 const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
                 if (indirectDjvu) {
+                    notifyDocumentPickerSelection({fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length});
                     prewarmFileCapability();
                     const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
                     return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);

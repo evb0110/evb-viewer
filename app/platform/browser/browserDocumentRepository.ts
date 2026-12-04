@@ -862,7 +862,12 @@ export class BrowserDocumentStore {
         if (entry.retention === 'transient' || entry.memoryOnly) {
             await this.recentFiles.remove(ref);
         } else {
-            await this.recentFiles.touch(entry.ref, entry.saveName || entry.fileName, await this.sizeOf(entry).catch(() => entry.fileSize));
+            await this.recentFiles.touch(
+                entry.ref,
+                entry.saveName || entry.fileName,
+                await this.sizeOf(entry).catch(() => entry.fileSize),
+                {deduplicateByNameAndSize: !entry.saveHandle},
+            );
         }
     }
 

@@ -83,7 +83,7 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener} from '@vueuse/core';
+import {useEventListener, useMediaQuery} from '@vueuse/core';
 import {useShortcutLabels} from '@app/constants/shortcuts';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import {isReaderPrintCommandDisabled} from '@app/utils/isReaderPrintCommandDisabled';
@@ -120,7 +120,8 @@ interface IToolbarAppMenuCommandItem {
     type?: 'checkbox';
     checked?: boolean;
     class?: string;
-    onSelect: () => void;
+    isSubmenuTrigger?: boolean;
+    onSelect: (event?: Event) => void;
 }
 
 interface IToolbarAppMenuSubmenuItem {
@@ -470,11 +471,19 @@ const menuOpen = computed({
     get: () => open,
     set: (open: boolean) => emit('update:open', open),
 });
+const isCompactViewport = useMediaQuery('(max-width: 640px)');
+const activeSubmenuTrail = ref<string[]>([]);
+
+watch([menuOpen, isCompactViewport], ([isOpen, isCompact]) => {
+    if (!isOpen || !isCompact) {
+        activeSubmenuTrail.value = [];
+    }
+});
 
 // The dropdown keys its groups and entries by position, so each top-level
 // section is a group of its own: Pages coming or going with the active
 // document never turns an open View or Help submenu into another one.
-const appMenuItems = computed((): TToolbarAppMenuItem[][] => [
+const desktopMenuItems = computed((): TToolbarAppMenuItem[][] => [
     buildFileItems(),
     buildEditItems(),
     (menuState.value?.supportsPdfMutation ?? menuState.value?.hasDocument)
@@ -494,6 +503,74 @@ const appMenuItems = computed((): TToolbarAppMenuItem[][] => [
         ]),
     ],
 ]);
+
+function isSubmenuItem(item: TToolbarAppMenuItem): item is IToolbarAppMenuSubmenuItem {
+    return 'children' in item;
+}
+
+function toCompactMenuGroup(items: TToolbarAppMenuItem[], trail: readonly string[]): TToolbarAppMenuItem[] {
+    return items.map((item) => {
+        if (!isSubmenuItem(item)) {
+            return item;
+        }
+        return {
+            label: item.label,
+            icon: item.icon,
+            isSubmenuTrigger: true,
+            onSelect: (event?: Event) => {
+                event?.preventDefault();
+                activeSubmenuTrail.value = [...trail, item.label];
+            },
+        };
+    });
+}
+
+// Narrow screens lack horizontal room for cascading flyout submenus, so
+// submenus drill down in place inside the single menu panel.
+const appMenuItems = computed((): TToolbarAppMenuItem[][] => {
+    const rootGroups = desktopMenuItems.value;
+    if (!isCompactViewport.value) {
+        return rootGroups;
+    }
+    const trail = activeSubmenuTrail.value;
+    if (trail.length === 0) {
+        return rootGroups.map((group) => toCompactMenuGroup(group, []));
+    }
+
+    let currentItems: TToolbarAppMenuItem[] = rootGroups.flat();
+    const resolvedTrail: string[] = [];
+    for (const stepLabel of trail) {
+        const match = currentItems.find(
+            (candidate): candidate is IToolbarAppMenuSubmenuItem => isSubmenuItem(candidate) && candidate.label === stepLabel,
+        );
+        if (!match) {
+            return rootGroups.map((group) => toCompactMenuGroup(group, []));
+        }
+        resolvedTrail.push(match.label);
+        currentItems = match.children;
+    }
+
+    const currentTitle = resolvedTrail.at(-1) ?? '';
+    return [
+        [
+            {
+                label: t('common.back'),
+                icon: 'i-ph-caret-left',
+                onSelect: (event?: Event) => {
+                    event?.preventDefault();
+                    activeSubmenuTrail.value = resolvedTrail.slice(0, -1);
+                },
+            },
+        ],
+        [
+            {
+                type: 'label',
+                label: currentTitle,
+            },
+            ...toCompactMenuGroup(currentItems, resolvedTrail),
+        ],
+    ];
+});
 keepMenuFocusWhenItemsChange(
     () => menuOpen.value,
     () => appMenuItems.value,
@@ -824,7 +901,11 @@ function createMenuEventItem<TName extends TBrowserMenuEventName>(
 }
 
 function hasMenuChildren(item: unknown) {
-    return typeof item === 'object' && item !== null && 'children' in item;
+    return (
+        typeof item === 'object' &&
+        item !== null &&
+        ('children' in item || ('isSubmenuTrigger' in item && (item as {isSubmenuTrigger?: boolean}).isSubmenuTrigger === true))
+    );
 }
 
 function getMenuShortcut(item: unknown) {

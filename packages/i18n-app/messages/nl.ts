@@ -1576,6 +1576,8 @@ export default {
         workspace: 'Werkruimte',
         openSubtitle: 'Kies een PDF-, DjVu- of afbeeldingsbestand om een werkruimtetab te starten.',
         openFileEllipsis: 'Bestand openen',
+        openingFile: '{name} openen...',
+        openingDocument: 'Document openen...',
         clearHistory: 'Geschiedenis wissen',
         clearHistoryConfirmTitle: 'Recente bestanden wissen?',
         clearHistoryConfirmDescription:
@@ -1941,6 +1943,7 @@ export default {
         file: {
             open: 'Kan bestand niet openen',
             openDescription: 'Het bestand kon niet worden geopend. „Details kopiëren” bevat de technische oorzaak.',
+            unsupportedFileType: 'Niet-ondersteund bestandstype. EVB Viewer opent PDF-, DjVu- en afbeeldingsbestanden.',
 
             // DjVu content validation.
             notDjvuHtml:

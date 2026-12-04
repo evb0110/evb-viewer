@@ -86,6 +86,32 @@
                 :aria-label="t('common.loading')"
             />
         </div>
+        <div
+            v-if="showOpeningIndicator"
+            class="workspace-host__opening-indicator"
+            data-testid="document-opening-indicator"
+            role="status"
+            aria-live="polite"
+        >
+            <div class="workspace-host__opening-card">
+                <div class="workspace-host__opening-header">
+                    <span
+                        class="workspace-host__opening-spinner animate-spin motion-reduce:animate-none"
+                        aria-hidden="true"
+                    />
+                    <span class="workspace-host__opening-label">{{ openingIndicatorLabel }}</span>
+                </div>
+                <div
+                    class="workspace-host__opening-skeleton"
+                    aria-hidden="true"
+                >
+                    <div class="workspace-host__opening-line workspace-host__opening-line--title" />
+                    <div class="workspace-host__opening-line" />
+                    <div class="workspace-host__opening-line" />
+                    <div class="workspace-host__opening-line workspace-host__opening-line--short" />
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -114,6 +140,7 @@ import type {
 import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import {useRecentFiles} from '@app/composables/useRecentFiles';
 import * as platformDocuments from '@app/utils/platformDocuments';
+import {onDocumentPickerSelection} from '@app/utils/documentPickerSelection';
 import {getErrorMessage} from '@app/utils/error';
 import {
     readPdfPageShape,
@@ -279,6 +306,17 @@ const isOpening = computed(() => {
     const transaction = snapshot.value.activeTransaction;
     return transaction !== null && transaction.kind !== 'close';
 });
+const showOpeningIndicator = computed(
+    () =>
+        isOpening.value &&
+        !extensionLaunchCard.value &&
+        !documentView.value?.toolbarSnapshot.value.initialVisualReady &&
+        !documentView.value?.toolbarSnapshot.value.hasOpeningPageShell,
+);
+const openingIndicatorLabel = computed(() => {
+    const fileName = snapshot.value.openingLabel ?? snapshot.value.activeTransaction?.target?.fileName ?? null;
+    return fileName ? t('emptyState.openingFile', {name: fileName}) : t('emptyState.openingDocument');
+});
 // Start belongs to a tab without a document on screen, including one whose
 // open just failed. A tab that owns a document, is opening or closing one, or
 // is about to receive a transferred document does not show it.
@@ -337,6 +375,19 @@ function openRecentFile(file: IRecentFile, pressed: boolean, follow: (opening: P
 // workspace chunk loads. Start has no document, so there is nothing to
 // persist before picking.
 async function openPicked(pick: () => Promise<TOpenFileResult | null>) {
+    let claimedTransactionId: string | null = null;
+    const stopObservingSelection = onDocumentPickerSelection(({fileName}) => {
+        claimedTransactionId = documentSession.claimOpen({
+            kind: 'open',
+            target: fileName
+                ? {
+                      originalPath: null,
+                      fileName,
+                      isDjvu: /\.djvu?$/iu.test(fileName),
+                  }
+                : null,
+        });
+    });
     let result: TOpenFileResult | null;
     try {
         result = await pick();
@@ -345,8 +396,16 @@ async function openPicked(pick: () => Promise<TOpenFileResult | null>) {
         // failed, the workspace did not crash.
         documentSession.markFailed(describeRefusedDocumentOpen(error, t));
         return false;
+    } finally {
+        stopObservingSelection();
     }
-    return result ? openInWorkspace(describeOpenResult(result), (workspace) => workspace.handleOpenFileWithResult(result)) : false;
+    if (!result) {
+        if (claimedTransactionId !== null) {
+            documentSession.cancelOpen(claimedTransactionId);
+        }
+        return false;
+    }
+    return openInWorkspace(describeOpenResult(result), (workspace) => workspace.handleOpenFileWithResult(result));
 }
 
 function openInWorkspace(request: IWorkspaceOpenRequest, open: (workspace: IWorkspaceExpose) => Promise<boolean>) {
@@ -445,5 +504,101 @@ onMounted(() => {
     inset: 0 0 auto;
     z-index: var(--app-workspace-transition-overlay-z-index);
     pointer-events: none;
+}
+
+.workspace-host__opening-indicator {
+    position: absolute;
+    inset: 0;
+    z-index: var(--app-workspace-transition-overlay-z-index);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--app-space-6xl);
+    pointer-events: none;
+}
+
+.workspace-host__opening-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-5xl);
+    width: min(100%, var(--app-content-width-sm));
+    padding: var(--app-space-6xl);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--app-radius-xl);
+    background: var(--ui-bg);
+    box-shadow: var(--shadow-popup);
+}
+
+.workspace-host__opening-header {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+}
+
+.workspace-host__opening-spinner {
+    flex: 0 0 auto;
+    width: var(--app-icon-size-md);
+    height: var(--app-icon-size-md);
+    border: var(--app-space-3xs) solid color-mix(in oklab, var(--ui-primary) 24%, transparent);
+    border-top-color: var(--ui-primary);
+    border-radius: var(--app-radius-full);
+}
+
+.workspace-host__opening-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ui-text);
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-medium);
+}
+
+.workspace-host__opening-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-2xl);
+    animation: workspace-opening-pulse 1.2s ease-in-out infinite;
+}
+
+.workspace-host__opening-line {
+    width: 100%;
+    height: var(--app-space-2xl);
+    border-radius: var(--app-radius-full);
+    background: color-mix(in oklab, var(--ui-text-muted) 18%, var(--ui-bg-muted) 82%);
+}
+
+.workspace-host__opening-line--title {
+    width: 62%;
+    height: var(--app-space-3xl);
+    background: color-mix(in oklab, var(--ui-text-muted) 24%, var(--ui-bg-muted) 76%);
+}
+
+.workspace-host__opening-line--short {
+    width: 74%;
+}
+
+@keyframes workspace-opening-pulse {
+    0%,
+    100% {
+        opacity: 0.65;
+    }
+
+    50% {
+        opacity: 1;
+    }
+}
+
+html.app-low-graphics .workspace-host__opening-skeleton,
+html.app-low-graphics .workspace-host__opening-spinner {
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .workspace-host__opening-skeleton,
+    .workspace-host__opening-spinner {
+        animation: none;
+    }
 }
 </style>

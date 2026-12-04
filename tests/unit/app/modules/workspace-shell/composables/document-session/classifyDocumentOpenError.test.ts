@@ -65,6 +65,7 @@ describe('classifyDocumentOpenError', () => {
         ['invalid-djvu', 'errors.file.invalidDjvu'],
         ['djvu-components-required', 'errors.file.djvuComponentsRequired'],
         ['djvu-raster-limit', 'errors.file.djvuRasterLimit'],
+        ['unsupported-file-type', 'errors.file.unsupportedFileType'],
     ])('localizes a %s open refusal through the IPC wrapping it arrives in', (code, key) => {
         const envelope = encodeSerializableErrorEnvelope({
             code,
@@ -168,6 +169,20 @@ describe('describeRefusedDocumentOpen', () => {
         expect(describeRefusedDocumentOpen(error, t)).toEqual({
             message: 'errors.file.invalid',
             fileName: 'damaged.pdf',
+            failure: expect.objectContaining({code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'}),
+        });
+    });
+
+    it('names an unsupported file picked in the browser and explains supported formats', () => {
+        const refusal = {
+            code: 'unsupported-file-type',
+            message: 'Unsupported file type: notes.docx',
+            fileName: 'notes.docx',
+        };
+
+        expect(describeRefusedDocumentOpen(refusal, t)).toEqual({
+            message: 'errors.file.unsupportedFileType',
+            fileName: 'notes.docx',
             failure: expect.objectContaining({code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'}),
         });
     });

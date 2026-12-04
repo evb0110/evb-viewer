@@ -445,6 +445,7 @@ describe('browser document lifecycle UI', () => {
             await openParityEditMenu(page);
             await page.keyboard.press('Escape');
             await page.keyboard.press('Escape');
+            await page.getByRole('menu').first().waitFor({state: 'hidden'});
             await page
                 .getByRole('button', {
                     name: 'Toggle Sidebar',
@@ -534,6 +535,7 @@ describe('browser document lifecycle UI', () => {
             await openParityEditMenu(page);
             await page.keyboard.press('Escape');
             await page.keyboard.press('Escape');
+            await page.getByRole('menu').first().waitFor({state: 'hidden'});
             await page
                 .getByRole('button', {
                     name: 'Text Select',

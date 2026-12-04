@@ -1,4 +1,5 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
 import {BrowserRecentFilesStorageUnavailableError, BrowserRecentFilesStore} from '@app/platform/browser/browserRecentFilesStore';
 import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
 import {
@@ -254,5 +255,40 @@ describe('BrowserRecentFilesStore', () => {
         expect(await getBrowserDjvuComponentGroup('djvu-direct')).not.toBeNull();
         releaseDirect();
         await expect.poll(async () => getBrowserDjvuComponentGroup('djvu-direct')).toBeNull();
+    });
+
+    it('deduplicates non-handle picks with matching name and size, deletes superseded copies, and preserves handle-backed entries and failed writes', async () => {
+        const store = new BrowserRecentFilesStore();
+        const handleBackedRef = createBrowserDocumentRef('report.djvu', 'copy-handle');
+        const firstFallbackRef = createBrowserDocumentRef('report.djvu', 'copy-fallback-1');
+        const secondFallbackRef = createBrowserDocumentRef('report.djvu', 'copy-fallback-2');
+        const otherSizeRef = createBrowserDocumentRef('report.djvu', 'copy-other-size');
+
+        vi.spyOn(fileHandleStore, 'keys').mockResolvedValue(['copy-handle']);
+        await putBrowserDjvuComponentGroup('copy-handle', sampleGroup());
+        await putBrowserDjvuComponentGroup('copy-fallback-1', sampleGroup());
+        await putBrowserDjvuComponentGroup('copy-other-size', sampleGroup());
+
+        await store.touch(handleBackedRef, 'report.djvu', 7200);
+        await store.touch(firstFallbackRef, 'report.djvu', 7200, {deduplicateByNameAndSize: true});
+        await store.touch(otherSizeRef, 'report.djvu', 9100, {deduplicateByNameAndSize: true});
+
+        // A failed storage write must preserve the existing fallback copy.
+        vi.mocked(globalThis.localStorage.setItem).mockImplementationOnce(() => {
+            throw new Error('quota exceeded');
+        });
+        await expect(store.touch(secondFallbackRef, 'report.djvu', 7200, {deduplicateByNameAndSize: true})).rejects.toBeInstanceOf(
+            BrowserRecentFilesStorageUnavailableError,
+        );
+        expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).not.toBeNull();
+
+        // Successful write replaces only firstFallbackRef and deletes its stored copy,
+        // keeping the handle-backed entry and different-size entry intact.
+        await store.touch(secondFallbackRef, 'report.djvu', 7200, {deduplicateByNameAndSize: true});
+
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([secondFallbackRef, otherSizeRef, handleBackedRef]);
+        expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).toBeNull();
+        expect(await getBrowserDjvuComponentGroup('copy-handle')).not.toBeNull();
+        expect(await getBrowserDjvuComponentGroup('copy-other-size')).not.toBeNull();
     });
 });
