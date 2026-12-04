@@ -1867,6 +1867,7 @@ async function saveForScenario(page: Page, step: ISaveScenarioStep, shapeCount: 
 }
 
 async function drawScenarioShape(page: Page, shape: TScenarioShape) {
+    await clickAnnotationTool(page, shape.kind === 'line' ? 'Line' : 'Draw');
     await setAnnotationColor(page, shape.color);
     if (shape.kind === 'line') {
         await dragLineSegment(page, {

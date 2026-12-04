@@ -439,4 +439,80 @@ describe('annotation geometry rendering', () => {
         await nextTick();
         expect(multiplySvgs()).toHaveLength(0);
     });
+
+    it.each([
+        {
+            fill: null,
+            expectedHasFill: false,
+        },
+        {
+            fill: 'none',
+            expectedHasFill: false,
+        },
+        {
+            fill: 'transparent',
+            expectedHasFill: false,
+        },
+        {
+            fill: '#aaccee',
+            expectedHasFill: true,
+        },
+    ] as const)('marks PdfShapeAnnotation has-fill=$expectedHasFill when fill is $fill', ({fill, expectedHasFill}) => {
+        const entity: IShapeEntity = {
+            kind: 'shape',
+            identity: {id: asAnnotationId(`shape-fill-${String(fill)}`)},
+            pageIndex: requirePageIndex(0),
+            revision: 0,
+            persistedRevision: -1,
+            deleted: false,
+            createdAt: 0 as IShapeEntity['createdAt'],
+            modifiedAt: 0 as IShapeEntity['modifiedAt'],
+            author: null,
+            tool: 'rectangle',
+            rect: {
+                left: 0.1,
+                top: 0.2,
+                width: 0.4,
+                height: 0.3,
+            },
+            strokeColor: '#dc2626',
+            strokeWidth: 2,
+            fill,
+            opacity: 1,
+        };
+        const host = document.createElement('div');
+        const app = createApp({
+            render: () =>
+                h('svg', [
+                    h(PdfShapeAnnotation, {
+                        entity,
+                        selected: false,
+                    }),
+                ]),
+        });
+        app.mount(host);
+        onTestFinished(() => app.unmount());
+
+        const root = host.querySelector<SVGGElement>('[data-annotation-kind="shape"]')!;
+        expect(root.classList.contains('has-fill')).toBe(expectedHasFill);
+    });
+
+    it.each(['rectangle', 'circle', 'line', 'arrow', 'draw', 'text', 'note'] as const)(
+        'mounts the placement background below links for %s tool',
+        async (tool) => {
+            const harness = await mountLayer(tool);
+            const background = harness.layer.querySelector<HTMLElement>('.pdf-annotation-editor-surface__background');
+            expect(background).not.toBeNull();
+            expect(background?.dataset.placementTool).toBe(tool);
+            expect(background?.style.zIndex).toBe('var(--app-z-pdf-text-layer)');
+        },
+    );
+
+    it.each(['none', 'select', 'highlight', 'underline', 'strikethrough', 'squiggly'] as const)(
+        'omits the placement background for non-placement %s tool',
+        async (tool) => {
+            const harness = await mountLayer(tool);
+            expect(harness.layer.querySelector('.pdf-annotation-editor-surface__background')).toBeNull();
+        },
+    );
 });
