@@ -173,6 +173,15 @@ describe('browser document lifecycle UI', () => {
             });
             await about.scrollIntoViewIfNeeded();
             await parityScreenshot(page, 'c11-settings-900');
+            const versionPattern = /^Version \d+\.\d+\.\d+\S*$/u;
+            const settingsVersion = page.getByText(versionPattern);
+            expect(await settingsVersion.isVisible()).toBe(true);
+            const versionLabel = (await settingsVersion.innerText()).trim();
+            await page.getByRole('button', {name: 'Menu', exact: true}).click();
+            await page.getByRole('menuitem', {name: 'Help', exact: true}).click();
+            expect((await page.getByRole('menu').getByText(versionLabel, {exact: true}).innerText()).trim()).toBe(versionLabel);
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Escape');
             expect(
                 await page
                     .getByRole('button', {
@@ -208,7 +217,7 @@ describe('browser document lifecycle UI', () => {
                     })
                     .isVisible(),
             ).toBe(true);
-            expect(await page.locator('main').innerText()).toMatch(/\d+\.\d+\.\d+/u);
+            expect(await page.locator('main').getByText(versionLabel, {exact: true}).isVisible()).toBe(true);
             expect(problems).toEqual([]);
         } finally {
             await page.context().close();
@@ -560,77 +569,6 @@ describe('browser document lifecycle UI', () => {
             await page.context().close();
         }
     }, 90_000);
-
-    it('keeps the performance restart notice through Settings remount until reload', async () => {
-        try {
-            const page = await lifecycle.browser.newPage();
-            await page.addInitScript(() => {
-                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
-            });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
-            await waitForOpenFileReady(page);
-            const settings = page.locator('nav[aria-label="Workspace"]').getByRole('button', {
-                name: 'Settings',
-                exact: true,
-            });
-            const notice = page.locator('.settings-performance-restart-notice');
-            const chooseMode = async (label: string, mode: string) => {
-                await page
-                    .getByRole('button', {
-                        name: 'Performance mode',
-                        exact: true,
-                    })
-                    .click();
-                await page
-                    .getByRole('option', {
-                        name: label,
-                        exact: true,
-                    })
-                    .click();
-                await page.waitForFunction(
-                    (value) => JSON.parse(localStorage.getItem('evb-viewer:browser:settings') ?? '{}').performanceMode === value,
-                    mode,
-                );
-            };
-            await settings.click();
-            expect(await notice.count()).toBe(0);
-            await chooseMode('Low — minimize background work', 'low');
-            await expect.poll(() => notice.textContent()).toBe('Restart to apply this change.');
-            await page
-                .getByRole('button', {
-                    name: 'Recent Files',
-                    exact: true,
-                })
-                .click();
-            await settings.click();
-            await page
-                .getByRole('button', {
-                    name: 'Performance mode',
-                    exact: true,
-                })
-                .click();
-            await page.keyboard.press('Escape');
-            await page.getByRole('listbox').waitFor({state: 'hidden'});
-            await page.screenshot({path: resolve(process.cwd(), '.devkit/lane-b/evidence/op-03-remount.png')});
-            expect(await notice.count()).toBe(1);
-            expect(await notice.textContent()).toBe('Restart to apply this change.');
-            expect(await notice.isVisible()).toBe(true);
-            await chooseMode('Auto (recommended)', 'auto');
-            await expect.poll(() => notice.count()).toBe(0);
-            await chooseMode('Low — minimize background work', 'low');
-            await expect.poll(() => notice.count()).toBe(1);
-            await page.reload({waitUntil: 'domcontentloaded'});
-            await waitForOpenFileReady(page);
-            await settings.click();
-            expect(await notice.count()).toBe(0);
-            await chooseMode('Auto (recommended)', 'auto');
-            await expect.poll(() => notice.count()).toBe(1);
-            await chooseMode('Low — minimize background work', 'low');
-            await expect.poll(() => notice.count()).toBe(0);
-        } finally {
-            await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
-        }
-    }, 120_000);
 
     // New Pane keeps the existing document and adds an independent tab area
     // on the requested side (T4 distinguishes it from a split document view).

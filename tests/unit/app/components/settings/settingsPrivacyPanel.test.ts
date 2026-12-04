@@ -257,6 +257,7 @@ describe('SettingsContent synchronized MCP status', () => {
         runtimeStatusListeners.clear();
         vi.stubGlobal('useColorMode', () => ({preference: 'light'}));
         vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        vi.stubGlobal('useRuntimeConfig', () => ({public: {appVersion: '1.2.3'}}));
     });
 
     it('retains runtime completion details when an older status read arrives after the owner event', async () => {
@@ -423,6 +424,7 @@ function mountSettingsRoot(retained = false) {
         }),
     );
     vi.stubGlobal('useHead', vi.fn());
+    vi.stubGlobal('useRuntimeConfig', () => ({public: {appVersion: '1.2.3'}}));
     synchronizedSettings.value = {
         ...DEFAULT_SETTINGS,
         locale: selectedLocale.value,

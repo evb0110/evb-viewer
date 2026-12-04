@@ -101,6 +101,7 @@ import {
 
 const {t} = useTypedI18n();
 const {isBrowserRuntime} = useRuntimeEnvironment();
+const appVersion = String(useRuntimeConfig().public.appVersion);
 const {recentFiles} = useRecentFiles();
 
 type TToolbarAppMenuItem = IToolbarAppMenuStructuralItem | IToolbarAppMenuCommandItem | IToolbarAppMenuSubmenuItem;
@@ -108,6 +109,7 @@ type TToolbarAppMenuItem = IToolbarAppMenuStructuralItem | IToolbarAppMenuComman
 interface IToolbarAppMenuStructuralItem {
     type: 'label' | 'separator';
     label?: string;
+    class?: string;
 }
 
 interface IToolbarAppMenuCommandItem {
@@ -499,6 +501,12 @@ const desktopMenuItems = computed((): TToolbarAppMenuItem[][] => [
                     close();
                     void navigateTo('/about');
                 },
+            },
+            {type: 'separator'},
+            {
+                type: 'label',
+                label: t('about.version', {version: appVersion}),
+                class: 'app-menu-version',
             },
         ]),
     ],
@@ -929,6 +937,12 @@ function getMenuShortcut(item: unknown) {
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
     color: var(--ui-text-muted);
+}
+
+/* A version's build suffix is a commit hash, which uppercase would misquote. */
+.app-menu-version {
+    text-transform: none;
+    letter-spacing: normal;
 }
 </style>
 
