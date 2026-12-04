@@ -948,16 +948,23 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                 called: true,
                 value: true,
             });
-            await clickFoundAsUser(
-                page,
-                () =>
-                    Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'Save Optimized Copy'),
-                null,
-                {
-                    description: 'Save Optimized Copy',
-                    timeoutMs: SAVE_TIMEOUT_MS,
+            await page.waitForSelector('[data-testid="optimize-pdf-dialog"]', {visible: true, timeout: SAVE_TIMEOUT_MS});
+            await page.waitForFunction(
+                () => {
+                    const submit = document.querySelector<HTMLButtonElement>('[data-testid="optimize-pdf-submit"]');
+                    return submit !== null && !submit.disabled;
                 },
+                {timeout: SAVE_TIMEOUT_MS},
             );
+            await clickFoundAsUser(page, () => document.querySelector<HTMLElement>('[data-testid="optimize-pdf-submit"]'), null, {
+                description: 'Optimize',
+                timeoutMs: SAVE_TIMEOUT_MS,
+            });
+            await page.waitForSelector('[data-testid="optimize-pdf-ready"]', {visible: true, timeout: SAVE_TIMEOUT_MS});
+            await clickFoundAsUser(page, () => document.querySelector<HTMLElement>('[data-testid="optimize-pdf-save-copy"]'), null, {
+                description: 'Save Copy',
+                timeoutMs: SAVE_TIMEOUT_MS,
+            });
             const outcome = await Promise.race([
                 page
                     .waitForFunction(
