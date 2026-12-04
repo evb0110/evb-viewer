@@ -48,7 +48,7 @@ const djvuMainBindings = {
 
 export default function prepareDjvuMainBindings() {
     void pruneStaleDjvuArtifactJobs().catch((error: unknown) => {
-        logger.warn(`DjVu artifact job cleanup failed: ${String(error)}`);
+        logger.warn('DjVu artifact job cleanup failed', {error: String(error)});
     });
     return djvuMainBindings;
 }

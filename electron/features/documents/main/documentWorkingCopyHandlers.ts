@@ -196,7 +196,7 @@ function resolveTrustedOriginalDocument(originalPath: string | undefined, warnin
     }
     const ref = normalized ? findWorkingCopyPathByOriginalPath(normalized, senderId) : null;
     if (normalized && !ref) {
-        logger.warn(`Ignoring untrusted original path for ${warningContext}`);
+        logger.warn('Ignoring untrusted original path', {warningContext});
     }
     return ref ? requireOpenDocument(ref, senderId) : null;
 }

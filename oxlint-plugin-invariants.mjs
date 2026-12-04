@@ -1,5 +1,5 @@
-// These invariants enforce ARCHITECTURE.md, the design charter, ADR 0002,
-// the logging guide, behavior contract C4, and AGENTS.md's real-input evidence policy.
+// These rules enforce architecture boundaries, stable structured logs,
+// explicit failure diagnostics, and AGENTS.md's real-input evidence policy.
 // Oxlint supplies the AST for TypeScript and extracted Vue scripts; template
 // visitors are not available through its JS plugin API.
 import path from 'node:path';

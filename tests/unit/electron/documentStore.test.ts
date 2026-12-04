@@ -747,7 +747,11 @@ describe('desktop document store', () => {
         const reopenedMalformed = store.requireOpenDocument(malformedEntry.ref, 9);
         expect(await readAll(reopenedMalformed)).toEqual(EDITED);
         expect(await readFile(malformedDraftPath)).toEqual(draftBytesBefore);
-        expect(retainedDiagnostics()).toContain(`documents/${malformedEntry.doc.id}`);
+        expect(diagnosticLog.warn).toHaveBeenCalledWith('Ignored malformed persisted workspace drafts; kept document and draft file', {
+            documentsDir: 'documents',
+            directory: malformedEntry.doc.id,
+            issue: expect.stringContaining('invalid artifact id with spaces'),
+        });
 
         // Renderer startup finishes opening the tab and sends a payload-free clear;
         // both clears and overwrites must be refused (false) so commitDrafts blocks
@@ -1262,8 +1266,11 @@ describe('#1609 recovery diagnostics', () => {
         const publication = store.getDocumentStore().publication;
         vi.spyOn(publication, 'settle').mockRejectedValue(new Error('EACCES injected settlement'));
         await store.collectStaleDocuments();
-        expect.soft(retainedDiagnostics()).toContain(id);
-        expect(retainedDiagnostics()).toContain('EACCES injected settlement');
+        expect(diagnosticLog.warn).toHaveBeenCalledWith('Kept an interrupted document save for later', {
+            directory: 'documents',
+            documentId: id,
+            errorMessage: 'EACCES injected settlement',
+        });
         const manifest = JSON.parse(await readFile(join(tempRoot, 'store', 'documents', id, 'manifest.json'), 'utf8'));
         expect(manifest.pendingPublish).toBeDefined();
     });

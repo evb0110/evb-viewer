@@ -11,15 +11,23 @@ function reportDetachedFailure(error: unknown, options: IRunDetachedOptions) {
     try {
         options.onError?.(error);
     } catch (onErrorFailure) {
-        options.logger.error(`Detached task "${options.label}" error handler failed: ${getErrorMessage(onErrorFailure)}`, {
-            code: 'MAIN_DETACHED_PROCESS_FAILED',
-            cause: onErrorFailure,
-        });
+        options.logger.error(
+            'Detached task error handler failed',
+            {
+                code: 'MAIN_DETACHED_PROCESS_FAILED',
+                cause: onErrorFailure,
+            },
+            {label: options.label, errorMessage: getErrorMessage(onErrorFailure)},
+        );
     }
-    options.logger.error(`Detached task "${options.label}" failed: ${getErrorMessage(error)}`, {
-        code: 'MAIN_DETACHED_PROCESS_FAILED',
-        cause: error,
-    });
+    options.logger.error(
+        'Detached task failed',
+        {
+            code: 'MAIN_DETACHED_PROCESS_FAILED',
+            cause: error,
+        },
+        {label: options.label, errorMessage: getErrorMessage(error)},
+    );
 }
 
 export function runDetached(task: () => unknown, options: IRunDetachedOptions) {

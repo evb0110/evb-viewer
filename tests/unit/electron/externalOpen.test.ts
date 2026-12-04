@@ -53,10 +53,10 @@ describe('createMacOpenFileRouter', () => {
         expect(externalOpenManager.queueOpenRequest).toHaveBeenCalledTimes(1);
         expect(externalOpenManager.queueOpenRequest).toHaveBeenCalledWith(['/Users/test/Documents/sample.PDF']);
         expect(externalOpenManager.requestMainWindowForExternalOpen).toHaveBeenCalledTimes(1);
-        expect(logger.debug).toHaveBeenCalledWith(
-            'Buffered macOS open-file path before external open manager init: /Users/test/Documents/sample.PDF',
-        );
-        expect(logger.info).toHaveBeenCalledWith('Flushing 1 early macOS open-file path(s)');
+        expect(logger.debug).toHaveBeenCalledWith('Buffered macOS open-file path before external open manager initialization', {
+            normalizedPath: '/Users/test/Documents/sample.PDF',
+        });
+        expect(logger.info).toHaveBeenCalledWith('Flushing early macOS open-file paths', {pathCount: 1});
     });
 
     it('ignores unsupported open-file paths', () => {
@@ -72,7 +72,9 @@ describe('createMacOpenFileRouter', () => {
 
         expect(externalOpenManager.queueOpenRequest).not.toHaveBeenCalled();
         expect(externalOpenManager.requestMainWindowForExternalOpen).not.toHaveBeenCalled();
-        expect(logger.warn).toHaveBeenCalledWith('Ignoring unsupported macOS open-file path: /Users/test/Documents/readme.txt');
+        expect(logger.warn).toHaveBeenCalledWith('Ignoring unsupported macOS open-file path', {
+            normalizedPath: '/Users/test/Documents/readme.txt',
+        });
     });
 
     it('routes later open-file events directly once the externalOpen manager is attached', () => {
@@ -389,7 +391,10 @@ describe('createExternalOpenManager', () => {
         harness.manager.queueOpenRequestFromArgs([`${sibling} `], process.cwd());
 
         expect(harness.dispatchOpenPaths).not.toHaveBeenCalled();
-        expect(harness.logger.warn).toHaveBeenCalledWith(`Ignoring missing dispatch external open path: ${sibling} `);
+        expect(harness.logger.warn).toHaveBeenCalledWith('Ignoring missing external open path', {
+            source: 'dispatch',
+            normalizedPath: `${sibling} `,
+        });
     });
 
     it('keeps literal quote characters in an already-tokenized filename', () => {
@@ -654,7 +659,7 @@ describe('createExternalOpenManager', () => {
 
         expect(harness.dispatchOpenPaths).toHaveBeenCalledTimes(1);
         expect(harness.dispatchOpenPaths).toHaveBeenCalledWith(['/docs/startup.pdf']);
-        expect(harness.logger.warn).toHaveBeenCalledWith('Requeued 1 failed startup external open path(s)');
+        expect(harness.logger.warn).toHaveBeenCalledWith('Requeued failed startup external open paths', {pathCount: 1});
     });
 
     it('redelivers a failed trailing-space startup path at once, not at the claim timeout', async () => {
@@ -687,8 +692,14 @@ describe('createExternalOpenManager', () => {
         harness.manager.queueOpenRequest(['/docs/startup.pdf', '/docs/readme.txt', '/docs/missing.pdf']);
 
         await expect(harness.manager.claimPendingOpenPaths()).resolves.toEqual(['/docs/startup.pdf']);
-        expect(harness.logger.warn).toHaveBeenCalledWith('Ignoring unsupported startup claim external open path: /docs/readme.txt');
-        expect(harness.logger.warn).toHaveBeenCalledWith('Ignoring missing startup claim external open path: /docs/missing.pdf');
+        expect(harness.logger.warn).toHaveBeenCalledWith('Ignoring unsupported external open path', {
+            source: 'startup claim',
+            normalizedPath: '/docs/readme.txt',
+        });
+        expect(harness.logger.warn).toHaveBeenCalledWith('Ignoring missing external open path', {
+            source: 'startup claim',
+            normalizedPath: '/docs/missing.pdf',
+        });
     });
 
     it('does not requeue failed startup acknowledgement paths that were removed or unsupported', async () => {
@@ -911,7 +922,10 @@ describe('createExternalOpenManager', () => {
         await vi.advanceTimersByTimeAsync(10_000);
 
         expect(dispatchOpenPaths).toHaveBeenCalledTimes(10);
-        expect(harness.logger.warn).toHaveBeenCalledWith('External open dispatch failed 10 times; dropping 1 queued path(s)');
+        expect(harness.logger.warn).toHaveBeenCalledWith('Dropping queued external open paths after repeated dispatch failures', {
+            dispatchFailureCount: 10,
+            pathCount: 1,
+        });
 
         await vi.advanceTimersByTimeAsync(10_000);
 

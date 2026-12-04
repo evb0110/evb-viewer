@@ -12,10 +12,14 @@ describe('runDetached', () => {
         });
         await Promise.resolve();
 
-        expect(logger.error).toHaveBeenCalledWith('Detached task "cleanup" failed: cleanup failed', {
-            code: 'MAIN_DETACHED_PROCESS_FAILED',
-            cause: failure,
-        });
+        expect(logger.error).toHaveBeenCalledWith(
+            'Detached task failed',
+            {
+                code: 'MAIN_DETACHED_PROCESS_FAILED',
+                cause: failure,
+            },
+            {label: 'cleanup', errorMessage: 'cleanup failed'},
+        );
     });
 
     it('contains synchronous task failures', () => {
@@ -32,9 +36,13 @@ describe('runDetached', () => {
             },
         );
 
-        expect(logger.error).toHaveBeenCalledWith('Detached task "sync cleanup" failed: sync failure', {
-            code: 'MAIN_DETACHED_PROCESS_FAILED',
-            cause: failure,
-        });
+        expect(logger.error).toHaveBeenCalledWith(
+            'Detached task failed',
+            {
+                code: 'MAIN_DETACHED_PROCESS_FAILED',
+                cause: failure,
+            },
+            {label: 'sync cleanup', errorMessage: 'sync failure'},
+        );
     });
 });

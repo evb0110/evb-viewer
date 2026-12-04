@@ -353,7 +353,7 @@ async function tryCombinePagesWithHostWasmTiffCombiner(
         if (isStagingAlreadyExistsError(error)) {
             throw error;
         }
-        logger.debug(`Host WASM TIFF combine failed, falling back to UTIF writer: ${getErrorMessage(error)}`);
+        logger.debug('Host WASM TIFF combine failed, falling back to UTIF writer', {error: getErrorMessage(error)});
         return false;
     }
 }

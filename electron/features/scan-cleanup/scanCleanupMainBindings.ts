@@ -31,14 +31,14 @@ function broadcastGlobalPreferences(change: IScanCleanupSettingsChange) {
             window,
             SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onSettingsChanged,
             change,
-            (error) => settingsLogger.debug(`Failed to send scan-cleanup settings change: ${String(error)}`),
+            (error) => settingsLogger.debug('Failed to send scan-cleanup settings change', {error: String(error)}),
         );
     }
 }
 
 void Promise.resolve()
     .then(() => recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), {log: (level, message) => logger[level](message)}))
-    .catch((error) => logger.warn(`Could not sweep scan-cleanup scratch directories at startup: ${String(error)}`));
+    .catch((error) => logger.warn('Could not sweep scan-cleanup scratch directories at startup', {error: String(error)}));
 
 let disposePreviewServicePromise: Promise<void> | null = null;
 

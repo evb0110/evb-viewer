@@ -94,8 +94,9 @@ export async function requestShutdownSaveFlush(options: {
             const timedOutWindowIds = Array.from(pendingBySenderId.values());
             if (timedOutWindowIds.length > 0) {
                 options.logger.error(
-                    `Timed out waiting for shutdown save flush from ${timedOutWindowIds.length} renderer(s): ${timedOutWindowIds.join(', ')}`,
+                    'Timed out waiting for shutdown save flush from renderers',
                     {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
+                    {windowCount: timedOutWindowIds.length, timedOutWindowIds},
                 );
             }
             resolve({
@@ -139,9 +140,13 @@ export async function requestShutdownSaveFlush(options: {
                 preserveOwnedWorkingCopies(event.sender.id);
                 failedWindowIds.add(windowId);
                 pendingBySenderId.delete(event.sender.id);
-                options.logger.error(`Renderer shutdown save flush returned an invalid response for sender ${event.sender.id}`, {
-                    code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
-                });
+                options.logger.error(
+                    'Renderer shutdown save flush returned an invalid response',
+                    {
+                        code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
+                    },
+                    {senderId: event.sender.id},
+                );
                 finishIfDone();
                 return;
             }
@@ -153,8 +158,9 @@ export async function requestShutdownSaveFlush(options: {
             for (const path of normalizePathList(payload.flushedWorkingCopyPaths)) {
                 if (dirtyWorkingCopyPaths.has(path)) {
                     options.logger.error(
-                        `Renderer shutdown save flush reported the same working copy as both dirty and flushed; preserving it: ${path}`,
+                        'Renderer shutdown save flush reported a working copy as both dirty and flushed; preserving it',
                         {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
+                        {path},
                     );
                     continue;
                 }
@@ -167,8 +173,9 @@ export async function requestShutdownSaveFlush(options: {
                     dirtyWorkingCopyPaths.add(path);
                     flushedWorkingCopyPaths.delete(path);
                     options.logger.error(
-                        `WORKING_COPY_SHUTDOWN_FLUSH_UNMATERIALIZED: renderer reported an unmaterialized working copy as flushed: ${path}`,
+                        'WORKING_COPY_SHUTDOWN_FLUSH_UNMATERIALIZED: renderer reported an unmaterialized working copy as flushed',
                         {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
+                        {path},
                     );
                 } else {
                     flushedWorkingCopyPaths.add(path);
@@ -178,13 +185,17 @@ export async function requestShutdownSaveFlush(options: {
             if (payload.callbackCount === 0) {
                 preserveOwnedWorkingCopies(event.sender.id);
                 unhandledWindowIds.add(windowId);
-                options.logger.warn(
-                    `Renderer shutdown save flush had no registered handlers for window ${windowId}; preserving its working copies for recovery`,
-                );
+                options.logger.warn('Renderer shutdown save flush had no registered handlers; preserving its working copies for recovery', {
+                    windowId,
+                });
             } else if (payload.error) {
                 preserveOwnedWorkingCopies(event.sender.id);
                 failedWindowIds.add(windowId);
-                options.logger.error(`Renderer shutdown save flush failed: ${payload.error}`, {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'});
+                options.logger.error(
+                    'Renderer shutdown save flush failed',
+                    {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
+                    {errorMessage: payload.error},
+                );
             }
             finishIfDone();
         };
@@ -202,10 +213,14 @@ export async function requestShutdownSaveFlush(options: {
                 pendingBySenderId.delete(window.webContents.id);
                 preserveOwnedWorkingCopies(window.webContents.id);
                 failedWindowIds.add(window.id);
-                options.logger.error(`Failed to request renderer save flush for window ${window.id}: ${getErrorMessage(error)}`, {
-                    code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
-                    cause: error,
-                });
+                options.logger.error(
+                    'Failed to request renderer save flush',
+                    {
+                        code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
+                        cause: error,
+                    },
+                    {windowId: window.id, errorMessage: getErrorMessage(error)},
+                );
             }
         }
         finishIfDone();

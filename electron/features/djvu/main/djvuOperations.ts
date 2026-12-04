@@ -112,7 +112,7 @@ function sendDjvuTextSearchProgress(context: IDjvuOperationContext, progress: ID
         // request-scoped events (for example, during isolated Electron E2E).
         context.sender.send(DJVU_PLATFORM_FEATURE.eventChannels.onTextSearchProgress, progress);
     } catch (error) {
-        logger.debug(`Failed to send DjVu text search progress: ${String(error)}`);
+        logger.debug('Failed to send DjVu text search progress', {error: String(error)});
     }
 }
 const previewSenderCleanupById = new Map<number, {stop: () => void}>();
@@ -735,7 +735,7 @@ async function getOptionalDjvuOutlineBookmarks(filePath: string): Promise<IPdfBo
         if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-        logger.debug(`Failed to read optional DjVu outline for ${filePath}: ${String(error)}`);
+        logger.debug('Failed to read optional DjVu outline', {filePath, error: String(error)});
         return [];
     }
 }
@@ -883,6 +883,6 @@ export async function handleDjvuCleanupTemp(_context: IDjvuOperationContext, tem
     try {
         await cleanupDjvuTempPdfPath(tempPdfPath);
     } catch (error) {
-        logger.warn(`Failed to cleanup temporary DjVu PDF: ${String(error)}`);
+        logger.warn('Failed to cleanup temporary DjVu PDF', {error: String(error)});
     }
 }

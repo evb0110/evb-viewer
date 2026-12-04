@@ -6,6 +6,7 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 import type {Ref} from 'vue';
 import type {IPageRange, IPdfPageMatches} from '@app/types/pdfUi';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {captureRendererFailure} from '@app/utils/failureReporter';
 import {runGuardedTask} from '@app/utils/asyncGuard';
 import {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
 import {
@@ -213,9 +214,13 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         if (isRenderCancellation(error)) {
             return;
         }
-        return BrowserLogger.error('pdf-renderer', `Failed to render ${stage} for page ${String(pageNumber)}`, error, {
+        const message = 'Failed to render PDF page stage';
+        const data = {pageNumber, stage, error};
+        const receipt = captureRendererFailure({
             code: 'RENDERER_PDF_PAGE_RENDER_FAILED',
+            local: {source: 'pdf-renderer', message, cause: error, data},
         });
+        return BrowserLogger.error('pdf-renderer', message, data, receipt);
     }
     /**
      * Tells the user once that a page could not finish rendering, with a

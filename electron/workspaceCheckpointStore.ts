@@ -76,7 +76,7 @@ async function readRawCheckpoints(reportUnreadable = false) {
     const unreadable: IUnreadableEntry[] = [];
     const checkpoints = await readWorkspaceCheckpoints(port(), unreadable);
     if (reportUnreadable) {
-        unreadable.forEach(({path, error}) => log.warn(`Kept recovery data that cannot be read: ${path}: ${getErrorMessage(error)}`));
+        unreadable.forEach(({path, error}) => log.warn('Kept recovery data that cannot be read', {path, error: getErrorMessage(error)}));
     }
     return checkpoints;
 }
@@ -104,7 +104,7 @@ function watchOwner(ownerId: string, owner: WebContents, record: ICheckpointOwne
             }
             if (end === 'render-process-gone' && interrupted) {
                 void serialize(() => closeRestoreDocuments(ownerId, interrupted)).catch((error: unknown) => {
-                    log.warn(`Could not close the documents of a restore that ended the renderer: ${getErrorMessage(error)}`);
+                    log.warn('Could not close the documents of a restore that ended the renderer', {error: getErrorMessage(error)});
                 });
             }
             if (end !== 'destroyed') {
@@ -354,7 +354,7 @@ async function unshownTab(directory: string, paneId: IWorkspaceCheckpointTab['pa
             if (isErrnoException(error) && error.code === 'ENOENT') {
                 return null;
             }
-            log.warn(`Unsaved work no workspace shows cannot be read: ${path}: ${getErrorMessage(error)}`);
+            log.warn('Unsaved work no workspace shows cannot be read', {path, error: getErrorMessage(error)});
             return undefined;
         });
     if (manifest === null || (manifest && manifest.ext !== 'pdf')) {
@@ -618,15 +618,17 @@ async function reopenTab(
             ...decodeWorkspaceTabDrafts(
                 rawDrafts,
                 (issue) =>
-                    log.warn(
-                        `Ignored malformed persisted workspace drafts in ${DOCUMENTS_DIR}/${directory}; kept document and draft file: ${issue}`,
-                    ),
+                    log.warn('Ignored malformed persisted workspace drafts; kept document and draft file', {
+                        documentsDir: DOCUMENTS_DIR,
+                        directory,
+                        issue,
+                    }),
                 ref,
             ),
             ...(state.damaged ? {workingCopyLost: true as const} : {}),
         };
     } catch (error) {
-        log.warn(`Unsaved work of a restored tab is unavailable: ${getErrorMessage(error)}`);
+        log.warn('Unsaved work of a restored tab is unavailable', {error: getErrorMessage(error)});
         return {...rest, isDirty: false, workingCopyRef: null, workingCopyLost: true};
     }
 }
@@ -669,7 +671,7 @@ async function closeRestoreDocuments(ownerId: string, documents: IRestoreInFligh
     if (closedTabCount === 0) {
         return;
     }
-    log.warn(`Renderer ended while restoring; ${String(closedTabCount)} document tab(s) will not reopen`);
+    log.warn('Renderer ended while restoring; document tabs will not reopen', {closedTabCount});
     const directories = new Map(
         tabs.flatMap((tab) =>
             tab.workingCopyRef !== null && own.stored.tabs[tab.tabId] ? [[tab.tabId, own.stored.tabs[tab.tabId]!.directory] as const] : [],

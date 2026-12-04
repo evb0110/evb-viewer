@@ -616,7 +616,9 @@ describe('updates robustness', () => {
             reason,
         });
         expect(mocks.logger.error).not.toHaveBeenCalled();
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining(error.message));
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Unable to query update metadata', {
+            error: expect.stringContaining(error.message),
+        });
     });
 
     it('surfaces a failed install when the old application version is relaunched', async () => {
@@ -1132,9 +1134,11 @@ describe('updates robustness', () => {
         await flushPromises();
 
         expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
-        expect(mocks.logger.info).toHaveBeenCalledWith(
-            'Keeping cached downloaded update 1.1.0; newer release 1.2.0 has no latest-mac.yml updater feed',
-        );
+        expect(mocks.logger.info).toHaveBeenCalledWith('Keeping cached downloaded update because the newer release has no updater feed', {
+            downloadedVersion: '1.1.0',
+            latestVersion: '1.2.0',
+            assetName: 'latest-mac.yml',
+        });
         expect(statuses.at(-1)).toMatchObject({
             origin: 'manual',
             phase: 'downloaded',
@@ -1162,7 +1166,10 @@ describe('updates robustness', () => {
         await flushPromises();
 
         expect(mocks.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
-        expect(mocks.logger.info).toHaveBeenCalledWith('Release 1.1.0 has no latest-mac.yml updater feed; skipping in-app updater check');
+        expect(mocks.logger.info).toHaveBeenCalledWith('Skipping in-app updater check because the release has no updater feed', {
+            latestVersion: '1.1.0',
+            assetName: 'latest-mac.yml',
+        });
         expect(statuses.at(-1)).toMatchObject({
             origin: 'manual',
             phase: 'error',
@@ -1325,9 +1332,11 @@ describe('updates robustness', () => {
             version: '1.0.0',
         });
         await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
-        expect(mocks.logger.warn).toHaveBeenCalledWith(
-            `Discarding downloaded update ${staleVersion} during download event; running version is 1.0.0`,
-        );
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding downloaded update', {
+            invalidVersion: staleVersion,
+            context: 'download event',
+            currentVersion: '1.0.0',
+        });
 
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
             mocks.autoUpdater.emit('checking-for-update');
@@ -1362,7 +1371,11 @@ describe('updates robustness', () => {
         await flushPromises();
 
         expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
-        expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding downloaded update 1.1.0 during update check; running version is 1.1.0');
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding downloaded update', {
+            invalidVersion: '1.1.0',
+            context: 'update check',
+            currentVersion: '1.1.0',
+        });
     });
 
     it('clears a downloaded candidate that became current before installation', async () => {
@@ -1543,9 +1556,10 @@ describe('updates robustness', () => {
         await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
-        expect(mocks.logger.info).toHaveBeenCalledWith(
-            'Discarding cached downloaded update 1.1.0 in favor of newer metadata release 1.2.0',
-        );
+        expect(mocks.logger.info).toHaveBeenCalledWith('Discarding cached downloaded update in favor of newer metadata release', {
+            downloadedVersion: '1.1.0',
+            latestVersion: '1.2.0',
+        });
     });
 
     it('installs an already-downloaded update offline without performing live validation requests', async () => {
@@ -1596,9 +1610,9 @@ describe('updates robustness', () => {
         await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
-        expect(mocks.logger.warn).toHaveBeenCalledWith(
-            'Discarding cached downloaded update 1.1.0; its updater feed is no longer published',
-        );
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding cached downloaded update because its updater feed is unavailable', {
+            downloadedVersion: '1.1.0',
+        });
     });
 
     it('aborts installation when the diagnostic health marker cannot be written', async () => {

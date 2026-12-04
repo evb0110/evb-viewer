@@ -194,14 +194,14 @@ async function validateNativePdfOutput<T>(
         if (output) {
             return output;
         }
-        logger.warn(`Native image PDF combine produced invalid PDF output at "${outputPath}"`);
+        logger.warn('Native image PDF combine produced invalid PDF output', {outputPath});
         fallbackDetail = `native output at "${outputPath}" is not a structurally valid PDF`;
     } catch (error) {
         if (isPdfCombineOutputTooLargeError(error)) {
             await rm(outputPath, {force: true}).catch(() => undefined);
             throw error;
         }
-        logger.warn(`Native image PDF combine output is unavailable at "${outputPath}": ${getErrorMessage(error)}`);
+        logger.warn('Native image PDF combine output is unavailable', {outputPath, errorMessage: getErrorMessage(error)});
         fallbackDetail = `native output at "${outputPath}" could not be read`;
         fallbackCause = error;
     }
@@ -627,7 +627,7 @@ async function runHostWasmPdfCombine(
         if (failure) {
             throw failure;
         }
-        logger.warn(`Host WASM PDF image combine failed: ${detail}`);
+        logger.warn('Host WASM PDF image combine failed', {detail});
         return false;
     }
 }

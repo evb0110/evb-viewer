@@ -89,7 +89,7 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
     try {
         originalStats = await stat(sourcePath);
     } catch (error) {
-        logger.warn(`Skipping PDF save optimization for "${sourcePath}": ${getErrorMessage(error)}`);
+        logger.warn('Skipping PDF save optimization', {sourcePath, error: getErrorMessage(error)});
         return null;
     }
 
@@ -102,11 +102,11 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         try {
             const skipReason = getPdfLosslessOptimizationSkipReason(await analyzePdfConformanceFile(sourcePath));
             if (skipReason) {
-                logger.debug(`Skipping PDF save optimization for "${sourcePath}": ${skipReason}`);
+                logger.debug('Skipping PDF save optimization', {sourcePath, reason: skipReason});
                 return null;
             }
         } catch (error) {
-            logger.warn(`Skipping PDF save optimization for "${sourcePath}": ${getErrorMessage(error)}`);
+            logger.warn('Skipping PDF save optimization', {sourcePath, error: getErrorMessage(error)});
             return null;
         }
     }
@@ -119,11 +119,11 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         throwIfAborted(options.signal);
         const optimizedStats = await stat(optimizedPath);
         if (optimizedStats.size >= originalStats.size) {
-            logger.debug(
-                `Discarding PDF save optimization for "${sourcePath}": candidate is not smaller (${
-                    originalStats.size
-                } -> ${optimizedStats.size} bytes)`,
-            );
+            logger.debug('Discarding PDF save optimization because the candidate is not smaller', {
+                sourcePath,
+                originalBytes: originalStats.size,
+                optimizedBytes: optimizedStats.size,
+            });
             return null;
         }
 
@@ -133,7 +133,7 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         });
         throwIfAborted(options.signal);
         if (!shouldKeepPdfOptimizationCandidate(originalStats.size, optimizedStats.size, validation)) {
-            logger.warn(`Discarding PDF save optimization for "${sourcePath}": optimized file failed validation`);
+            logger.warn('Discarding PDF save optimization because the optimized file failed validation', {sourcePath});
             return null;
         }
 
@@ -143,7 +143,7 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         }
         await atomicReplace(optimizedPath, targetPath);
         consumedOptimizedPath = true;
-        logger.debug(`Applied PDF save optimization for "${targetPath}": ${originalStats.size} -> ${optimizedStats.size} bytes`);
+        logger.debug('Applied PDF save optimization', {targetPath, originalBytes: originalStats.size, optimizedBytes: optimizedStats.size});
         return validation;
     } catch (error) {
         if (options.signal?.aborted || isAbortError(error)) {
@@ -152,7 +152,7 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         if (options.force === true && options.failOnTooLarge !== false && hasNativeErrorCode(error) && error.code === 'too-large') {
             throw error;
         }
-        logger.warn(`PDF save optimization failed for "${sourcePath}": ${getErrorMessage(error)}`);
+        logger.warn('PDF save optimization failed', {sourcePath, error: getErrorMessage(error)});
         return null;
     } finally {
         if (!consumedOptimizedPath) {

@@ -51,10 +51,14 @@ export async function handleShowItemInFolder(context: IDocumentsOpenPathContext,
         shell.showItemInFolder(revealablePath);
         return true;
     } catch (error) {
-        logger.error(`Failed to show item in folder: ${getErrorMessage(error)}`, {
-            code: 'MAIN_DOCUMENT_REVEAL_FAILED',
-            cause: error,
-        });
+        logger.error(
+            'Failed to show item in folder',
+            {
+                code: 'MAIN_DOCUMENT_REVEAL_FAILED',
+                cause: error,
+            },
+            {error: getErrorMessage(error)},
+        );
         return false;
     }
 }

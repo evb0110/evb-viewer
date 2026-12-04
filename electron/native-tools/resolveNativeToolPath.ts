@@ -100,11 +100,11 @@ export function resolveNativeToolPath(options: IResolveNativeToolPathOptions) {
     const overridePath = options.envOverridePath?.trim();
     const allowDiagnosticsPaths = allowPackagedDiagnosticsPaths(options);
     if (overridePath && !allowDiagnosticsPaths) {
-        logger.warn(`Ignoring packaged native tool override for ${options.crateName}; ` + 'diagnostic native tool paths are disabled');
+        logger.warn('Ignoring packaged native tool override because diagnostic paths are disabled', {crateName: options.crateName});
     }
     if (overridePath && allowDiagnosticsPaths && pathExists(overridePath)) {
         if (options.isPackaged) {
-            logger.warn(`Using diagnostics native tool override for packaged ${options.crateName}: ${overridePath}`);
+            logger.warn('Using diagnostics native tool override for packaged tool', {crateName: options.crateName, overridePath});
         }
         return overridePath;
     }
@@ -116,10 +116,10 @@ export function resolveNativeToolPath(options: IResolveNativeToolPathOptions) {
 
     const unsafeFallbackPath = getDevNativeToolPathCandidates(options).find((candidate) => pathExists(candidate));
     if (unsafeFallbackPath) {
-        logger.warn(
-            `Ignoring packaged native tool fallback for ${options.crateName}: ${unsafeFallbackPath}; ` +
-                'diagnostic native tool paths are disabled',
-        );
+        logger.warn('Ignoring packaged native tool fallback because diagnostic paths are disabled', {
+            crateName: options.crateName,
+            unsafeFallbackPath,
+        });
     }
     return null;
 }

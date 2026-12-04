@@ -204,7 +204,8 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
 
     // A step whose working copy this document no longer holds.
     function skipStale(step: string, workingPath: TDocumentRef, saveMode: TPdfSaveMode, didSaveAs = false) {
-        BrowserLogger.debug('workspace', `Skipped stale ${step}`, {
+        BrowserLogger.debug('workspace', 'Skipped stale document persistence step', {
+            step,
             workingPath,
             currentWorkingPath: state.workingCopyPath.value,
             saveMode,

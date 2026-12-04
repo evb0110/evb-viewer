@@ -356,7 +356,7 @@ export function createScanCleanupSettingsStore(options: IScanCleanupSettingsStor
             const quarantinePath = await quarantineCorruptFile(options.filePath);
             const state = createDefaultScanCleanupSettingsFile();
             await writeState(state);
-            logger.warn(`Quarantined corrupt scan-cleanup settings at ${quarantinePath ?? options.filePath}`);
+            logger.warn('Quarantined corrupt scan-cleanup settings', {path: quarantinePath ?? options.filePath});
             return {
                 state,
                 exists: true,

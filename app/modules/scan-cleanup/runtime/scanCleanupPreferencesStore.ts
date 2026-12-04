@@ -282,7 +282,8 @@ function updateMigrationContext(options: IScanCleanupPreferencesStoreOptions | u
 }
 
 function warnMissingDocumentSourceHash(action: 'load' | 'persist', legacyDocumentKey: string | null | undefined) {
-    BrowserLogger.warn('scan-cleanup', `Cannot ${action} document preferences without the authoritative source SHA-256`, () => ({
+    BrowserLogger.warn('scan-cleanup', 'Cannot access document preferences without the authoritative source SHA-256', () => ({
+        action,
         reason: 'missing-authoritative-source-sha256',
         hasLegacyDocumentKey: Boolean(legacyDocumentKey),
     }));

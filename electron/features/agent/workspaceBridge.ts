@@ -535,7 +535,7 @@ export function submitAgentCommandResponse(event: TAgentResponseSender, rawRespo
         try {
             commandSuccessorHandlers.get(response.requestId)?.(response.successor);
         } catch (error) {
-            logger.warn(`Agent command successor was not adopted: ${getErrorMessage(error)}`);
+            logger.warn('Agent command successor was not adopted', {error: getErrorMessage(error)});
         }
     }
 

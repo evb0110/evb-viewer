@@ -135,7 +135,7 @@ function cleanupWhenOperationSettles(session: IParseSessionState) {
 
 function cleanupSession(session: IParseSessionState) {
     return cleanupPdfSidecarSession(sessions, session, (error: unknown) => {
-        logger.warn(`Failed to remove PDF annotation parse sidecar: ${String(error)}`);
+        logger.warn('Failed to remove PDF annotation parse sidecar', {error: String(error)});
     }).finally(clearParseTtlTimerIfIdle);
 }
 
@@ -394,7 +394,7 @@ export async function sweepStalePdfAnnotationParseArtifacts(maxAgeMs = PARSE_DEF
         maxAgeMs,
         maxEntries,
         onError: (directoryPath, error) => {
-            logger.warn(`Failed to sweep stale PDF annotation parse artifact "${directoryPath}": ${String(error)}`);
+            logger.warn('Failed to sweep stale PDF annotation parse artifact', {directoryPath, error: String(error)});
         },
     });
 }
@@ -408,7 +408,7 @@ function ensureParseTtlTimer() {
             cleanupWhenOperationSettles(session);
         });
         void sweepStalePdfAnnotationParseArtifacts().catch((error: unknown) => {
-            logger.debug(`PDF annotation parse TTL sweep failed: ${String(error)}`);
+            logger.debug('PDF annotation parse TTL sweep failed', {error: String(error)});
         });
     }, 30_000);
     parseTtlTimer.unref?.();

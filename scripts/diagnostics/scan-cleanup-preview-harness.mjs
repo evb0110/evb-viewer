@@ -105,7 +105,7 @@ function printUsage() {
             'Usage: node scripts/diagnostics/scan-cleanup-preview-harness.mjs --source <pdf> --pages <list> --out <dir> [flags]',
             '',
             'Native replay diagnostic: does not certify desktop preview parity or temporal stability.',
-            'See scripts/diagnostics/README.md, Preview oracle scope.',
+            'Replay checks cover weight, placement, overlays, and ink margins only.',
             '',
             'Flags:',
             '  --check                       Enforce the 15% weight-agreement / 3% ink-margin guard',
@@ -1072,7 +1072,7 @@ async function main() {
             schemaVersion: 1,
             desktopPreviewParity: {
                 status: 'skipped',
-                reason: 'Native stage replay uses a document-minimum canvas DPI and a single working raster, without the desktop canonical analysis input or retained preview lifecycle. See scripts/diagnostics/README.md, Preview oracle scope.',
+                reason: 'Native stage replay uses a document-minimum canvas DPI and a single working raster, without the desktop canonical analysis input or retained preview lifecycle.',
             },
             source: args.source,
             pages: args.pages,

@@ -52,10 +52,14 @@ describe('settings corruption quarantine', () => {
         expect(settings).toBeTypeOf('object');
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual(settings);
         expect(readdirSync(mocks.userDataPath).some((name) => /^settings\.json\.\d+\.corrupt$/u.test(name))).toBe(true);
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Quarantined corrupt settings'));
-        expect(consumeSettingsRecoveryNotice()).toEqual({
+        const recoveryNotice = consumeSettingsRecoveryNotice();
+        expect(recoveryNotice).toEqual({
             reason: 'corrupt',
             quarantinePath: expect.stringMatching(/^.*settings\.json\.\d+\.corrupt$/u),
+        });
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Quarantined settings', {
+            reason: 'corrupt',
+            path: recoveryNotice?.quarantinePath,
         });
     });
 
@@ -78,10 +82,14 @@ describe('settings corruption quarantine', () => {
         expect(readdirSync(mocks.userDataPath)).toEqual(
             expect.arrayContaining(['settings.json', expect.stringMatching(/^settings\.json\.\d+\.corrupt$/u)]),
         );
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Quarantined unsupported settings'));
-        expect(consumeSettingsRecoveryNotice()).toEqual({
+        const recoveryNotice = consumeSettingsRecoveryNotice();
+        expect(recoveryNotice).toEqual({
             reason: 'unsupported',
             quarantinePath: expect.stringMatching(/^.*settings\.json\.\d+\.corrupt$/u),
+        });
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Quarantined settings', {
+            reason: 'unsupported',
+            path: recoveryNotice?.quarantinePath,
         });
         expect(consumeSettingsRecoveryNotice()).toBeNull();
     });

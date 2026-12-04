@@ -219,7 +219,7 @@ async function exchangeIntoPlace(temp: string, destination: string) {
     if (metadataFact(statSync(temp, {bigint: true})) !== staged) {
         return true;
     }
-    logger.warn(`Saving "${destination}" without an atomic exchange: ${outcome}`);
+    logger.warn('Saving without an atomic exchange', {destination, outcome});
     return false;
 }
 

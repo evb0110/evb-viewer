@@ -73,13 +73,13 @@ export function createMacOpenFileRouter(options: {logger: ILogger}) {
         }
 
         if (!isSupportedOpenPath(normalizedPath)) {
-            options.logger.warn(`Ignoring unsupported macOS open-file path: ${normalizedPath}`);
+            options.logger.warn('Ignoring unsupported macOS open-file path', {normalizedPath});
             return;
         }
 
         if (!externalOpenManager) {
             pendingPaths.push(normalizedPath);
-            options.logger.debug(`Buffered macOS open-file path before external open manager init: ${normalizedPath}`);
+            options.logger.debug('Buffered macOS open-file path before external open manager initialization', {normalizedPath});
             return;
         }
 
@@ -95,7 +95,7 @@ export function createMacOpenFileRouter(options: {logger: ILogger}) {
         }
 
         const bufferedPaths = pendingPaths.splice(0, pendingPaths.length);
-        options.logger.info(`Flushing ${bufferedPaths.length} early macOS open-file path(s)`);
+        options.logger.info('Flushing early macOS open-file paths', {pathCount: bufferedPaths.length});
         externalOpenManager.queueOpenRequest(bufferedPaths);
         externalOpenManager.requestMainWindowForExternalOpen();
     }
@@ -151,9 +151,11 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         }
 
         if (normalizedPaths.length > EXTERNAL_OPEN_PENDING_MAX_PATHS) {
-            options.logger.warn(
-                `Ignoring ${source} external open batch over cap (${normalizedPaths.length}/${EXTERNAL_OPEN_PENDING_MAX_PATHS})`,
-            );
+            options.logger.warn('Ignoring external open batch over the path limit', {
+                source,
+                pathCount: normalizedPaths.length,
+                maxPaths: EXTERNAL_OPEN_PENDING_MAX_PATHS,
+            });
             return {
                 normalizedPaths,
                 validPaths: [],
@@ -163,11 +165,11 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         const validPaths: string[] = [];
         for (const normalizedPath of normalizedPaths) {
             if (!isSupportedOpenPath(normalizedPath)) {
-                options.logger.warn(`Ignoring unsupported ${source} external open path: ${normalizedPath}`);
+                options.logger.warn('Ignoring unsupported external open path', {source, normalizedPath});
                 continue;
             }
             if (!doesExternalOpenPathExist(normalizedPath)) {
-                options.logger.warn(`Ignoring missing ${source} external open path: ${normalizedPath}`);
+                options.logger.warn('Ignoring missing external open path', {source, normalizedPath});
                 continue;
             }
             validPaths.push(normalizedPath);
@@ -225,12 +227,13 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         }
 
         if (coalescedCount > 0) {
-            options.logger.debug(`Coalesced ${coalescedCount} duplicate external open path(s)`);
+            options.logger.debug('Coalesced duplicate external open paths', {coalescedCount});
         }
         if (droppedCount > 0) {
-            options.logger.warn(
-                `External open queue exceeded cap (${EXTERNAL_OPEN_PENDING_MAX_PATHS}); dropped ${droppedCount} oldest path(s)`,
-            );
+            options.logger.warn('External open queue exceeded its limit and dropped the oldest paths', {
+                maxPaths: EXTERNAL_OPEN_PENDING_MAX_PATHS,
+                droppedCount,
+            });
         }
 
         finishStartupEmptyClaimGrace();
@@ -325,13 +328,13 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             enqueueExternalOpenPath(path);
         }
         scheduleFlushPendingFiles();
-        options.logger.warn(`Requeued ${normalizedFailedPaths.length} failed startup external open path(s)`);
+        options.logger.warn('Requeued failed startup external open paths', {pathCount: normalizedFailedPaths.length});
     }
 
     function queueOpenRequestFromArgs(args: string[], workingDirectory: string) {
         const parsedPaths = collectSupportedPathsFromArgs(args).map((filePath) => resolve(workingDirectory, filePath));
         if (parsedPaths.length > 0) {
-            options.logger.info(`Parsed external open paths (${parsedPaths.length}): ${parsedPaths.join(' | ')}`);
+            options.logger.info('Parsed external open paths', {pathCount: parsedPaths.length, paths: parsedPaths});
         }
         queueOpenRequest(parsedPaths);
     }
@@ -381,10 +384,14 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             try {
                 await ensureMainWindowForExternalOpen();
             } catch (error) {
-                options.logger.error(`Failed to prepare window for external open: ${getErrorMessage(error)}`, {
-                    code: 'MAIN_EXTERNAL_OPEN_FAILED',
-                    cause: error,
-                });
+                options.logger.error(
+                    'Failed to prepare window for external open',
+                    {
+                        code: 'MAIN_EXTERNAL_OPEN_FAILED',
+                        cause: error,
+                    },
+                    {errorMessage: getErrorMessage(error)},
+                );
             } finally {
                 ensureWindowForExternalOpenPromise = null;
             }
@@ -417,15 +424,16 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             return;
         }
 
-        options.logger.info(`Flushing ${paths.length} batched external open path(s)`);
+        options.logger.info('Flushing batched external open paths', {pathCount: paths.length});
         const dispatched = options.dispatchOpenPaths(paths);
         if (!dispatched) {
             dispatchFailureCount += 1;
             if (dispatchFailureCount >= EXTERNAL_OPEN_MAX_DISPATCH_FAILURES) {
                 removePendingPaths(validation.normalizedPaths);
-                options.logger.warn(
-                    `External open dispatch failed ${dispatchFailureCount} times; dropping ${validation.normalizedPaths.length} queued path(s)`,
-                );
+                options.logger.warn('Dropping queued external open paths after repeated dispatch failures', {
+                    dispatchFailureCount,
+                    pathCount: validation.normalizedPaths.length,
+                });
                 dispatchFailureCount = 0;
                 return;
             }

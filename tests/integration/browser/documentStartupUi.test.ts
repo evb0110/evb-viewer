@@ -662,7 +662,9 @@ describe('browser document lifecycle UI', () => {
             await page.waitForTimeout(300);
             expect(openedCount).toBe(blockedCountBefore);
             expect(problems).toEqual([
-                expect.stringContaining('Blocked unsupported annotation link on page 2: ftp://example.com/disallowed'),
+                expect.stringContaining(
+                    '[pdf-annotation-layer] Blocked unsupported annotation link {pageNumber: 2, url: ftp://example.com/disallowed}',
+                ),
             ]);
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
             await verifyNativePdfLinks();

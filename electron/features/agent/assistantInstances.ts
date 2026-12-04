@@ -691,14 +691,17 @@ async function ensureShadowHome(baseHome: string, shadowHome: string) {
     try {
         entries = await readdir(baseHome);
     } catch (error) {
-        logger.warn(`Codex base home ${baseHome} could not be read: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+        logger.warn('Could not read Codex base home', {baseHome, error: sanitizeAssistantProviderText(getErrorMessage(error))});
     }
     for (const entry of entries) {
         if (SHADOW_PRIVATE_ENTRIES.has(entry)) {
             continue;
         }
         await symlink(join(baseHome, entry), join(shadowHome, entry)).catch((error: unknown) => {
-            logger.warn(`Could not link ${entry} into Codex shadow home: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+            logger.warn('Could not link entry into Codex shadow home', {
+                entry,
+                error: sanitizeAssistantProviderText(getErrorMessage(error)),
+            });
         });
     }
 }

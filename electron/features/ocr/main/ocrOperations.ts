@@ -195,7 +195,7 @@ async function runCancellableDocumentRead<T>(
         kind: 'abortable-work',
         ownerWebContentsId: context.senderId,
         workingCopyPath: logicalPath,
-        cancel: (reason) => log.debug(`Document read cancelled: ${reason}`),
+        cancel: (reason) => log.debug('Document read cancelled', {reason}),
     });
     try {
         return await read(request ? AbortSignal.any([operation.signal, request.controller.signal]) : operation.signal);
@@ -298,7 +298,7 @@ export async function handleOcrCreateSearchablePdf(
         return result;
     } catch (error) {
         const envelope = toOcrErrorEnvelope(error, 'OCR_INTERNAL_ERROR', true);
-        log.warn(`ocr:createSearchablePdf rejected: ${envelope.message}`);
+        log.warn('ocr:createSearchablePdf rejected', {message: envelope.message});
         return {
             started: false,
             jobId,
@@ -318,7 +318,7 @@ export function handleOcrCancelValidated(context: TOcrOperationContext, requestI
         return ocrRequestCanceled && !jobResult.canceled ? {canceled: true} : jobResult;
     } catch (error) {
         const envelope = toOcrErrorEnvelope(error);
-        log.warn(`ocr:cancel rejected: ${envelope.message}`);
+        log.warn('ocr:cancel rejected', {message: envelope.message});
         return {
             canceled: false,
             reason: 'invalid-request',
@@ -345,7 +345,7 @@ export async function handleOcrAcknowledgeResultFileValidated(
         );
     } catch (error) {
         const envelope = toOcrErrorEnvelope(error);
-        log.warn(`ocr:ackResultFile rejected: ${envelope.message}`);
+        log.warn('ocr:ackResultFile rejected', {message: envelope.message});
         return {
             cleaned: false,
             error: envelope.message,

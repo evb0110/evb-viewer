@@ -20,6 +20,7 @@ import {describe, expect, it, onTestFinished} from 'vitest';
 import type {Page} from 'puppeteer-core';
 import {delay} from 'es-toolkit/promise';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import {decodeLogRecord} from '@contracts/logRecord';
 import {electronFileLogDir} from '@scripts/electron-run/electronRunSessionPaths';
 import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
@@ -871,7 +872,15 @@ describe('Electron E2E - large object-dense PDF opening', () => {
                 const renderFailures = readLog()
                     .slice(logStart)
                     .split('\n')
-                    .filter((line) => /made no progress|Failed to render canvas/u.test(line));
+                    .filter((line) => {
+                        const record = decodeLogRecord(line);
+                        return (
+                            /made no progress/u.test(line) ||
+                            (record?.scope === 'pdf-renderer' &&
+                                record.msg === 'Failed to render PDF page stage' &&
+                                record.data?.stage === 'canvas')
+                        );
+                    });
                 telemetry.renderFailuresWhileHidden = renderFailures;
                 await evaluateInPage(session.page, () => (window as IHiddenRendererWindow).__evbShowRenderer?.());
                 // L2: the page in view paints once the window is visible.

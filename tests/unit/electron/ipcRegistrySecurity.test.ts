@@ -509,9 +509,11 @@ describe('IPC registry sender trust', () => {
             await expect(handler(createEvent('http://127.0.0.1:41001/admin'))).rejects.toThrow('IPC sender is not trusted');
 
             expect(mocks.loadSettings).not.toHaveBeenCalled();
-            expect(mocks.logger.warn).toHaveBeenCalledWith(
-                '[ipc] rejected settings:get: untrusted sender URL http://127.0.0.1:41001/admin (expected http://127.0.0.1:41001/electron)',
-            );
+            expect(mocks.logger.warn).toHaveBeenCalledWith('[ipc] Rejected request with an untrusted sender URL', {
+                channel: 'settings:get',
+                senderDescription: 'http://127.0.0.1:41001/admin',
+                trustedUrl: 'http://127.0.0.1:41001/electron',
+            });
         },
         ipcRegistrySecurityImportTimeoutMs,
     );
@@ -542,7 +544,9 @@ describe('IPC registry sender trust', () => {
         await expect(handler(event)).rejects.toThrow('IPC sender is not trusted');
 
         expect(mocks.loadSettings).not.toHaveBeenCalled();
-        expect(mocks.logger.warn).toHaveBeenCalledWith('[ipc] rejected settings:get: sender window is not registered');
+        expect(mocks.logger.warn).toHaveBeenCalledWith('[ipc] Rejected request from an unregistered sender window', {
+            channel: 'settings:get',
+        });
     });
 
     it(

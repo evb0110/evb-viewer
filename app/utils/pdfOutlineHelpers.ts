@@ -128,7 +128,7 @@ async function resolveDestinationPageYRatio(pdfDocument: IPdfDocument, page: num
         if (signal?.aborted) {
             throwIfAborted(signal);
         }
-        BrowserLogger.debug(OUTLINE_LOG_SECTION, `Failed to resolve bookmark destination y for page ${page}`, error);
+        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve bookmark destination y', {page, error});
         return null;
     }
 }
@@ -163,7 +163,7 @@ async function resolveDestinationArray(
         if (signal?.aborted) {
             throwIfAborted(signal);
         }
-        BrowserLogger.debug(OUTLINE_LOG_SECTION, `Failed to resolve named destination: ${dest}`, error);
+        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve named destination', {dest, error});
         destinationCache?.set(dest, null);
         return null;
     }
@@ -204,7 +204,7 @@ async function resolvePageIndexFromDestinationArray(
         if (signal?.aborted) {
             throwIfAborted(signal);
         }
-        BrowserLogger.debug(OUTLINE_LOG_SECTION, `Failed to resolve page index by reference: ${refKey}`, error);
+        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve page index by reference', {refKey, error});
         refIndexCache?.set(refKey, null);
         return null;
     }

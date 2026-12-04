@@ -215,7 +215,10 @@ describe('native window close handshake', () => {
             decision: 'discard',
         });
         await vi.waitFor(() =>
-            expect(harness.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not retire window resources')),
+            expect(harness.logger.warn).toHaveBeenCalledWith('[window-close] Could not retire window resources', {
+                windowId: harness.window.id,
+                errorMessage: 'Error: disk failure',
+            }),
         );
         expect([...resources.copies.keys()]).toEqual(['current-A']);
         expect(resources.recovery.has(7)).toBe(true);
@@ -344,7 +347,10 @@ describe('native window close handshake', () => {
         await vi.advanceTimersByTimeAsync(25);
 
         expect(harness.window.close).not.toHaveBeenCalled();
-        expect(harness.logger.warn).toHaveBeenCalledWith(expect.stringContaining('timed out after 25ms'));
+        expect(harness.logger.warn).toHaveBeenCalledWith('[window-close] Renderer close handshake timed out; keeping the window open', {
+            windowId: harness.window.id,
+            timeoutMs: 25,
+        });
 
         harness.emitWindowEvent('close', {preventDefault: vi.fn()});
         expect(harness.webContents.send).toHaveBeenLastCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {
@@ -416,7 +422,10 @@ describe('native window close handshake', () => {
         await vi.advanceTimersByTimeAsync(25);
 
         expect(harness.window.close).not.toHaveBeenCalled();
-        expect(harness.logger.warn).toHaveBeenCalledWith(expect.stringContaining('timed out after 25ms'));
+        expect(harness.logger.warn).toHaveBeenCalledWith('[window-close] Renderer close handshake timed out; keeping the window open', {
+            windowId: harness.window.id,
+            timeoutMs: 25,
+        });
         harness.emitResponse({
             requestId: 'close-request-1',
             decision: 'save',
@@ -512,7 +521,13 @@ describe('native window close handshake', () => {
         });
 
         expect(harness.window.close).not.toHaveBeenCalled();
-        expect(harness.logger.warn).toHaveBeenCalledWith(expect.stringContaining('multiple-handlers'));
+        expect(harness.logger.warn).toHaveBeenCalledWith(
+            '[window-close] Renderer could not provide a close decision; keeping the window open',
+            {
+                windowId: harness.window.id,
+                reason: 'multiple-handlers',
+            },
+        );
     });
 
     it('fails closed when sending the request fails', () => {
@@ -526,7 +541,10 @@ describe('native window close handshake', () => {
 
         expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
         expect(harness.window.close).not.toHaveBeenCalled();
-        expect(harness.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Failed to send close request'));
+        expect(harness.logger.warn).toHaveBeenCalledWith('[window-close] Failed to send close request; keeping the window open', {
+            windowId: harness.window.id,
+            errorMessage: 'Error: renderer unavailable',
+        });
     });
 
     it('lets coordinated shutdown bypass the user close handshake', () => {

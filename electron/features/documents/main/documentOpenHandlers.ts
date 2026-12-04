@@ -43,17 +43,21 @@ const activeDirectBatchRequests = new Map<string, AbortController>();
 // large) is told by the renderer, so it is a warning here, not an error report.
 function createDocumentOpenError(error: unknown, failureMessage: string) {
     if (isAbortError(error)) {
-        logger.debug(`${failureMessage}: ${getErrorMessage(error)}`);
+        logger.debug('Document open canceled', {failureMessage, error: getErrorMessage(error)});
         return error instanceof Error ? error : createAbortError(getErrorMessage(error));
     }
     const refused = error instanceof DocumentOpenRefusalError || error instanceof PdfDecryptTooLargeError;
     if (refused) {
-        logger.warn(`${failureMessage}: ${getErrorMessage(error)}`);
+        logger.warn('Document open refused', {failureMessage, error: getErrorMessage(error)});
     } else {
-        logger.error(`${failureMessage}: ${getErrorMessage(error)}`, {
-            code: 'MAIN_DOCUMENT_OPEN_FAILED',
-            cause: error,
-        });
+        logger.error(
+            'Document open failed',
+            {
+                code: 'MAIN_DOCUMENT_OPEN_FAILED',
+                cause: error,
+            },
+            {failureMessage, error: getErrorMessage(error)},
+        );
     }
     if (error instanceof PdfDecryptTooLargeError) {
         return new Error(
@@ -102,7 +106,7 @@ function createOpenBatchProgressReporter(sender: Electron.WebContents, requestId
         getKey: (payload) => payload.requestId,
         isTerminal: (payload) => payload.processed >= payload.total,
         onError: (error) => {
-            logger.debug(`Failed to send open-batch progress update: ${String(error)}`);
+            logger.debug('Failed to send open-batch progress update', {error: String(error)});
         },
     });
     return (progress: ICreatePdfFromInputPathsProgress) => {
@@ -178,7 +182,7 @@ export async function handleOpenPdfDirect(
         normalizedPath = recentOpenPath;
     }
 
-    logger.info(`openDocumentDirect request: ${normalizedPath}`);
+    logger.info('openDocumentDirect request', {path: normalizedPath});
     try {
         const result = await openInputPaths(
             [normalizedPath],
@@ -188,7 +192,7 @@ export async function handleOpenPdfDirect(
             },
             context.sender,
         );
-        logger.info(`openDocumentDirect result for ${normalizedPath}: ${result?.kind ?? 'null'}`);
+        logger.info('openDocumentDirect result', {path: normalizedPath, kind: result?.kind ?? 'null'});
         return result;
     } catch (err) {
         throw createDocumentOpenError(err, 'Failed to create working copy');

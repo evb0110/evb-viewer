@@ -13,18 +13,18 @@ function getTrustedRendererUrl() {
 export function isTrustedWebContentsSender(sender: WebContents, senderFrame: WebFrameMain | null | undefined, channel: string) {
     const sourceWindow = BrowserWindow.fromWebContents(sender);
     if (!sourceWindow || sourceWindow.isDestroyed() || sender.isDestroyed()) {
-        logger.warn(`[ipc] rejected ${channel}: missing or destroyed sender window`);
+        logger.warn('[ipc] Rejected request with missing or destroyed sender window', {channel});
         return false;
     }
     const registeredWindow = getWindowByIdFromRegistry(sourceWindow.id);
     if (registeredWindow !== sourceWindow || registeredWindow.webContents !== sender) {
-        logger.warn(`[ipc] rejected ${channel}: sender window is not registered`);
+        logger.warn('[ipc] Rejected request from an unregistered sender window', {channel});
         return false;
     }
 
     const senderMainFrame = sender.mainFrame;
     if (senderFrame && senderFrame !== senderMainFrame) {
-        logger.warn(`[ipc] rejected ${channel}: non-main frame sender`);
+        logger.warn('[ipc] Rejected request from a non-main frame', {channel});
         return false;
     }
 
@@ -32,7 +32,7 @@ export function isTrustedWebContentsSender(sender: WebContents, senderFrame: Web
     const rawSenderUrl = senderFrameUrl && senderFrameUrl.length > 0 ? senderFrameUrl : sender.getURL();
     const trustedUrl = getTrustedRendererUrl();
     if (!trustedUrl || !rawSenderUrl) {
-        logger.warn(`[ipc] rejected ${channel}: missing trusted URL or sender URL`);
+        logger.warn('[ipc] Rejected request with missing trusted URL or sender URL', {channel});
         return false;
     }
 
@@ -42,11 +42,11 @@ export function isTrustedWebContentsSender(sender: WebContents, senderFrame: Web
             const parsedSenderUrl = new URL(rawSenderUrl);
             senderDescription = `${parsedSenderUrl.origin}${parsedSenderUrl.pathname}`;
         } catch {
-            logger.warn(`[ipc] rejected ${channel}: invalid sender URL ${rawSenderUrl}`);
+            logger.warn('[ipc] Rejected request with an invalid sender URL', {channel, rawSenderUrl});
             return false;
         }
 
-        logger.warn(`[ipc] rejected ${channel}: untrusted sender URL ${senderDescription} (expected ${trustedUrl})`);
+        logger.warn('[ipc] Rejected request with an untrusted sender URL', {channel, senderDescription, trustedUrl});
         return false;
     }
 

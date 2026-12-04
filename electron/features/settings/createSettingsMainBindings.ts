@@ -145,7 +145,7 @@ export function createSettingsMainBindings(shutdownAssistant: () => Promise<void
             const startedAt = Date.now();
             const settings = sanitizeSettings(await loadSettings());
             if (STARTUP_TRACE_ENABLED) {
-                logger.info(`[startup] IPC settings:get resolved (+${Date.now() - startedAt}ms)`);
+                logger.info('[startup] IPC settings:get resolved', {durationMs: Date.now() - startedAt});
             }
             return settings;
         },

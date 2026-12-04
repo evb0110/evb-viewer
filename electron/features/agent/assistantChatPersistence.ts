@@ -653,7 +653,7 @@ export class AssistantChatPersistence {
         this.onError =
             options.onError ??
             ((message, error) => {
-                logger.warn(`${message}: ${getErrorMessage(error)}`);
+                logger.warn('Assistant chat persistence event', {message, error: getErrorMessage(error)});
             });
         mkdirSync(this.sessionsDir, {recursive: true});
         mkdirSync(this.archiveDir, {recursive: true});

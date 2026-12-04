@@ -1,9 +1,6 @@
 import type {BrowserWindow} from 'electron';
+import type {ILogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
-
-interface IStartupPlaceholderLogger {
-    warn(msg: string): void;
-}
 
 function buildStartupPlaceholderHtml(title: string) {
     return `<!doctype html>
@@ -80,7 +77,7 @@ export async function loadStartupPlaceholder(
     window: BrowserWindow,
     options: {
         title: string;
-        logger: IStartupPlaceholderLogger;
+        logger: Pick<ILogger, 'warn'>;
     },
 ) {
     try {
@@ -95,6 +92,6 @@ export async function loadStartupPlaceholder(
             document.close();
         `);
     } catch (error) {
-        options.logger.warn(`Failed to load startup placeholder: ${getErrorMessage(error)}`);
+        options.logger.warn('Failed to load startup placeholder', {errorMessage: getErrorMessage(error)});
     }
 }

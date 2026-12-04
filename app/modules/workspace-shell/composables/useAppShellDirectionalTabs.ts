@@ -253,7 +253,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
                 throw new Error('File manager did not reveal the file');
             }
         } catch (error) {
-            BrowserLogger.warn('workspace', `Tab ${action} failed`, error);
+            BrowserLogger.warn('workspace', 'Tab action failed', {action, error});
             presentFailureToast({
                 ...captureFailureForPresentation({
                     code: 'RENDERER_WORKSPACE_OPERATION_FAILED',

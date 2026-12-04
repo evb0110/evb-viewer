@@ -158,9 +158,11 @@ describe('requestShutdownSaveFlush', () => {
             timedOutWindowIds: [],
             unhandledWindowIds: [],
         });
-        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('WORKING_COPY_SHUTDOWN_FLUSH_UNMATERIALIZED'), {
-            code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
-        });
+        expect(logger.error).toHaveBeenCalledWith(
+            'WORKING_COPY_SHUTDOWN_FLUSH_UNMATERIALIZED: renderer reported an unmaterialized working copy as flushed',
+            {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
+            {path: workingCopyPath},
+        );
     });
 
     it('preserves exact dirty paths when renderer reports conflict with a flush', async () => {
@@ -195,9 +197,11 @@ describe('requestShutdownSaveFlush', () => {
             timedOutWindowIds: [],
             unhandledWindowIds: [],
         });
-        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('both dirty and flushed'), {
-            code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
-        });
+        expect(logger.error).toHaveBeenCalledWith(
+            'Renderer shutdown save flush reported a working copy as both dirty and flushed; preserving it',
+            {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
+            {path: workingCopyPath},
+        );
     });
 
     it.each([

@@ -1,8 +1,6 @@
 /**
- * Checkable forms of the statements in
- * `docs/architecture/behavior-contract.md`, read from the rendered document
- * rather than from the app's own view model. Internal state may be compared
- * against the screen, never substituted for it.
+ * Viewer behavior checks use observations of the rendered document.
+ * Internal state can be compared against those observations.
  *
  * Each id names the contract statement it checks. `S0-viewer-settled` is the
  * contract's Settled definition: a viewer that does not settle within the

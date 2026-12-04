@@ -334,7 +334,10 @@ describe('createWindowSecurity', () => {
         expect(openHandler).toBeTypeOf('function');
         expect(openHandler?.({url: 'javascript:alert(1)'})).toEqual({action: 'deny'});
         expect(mocks.openExternal).not.toHaveBeenCalled();
-        expect(logger.warn).toHaveBeenCalledWith('Blocked window-open URL with unsupported protocol: javascript:alert(1)');
+        expect(logger.warn).toHaveBeenCalledWith('Blocked URL with unsupported protocol', {
+            source: 'window-open',
+            url: 'javascript:alert(1)',
+        });
     });
 
     it('throttles repeated window-open attempts by source and window instead of full URL', () => {
@@ -358,8 +361,14 @@ describe('createWindowSecurity', () => {
 
         expect(mocks.openExternal).toHaveBeenCalledOnce();
         expect(mocks.openExternal).toHaveBeenCalledWith('https://example.com/docs?nonce=1');
-        expect(logger.warn).toHaveBeenCalledWith('Blocked repeated window-open URL open: https://example.com/other?nonce=2');
-        expect(logger.warn).toHaveBeenCalledWith('Blocked repeated window-open URL open: https://other.example.test/path?nonce=3');
+        expect(logger.warn).toHaveBeenCalledWith('Blocked repeated URL open', {
+            source: 'window-open',
+            normalizedUrl: 'https://example.com/other?nonce=2',
+        });
+        expect(logger.warn).toHaveBeenCalledWith('Blocked repeated URL open', {
+            source: 'window-open',
+            normalizedUrl: 'https://other.example.test/path?nonce=3',
+        });
 
         vi.advanceTimersByTime(1_000);
         openHandler?.({url: 'https://example.com/after'});
@@ -426,12 +435,18 @@ describe('createWindowSecurity', () => {
         willNavigate?.(javascriptEvent, 'javascript:alert(1)');
         expect(javascriptEvent.preventDefault).toHaveBeenCalledOnce();
         expect(mocks.openExternal).toHaveBeenCalledTimes(1);
-        expect(logger.warn).toHaveBeenCalledWith('Blocked navigation URL with unsupported protocol: javascript:alert(1)');
+        expect(logger.warn).toHaveBeenCalledWith('Blocked URL with unsupported protocol', {
+            source: 'navigation',
+            url: 'javascript:alert(1)',
+        });
 
         mocks.openExternal.mockRejectedValueOnce(new Error('launch failed'));
         vi.setSystemTime(new Date('2026-06-21T00:00:02Z'));
         willNavigate?.({preventDefault: vi.fn()}, 'https://example.com/fail');
         await vi.runAllTimersAsync();
-        expect(logger.warn).toHaveBeenCalledWith('Failed to open external URL (navigation): launch failed');
+        expect(logger.warn).toHaveBeenCalledWith('Failed to open external URL', {
+            source: 'navigation',
+            errorMessage: 'launch failed',
+        });
     });
 });

@@ -201,7 +201,7 @@ async function prepareReplacement(srcTemp: string, dst: string, durable: boolean
                 if (((await stat(srcTemp)).mode & ~mode & 0o777) !== 0) {
                     throw error;
                 }
-                logger.warn(`Could not keep the permissions of "${dst}": ${getErrorMessage(error)}`);
+                logger.warn('Could not keep file permissions', {destination: dst, errorMessage: getErrorMessage(error)});
             });
         }
         await handle?.sync();
@@ -307,11 +307,12 @@ export async function atomicReplace(
                     await recoverWindowsAtomicReplace(dst);
                 } catch (restoreError) {
                     const receipt = logger.error(
-                        `Failed to restore backup after atomic replace failure: ${getErrorMessage(restoreError)}`,
+                        'Failed to restore backup after atomic replace failure',
                         {
                             code: 'MAIN_ATOMIC_REPLACE_RESTORE_FAILED',
                             cause: restoreError,
                         },
+                        {errorMessage: getErrorMessage(restoreError)},
                     );
                     throw attachFailureReceipt(await createRestoreFailureError(dst, backupPath, promotionError, restoreError), receipt);
                 }
@@ -323,7 +324,7 @@ export async function atomicReplace(
         await fsyncParentDirectory(dst);
         await unlink(atomicReplaceJournalPath(dst)).catch(() => undefined);
         await unlink(backupPath).catch((cleanupError) => {
-            logger.warn(`Failed to remove atomic replace backup "${backupPath}": ${getErrorMessage(cleanupError)}`);
+            logger.warn('Failed to remove atomic replace backup', {backupPath, errorMessage: getErrorMessage(cleanupError)});
         });
         return;
     }

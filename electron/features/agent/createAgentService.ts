@@ -26,7 +26,7 @@ export function createAgentService() {
                 window,
                 AGENT_PLATFORM_FEATURE.eventChannels.onMcpIntegrationChanged,
                 status,
-                (error) => createLogger('agent').warn(`Failed to send MCP runtime status: ${String(error)}`),
+                (error) => createLogger('agent').warn('Failed to send MCP runtime status', {error: String(error)}),
             );
         }
     }

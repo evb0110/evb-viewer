@@ -115,7 +115,7 @@ export function createShutdownPhaseRunners(logger: ILogger, options: IShutdownPh
                     });
                 }
             } finally {
-                logger.info(`Shutdown preservation settled (reason=${context.reason}, durationMs=${Date.now() - startedAt})`);
+                logger.info('Shutdown preservation settled', {reason: context.reason, durationMs: Date.now() - startedAt});
             }
         },
         async runBestEffortCleanupSteps(context: IShutdownContext) {

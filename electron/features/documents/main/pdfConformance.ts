@@ -82,7 +82,7 @@ export async function analyzePdfConformanceFile(
         if (isAbortError(error) || options.signal?.aborted) {
             logger.info('PDF conformance analysis canceled', {filePath});
         } else {
-            logger.warn(`PDF conformance analysis failed for ${filePath}: ${getErrorMessage(error)}`);
+            logger.warn('PDF conformance analysis failed', {filePath, error: getErrorMessage(error)});
         }
         throw error;
     } finally {
@@ -110,9 +110,11 @@ async function validatePdfFileWithStructuralFallback(
             ...options,
             timeoutMs: QPDF_VALIDATE_MAX_TIMEOUT_MS,
         });
-        logger.warn(
-            `qpdf validation ${reasonLabel} for ${filePath}; fallback PDF structure validation succeeded: ${getErrorMessage(primaryError)}`,
-        );
+        logger.warn('Fallback PDF structure validation succeeded', {
+            qpdfValidationReason: reasonLabel,
+            filePath,
+            error: getErrorMessage(primaryError),
+        });
         return {
             isValid: true,
             tool: 'qpdf',

@@ -263,7 +263,7 @@ async function computeEstimateSizes(djvuPath: string, pageCount: number, signal:
                     throw abortErrorFromSignal(signal);
                 }
                 if (getUnprovenNativeTerminationDetail(error) === undefined) {
-                    logger.debug(`Failed to estimate DjVu size (subsample=${preset.subsample}) for ${djvuPath}: ${String(error)}`);
+                    logger.debug('Failed to estimate DjVu size', {subsample: preset.subsample, djvuPath, error: String(error)});
                 }
                 // Unavailable, as a failed preset always was; the other presets keep their estimates.
                 estimates.push({

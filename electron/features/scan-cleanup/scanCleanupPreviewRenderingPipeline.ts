@@ -80,7 +80,7 @@ export function removeBaseAnalysisArtifacts(analysis: IBasePreviewAnalysis, depe
             force: true,
         })
         .catch((error) => {
-            logger.warn(`Failed to drop scan cleanup base analysis artifacts: ${getErrorMessage(error)}`);
+            logger.warn('Failed to drop scan cleanup base analysis artifacts', {error: getErrorMessage(error)});
         });
 }
 /**

@@ -27,6 +27,7 @@ import {
 import {collectPageIdentityDeltaInvalidatedPages} from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
 import type {TTranslationKey} from '@i18n-app';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {captureRendererFailure} from '@app/utils/failureReporter';
 import {getDocumentOpenCapability, getPageOpsCapability} from '@app/utils/platformDocuments';
 import {runWithoutDocumentOperationLease} from '@app/utils/runWithoutDocumentOperationLease';
 
@@ -405,7 +406,7 @@ export const usePageOperations = (deps: {
             });
         }
         if (isOperationInProgress.value) {
-            BrowserLogger.warn('page-ops', `Skipped overlapping ${options.operationName} request`, {operationName: options.operationName});
+            BrowserLogger.warn('page-ops', 'Skipped overlapping page operation request', {operationName: options.operationName});
             return recordOutcome<TResult>({
                 status: 'blocked',
                 reason: 'operation-in-progress',
@@ -535,9 +536,13 @@ export const usePageOperations = (deps: {
             });
         } catch (e) {
             const errorMessage = t(options.errorKey, undefined);
-            const failure = BrowserLogger.error('page-ops', `${options.operationName} failed`, e, {
+            const message = 'PDF page operation failed';
+            const data = {operationName: options.operationName, error: e};
+            const receipt = captureRendererFailure({
                 code: 'RENDERER_PDF_PAGE_OPERATION_FAILED',
+                local: {source: 'page-ops', message, cause: e, data},
             });
+            const failure = BrowserLogger.error('page-ops', message, data, receipt);
             reportRuntimeError({
                 failure,
                 title: errorMessage,

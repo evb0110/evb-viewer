@@ -63,6 +63,6 @@ describe('sweepStaleOcrTempArtifacts', () => {
             force: true,
             recursive: true,
         });
-        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up 3 stale OCR temp artifact(s)');
+        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up stale OCR temp artifacts', {deletedCount: 3});
     });
 });

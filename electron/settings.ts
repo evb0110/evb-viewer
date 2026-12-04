@@ -134,12 +134,16 @@ async function recoverSettingsFromStorage(storagePath: string, reason: 'corrupt'
     try {
         quarantinePath = await quarantineCorruptFile(storagePath);
         await writeSettingsAtomically(storagePath, getDefaultSettings());
-        logger.warn(`Quarantined ${reason} settings at ${quarantinePath ?? storagePath}`);
+        logger.warn('Quarantined settings', {reason, path: quarantinePath ?? storagePath});
     } catch (recoveryError) {
-        logger.error(`Failed to recover ${reason} settings: ${getErrorMessage(recoveryError)}`, {
-            code: 'MAIN_SETTINGS_OPERATION_FAILED',
-            cause: recoveryError,
-        });
+        logger.error(
+            'Failed to recover settings',
+            {
+                code: 'MAIN_SETTINGS_OPERATION_FAILED',
+                cause: recoveryError,
+            },
+            {reason, error: getErrorMessage(recoveryError)},
+        );
     }
     settingsRecoveryNotice ??= {
         reason,
@@ -163,10 +167,14 @@ async function readSettingsFromStorage(storagePath: string): Promise<ISettingsDa
         if (isErrnoException(err) && err.code === 'ENOENT') {
             return getDefaultSettings();
         }
-        logger.error(`Failed to read settings: ${getErrorMessage(err)}`, {
-            code: 'MAIN_SETTINGS_OPERATION_FAILED',
-            cause: err,
-        });
+        logger.error(
+            'Failed to read settings',
+            {
+                code: 'MAIN_SETTINGS_OPERATION_FAILED',
+                cause: err,
+            },
+            {error: getErrorMessage(err)},
+        );
         // An EIO or a permission blip can be transient, and quarantining renames
         // the file away: one bad boot would become permanently lost settings.
         // Boot on defaults, leave the file alone, and let the next launch retry.
@@ -178,16 +186,24 @@ async function readSettingsFromStorage(storagePath: string): Promise<ISettingsDa
         return applyElectronDefaults(v.parse(settingsFileSchema, JSON.parse(content) as unknown, {abortEarly: true}));
     } catch (err) {
         if (err instanceof UnsupportedSettingsSchemaError) {
-            logger.error(`Failed to load settings: ${getErrorMessage(err)}`, {
-                code: 'MAIN_SETTINGS_OPERATION_FAILED',
-                cause: err,
-            });
+            logger.error(
+                'Failed to load settings',
+                {
+                    code: 'MAIN_SETTINGS_OPERATION_FAILED',
+                    cause: err,
+                },
+                {error: getErrorMessage(err)},
+            );
             return recoverSettingsFromStorage(storagePath, 'unsupported');
         }
-        logger.error(`Failed to load settings: ${getErrorMessage(err)}`, {
-            code: 'MAIN_SETTINGS_OPERATION_FAILED',
-            cause: err,
-        });
+        logger.error(
+            'Failed to load settings',
+            {
+                code: 'MAIN_SETTINGS_OPERATION_FAILED',
+                cause: err,
+            },
+            {error: getErrorMessage(err)},
+        );
         return recoverSettingsFromStorage(storagePath, 'corrupt');
     }
 }
@@ -196,7 +212,7 @@ export async function loadSettings(): Promise<ISettingsData> {
     const startedAt = Date.now();
     if (settingsCache) {
         if (STARTUP_TRACE_ENABLED) {
-            logger.info(`[startup] loadSettings cache hit (+${Date.now() - startedAt}ms)`);
+            logger.info('[startup] loadSettings cache hit', {elapsedMs: Date.now() - startedAt});
         }
         return cloneSettings(settingsCache);
     }
@@ -224,7 +240,7 @@ export async function loadSettings(): Promise<ISettingsData> {
         }
     }
     if (STARTUP_TRACE_ENABLED) {
-        logger.info(`[startup] loadSettings file read complete (+${Date.now() - startedAt}ms)`);
+        logger.info('[startup] loadSettings file read complete', {elapsedMs: Date.now() - startedAt});
     }
     return cloneSettings(withLatestConsent(parsed));
 }
@@ -263,7 +279,7 @@ function broadcastCommittedSettings(settings: ISettingsData) {
             window,
             SETTINGS_PLATFORM_FEATURE.eventChannels.onChanged,
             settings,
-            (error) => logger.debug(`Failed to send settings change: ${getErrorMessage(error)}`),
+            (error) => logger.debug('Failed to send settings change', {error: getErrorMessage(error)}),
         );
     }
 }

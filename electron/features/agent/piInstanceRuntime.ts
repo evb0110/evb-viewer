@@ -1071,7 +1071,7 @@ export class PiAssistantSession {
         }
         const targets = [client, startingClient].filter((target): target is PiRpcClient => target !== null);
         if (targets.length > 0) {
-            logger.info(`Retiring Pi assistant session ${reason}.`);
+            logger.info('Retiring Pi assistant session', {reason});
             await Promise.all(targets.map((target) => target.shutdown()));
         }
         await starting?.catch(() => undefined);
