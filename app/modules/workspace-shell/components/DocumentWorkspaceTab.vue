@@ -307,7 +307,11 @@ const isOpening = computed(() => {
     return transaction !== null && transaction.kind !== 'close';
 });
 const showOpeningIndicator = computed(
-    () => isOpening.value && !extensionLaunchCard.value && !documentView.value?.toolbarSnapshot.value.initialVisualReady,
+    () =>
+        isOpening.value &&
+        !extensionLaunchCard.value &&
+        !documentView.value?.toolbarSnapshot.value.initialVisualReady &&
+        !documentView.value?.toolbarSnapshot.value.hasOpeningPageShell,
 );
 const openingIndicatorLabel = computed(() => {
     const fileName = snapshot.value.openingLabel ?? snapshot.value.activeTransaction?.target?.fileName ?? null;
@@ -511,13 +515,6 @@ onMounted(() => {
     justify-content: center;
     padding: var(--app-space-6xl);
     pointer-events: none;
-}
-
-/* Yield the exact frame an exact-geometry opening page shell takes over the viewport.
-   Live page/skeleton hiding is driven reactively by initialVisualReady so Blink never
-   evaluates :has() against scrolling .page_container mutations. */
-.workspace-host:has(.document-viewer-chassis__opening-page) .workspace-host__opening-indicator {
-    display: none;
 }
 
 .workspace-host__opening-card {

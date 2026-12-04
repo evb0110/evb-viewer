@@ -110,6 +110,7 @@ export function createWorkspaceExpose(
             ocrTriggerDisabled: owners.ocrTriggerDisabled.value,
             scanCleanupDisabled: owners.scanCleanupDisabled.value,
             initialVisualReady: owners.initialVisualReady.value,
+            hasOpeningPageShell: openSurface.snapshot.value.openingPageFrame !== null,
             hasOpenError: hasOpenError(),
             isPreparingPrint: print.isPreparingPrint.value,
             isPreparingCurrentPagePrint: print.isPreparingCurrentPagePrint.value,
