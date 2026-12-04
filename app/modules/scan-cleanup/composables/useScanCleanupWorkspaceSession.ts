@@ -11,6 +11,7 @@ import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPag
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {selectScanCleanupPrincipalSizeEntry} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import {isScanCleanupRunning} from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
+import {isScanCleanupLifecycleIdentityPromotion} from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
 import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
 import {useScanCleanupDocumentSettings} from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
 import {useScanCleanupDetectionSession} from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
@@ -286,7 +287,12 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
             review.targetHeightPoints.toFixed(1),
         ].join(':');
     }
-    watch(lifecycleDocumentKey, () => {
+    // A promotion from path to content identity is the same document and
+    // revision, so its reviews still hold.
+    watch(lifecycleDocumentKey, (key, previousKey) => {
+        if (isScanCleanupLifecycleIdentityPromotion(previousKey, key, sourcePath.value, sourceSha256.value, documentRevision.value)) {
+            return;
+        }
         matchedSizeReviews.value = new Map();
     });
     watch([lifecycleDocumentKey, () => settings.values.matchPageSize, () => settings.values.crop], () => {

@@ -5304,6 +5304,31 @@ describe('scan cleanup workspace session detection guidance', () => {
             await vi.waitFor(() => expect(sizeReviewByPage().get(3)?.role).toBe('sets-size'));
         });
 
+        it('keeps an accepted review when the path identity is promoted to its content hash', async () => {
+            const harness = capabilityHarness();
+            capability.value = harness.value;
+            const sourcePath = requireDocumentRef('/docs/size-review-promotion.pdf');
+            const sourceSha256 = ref<string | null>(null);
+            const mounted = mountSession('size-review-promotion', {
+                documentKey: () => sourcePath,
+                documentRevision: () => 'stable-revision',
+                sourcePath: () => sourcePath,
+                sourceSha256: () => sourceSha256.value,
+            });
+            onTestFinished(() => mounted.unmount());
+            await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+            const state = detectionState('detect-1', 'completed');
+            state.matchedSizeReview = matchedSizeReviewFor(mounted, 'stable-revision', [wideDriver(3)]);
+            harness.emitDetection(state);
+            const sizeReviewByPage = () => mounted.session.review.sizeReviewByPage.value;
+            await vi.waitFor(() => expect(sizeReviewByPage().has(3)).toBe(true));
+
+            sourceSha256.value = 'd'.repeat(64);
+            await nextTick();
+
+            expect(sizeReviewByPage().get(3)?.role).toBe('sets-size');
+        });
+
         it('hides size findings while matching is off or the page is excluded, and brings them back on undo', async () => {
             const harness = capabilityHarness();
             capability.value = harness.value;

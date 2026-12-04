@@ -236,20 +236,16 @@ function recordScanCleanupCroppedOutputs(
         const detectedBox = evidenceCompatible ? pagePlanEvidence.outputs[half]?.contentBox : undefined;
         return manualBox !== undefined && manualBox.rotationDegrees === pageOverride.rotationDegrees ? manualBox : detectedBox;
     };
-    // Skip blank pages drops a leaf analysis found no content on. Once the
-    // page's content was measured, by its analyzed plan or a box on another
-    // leaf, such a leaf is not an output and casts no vote for the paper the
-    // document is matched to. Detection that withholds its boxes, under Auto
-    // Dewarp, measured no leaf, so none of its leaves is known to be blank.
-    const contentMeasured =
-        scanCleanupDetectionReportsContentBoxes(options) && (evidenceCompatible || halves.some((half) => boxFor(half) !== undefined));
-    const skippedBlank = options.skipBlankPages && contentMeasured ? halves.filter((half) => boxFor(half) === undefined).length : 0;
-    if (vote) {
-        addScanCleanupPaperCohortRect(
-            bucket.croppedPaperCohorts,
-            paper,
-            Math.max(0, resolveProducedOutputCount(options, pageSize.pageNumber, shares) - skippedBlank),
-        );
+    // Skip blank pages drops a leaf this page's analyzed plan found no content
+    // on, so it casts no vote for the matched paper. A hand-drawn box measures
+    // no other leaf, and detection that withholds its boxes under Auto Dewarp
+    // measured none, so neither makes a leaf known blank.
+    const measured = options.skipBlankPages && evidenceCompatible && scanCleanupDetectionReportsContentBoxes(options);
+    const skippedBlank = measured ? halves.filter((half) => boxFor(half) === undefined).length : 0;
+    const voteWeight = Math.max(0, resolveProducedOutputCount(options, pageSize.pageNumber, shares) - skippedBlank);
+    // A sheet with every leaf dropped has no paper to vote for.
+    if (vote && voteWeight > 0) {
+        addScanCleanupPaperCohortRect(bucket.croppedPaperCohorts, paper, voteWeight);
     }
     for (const half of halves) {
         const box = boxFor(half);

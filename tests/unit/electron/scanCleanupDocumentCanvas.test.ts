@@ -1637,6 +1637,45 @@ describe('scan cleanup document canvas', () => {
             expect(plan(value, {...noMargins, skipBlankPages: true}).canvas!.widthPoints).toBeCloseTo(360, 4);
         });
 
+        it('keeps the paper vote of a leaf beside a hand-cropped one when Skip blank pages is on', () => {
+            // Six unanalyzed spreads on 400 pt paper, cropped by hand on the
+            // left leaf only, and three sheets on 500 pt paper cropped to
+            // 360 pt. The right leaves were never measured, so they are no
+            // blank leaves: the half sheets hold 12 of 15 votes and their
+            // 160 pt crops set the size.
+            const noMargins: IScanCleanupOptions = {...options, marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0}};
+            const manualCrop = (half: 'left' | 'full', widthNormalized: number) =>
+                override({
+                    manualContentBoxes: {
+                        [half]: {xNormalized: 0.05, yNormalized: 0.04, widthNormalized, heightNormalized: 0.92, rotationDegrees: 0},
+                    },
+                });
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            const pageOverrides: Record<string, IScanCleanupPageOverride> = {};
+            for (let pageNumber = 1; pageNumber <= 9; pageNumber += 1) {
+                const wide = pageNumber > 6;
+                value.pages.push(page({pageNumber, widthPoints: wide ? 500 : 400, heightPoints: 300}));
+                value.layoutByPage[String(pageNumber)] = wide ? 'single-uncut-page' : 'two-page-spread';
+                pageOverrides[String(pageNumber)] = wide ? manualCrop('full', 0.72) : manualCrop('left', 0.4);
+            }
+            for (const skipBlankPages of [false, true]) {
+                expect(plan(value, {...noMargins, pageOverrides, skipBlankPages}).canvas!.widthPoints).toBeCloseTo(160, 4);
+            }
+        });
+
+        it('casts no paper vote for a sheet whose every leaf Skip blank pages drops', () => {
+            const accumulator = createScanCleanupDocumentCanvasAccumulator();
+            addScanCleanupDocumentCanvasPage(
+                accumulator,
+                page({pageNumber: 1, widthPoints: 400, heightPoints: 300}),
+                {...options, skipBlankPages: true},
+                'single-uncut-page',
+                {pageNumber: requirePageNumber(1), layoutClassification: 'single-uncut-page', rotationDegrees: 0, outputs: {}},
+            );
+            expect(accumulator.automaticSingle.croppedPaperCohorts.cohorts.size).toBe(0);
+            expect(accumulator.automaticSingle.croppedPaperCohorts.total).toBe(0);
+        });
+
         it('settles forced half-blank spreads on the canvas the preview plans from their analysis', async () => {
             // Six sheets forced to spreads, each with a blank right leaf, and
             // four sheets forced whole: skipping exports six half sheets and

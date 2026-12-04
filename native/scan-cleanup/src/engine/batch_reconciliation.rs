@@ -375,12 +375,25 @@ pub(crate) fn reconcile_classification_batch(
                 continue;
             }
 
+            let decision_basis =
+                crate::split::reconciled_decision_basis(metadata.tier1_basis, &decision, prior);
+            // Only a cohort that takes ownership of the layout lends it its
+            // agreement; a fallback the cohort did not back stays as weak as
+            // its own analysis left it.
+            let confidence = if decision_basis == LayoutDecisionBasis::AbstentionFallback {
+                decision
+                    .confidence
+                    .min(metadata.tier1_confidence)
+                    .min(crate::split::ABSTENTION_MAX_CONFIDENCE)
+            } else {
+                decision.confidence
+            };
             actions.push(ReconciliationAction {
                 index,
                 change: PageReconciliation::Update {
                     prior,
                     classification: decision.classification,
-                    confidence: decision.confidence,
+                    confidence,
                     cutter_x: decision.cutter_x,
                     tier1_verdict: decision.reconciliation.tier1_verdict,
                     cluster_agreement: decision.reconciliation.cluster_agreement,
@@ -391,11 +404,7 @@ pub(crate) fn reconcile_classification_batch(
                     } else {
                         1
                     },
-                    decision_basis: crate::split::reconciled_decision_basis(
-                        metadata.tier1_basis,
-                        &decision,
-                        prior,
-                    ),
+                    decision_basis,
                     first_pass_confidence: metadata.tier1_confidence,
                 },
             });
@@ -421,24 +430,37 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// The cohort corridor as one page reads it: its expected cutter is the
 /// median of its nearest accepted anchors in document order, so a scan that
 /// drifts across a volume is followed locally, and the band stretches to keep
-/// that expectation inside it.
+/// that expectation inside it. `anchors` is in ascending page order, so the
+/// nearest ones are found by walking outward from the page's position; an
+/// equally distant pair yields the earlier page first.
 fn page_corridor(
     anchors: &[(usize, f64)],
     index: usize,
     (p10, p90): (f64, f64),
     considered_count: usize,
 ) -> CutterCorridor {
-    let mut nearest = anchors
+    debug_assert!(anchors.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    let position = anchors.partition_point(|&(anchor, _)| anchor < index);
+    let mut before = anchors[..position].iter().rev().peekable();
+    let mut after = anchors[position..]
         .iter()
-        .filter(|&&(anchor, _)| anchor != index)
-        .copied()
-        .collect::<Vec<_>>();
-    nearest.sort_by_key(|&(anchor, _)| (anchor.abs_diff(index), anchor));
-    let mut local = nearest
-        .iter()
-        .take(CORRIDOR_NEIGHBOR_ANCHORS)
-        .map(|&(_, ratio)| ratio)
-        .collect::<Vec<_>>();
+        .skip_while(|&&(anchor, _)| anchor == index)
+        .peekable();
+    let mut local = Vec::with_capacity(CORRIDOR_NEIGHBOR_ANCHORS);
+    while local.len() < CORRIDOR_NEIGHBOR_ANCHORS {
+        let earlier_first = match (before.peek(), after.peek()) {
+            (Some(&&(earlier, _)), Some(&&(later, _))) => index - earlier <= later - index,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        let next = if earlier_first {
+            before.next()
+        } else {
+            after.next()
+        };
+        local.extend(next.map(|&(_, ratio)| ratio));
+    }
     local.sort_by(f64::total_cmp);
     let expected = median(&local)
         .unwrap_or((p10 + p90) * 0.5)
@@ -486,395 +508,5 @@ pub(crate) fn preserve_tier1_provenance_after_rerun(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::split::LayoutClassification;
-    fn candidate(
-        verdict: LayoutClassification,
-        confidence: f64,
-        cutter_x: Option<f64>,
-        candidate_cutter_ratio: Option<f64>,
-    ) -> ReconciliationCandidate {
-        ReconciliationCandidate {
-            cutter_x,
-            tier1_verdict: verdict,
-            tier1_confidence: confidence,
-            candidate_cutter_ratio,
-            whitespace_score: 0.9,
-            rotated_width: 240,
-            rotated_height: 200,
-            calibration_stroke_width_px: None,
-            calibration_x_height_px: None,
-            reconciliation_eligible: true,
-            excluded: false,
-            document_prior: None,
-            tier1_basis: LayoutDecisionBasis::LocalEvidence,
-        }
-    }
-
-    #[test]
-    fn batch_policy_threshold_preserves_confident_minority_layouts() {
-        for threshold in [0.60, 0.90] {
-            for (majority, minority, cutter) in [
-                (
-                    LayoutClassification::SingleUncutPage,
-                    LayoutClassification::TwoPageSpread,
-                    Some(120.0),
-                ),
-                (
-                    LayoutClassification::TwoPageSpread,
-                    LayoutClassification::SingleUncutPage,
-                    None,
-                ),
-            ] {
-                for confidence in [threshold - 0.01, threshold] {
-                    let majority_cutter =
-                        (majority == LayoutClassification::TwoPageSpread).then_some(120.0);
-                    let candidates = [
-                        candidate(majority, 1.0, majority_cutter, Some(0.5)),
-                        candidate(majority, 1.0, majority_cutter, Some(0.5)),
-                        candidate(minority, confidence, cutter, Some(0.5)),
-                    ];
-                    let actions = reconcile_classification_batch(
-                        &candidates,
-                        ReconciliationPolicy {
-                            minimum_confidence: threshold,
-                            minimum_support: 2,
-                        },
-                    );
-                    let change = actions
-                        .iter()
-                        .find(|action| action.index == 2)
-                        .unwrap()
-                        .change;
-                    if confidence >= threshold {
-                        match change {
-                            PageReconciliation::Update {
-                                classification,
-                                cutter_x,
-                                output_count,
-                                ..
-                            } => {
-                                assert_eq!(classification, minority);
-                                assert_eq!(cutter_x, cutter);
-                                assert_eq!(output_count, usize::from(cutter.is_some()) + 1);
-                            }
-                            PageReconciliation::Rerun { .. } => {
-                                panic!("confident minority must not rerun")
-                            }
-                        }
-                    } else {
-                        assert!(matches!(change, PageReconciliation::Rerun { .. }));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn invalid_cluster_prior_is_dropped_before_actions_are_built() {
-        let mut candidates = vec![
-            candidate(
-                LayoutClassification::TwoPageSpread,
-                0.92,
-                Some(120.0),
-                Some(0.5),
-            ),
-            candidate(
-                LayoutClassification::TwoPageSpread,
-                0.91,
-                Some(120.0),
-                Some(0.5),
-            ),
-            candidate(
-                LayoutClassification::TwoPageSpread,
-                0.90,
-                Some(120.0),
-                Some(0.5),
-            ),
-        ];
-        for candidate in &mut candidates {
-            candidate.rotated_width = 0;
-            candidate.rotated_height = 0;
-        }
-
-        assert!(reconcile_classification_batch(
-            &candidates,
-            ReconciliationPolicy {
-                minimum_confidence: 0.60,
-                minimum_support: 2,
-            },
-        )
-        .is_empty());
-    }
-
-    fn update_of(
-        candidates: &[ReconciliationCandidate],
-        index: usize,
-    ) -> (
-        LayoutClassification,
-        Option<f64>,
-        crate::split::DocumentPrior,
-    ) {
-        let actions = reconcile_classification_batch(candidates, MANIFEST_RECONCILIATION_POLICY);
-        match actions
-            .iter()
-            .find(|action| action.index == index)
-            .expect("the page is reconciled")
-            .change
-        {
-            PageReconciliation::Update {
-                classification,
-                cutter_x,
-                prior,
-                ..
-            } => (classification, cutter_x, prior),
-            PageReconciliation::Rerun { .. } => panic!("the page must not rerun"),
-        }
-    }
-
-    #[test]
-    fn an_offcut_page_keeps_its_cutter_through_reconciliation() {
-        let offcut = |confidence| {
-            candidate(
-                LayoutClassification::PageWithOffcut,
-                confidence,
-                Some(200.0),
-                Some(200.0 / 240.0),
-            )
-        };
-        let single = || candidate(LayoutClassification::SingleUncutPage, 1.0, None, None);
-
-        // A cohort of offcut pages agrees with each of its members.
-        let cohort = [offcut(0.9), offcut(0.9), offcut(0.9)];
-        for index in 0..cohort.len() {
-            let (classification, cutter_x, prior) = update_of(&cohort, index);
-            assert_eq!(prior.dominant_layout, LayoutClassification::PageWithOffcut);
-            assert_eq!(classification, LayoutClassification::PageWithOffcut);
-            assert_eq!(cutter_x, Some(200.0));
-        }
-
-        // A confident offcut page among single pages keeps its own verdict.
-        let minority = [single(), single(), offcut(0.9)];
-        let (classification, cutter_x, prior) = update_of(&minority, 2);
-        assert_eq!(prior.dominant_layout, LayoutClassification::SingleUncutPage);
-        assert_eq!(classification, LayoutClassification::PageWithOffcut);
-        assert_eq!(cutter_x, Some(200.0));
-
-        // A doubtful one becomes a single page, so its evidence domain grows
-        // back to the full raster and reconciliation must rerun analysis.
-        let doubtful = [single(), single(), offcut(0.5)];
-        let actions = reconcile_classification_batch(&doubtful, MANIFEST_RECONCILIATION_POLICY);
-        let change = actions
-            .iter()
-            .find(|action| action.index == 2)
-            .expect("the doubtful offcut is reconciled")
-            .change;
-        assert!(matches!(
-            change,
-            PageReconciliation::Rerun {
-                prior: crate::split::DocumentPrior {
-                    dominant_layout: LayoutClassification::SingleUncutPage,
-                    ..
-                },
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn an_offcut_cutter_does_not_enter_the_spread_cutter_median() {
-        let spread = || {
-            candidate(
-                LayoutClassification::TwoPageSpread,
-                0.9,
-                Some(120.0),
-                Some(0.5),
-            )
-        };
-        let spreads = [spread(), spread(), spread()];
-        let with_offcut = [
-            spread(),
-            spread(),
-            spread(),
-            candidate(
-                LayoutClassification::PageWithOffcut,
-                0.9,
-                Some(60.0),
-                Some(0.25),
-            ),
-        ];
-
-        let median =
-            |candidates: &[ReconciliationCandidate]| update_of(candidates, 0).2.cutter_ratio_median;
-        assert_eq!(median(&spreads), Some(0.5));
-        assert_eq!(median(&with_offcut), Some(0.5));
-        let (classification, cutter_x, ..) = update_of(&with_offcut, 3);
-        assert_eq!(classification, LayoutClassification::PageWithOffcut);
-        assert_eq!(cutter_x, Some(60.0));
-    }
-
-    fn spread_at(ratio: f64) -> ReconciliationCandidate {
-        candidate(
-            LayoutClassification::TwoPageSpread,
-            0.95,
-            Some(ratio * 240.0),
-            Some(ratio),
-        )
-    }
-
-    fn abstaining(confidence: f64) -> ReconciliationCandidate {
-        ReconciliationCandidate {
-            tier1_basis: LayoutDecisionBasis::AbstentionFallback,
-            ..candidate(
-                LayoutClassification::SingleUncutPage,
-                confidence,
-                None,
-                None,
-            )
-        }
-    }
-
-    fn change_of(actions: &[ReconciliationAction], index: usize) -> PageReconciliation {
-        actions
-            .iter()
-            .find(|action| action.index == index)
-            .expect("the page is reconciled")
-            .change
-    }
-
-    #[test]
-    fn a_whole_sheet_fallback_casts_no_vote_and_is_always_analyzed_again() {
-        // Even a fallback that still reports certainty, as stored results
-        // from before the basis existed did, is neither a vote nor a
-        // confident minority.
-        let mut candidates = (0..4).map(|_| spread_at(0.5)).collect::<Vec<_>>();
-        candidates.push(abstaining(1.0));
-        candidates.push(abstaining(0.0));
-        let actions = reconcile_classification_batch(&candidates, MANIFEST_RECONCILIATION_POLICY);
-        for index in [4, 5] {
-            match change_of(&actions, index) {
-                PageReconciliation::Rerun { prior, tier1 } => {
-                    assert_eq!(tier1.basis, LayoutDecisionBasis::AbstentionFallback);
-                    let corridor = prior.cutter_corridor.expect("four anchors pass the gate");
-                    assert_eq!((corridor.anchor_count, corridor.considered_count), (4, 4));
-                }
-                PageReconciliation::Update { .. } => panic!("a fallback must be analyzed again"),
-            }
-        }
-    }
-
-    #[test]
-    fn a_drifting_book_keeps_strong_agreement_and_reads_its_cutter_locally() {
-        // CPA Vol. 3: 51 accepted spreads drifting from 47% to 56% across the
-        // volume, with an abstaining sheet near each end.
-        let mut candidates = (0..51)
-            .map(|index| spread_at(0.47 + 0.09 * index as f64 / 50.0))
-            .collect::<Vec<_>>();
-        candidates.insert(1, abstaining(0.0));
-        candidates.push(abstaining(0.0));
-        let actions = reconcile_classification_batch(&candidates, MANIFEST_RECONCILIATION_POLICY);
-        let corridor_of = |index| match change_of(&actions, index) {
-            PageReconciliation::Rerun { prior, .. } => {
-                assert!(prior.agreement_strength >= 0.80, "{prior:?}");
-                prior
-                    .cutter_corridor
-                    .expect("a drifting book passes the gate")
-            }
-            PageReconciliation::Update { .. } => panic!("a fallback must be analyzed again"),
-        };
-        let early = corridor_of(1);
-        let late = corridor_of(candidates.len() - 1);
-        assert!(early.expected_ratio < 0.48, "{early:?}");
-        assert!(late.expected_ratio > 0.55, "{late:?}");
-        for corridor in [early, late] {
-            assert!(
-                corridor.low_ratio <= 0.47 && corridor.high_ratio >= 0.56,
-                "{corridor:?}"
-            );
-            assert_eq!((corridor.anchor_count, corridor.considered_count), (51, 51));
-        }
-    }
-
-    #[test]
-    fn an_erratic_or_small_cohort_never_backs_a_cut() {
-        let erratic = [0.30, 0.70, 0.32, 0.68, 0.35, 0.65]
-            .into_iter()
-            .map(spread_at)
-            .chain([abstaining(0.0)])
-            .collect::<Vec<_>>();
-        let small = [
-            spread_at(0.5),
-            spread_at(0.5),
-            spread_at(0.5),
-            abstaining(0.0),
-        ];
-        let minority = [
-            spread_at(0.5),
-            spread_at(0.5),
-            spread_at(0.5),
-            spread_at(0.5),
-            candidate(LayoutClassification::SingleUncutPage, 0.9, None, None),
-            candidate(LayoutClassification::SingleUncutPage, 0.9, None, None),
-            abstaining(0.0),
-        ];
-        for candidates in [&erratic[..], &small[..], &minority[..]] {
-            let actions =
-                reconcile_classification_batch(candidates, MANIFEST_RECONCILIATION_POLICY);
-            match change_of(&actions, candidates.len() - 1) {
-                PageReconciliation::Rerun { prior, .. } => {
-                    assert_eq!(prior.cutter_corridor, None, "{prior:?}")
-                }
-                PageReconciliation::Update { .. } => panic!("a fallback must be analyzed again"),
-            }
-        }
-    }
-
-    #[test]
-    fn an_abstaining_rerun_never_raises_a_weak_first_verdict() {
-        let prior = crate::split::DocumentPrior {
-            dominant_layout: LayoutClassification::TwoPageSpread,
-            cutter_ratio_median: Some(0.5),
-            cluster_dims: crate::split::ClusterDimensions {
-                width: 240.0,
-                height: 200.0,
-            },
-            agreement_strength: 0.9,
-            stroke_width_median_px: None,
-            x_height_median_px: None,
-            cutter_corridor: None,
-        };
-        let tier1 = Tier1Provenance {
-            verdict: LayoutClassification::SingleUncutPage,
-            confidence: 0.000_336,
-            candidate_cutter_ratio: Some(0.70),
-            whitespace_score: 0.999,
-            basis: LayoutDecisionBasis::AbstentionFallback,
-        };
-        let mut rerun = crate::engine::document_analysis::tests::metadata(
-            0,
-            LayoutClassification::SingleUncutPage,
-            0.5,
-        );
-        rerun.layout_decision_basis = Some(LayoutDecisionBasis::AbstentionFallback);
-        preserve_tier1_provenance_after_rerun(&mut rerun, tier1, prior);
-        assert_eq!(rerun.layout_confidence, 0.000_336);
-        assert_eq!(rerun.first_pass_confidence, Some(0.000_336));
-        assert_eq!(rerun.cluster_agreement, -0.9);
-
-        // A cut the rerun found on the page's own pixels under the prior is
-        // the cohort's doing, not the first pass's.
-        let mut recovered = crate::engine::document_analysis::tests::metadata(
-            0,
-            LayoutClassification::TwoPageSpread,
-            0.93,
-        );
-        preserve_tier1_provenance_after_rerun(&mut recovered, tier1, prior);
-        assert_eq!(
-            recovered.layout_decision_basis,
-            Some(LayoutDecisionBasis::CohortReconciled)
-        );
-        assert!(recovered.reconciled);
-        assert_eq!(recovered.layout_confidence, 0.93);
-    }
-}
+#[path = "batch_reconciliation_tests.rs"]
+mod tests;

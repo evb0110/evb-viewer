@@ -294,12 +294,13 @@ describe('scan-cleanup native artifact codecs', () => {
             },
             suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
         };
-        expect(decodeNativeScanCleanupPageMetadata(page)).toMatchObject({
+        const decoded = decodeNativeScanCleanupPageMetadata(page);
+        expect(decoded).toMatchObject({
             layoutDecisionBasis: 'abstention-fallback',
             firstPassConfidence: 0.000_336,
-            cohortConflict: {reason: 'no-safe-cutter'},
             suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
         });
+        expect(decoded.cohortConflict).toEqual(page.cohortConflict);
         const legacy = decodeNativeScanCleanupPageMetadata(pageMetadata());
         expect(legacy.layoutDecisionBasis).toBeUndefined();
         expect(legacy.cohortConflict).toBeUndefined();

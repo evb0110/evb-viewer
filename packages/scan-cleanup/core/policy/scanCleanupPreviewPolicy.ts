@@ -559,7 +559,7 @@ export function projectScanCleanupLosslessPreview(input: {
     sourceDpi: number;
     renderDpi: number;
     requestedRenderDpi: number;
-}): TScanCleanupPreviewWireResult {
+}): Exclude<TScanCleanupPreviewWireResult, {canceled: true}> {
     const {pageMetadata, previewWarningEvents, matchedCanvas, sourceDpi, renderDpi, requestedRenderDpi} = input;
     const analyzedOutputs = pageMetadata.outputs ?? [];
     return {

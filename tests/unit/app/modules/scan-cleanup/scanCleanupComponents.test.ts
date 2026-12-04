@@ -1079,9 +1079,11 @@ function mountPreviewZoomHarness(
         disabled?: boolean;
         viewMode?: 'original' | 'cleaned';
         zoneEditing?: boolean;
+        zoneEditingRef?: Ref<boolean>;
     } = {},
 ) {
     const viewMode = ref<'original' | 'cleaned'>(options.viewMode ?? 'original');
+    const pane = ref<{focusContentBox: (half: 'left' | 'right') => void} | null>(null);
     const disabled = ref(options.disabled ?? false);
     const splitUpdates: IScanCleanupNormalizedSplit[] = [];
     const previewResult = options.result === undefined ? spreadPreviewResult() : options.result;
@@ -1089,11 +1091,15 @@ function mountPreviewZoomHarness(
         defineComponent({
             setup: () => () =>
                 h(ScanCleanupPreviewPane, {
+                    ref: pane,
                     result: options.resultRef ? options.resultRef.value : previewResult,
                     rawResult: options.rawResult ?? null,
                     loading: false,
                     error: '',
                     viewMode: viewMode.value,
+                    'onUpdate:viewMode': (value: 'original' | 'cleaned') => {
+                        viewMode.value = value;
+                    },
                     compareOriginalHeld: options.compareOriginalHeldRef?.value,
                     onInvalidateDetail: options.onInvalidateDetail,
                     matchPageSize: true,
@@ -1106,6 +1112,14 @@ function mountPreviewZoomHarness(
                     disabled: disabled.value,
                     readingOrder: 'ltr',
                     ...(options.zoneEditing === undefined ? {} : {zoneEditing: options.zoneEditing}),
+                    ...(options.zoneEditingRef
+                        ? {
+                              zoneEditing: options.zoneEditingRef.value,
+                              'onUpdate:zoneEditing': (value: boolean) => {
+                                  options.zoneEditingRef!.value = value;
+                              },
+                          }
+                        : {}),
                     detailResult: options.detailResultRef ? options.detailResultRef.value : (options.detailResult ?? null),
                     ...(options.layoutDetectionCompleteRef ? {layoutDetectionComplete: options.layoutDetectionCompleteRef.value} : {}),
                     ...(options.resultCurrentRef ? {resultCurrent: options.resultCurrentRef.value} : {}),
@@ -1124,6 +1138,7 @@ function mountPreviewZoomHarness(
     const pointerCapture = mockPointerCapture(surface);
     return {
         ...harness,
+        pane,
         pointerCapture,
         stage,
         splitUpdates,
@@ -2600,6 +2615,26 @@ describe('Scan cleanup components', () => {
         const controls = active.host.querySelector('.zone-editor-controls');
         expect(controls).not.toBeNull();
         expect(controls?.closest('.preview-surface')).toBeNull();
+    });
+
+    it('closes the Zone Editor for Check crop and focuses the content box once it appears', async () => {
+        const result = spreadPreviewResult();
+        for (const output of result.outputs) {
+            output.metadata.contentBox = {xPx: 10, yPx: 20, widthPx: 400, heightPx: 700};
+        }
+        const zoneEditing = ref(true);
+        const harness = mountPreviewZoomHarness({result, viewMode: 'original', zoneEditingRef: zoneEditing});
+        await nextTick();
+        await nextTick();
+        expect(harness.host.querySelector('.content-overlay')).toBeNull();
+
+        harness.pane.value?.focusContentBox('right');
+        await nextTick();
+        await nextTick();
+
+        expect(zoneEditing.value).toBe(false);
+        expect(harness.viewMode.value).toBe('cleaned');
+        expect(document.activeElement?.classList.contains('content-overlay')).toBe(true);
     });
 
     it('prioritizes the mixed-output notice and shows the selected layer inline', async () => {

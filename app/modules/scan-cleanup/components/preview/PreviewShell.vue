@@ -1842,11 +1842,10 @@ function nudgePlacement(event: KeyboardEvent, output: IRenderedScanCleanupOutput
     emit('update:placement', output.metadata.half, next as TScanCleanupPageAlignment);
 }
 
-// Check crop: the cleaned view is where a crop is edited, so it comes
-// forward and focus lands on the content box of the half in question, whose
-// handles are then a Tab away. A page that is still being drawn has no box
-// yet, so the request waits for this page's editable frame; turning to
-// another page drops it.
+// Check crop: a crop is edited in the cleaned view with the Zone Editor
+// closed, so both follow and focus lands on the half's content box, a Tab
+// from its handles. A page still being drawn has no box yet, so the request
+// waits for its editable frame; turning the page drops it.
 const pendingContentBoxFocus = ref<TScanCleanupOutputHalf | null>(null);
 async function focusPendingContentBox() {
     const half = pendingContentBoxFocus.value;
@@ -1866,6 +1865,7 @@ function focusContentBox(half: TScanCleanupOutputHalf) {
     if (chosenViewMode.value !== 'cleaned') {
         emit('update:viewMode', 'cleaned');
     }
+    emit('update:zoneEditing', false);
     pendingContentBoxFocus.value = half;
     void focusPendingContentBox();
 }
@@ -2230,7 +2230,7 @@ function placementOverlayOutputFor(half: TScanCleanupOutputHalf) {
     return output ? [output] : [];
 }
 // A pending Check crop focus lands once this page's editable frame is drawn.
-watch([previewEditsEnabled, cleanedLayerVisible, () => renderedOutputs.value], () => void focusPendingContentBox(), {flush: 'post'});
+watch([previewEditsEnabled, cleanedLayerVisible, contentOverlayOutputs], () => void focusPendingContentBox(), {flush: 'post'});
 watch(
     () => pageNumber,
     () => {

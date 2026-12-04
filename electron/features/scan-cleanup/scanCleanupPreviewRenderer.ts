@@ -397,15 +397,17 @@ export async function scanCleanupPreviewRenderer(
         let fallbackDetail = false;
         if (request.detail && base) {
             const detailRequest = request as IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>};
+            // The base already shows the page as sharply as this detail could.
+            const noDetail = {
+                pageNumber: request.pageNumber,
+                totalPages: baseRaw.totalPages,
+                rawWidthPx: baseRaw.width,
+                rawHeightPx: baseRaw.height,
+                pageMetadata: base.pageMetadata,
+                outputs: [],
+            };
             if (isBasePreviewEnlargedForDetail(detailRequest.detail.viewports, base.outputs, base.baseRenderDpi)) {
-                return {
-                    pageNumber: request.pageNumber,
-                    totalPages: baseRaw.totalPages,
-                    rawWidthPx: baseRaw.width,
-                    rawHeightPx: baseRaw.height,
-                    pageMetadata: base.pageMetadata,
-                    outputs: [],
-                };
+                return noDetail;
             }
             const hasManualZones = (pageOverride.manualZones?.picture.length ?? 0) > 0 || (pageOverride.manualZones?.fill.length ?? 0) > 0;
             if (request.detail.outputMode !== 'mixed' && !hasManualZones) {
@@ -454,14 +456,7 @@ export async function scanCleanupPreviewRenderer(
                 base.baseRenderDpi,
             );
             if (fallbackDpi === null) {
-                return {
-                    pageNumber: request.pageNumber,
-                    totalPages: baseRaw.totalPages,
-                    rawWidthPx: baseRaw.width,
-                    rawHeightPx: baseRaw.height,
-                    pageMetadata: base.pageMetadata,
-                    outputs: [],
-                };
+                return noDetail;
             }
             ({renderDpi, requestedRenderDpi} = fallbackDpi);
             if (renderDpi !== baseRaw.dpi) {
@@ -634,21 +629,24 @@ export async function scanCleanupPreviewRenderer(
         });
         const pageMetadata = decodeNativeScanCleanupPreviewPageMetadataJson(String(await dependencies.readFile(pageMetadataPath, 'utf8')));
         if (lossless) {
-            return projectScanCleanupLosslessPreview({
-                pageNumber: request.pageNumber,
-                totalPages: baseRaw.totalPages,
-                raw: {
-                    width: baseRaw.width,
-                    height: baseRaw.height,
-                    bytes: baseRaw.bytes,
-                },
-                pageMetadata,
-                previewWarningEvents,
-                matchedCanvas,
-                sourceDpi,
-                renderDpi,
-                requestedRenderDpi,
-            });
+            return {
+                ...projectScanCleanupLosslessPreview({
+                    pageNumber: request.pageNumber,
+                    totalPages: baseRaw.totalPages,
+                    raw: {
+                        width: baseRaw.width,
+                        height: baseRaw.height,
+                        bytes: baseRaw.bytes,
+                    },
+                    pageMetadata,
+                    previewWarningEvents,
+                    matchedCanvas,
+                    sourceDpi,
+                    renderDpi,
+                    requestedRenderDpi,
+                }),
+                ...(matchedSizeReview === null ? {} : {matchedSizeReview}),
+            };
         }
         const cleaned = [] as IScanCleanupPreviewResult['outputs'];
         const nativeOutputs: IBasePreviewAnalysis['outputs'] = {};

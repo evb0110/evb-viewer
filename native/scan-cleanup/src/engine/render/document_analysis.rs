@@ -1717,7 +1717,9 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 !options.ocr_mode && upright_facing_pair,
             ),
         };
-        if matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence() {
+        let auto_unpinned =
+            matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence();
+        if auto_unpinned {
             if let Some(prior) = applicable_prior {
                 split.apply_document_prior(
                     rotated.width(),
@@ -1726,21 +1728,16 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 );
             }
         }
-        if (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI)
-            && matches!(options.layout, crate::LayoutMode::Auto)
-            && !options.has_split_evidence()
-        {
+        if auto_unpinned && (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI) {
             let resolution_limited_populated_offcut = split.classification
                 == LayoutClassification::PageWithOffcut
                 && split.diagnostics.offcut_empty_score < 0.95
                 && split.diagnostics.offcut_populated_score >= 0.80;
             split.abstain_from_resolution_limited_offcut();
-            // A populated strip cannot use the empty-strip bypass above. If
-            // the bounded raster found one, confirm it independently on the
-            // full source rather than either trusting or discarding a
-            // resolution-limited decision. This path is intentionally cold:
-            // ordinary single pages and strongly empty offcuts never allocate
-            // or analyze the full-resolution layout plane here.
+            // A populated strip cannot use the empty-strip bypass above, so one
+            // the bounded raster found is confirmed on the full source, neither
+            // trusted nor discarded. The path is cold: ordinary single pages and
+            // strongly empty offcuts never analyze the full-resolution plane.
             if resolution_limited_populated_offcut
                 && split.classification == LayoutClassification::SingleUncutPage
             {
@@ -1760,7 +1757,9 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 );
                 if confirmed.classification == LayoutClassification::PageWithOffcut {
                     split = confirmed;
+                    // Both lines are read against the bounded analysis plane.
                     split.diagnostics.decision_x *= scale_x;
+                    split.diagnostics.whitespace_x *= scale_x;
                     split_is_full_resolution = true;
                 }
             }

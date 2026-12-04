@@ -1266,6 +1266,35 @@ export async function scenarioKeepsAMatchedLosslessPageLosslessWhenTheDocumentSh
     expect(operations).toEqual(['analyze']);
 }
 
+export async function scenarioPublishesTheMatchedSizeReviewWithALosslessBasePreview(): Promise<void> {
+    const {deps} = await previewDependencies();
+    deps.detectRasterPages = vi.fn(async () => createScanCleanupPageRasterSource({pages: [1, 2, 3]}));
+    const originalSidecar = deps.runSidecar;
+    const operations: Array<string | undefined> = [];
+    deps.runSidecar = vi.fn(async (binary, manifestPath, signal, log, onProgress) => {
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {operation?: string};
+        operations.push(manifest.operation);
+        await originalSidecar(binary, manifestPath, signal, log, onProgress);
+    });
+
+    const result = await previewOf(createRenderingScenarioOwner(deps), sender(), {
+        ...request,
+        layoutDetectionComplete: true,
+        options: {
+            ...request.options,
+            preserveOriginalQuality: true,
+        },
+    });
+
+    // The original pixels need no resampling, and the base preview still
+    // names what sets the matched size.
+    expect(operations).toEqual(['analyze']);
+    expect(result.matchedSizeReview).toMatchObject({
+        identity: {ownerId: request.ownerId, documentRevision: request.documentRevision},
+        settled: true,
+    });
+}
+
 export async function scenarioUsesAnalysisOnlyOutputMetadataForTheLosslessOriginalPagePreview(): Promise<void> {
     const {deps} = await previewDependencies();
     let manifestOptions: Record<string, unknown> | null = null;
@@ -1861,6 +1890,7 @@ describe('scanCleanupPreviewRenderingTest', () => {
         ['reuse base geometry for detail', scenarioReusesBaseGeometryForDetailAfterDetectionResolvesAuto],
         ['render matched lossless page with fallback', scenarioRendersAMatchedLosslessPageTheFinalRunCannotKeepLossless],
         ['keep matched lossless page lossless', scenarioKeepsAMatchedLosslessPageLosslessWhenTheDocumentSharesOneGrid],
+        ['publish matched-size review with lossless base', scenarioPublishesTheMatchedSizeReviewWithALosslessBasePreview],
         ['use analysis-only lossless metadata', scenarioUsesAnalysisOnlyOutputMetadataForTheLosslessOriginalPagePreview],
         ['match provisional known-page previews', scenarioMatchesProvisionalPreviewsFromKnownPagesWithoutGuessingUnknownLayouts],
         ['keep separate crops without matching', scenarioLeavesEveryPageItsOwnCropWhenPageSizesAreNotMatched],

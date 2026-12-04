@@ -56,25 +56,45 @@ fn page_options() -> serde_json::Value {
     })
 }
 
-fn unique_scratch() -> PathBuf {
-    static NEXT_SCRATCH_ID: AtomicU64 = AtomicU64::new(0);
+/// A unique scratch directory, removed when the test ends or unwinds.
+struct Scratch(PathBuf);
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let sequence = NEXT_SCRATCH_ID.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "evb-scan-cleanup-document-consistency-{}-{nonce}-{sequence}",
-        std::process::id(),
-    ))
+impl Scratch {
+    fn new() -> Self {
+        static NEXT_SCRATCH_ID: AtomicU64 = AtomicU64::new(0);
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let sequence = NEXT_SCRATCH_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "evb-scan-cleanup-document-consistency-{}-{nonce}-{sequence}",
+            std::process::id(),
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
 fn luther_soft_gutter_batch_is_consistently_high_confidence() {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
-    let scratch = unique_scratch();
-    fs::create_dir_all(&scratch).unwrap();
+    let scratch = Scratch::new();
 
     let pages = (1..=4)
         .map(|page| {
@@ -142,15 +162,12 @@ fn luther_soft_gutter_batch_is_consistently_high_confidence() {
         assert!(document_prior.cutter_ratio_median.is_some());
         assert!(document_prior.agreement_strength >= 0.6);
     }
-
-    fs::remove_dir_all(&scratch).unwrap();
 }
 
 #[test]
 fn document_reconciliation_never_touches_manual_layouts() {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
-    let scratch = unique_scratch();
-    fs::create_dir_all(&scratch).unwrap();
+    let scratch = Scratch::new();
     let mut manual_options = page_options();
     manual_options["layout"] = json!("force-single");
     let pages = (1..=4)
@@ -198,8 +215,6 @@ fn document_reconciliation_never_touches_manual_layouts() {
     assert!(!manual.reconciled);
     assert_eq!(manual.cluster_agreement, 0.0);
     assert!(manual.document_prior.is_none());
-
-    fs::remove_dir_all(&scratch).unwrap();
 }
 
 #[test]
@@ -240,8 +255,7 @@ fn mixed_layout_batch_keeps_a_confident_minority_spread() {
     assert_eq!(local_single.confidence, 1.0);
     assert_eq!(local_spread.confidence, 1.0);
 
-    let scratch = unique_scratch();
-    fs::create_dir_all(&scratch).unwrap();
+    let scratch = Scratch::new();
     let single_path = scratch.join("single.png");
     let spread_path = scratch.join("spread.png");
     fs::write(&single_path, encode_gray(&single).unwrap()).unwrap();
@@ -282,7 +296,6 @@ fn mixed_layout_batch_keeps_a_confident_minority_spread() {
     );
     let minority: DetectionMetadata =
         serde_json::from_slice(&fs::read(scratch.join("page-2.json")).unwrap()).unwrap();
-    fs::remove_dir_all(&scratch).unwrap();
     eprintln!("mixed cohort minority: {minority:?}");
     assert_eq!(
         minority.layout_classification,
@@ -298,8 +311,7 @@ fn mixed_layout_batch_keeps_a_confident_minority_spread() {
 fn analyze_sheets(sheets: &[scan_primitives::GrayImage]) -> Vec<serde_json::Value> {
     use evb_scan_cleanup::io::png::encode_gray;
 
-    let scratch = unique_scratch();
-    fs::create_dir_all(&scratch).unwrap();
+    let scratch = Scratch::new();
     let mut options = page_options();
     options["dpi"] = json!(crate::cohort_sheets::DPI);
     let pages = sheets
@@ -336,14 +348,12 @@ fn analyze_sheets(sheets: &[scan_primitives::GrayImage]) -> Vec<serde_json::Valu
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let results = (0..sheets.len())
+    (0..sheets.len())
         .map(|index| {
             serde_json::from_slice(&fs::read(scratch.join(format!("page-{index}.json"))).unwrap())
                 .unwrap()
         })
-        .collect();
-    fs::remove_dir_all(&scratch).unwrap();
-    results
+        .collect()
 }
 
 /// The dark columns of `sheet` within `[from, to)`.
