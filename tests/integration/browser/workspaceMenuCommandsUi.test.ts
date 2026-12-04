@@ -173,6 +173,15 @@ describe('browser document lifecycle UI', () => {
             });
             await about.scrollIntoViewIfNeeded();
             await parityScreenshot(page, 'c11-settings-900');
+            const versionPattern = /^Version \d+\.\d+\.\d+\S*$/u;
+            const settingsVersion = page.getByText(versionPattern);
+            expect(await settingsVersion.isVisible()).toBe(true);
+            const versionLabel = (await settingsVersion.innerText()).trim();
+            await page.getByRole('button', {name: 'Menu', exact: true}).click();
+            await page.getByRole('menuitem', {name: 'Help', exact: true}).click();
+            expect((await page.getByRole('menu').getByText(versionLabel, {exact: true}).innerText()).trim()).toBe(versionLabel);
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Escape');
             expect(
                 await page
                     .getByRole('button', {
@@ -208,7 +217,7 @@ describe('browser document lifecycle UI', () => {
                     })
                     .isVisible(),
             ).toBe(true);
-            expect(await page.locator('main').innerText()).toMatch(/\d+\.\d+\.\d+/u);
+            expect(await page.locator('main').getByText(versionLabel, {exact: true}).isVisible()).toBe(true);
             expect(problems).toEqual([]);
         } finally {
             await page.context().close();
