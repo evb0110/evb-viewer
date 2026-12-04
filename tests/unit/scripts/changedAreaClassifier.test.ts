@@ -1215,16 +1215,29 @@ exec "${process.execPath}" --input-type=module -e '
             expect(optimizeSave.browser_specs).toContain('tests/integration/browser/documentOptimizeSaveUi.test.ts');
             expect(optimizeSave.needs_native_integration).toBe(true);
 
+            const optimizeMainOnly = selectLocalPrelandChecks(['electron/features/documents/main/pdfOptimization.ts']);
+            expect(optimizeMainOnly.electron_lanes).toEqual(expect.arrayContaining(['e2e-save', 'e2e-documents']));
+            expect(optimizeMainOnly.browser_specs).toContain('tests/integration/browser/documentOptimizeSaveUi.test.ts');
+            expect(optimizeMainOnly.needs_native_integration).toBe(true);
+
+            const browserRunnerOnly = selectLocalPrelandChecks(['scripts/run-browser-integration.mjs']);
+            expect(browserRunnerOnly.unit_projects).toEqual(['unit-scripts']);
+            expect(browserRunnerOnly.browser_specs).toContain('tests/integration/browser/documentStartupUi.test.ts');
+            expect(browserRunnerOnly.recommend_linux_host).toBe(true);
+
             const djvuLogging = selectLocalPrelandChecks(['electron/features/djvu/main/djvuConversion.ts']);
             expect(djvuLogging.electron_lanes).toEqual(['e2e-documents']);
             expect(djvuLogging.browser_specs).toContain('tests/integration/browser/browserDjvuConversionUi.test.ts');
         });
 
         it('keeps docs-only and direct test-only edits surgical without false fan-out', () => {
-            const docsOnly = selectLocalPrelandChecks(['README.md']);
+            const docsOnly = selectLocalPrelandChecks(['README.md', 'native/README.md']);
             expect(docsOnly.unit_projects).toEqual([]);
             expect(docsOnly.browser_specs).toEqual([]);
             expect(docsOnly.electron_lanes).toEqual([]);
+            expect(docsOnly.needs_rust).toBe(false);
+            expect(docsOnly.needs_native_integration).toBe(false);
+            expect(docsOnly.needs_scan_cleanup_oracles).toBe(false);
             expect(docsOnly.recommend_linux_host).toBe(false);
             expect(docsOnly.commands).toEqual([]);
 

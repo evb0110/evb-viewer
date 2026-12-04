@@ -203,6 +203,8 @@ const LOCAL_PRELAND_AREA_RULES = Object.freeze([
         patterns: [
             '**/*optimize*',
             '**/*Optimize*',
+            '**/*optimization*',
+            '**/*Optimization*',
             '**/*save*',
             '**/*Save*',
             '**/*workingCopy*',
@@ -298,6 +300,10 @@ const LOCAL_PRELAND_AREA_RULES = Object.freeze([
     {
         patterns: ['**/*settings*', '**/*Settings*'],
         browserSpecs: ['tests/integration/browser/documentSettingsUi.test.ts'],
+    },
+    {
+        patterns: ['scripts/run-browser-integration.mjs', 'tests/integration/browser/browserIntegrationChromium.ts'],
+        browserSpecs: ['tests/integration/browser/documentStartupUi.test.ts'],
     },
     {
         patterns: [
@@ -663,8 +669,9 @@ export function selectLocalPrelandChecks(files, options = {}) {
                 electronLanes.add(directLane.name);
             }
 
-            // Skip subsystem fan-out for direct test file edits (already added above).
-            if (file.startsWith('tests/')) {
+            // Skip subsystem fan-out for direct test file edits (already added above),
+            // except shared browser integration helpers which should run a smoke browser spec.
+            if (file.startsWith('tests/') && file !== 'tests/integration/browser/browserIntegrationChromium.ts') {
                 continue;
             }
             if (matchesAny(file, LOCAL_PRELAND_LINUX_HOST_PATTERNS)) {
@@ -701,10 +708,17 @@ export function selectLocalPrelandChecks(files, options = {}) {
         }
     }
 
+    if (ciSelection.selected.includes('browser_integration') && browserSpecs.size === 0) {
+        const smokeBrowserSpec = 'tests/integration/browser/documentStartupUi.test.ts';
+        if (fileExists(smokeBrowserSpec)) {
+            browserSpecs.add(smokeBrowserSpec);
+        }
+    }
+
     const sortedUnitProjects = ALL_UNIT_PROJECTS.filter((project) => unitProjects.has(project));
     const sortedBrowserSpecs = [...browserSpecs].sort();
     const sortedElectronLanes = [...electronLanes].sort();
-    const normalizedForChecks = files === null ? null : files.map(normalizePath).filter(Boolean);
+    const normalizedForChecks = files === null ? null : files.map(normalizePath).filter((file) => Boolean(file) && !isDocsPath(file));
     const needsRust = normalizedForChecks === null || normalizedForChecks.some((file) => matchesAny(file, NATIVE_PATTERNS));
     const needsNativeIntegration =
         normalizedForChecks === null ||
