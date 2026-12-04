@@ -119,6 +119,59 @@
                         {{ t('optimizePdf.ready.switchNote') }}
                     </p>
 
+                    <UAlert
+                        v-if="minimalLossySavings"
+                        color="info"
+                        variant="soft"
+                        icon="i-ph-info"
+                        :title="t('optimizePdf.ready.minimalLossyTitle')"
+                        :description="t('optimizePdf.ready.minimalLossyMessage')"
+                        data-testid="optimize-pdf-minimal-savings"
+                    >
+                        <template
+                            v-if="nextStrongerPreset"
+                            #actions
+                        >
+                            <UButton
+                                size="xs"
+                                color="neutral"
+                                variant="outline"
+                                :label="t('optimizePdf.ready.tryPreset', {preset: t(`optimizePdf.presets.${nextStrongerPreset}.label`)})"
+                                :disabled="isRunning || isSaving"
+                                data-testid="optimize-pdf-try-stronger"
+                                @click="switchAndRunPreset(nextStrongerPreset)"
+                            />
+                        </template>
+                    </UAlert>
+
+                    <div
+                        class="optimize-compare-bar"
+                        data-testid="optimize-pdf-compare-presets"
+                    >
+                        <span class="optimize-field-label">{{ t('optimizePdf.ready.comparePresets') }}</span>
+                        <div class="optimize-choice-row">
+                            <UButton
+                                v-for="option in comparePresetOptions"
+                                :key="option.value"
+                                size="xs"
+                                :color="candidate.preset === option.value ? 'primary' : 'neutral'"
+                                :variant="candidate.preset === option.value ? 'soft' : 'outline'"
+                                :aria-pressed="candidate.preset === option.value"
+                                :disabled="isRunning || isSaving || candidate.preset === option.value"
+                                :data-testid="`optimize-pdf-switch-${option.value}`"
+                                @click="switchAndRunPreset(option.value)"
+                            >
+                                {{ option.label }}
+                                <span
+                                    v-if="presetReductionLabel(option.value)"
+                                    class="optimize-preset-result-tag"
+                                >
+                                    {{ presetReductionLabel(option.value) }}
+                                </span>
+                            </UButton>
+                        </div>
+                    </div>
+
                     <UCollapsible
                         v-if="previewPageNumbers.length > 0"
                         v-model:open="inspectSampleOpen"
@@ -141,6 +194,7 @@
                         <template #content>
                             <div class="optimize-section-content">
                                 <PdfOptimizePreviewCompare
+                                    :key="candidate.candidateId"
                                     :page-numbers="previewPageNumbers"
                                     :load="loadPreview"
                                 />
@@ -423,16 +477,17 @@ import AppProgressBar from '@app/components/AppProgressBar.vue';
 import PdfOptimizePreviewCompare from '@app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
 import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
 import {formatBytes} from '@app/utils/formatters';
-import type {
-    IPdfOptimizeCandidateResult,
-    IPdfOptimizeInspection,
-    IPdfOptimizeOptions,
-    IPdfOptimizePreviewPair,
-    IPdfOptimizeProgress,
-    IPdfOptimizeSettings,
-    TPdfOptimizeColorMode,
-    TPdfOptimizePreset,
-    TPdfOptimizeScope,
+import {
+    PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS,
+    type IPdfOptimizeCandidateResult,
+    type IPdfOptimizeInspection,
+    type IPdfOptimizeOptions,
+    type IPdfOptimizePreviewPair,
+    type IPdfOptimizeProgress,
+    type IPdfOptimizeSettings,
+    type TPdfOptimizeColorMode,
+    type TPdfOptimizePreset,
+    type TPdfOptimizeScope,
 } from '@contracts/electronApiDocuments';
 import {
     PDF_OPTIMIZE_DPI_BOUNDS,
@@ -462,7 +517,7 @@ interface IChoiceOption {
 }
 
 interface IChoiceGroup {
-    id: 'mode' | 'dpi' | 'color' | 'scope';
+    id: 'mode' | 'dpi' | 'scale' | 'color' | 'scope';
     label: string;
     caption?: string;
     disabled: boolean;
@@ -512,16 +567,18 @@ const NAMED_PRESETS = [
     'blackAndWhite',
 ] as const satisfies readonly TNamedPreset[];
 const DPI_PRESET_CHOICES = [300, 200, 150] as const;
+const SCALE_PRESET_CHOICES = [1, 0.75, 0.5] as const;
 const DEFAULT_CUSTOM_DPI = 300;
 /** The sample-page picker lists at most this many pages. */
 const MAX_PREVIEW_PAGES = 500;
 
-// Optimize starts lossless: a lossy preset is the reader's choice, even the recommended one.
 const preset = ref<TPdfOptimizePreset>('lossless');
 const settings = ref<IPdfOptimizeSettings>({...PDF_OPTIMIZE_PRESET_SETTINGS.lossless});
+const userSelectedPreset = ref(false);
 const customDpiChosen = ref(false);
 const customOpen = ref(false);
 const inspectSampleOpen = ref(false);
+const presetResults = ref<Partial<Record<TNamedPreset, string>>>({});
 
 const radioGroupUi = {
     fieldset: 'gap-y-2',
@@ -535,29 +592,22 @@ const modalUi = computed(() => ({
     footer: 'justify-end gap-2',
 }));
 
-watch(open, (isOpen) => {
-    if (isOpen) {
-        applyPreset('lossless');
-        customOpen.value = false;
-        inspectSampleOpen.value = false;
-    }
-});
-watch(
-    () => candidate,
-    () => {
-        inspectSampleOpen.value = false;
-    },
-);
-
 // Custom settings match no card, so none is selected.
 const presetSelection = computed({
     get: () => preset.value,
     set: (value: TPdfOptimizePreset) => {
         if (value !== 'custom') {
+            userSelectedPreset.value = true;
             applyPreset(value);
         }
     },
 });
+const comparePresetOptions = computed(() =>
+    NAMED_PRESETS.map((value) => ({
+        value,
+        label: t(`optimizePdf.presets.${value}.label`),
+    })),
+);
 const presetOptions = computed(() =>
     NAMED_PRESETS.map(
         (
@@ -573,7 +623,13 @@ const presetOptions = computed(() =>
         }),
     ),
 );
-const recommendedPreset = computed(() => (inspection.data ? recommendPdfOptimizePreset(inspection.data) : null));
+const recommendedPreset = computed<TNamedPreset | null>(() => {
+    if (!inspection.data) {
+        return null;
+    }
+    const recommended = recommendPdfOptimizePreset(inspection.data);
+    return recommended === 'custom' ? null : recommended;
+});
 const isIneligible = computed(() => inspection.status === 'ineligible');
 const isLosslessMode = computed(() => settings.value.mode === 'lossless');
 const isQualityDisabled = computed(() => isLosslessMode.value || settings.value.colorMode === 'blackAndWhite');
@@ -584,7 +640,54 @@ function applyPreset(value: TNamedPreset) {
     customDpiChosen.value = false;
 }
 
+function switchAndRunPreset(value: TNamedPreset) {
+    if (isRunning || isSaving || isIneligible.value) {
+        return;
+    }
+    userSelectedPreset.value = true;
+    applyPreset(value);
+    emit('submit', {preset: value});
+}
+
+function presetReductionLabel(value: TNamedPreset) {
+    const percent = presetResults.value[value];
+    return percent ? `-${percent}` : '';
+}
+
+const minimalLossySavings = computed(() => {
+    if (!candidate) {
+        return false;
+    }
+    const isCandidateLossy =
+        candidate.preset === 'custom' ? settings.value.mode === 'lossy' : PDF_OPTIMIZE_PRESET_SETTINGS[candidate.preset].mode === 'lossy';
+    if (!isCandidateLossy) {
+        return false;
+    }
+    const diagnostics = candidate.diagnostics;
+    const lossyWorkDone =
+        (diagnostics?.replacedPages ?? 0) > 0 || (diagnostics?.recompressedImages ?? 0) > 0 || (diagnostics?.flateConvertedImages ?? 0) > 0;
+    if (lossyWorkDone || candidate.originalBytes === null || candidate.optimizedBytes === null || candidate.originalBytes <= 0) {
+        return false;
+    }
+    return candidate.optimizedBytes / candidate.originalBytes > 0.98;
+});
+
+const nextStrongerPreset = computed<TNamedPreset | null>(() => {
+    if (inspection.data?.imageSummary.imageCount === 0) {
+        return null;
+    }
+    const activePreset = candidate?.preset ?? preset.value;
+    if (activePreset === 'highQuality') {
+        return 'balancedScanned';
+    }
+    if (activePreset === 'balancedScanned') {
+        return 'smallScanned';
+    }
+    return null;
+});
+
 function updateSetting<TKey extends keyof IPdfOptimizeSettings>(key: TKey, value: IPdfOptimizeSettings[TKey]) {
+    userSelectedPreset.value = true;
     settings.value = {
         ...settings.value,
         [key]: value,
@@ -660,6 +763,21 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
                 ),
                 option('custom', t('optimizePdf.custom.customDpi'), dpiChoice.value === 'custom', () => selectDpi('custom')),
             ],
+        },
+        {
+            id: 'scale',
+            label: t('optimizePdf.custom.imageScale'),
+            caption: t('optimizePdf.custom.scaleCaption'),
+            disabled: lossless,
+            options: SCALE_PRESET_CHOICES.map((scale) => {
+                const percent = Math.round(scale * 100);
+                return option(
+                    String(percent),
+                    scale === 1 ? t('optimizePdf.custom.scaleOriginal') : t('optimizePdf.custom.scaleOption', {percent}),
+                    Math.abs(current.imageScale - scale) < 0.005,
+                    () => updateSetting('imageScale', scale),
+                );
+            }),
         },
         {
             id: 'color',
@@ -745,6 +863,7 @@ const noticeAction = computed(() => {
 function applySuggestion(suggestion: NonNullable<IOptimizeDialogNotice['suggestion']>) {
     switch (suggestion) {
         case 'switchToHighQuality':
+            userSelectedPreset.value = true;
             applyPreset('highQuality');
             handleSubmit();
             return;
@@ -861,21 +980,73 @@ const diagnosticChips = computed(() => {
     return chips;
 });
 
-// The pages that changed come first; with none reported, any page of a changed copy.
+// Put the document's content-rich sample page first when it is previewable,
+// followed by the remaining changed pages.
 const previewPageNumbers = computed(() => {
     if (!candidate) {
         return [];
     }
-    const changed = candidate.diagnostics?.changedPageNumbers ?? [];
-    if (changed.length > 0) {
-        return changed;
-    }
     const pageCount = candidate.pageCount ?? inspection.data?.pageCount ?? 0;
-    if (pageCount <= 0) {
+    const changed = candidate.diagnostics?.changedPageNumbers ?? [];
+    const basePages =
+        changed.length > 0
+            ? changed
+            : pageCount <= 0
+              ? []
+              : candidate.optimizedPages
+                ? range(1, Math.min(pageCount, MAX_PREVIEW_PAGES) + 1)
+                : [1];
+    if (basePages.length === 0) {
         return [];
     }
-    return candidate.optimizedPages ? range(1, Math.min(pageCount, MAX_PREVIEW_PAGES) + 1) : [1];
+    const sample = inspection.data?.samplePageNumber ?? null;
+    const sampleValid = sample !== null && sample >= 1 && (pageCount <= 0 || sample <= pageCount);
+    const changedCapped = changed.length >= PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS;
+    if (sampleValid && (basePages.includes(sample) || changedCapped)) {
+        return [sample, ...basePages.filter((page) => page !== sample)];
+    }
+    return basePages;
 });
+
+function syncCandidateState(next: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> | null) {
+    if (!next) {
+        inspectSampleOpen.value = false;
+        return;
+    }
+    if (next.preset !== 'custom' && readySizes) {
+        presetResults.value = {
+            ...presetResults.value,
+            [next.preset]: readySizes.percent,
+        };
+    }
+    const diagnostics = next.diagnostics;
+    const lossyChanged =
+        next.preset !== 'lossless' &&
+        ((diagnostics?.replacedPages ?? 0) > 0 ||
+            (diagnostics?.recompressedImages ?? 0) > 0 ||
+            (diagnostics?.flateConvertedImages ?? 0) > 0);
+    inspectSampleOpen.value = lossyChanged && previewPageNumbers.value.length > 0;
+}
+
+watch(open, (isOpen) => {
+    if (isOpen) {
+        userSelectedPreset.value = false;
+        presetResults.value = {};
+        applyPreset(recommendedPreset.value ?? 'lossless');
+        customOpen.value = false;
+        syncCandidateState(candidate);
+    }
+});
+watch(
+    recommendedPreset,
+    (recommended) => {
+        if (open.value && recommended && !userSelectedPreset.value && !candidate && !isRunning) {
+            applyPreset(recommended);
+        }
+    },
+    {immediate: true},
+);
+watch(() => candidate, syncCandidateState, {immediate: true});
 
 // Stages without a page count still show movement: their elapsed time.
 const phaseClock = useStageElapsedClock(
@@ -1099,6 +1270,18 @@ function handleSaveCopy() {
 .optimize-ready-note {
     margin: 0;
     font-size: var(--app-text-size-kicker);
+    color: var(--ui-text-muted);
+}
+
+.optimize-compare-bar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-xs);
+}
+
+.optimize-preset-result-tag {
+    margin-inline-start: var(--app-space-2xs);
+    font-variant-numeric: tabular-nums;
     color: var(--ui-text-muted);
 }
 </style>

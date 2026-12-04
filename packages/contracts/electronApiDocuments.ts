@@ -218,6 +218,8 @@ export interface IPdfOptimizeSettings {
     mode: TPdfOptimizeMode;
     /** Largest DPI (72..600) pages and images keep, or null to keep their resolution. Nothing is upscaled. */
     maxDpi: number | null;
+    /** Uniform pixel downscale factor (0.25..1), applied alongside `maxDpi`. */
+    imageScale: number;
     /** JPEG quality, 30..95. */
     jpegQuality: number;
     colorMode: TPdfOptimizeColorMode;
@@ -238,6 +240,7 @@ export interface IPdfOptimizeSettings {
 export const PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA: v.GenericSchema<unknown, Partial<IPdfOptimizeSettings>> = v.strictObject({
     mode: v.exactOptional(v.picklist(PDF_OPTIMIZE_MODES)),
     maxDpi: v.exactOptional(v.nullable(v.pipe(v.number(), v.finite()))),
+    imageScale: v.exactOptional(v.pipe(v.number(), v.finite())),
     jpegQuality: v.exactOptional(v.pipe(v.number(), v.finite())),
     colorMode: v.exactOptional(v.picklist(PDF_OPTIMIZE_COLOR_MODES)),
     scope: v.exactOptional(v.picklist(PDF_OPTIMIZE_SCOPES)),

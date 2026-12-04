@@ -1,6 +1,6 @@
 use std::{borrow::Cow, io::Cursor};
 
-use jpeg_encoder::{ColorType, Encoder as JpegEncoder, SamplingFactor};
+use jpeg_encoder::{ColorType, Encoder as JpegEncoder, QuantizationTableType, SamplingFactor};
 use zune_jpeg::{
     zune_core::{colorspace::ColorSpace, options::DecoderOptions},
     JpegDecoder,
@@ -20,6 +20,30 @@ pub struct JpegMetadata {
     /// Horizontal and vertical density, each from its own JFIF axis.
     pub dpi: Option<(u32, u32)>,
     pub icc_profile: Option<Vec<u8>>,
+}
+
+/// Upper pixel bound for two-pass Huffman optimization so full-frame block
+/// buffering stays bounded (up to ~48 MiB grayscale / ~144 MiB RGB). Above this
+/// threshold `jpeg-encoder` streams MCU strips without buffering the whole frame.
+pub const OPTIMIZED_HUFFMAN_MAX_PIXELS: usize = 16_000_000;
+
+/// Peak encoder-internal heap allocated by `encode_pixels_as_jpeg` for an image
+/// of `width x height` with `channels` (`1` or `3`), matching `jpeg-encoder`'s
+/// full-frame `row + AlignedBlock` buffers under `OPTIMIZED_HUFFMAN_MAX_PIXELS`
+/// and streaming MCU-strip row buffers above it.
+pub fn estimate_jpeg_encode_working_set_bytes(width: u32, height: u32, channels: u8) -> u64 {
+    let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+    let comps: u64 = if channels == 1 { 1 } else { 3 };
+    let mcu: u64 = if channels == 1 { 8 } else { 16 };
+    let buffer_width = u64::from(width).div_ceil(mcu).saturating_mul(mcu);
+    if total_pixels <= OPTIMIZED_HUFFMAN_MAX_PIXELS as u64 {
+        let buffer_height = u64::from(height).div_ceil(mcu).saturating_mul(mcu);
+        let padded_pixels = buffer_width.saturating_mul(buffer_height);
+        // Full-frame `row` (`u8`) + quantized `blocks` (`AlignedBlock = [i16; 64]`, 2 B/px) per component.
+        padded_pixels.saturating_mul(comps).saturating_mul(3)
+    } else {
+        buffer_width.saturating_mul(mcu).saturating_mul(comps)
+    }
 }
 
 /// Largest ICC profile `assemble_icc_profile` keeps; larger profiles are
@@ -296,6 +320,13 @@ pub fn encode_pixels_as_jpeg(
 
     let mut data = Vec::new();
     let mut encoder = JpegEncoder::new(&mut data, quality);
+    encoder.set_quantization_tables(
+        QuantizationTableType::ImageMagick,
+        QuantizationTableType::ImageMagick,
+    );
+    if total_pixels <= OPTIMIZED_HUFFMAN_MAX_PIXELS {
+        encoder.set_optimized_huffman_tables(true);
+    }
     if matches!(color_type, ColorType::Rgb) {
         encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
     }

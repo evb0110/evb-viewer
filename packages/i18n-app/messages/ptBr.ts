@@ -1477,15 +1477,15 @@ export default {
             },
             highQuality: {
                 label: 'Alta qualidade',
-                description: 'Até 300 DPI, cores originais, qualidade JPEG 84.',
+                description: 'Até 300 DPI, cores originais, qualidade JPEG 78.',
             },
             balancedScanned: {
                 label: 'Equilibrado',
-                description: 'Até 200 DPI, cores originais, qualidade JPEG 80. Bom para livros digitalizados.',
+                description: 'Até 200 DPI, cores originais, qualidade JPEG 72. Bom para livros digitalizados.',
             },
             smallScanned: {
                 label: 'Compacto',
-                description: 'Até 150 DPI, tons de cinza, qualidade JPEG 60. As menores digitalizações legíveis.',
+                description: 'Até 150 DPI, tons de cinza, qualidade JPEG 58. As menores digitalizações legíveis.',
             },
             blackAndWhite: {
                 label: 'Digitalização preto e branco',
@@ -1504,6 +1504,10 @@ export default {
             customDpi: 'Personalizada',
             customDpiInput: 'Resolução personalizada em DPI',
             dpiCaption: 'Nunca amplia imagens com resolução inferior a esta.',
+            imageScale: 'Escala da imagem',
+            scaleCaption: 'Reduz as dimensões das imagens por porcentagem, mesmo em digitalizações de 72 DPI.',
+            scaleOriginal: '100% (Original)',
+            scaleOption: '{percent}%',
             color: 'Cor',
             colorOriginal: 'Manter original',
             colorGrayscale: 'Tons de cinza',
@@ -1545,6 +1549,11 @@ export default {
             }),
             linearized: 'Linearizado',
             inspectSample: 'Inspecionar página de exemplo',
+            comparePresets: 'Comparar predefinições',
+            minimalLossyTitle: 'Nenhuma imagem foi recomprimida',
+            minimalLossyMessage:
+                'Esta cópia economizou menos de 2% sem alterações com perdas nas imagens. Experimente uma predefinição mais forte ou menor qualidade.',
+            tryPreset: 'Testar {preset}',
         },
         preview: {
             page: 'Página',

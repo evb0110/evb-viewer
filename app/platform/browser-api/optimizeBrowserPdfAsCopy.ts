@@ -346,7 +346,7 @@ async function replaceScanPages(
         if (page.outcome !== 'eligible' || isDirectRecompressPage(page, settings)) {
             continue;
         }
-        const dpi = resolveEffectiveRenderDpi(pageRaster.maxDpi, page.sourceDpi);
+        const dpi = resolveEffectiveRenderDpi(pageRaster.maxDpi, page.sourceDpi, settings.imageScale);
         if (dpi !== null) {
             renderDpiByPage.set(page.pageNumber, dpi);
         }
@@ -522,6 +522,7 @@ async function runOptimizePasses(source: Uint8Array, settings: IResolvedPdfOptim
             quality: settings.jpegQuality,
             colorMode: settings.imageColorMode,
             recompressFlateImages: settings.recompressFlateImages,
+            ...(settings.imageScale < 1 ? {imageScale: settings.imageScale} : {}),
             stripThumbnails: settings.stripThumbnails,
             maxByteRatio: settings.maxByteRatio,
             skipPages: replacedPages,

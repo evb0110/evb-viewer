@@ -722,7 +722,7 @@ describe('browser document lifecycle UI', () => {
             await dialog.getByTestId('optimize-pdf-ready').waitFor({timeout: 120_000});
             const log = await readLog();
             expect(log.prepares).toHaveLength(2);
-            expect(log.prepares[1]!.options).toEqual({preset: 'lossless'});
+            expect(log.prepares[1]!.options).toEqual({preset: 'balancedScanned'});
             expect(log.prepares[1]!.result).toMatchObject({
                 outcome: 'ready',
                 validation: {isValid: true},

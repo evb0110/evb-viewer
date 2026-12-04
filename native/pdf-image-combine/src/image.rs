@@ -204,7 +204,14 @@ pub(crate) fn estimate_image_bytes_decode_bytes(
                 }
                 PdfImageCompression::Jpeg { .. }
                 | PdfImageCompression::JpegWithFlateFallback { .. } => {
-                    let factor = match meta.color_type {
+                    let channels: u8 = if matches!(meta.color_type, PngColorType::Gray8)
+                        && meta.transparency.is_none()
+                    {
+                        1
+                    } else {
+                        3
+                    };
+                    let decode_factor = match meta.color_type {
                         PngColorType::Gray8 if meta.transparency.is_none() => 1u64,
                         PngColorType::Rgb8 | PngColorType::Indexed
                             if meta.transparency.is_none() =>
@@ -213,7 +220,16 @@ pub(crate) fn estimate_image_bytes_decode_bytes(
                         }
                         _ => 3u64,
                     };
-                    pixels.saturating_mul(factor)
+                    let decode_peak = pixels.saturating_mul(decode_factor);
+                    let encode_peak = pixels.saturating_mul(u64::from(channels)).saturating_add(
+                        estimate_netpbm_page_encode_bytes(
+                            meta.width,
+                            meta.height,
+                            channels,
+                            compression,
+                        ),
+                    );
+                    decode_peak.max(encode_peak)
                 }
             }
         }),
@@ -591,23 +607,9 @@ fn estimate_decoded_raster_encode_peak_bytes(
         ))
 }
 
-/// Padded MCU-strip row buffers that `jpeg_encoder::Encoder` allocates while
-/// encoding an image of `width` pixels (`1` component uses one 8-row buffer;
-/// `3` components with 4:2:0 sampling use three 16-row buffers).
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
-fn estimate_jpeg_row_buffer_bytes(width: u32, channels: u8) -> u64 {
-    if channels == 1 {
-        let buffer_width = u64::from(width).div_ceil(8).saturating_mul(8);
-        buffer_width.saturating_mul(8)
-    } else {
-        let buffer_width = u64::from(width).div_ceil(16).saturating_mul(16);
-        buffer_width.saturating_mul(16).saturating_mul(3)
-    }
-}
-
 /// Peak heap, beyond the source raster, while one Netpbm raster becomes a PDF
 /// image stream: the shared Flate working set for automatic pages, the JPEG
-/// candidate plus encoder row buffers for JPEG pages, and the peak across both
+/// candidate plus encoder working set for JPEG pages, and the peak across both
 /// phases when a Flate fallback is compared.
 #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 pub(crate) fn estimate_netpbm_page_encode_bytes(
@@ -619,7 +621,9 @@ pub(crate) fn estimate_netpbm_page_encode_bytes(
     let bytes_per_row = u64::from(width).saturating_mul(u64::from(channels));
     let raster_bytes = bytes_per_row.saturating_mul(u64::from(height));
     let flate = estimate_up_filtered_flate_working_set_bytes(bytes_per_row, u64::from(height));
-    let jpeg = raster_bytes.saturating_add(estimate_jpeg_row_buffer_bytes(width, channels));
+    let jpeg = raster_bytes.saturating_add(
+        evb_image_codecs::jpeg::estimate_jpeg_encode_working_set_bytes(width, height, channels),
+    );
     match compression {
         PdfImageCompression::Auto => flate,
         PdfImageCompression::Jpeg { .. } => jpeg,
@@ -3194,12 +3198,16 @@ mod tests {
             max_pixels,
         );
         assert!(
-            alpha_webp_jpeg >= pixels * 6,
-            "alpha lossless WebP must cover RGB + JPEG encode, got {alpha_webp_jpeg}"
+            alpha_webp_jpeg >= pixels * 15,
+            "alpha lossless WebP must cover RGB + optimized-Huffman JPEG encode, got {alpha_webp_jpeg}"
         );
+        let opaque_decode_peak =
+            estimate_webp_decode_peak_bytes(&preflight_webp_metadata(&opaque_webp).unwrap());
+        let alpha_decode_peak =
+            estimate_webp_decode_peak_bytes(&preflight_webp_metadata(&alpha_webp).unwrap());
         assert!(
-            webp_jpeg > alpha_webp_jpeg,
-            "opaque lossless WebP ({webp_jpeg}) must reserve more than alpha lossless WebP ({alpha_webp_jpeg}) due to internal 4 B/px RGBA buffer"
+            opaque_decode_peak > alpha_decode_peak,
+            "opaque lossless WebP decode ({opaque_decode_peak}) must reserve more than alpha lossless WebP decode ({alpha_decode_peak}) due to internal 4 B/px RGBA buffer"
         );
 
         // Oversized WebP ICC (>16 MiB) is ignored by `decode_webp` and must not inflate reservation.

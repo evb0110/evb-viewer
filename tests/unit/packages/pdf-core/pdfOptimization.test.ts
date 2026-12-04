@@ -8,6 +8,7 @@ import {
     PDF_OPTIMIZE_DPI_BOUNDS,
     PDF_OPTIMIZE_PRESET_SETTINGS,
     PDF_OPTIMIZE_QUALITY_BOUNDS,
+    PDF_OPTIMIZE_SCALE_BOUNDS,
     recommendPdfOptimizePreset,
     resolveEffectiveRenderDpi,
     resolvePdfOptimizeSettings,
@@ -35,7 +36,7 @@ describe('resolvePdfOptimizeSettings', () => {
                 maxDpi: 200,
                 encoding: {
                     kind: 'jpeg',
-                    quality: 80,
+                    quality: 72,
                     grayscale: false,
                 },
             },
@@ -46,13 +47,13 @@ describe('resolvePdfOptimizeSettings', () => {
         });
         expect(resolvePdfOptimizeSettings({preset: 'smallScanned'})).toMatchObject({
             maxDpi: 150,
-            jpegQuality: 60,
+            jpegQuality: 58,
             imageColorMode: 'grayscale',
             pageRaster: {
                 maxDpi: 150,
                 encoding: {
                     kind: 'jpeg',
-                    quality: 60,
+                    quality: 58,
                     grayscale: true,
                 },
             },
@@ -69,18 +70,18 @@ describe('resolvePdfOptimizeSettings', () => {
         expect(resolvePdfOptimizeSettings({preset: 'highQuality'})).toMatchObject({
             mode: 'lossy',
             maxDpi: 300,
-            jpegQuality: 84,
+            jpegQuality: 78,
             recompressFlateImages: true,
         });
     });
 
     it('keeps the frozen preset table', () => {
         expect(PDF_OPTIMIZE_PRESET_SETTINGS).toMatchObject({
-            lossless: {mode: 'lossless', maxDpi: null, recompressFlateImages: false, losslessImageOptimization: true},
-            highQuality: {mode: 'lossy', maxDpi: 300, jpegQuality: 84, colorMode: 'original'},
-            balancedScanned: {mode: 'lossy', maxDpi: 200, jpegQuality: 80, colorMode: 'original'},
-            smallScanned: {mode: 'lossy', maxDpi: 150, jpegQuality: 60, colorMode: 'grayscale'},
-            blackAndWhite: {mode: 'lossy', maxDpi: 300, jpegQuality: 65, colorMode: 'blackAndWhite'},
+            lossless: {mode: 'lossless', maxDpi: null, imageScale: 1, recompressFlateImages: false, losslessImageOptimization: true},
+            highQuality: {mode: 'lossy', maxDpi: 300, imageScale: 1, jpegQuality: 78, colorMode: 'original'},
+            balancedScanned: {mode: 'lossy', maxDpi: 200, imageScale: 1, jpegQuality: 72, colorMode: 'original'},
+            smallScanned: {mode: 'lossy', maxDpi: 150, imageScale: 1, jpegQuality: 58, colorMode: 'grayscale'},
+            blackAndWhite: {mode: 'lossy', maxDpi: 300, imageScale: 1, jpegQuality: 65, colorMode: 'blackAndWhite'},
         });
         for (const settings of Object.values(PDF_OPTIMIZE_PRESET_SETTINGS)) {
             expect(settings).toMatchObject({scope: 'all', stripThumbnails: false, linearize: false});
@@ -130,28 +131,41 @@ describe('resolvePdfOptimizeSettings', () => {
         });
     });
 
-    it('holds DPI and quality to their bounds, rounding them, and falls back on non-finite values', () => {
-        const resolve = (maxDpi: number | null, jpegQuality: number) =>
-            resolvePdfOptimizeSettings({preset: 'custom', settings: {maxDpi, jpegQuality}});
+    it('holds DPI, quality and imageScale to their bounds, rounding them, and falls back on non-finite values', () => {
+        const resolve = (maxDpi: number | null, jpegQuality: number, imageScale?: number) =>
+            resolvePdfOptimizeSettings({
+                preset: 'custom',
+                settings: {maxDpi, jpegQuality, ...(imageScale === undefined ? {} : {imageScale})},
+            });
 
-        expect(resolve(10, 5)).toMatchObject({maxDpi: PDF_OPTIMIZE_DPI_BOUNDS.min, jpegQuality: PDF_OPTIMIZE_QUALITY_BOUNDS.min});
-        expect(resolve(5000, 100)).toMatchObject({maxDpi: PDF_OPTIMIZE_DPI_BOUNDS.max, jpegQuality: PDF_OPTIMIZE_QUALITY_BOUNDS.max});
-        expect(resolve(199.6, 79.4)).toMatchObject({maxDpi: 200, jpegQuality: 79});
-        expect(resolve(Number.NaN, Number.POSITIVE_INFINITY)).toMatchObject({maxDpi: 300, jpegQuality: 84});
+        expect(resolve(10, 5, 0.1)).toMatchObject({
+            maxDpi: PDF_OPTIMIZE_DPI_BOUNDS.min,
+            jpegQuality: PDF_OPTIMIZE_QUALITY_BOUNDS.min,
+            imageScale: PDF_OPTIMIZE_SCALE_BOUNDS.min,
+        });
+        expect(resolve(5000, 100, 2)).toMatchObject({
+            maxDpi: PDF_OPTIMIZE_DPI_BOUNDS.max,
+            jpegQuality: PDF_OPTIMIZE_QUALITY_BOUNDS.max,
+            imageScale: PDF_OPTIMIZE_SCALE_BOUNDS.max,
+        });
+        expect(resolve(199.6, 79.4, 0.75)).toMatchObject({maxDpi: 200, jpegQuality: 79, imageScale: 0.75});
+        expect(resolve(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN)).toMatchObject({maxDpi: 300, jpegQuality: 78, imageScale: 1});
         expect(resolve(null, 80)).toMatchObject({maxDpi: null, pageRaster: {maxDpi: null}});
         expect(PDF_OPTIMIZE_DPI_BOUNDS).toEqual({min: 72, max: 600});
         expect(PDF_OPTIMIZE_QUALITY_BOUNDS).toEqual({min: 30, max: 95});
+        expect(PDF_OPTIMIZE_SCALE_BOUNDS).toEqual({min: 0.25, max: 1});
     });
 
     it('clears a lossless run of what only a lossy run uses', () => {
         expect(
             resolvePdfOptimizeSettings({
                 preset: 'lossless',
-                settings: {maxDpi: 150, colorMode: 'blackAndWhite', recompressFlateImages: true},
+                settings: {maxDpi: 150, imageScale: 0.5, colorMode: 'blackAndWhite', recompressFlateImages: true},
             }),
         ).toMatchObject({
             mode: 'lossless',
             maxDpi: null,
+            imageScale: 1,
             colorMode: 'original',
             imageColorMode: 'original',
             recompressFlateImages: false,
@@ -217,6 +231,15 @@ describe('resolveEffectiveRenderDpi', () => {
         expect(resolveEffectiveRenderDpi(12, null)).toBe(PDF_OPTIMIZE_DPI_BOUNDS.min);
         expect(resolveEffectiveRenderDpi(1200, null)).toBe(PDF_OPTIMIZE_DPI_BOUNDS.max);
         expect(resolveEffectiveRenderDpi(1200, 900)).toBe(PDF_OPTIMIZE_DPI_BOUNDS.max);
+    });
+
+    it('applies imageScale on top of source DPI and target cap', () => {
+        // A 72-DPI 1-pt-per-pixel scan scales down to 54 or 36 DPI even when cap is 300.
+        expect(resolveEffectiveRenderDpi(300, 72, 0.75)).toBe(54);
+        expect(resolveEffectiveRenderDpi(300, 72, 0.5)).toBe(36);
+        expect(resolveEffectiveRenderDpi(null, 200, 0.5)).toBe(100);
+        // When the target cap is already stricter than source * scale, the cap wins.
+        expect(resolveEffectiveRenderDpi(150, 400, 0.75)).toBe(150);
     });
 });
 

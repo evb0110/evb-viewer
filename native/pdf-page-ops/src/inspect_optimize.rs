@@ -61,6 +61,9 @@ struct InspectPdfOptimizeReport {
     is_partial: bool,
     image_summary: ImageSummary,
     page_summary: PageSummary,
+    /// Representative 1-based page for visual preview: the walked page carrying
+    /// the largest total image bytes (falling back to page 1 when non-empty).
+    sample_page_number: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -250,7 +253,7 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
     // Inventory every stream once by object.
     let mut breakdown = BytesBreakdown::default();
     let mut summary = ImageSummary::default();
-    let mut images = HashSet::new();
+    let mut images = HashMap::new();
     {
         let document = &incremental.previous_document;
         let (roles, masks, xobjects) = stream_roles(document);
@@ -282,7 +285,7 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
                     ImageKind::Other => &mut breakdown.other_images,
                 } += bytes;
                 if !masks.contains(&id) {
-                    images.insert(id);
+                    images.insert(id, bytes);
                     summary.image_count += 1;
                     match kind {
                         ImageKind::Jpeg => summary.jpeg_count += 1,
@@ -310,6 +313,7 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
     is_partial |= walked_pages < page_count;
     let mut walked = Vec::with_capacity(walked_pages as usize);
     let mut pages_with_images = HashSet::new();
+    let mut page_image_bytes: HashMap<u32, u64> = HashMap::new();
     let mut dpis = Vec::new();
     {
         let mut walk = ImageWalk::new(&*incremental, structural, 1.0, MAX_PIN_TRAVERSAL_NODES);
@@ -330,12 +334,23 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
         }
         for (id, usage) in &walk.uses {
             pages_with_images.extend(usage.pages.iter().copied());
-            let dpi = 1.0 / usage.needed_scale;
-            if images.contains(id) && dpi.is_finite() && dpi > 0.0 {
-                dpis.push(dpi);
+            if let Some(&bytes) = images.get(id) {
+                for &page_number in &usage.pages {
+                    let total = page_image_bytes.entry(page_number).or_insert(0);
+                    *total = total.saturating_add(bytes);
+                }
+                let dpi = 1.0 / usage.needed_scale;
+                if dpi.is_finite() && dpi > 0.0 {
+                    dpis.push(dpi);
+                }
             }
         }
     }
+    let sample_page_number = page_image_bytes
+        .into_iter()
+        .max_by(|(p1, b1), (p2, b2)| b1.cmp(b2).then_with(|| p2.cmp(p1)))
+        .map(|(page, _)| page)
+        .or((page_count > 0).then_some(1));
     dpis.sort_by(f64::total_cmp);
     summary.min_dpi = dpis.first().copied().map(rounded);
     summary.max_dpi = dpis.last().copied().map(rounded);
@@ -373,6 +388,7 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
         is_partial,
         image_summary: summary,
         page_summary: pages,
+        sample_page_number,
     })
 }
 
@@ -535,6 +551,70 @@ mod tests {
         assert_eq!(pages["scannedEligiblePages"], 2);
         assert_eq!(pages["mixedPages"], 1);
         assert_eq!(pages["vectorOrTextOnlyPages"], 1);
+        // Page 1 and page 2 share the larger image A; tie-breaks to lowest page number.
+        assert_eq!(report["samplePageNumber"], 1);
+    }
+
+    #[test]
+    fn sample_page_number_picks_page_with_largest_image_bytes() {
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let small = document.add_object(jpeg_image(32, 32));
+        // Textured image compresses larger than flat gray.
+        let mut noisy_pixels = Vec::with_capacity(256 * 256);
+        for y in 0..256u32 {
+            for x in 0..256u32 {
+                noisy_pixels.push(((x * 37 + y * 91 + (x ^ y) * 13) % 256) as u8);
+            }
+        }
+        let mut large_jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut large_jpeg, 90)
+            .encode(&noisy_pixels, 256, 256, jpeg_encoder::ColorType::Luma)
+            .unwrap();
+        let mut large_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 256,
+                "Height" => 256,
+                "BitsPerComponent" => 8,
+                "Filter" => "DCTDecode",
+                "ColorSpace" => "DeviceGray",
+            },
+            large_jpeg,
+        );
+        large_stream.allows_compression = false;
+        let large = document.add_object(large_stream);
+
+        let mut kids = Vec::new();
+        for (name, img) in [("Small", small), ("Large", large)] {
+            let contents = document.add_object(raw_stream(
+                dictionary! {},
+                format!("q 200 0 0 200 0 0 cm /{name} Do Q").into_bytes(),
+            ));
+            let page = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { name => img } },
+                "Contents" => contents,
+            });
+            kids.push(Object::Reference(page));
+        }
+        document.set_object(
+            pages,
+            dictionary! { "Type" => "Pages", "Count" => 2, "Kids" => kids },
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+
+        let report: serde_json::Value = serde_json::from_slice(
+            &inspect_pdf_optimize_from_source(&bytes[..], bytes.len() as u64).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["samplePageNumber"], 2);
     }
 
     #[test]
