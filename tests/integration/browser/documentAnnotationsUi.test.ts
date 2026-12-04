@@ -1360,7 +1360,7 @@ describe('browser document lifecycle UI', () => {
                 };
                 container.removeAttribute('data-page-raster');
                 const withoutRaster = {
-                    visibility: getComputedStyle(layer).visibility,
+                    opacity: getComputedStyle(layer).opacity,
                     pointerEvents: getComputedStyle(layer).pointerEvents,
                 };
                 if (previousRaster !== null) {
@@ -1380,7 +1380,7 @@ describe('browser document lifecycle UI', () => {
                     opacity: '1',
                 },
                 withoutRaster: {
-                    visibility: 'hidden',
+                    opacity: '0',
                     pointerEvents: 'none',
                 },
             });

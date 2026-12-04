@@ -22,7 +22,7 @@ describe('usePdfViewerPropModel', () => {
         expect(model.isResizing.value).toBe(false);
         expect(model.annotationTool.value).toBe('none');
         expect(model.annotationCursorMode.value).toBe(false);
-        expect(model.annotationKeepActive.value).toBe(true);
+        expect(model.annotationKeepActive.value).toBe(false);
         expect(model.annotationSettings.value).toBeNull();
         expect(model.currentSearchMatch.value).toBeNull();
         expect(model.currentSearchMatchNavigationId.value).toBe(0);
