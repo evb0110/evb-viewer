@@ -436,8 +436,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
             const readySizes = await readReadySizes(page);
             expectDisplayedBytes(readySizes.split('→')[0]!, original.length);
 
-            // The optional sample preview renders the page before and after.
-            await clickDialogButtonAsUser(page, 'optimize-pdf-inspect-toggle', 'Inspect sample page');
+            // Lossy copies with recompressed images open the before/after preview automatically.
             await page.waitForFunction(
                 () =>
                     Array.from(

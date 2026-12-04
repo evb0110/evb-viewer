@@ -1481,15 +1481,15 @@ export default {
             },
             highQuality: {
                 label: 'Alta qualità',
-                description: 'Fino a 300 DPI, colori originali, qualità JPEG 84.',
+                description: 'Fino a 300 DPI, colori originali, qualità JPEG 78.',
             },
             balancedScanned: {
                 label: 'Bilanciato',
-                description: 'Fino a 200 DPI, colori originali, qualità JPEG 80. Ideale per libri scansionati.',
+                description: 'Fino a 200 DPI, colori originali, qualità JPEG 72. Ideale per libri scansionati.',
             },
             smallScanned: {
                 label: 'Compatto',
-                description: 'Fino a 150 DPI, scala di grigi, qualità JPEG 60. Le scansioni leggibili più piccole.',
+                description: 'Fino a 150 DPI, scala di grigi, qualità JPEG 58. Le scansioni leggibili più piccole.',
             },
             blackAndWhite: {
                 label: 'Scansione bianco e nero',
@@ -1508,6 +1508,10 @@ export default {
             customDpi: 'Personalizzata',
             customDpiInput: 'Risoluzione personalizzata in DPI',
             dpiCaption: 'Non ingrandisce mai le immagini con risoluzione inferiore.',
+            imageScale: 'Scala immagine',
+            scaleCaption: 'Riduce le dimensioni delle immagini in percentuale, anche su scansioni a 72 DPI.',
+            scaleOriginal: '100% (Originale)',
+            scaleOption: '{percent}%',
             color: 'Colore',
             colorOriginal: 'Mantieni originale',
             colorGrayscale: 'Scala di grigi',
@@ -1549,6 +1553,11 @@ export default {
             }),
             linearized: 'Linearizzato',
             inspectSample: 'Esamina pagina di esempio',
+            comparePresets: 'Confronta predefiniti',
+            minimalLossyTitle: 'Nessuna immagine è stata ricompressa',
+            minimalLossyMessage:
+                'Questa copia ha risparmiato meno del 2% senza compressione con perdita delle immagini. Prova un predefinito più forte o una qualità inferiore.',
+            tryPreset: 'Prova {preset}',
         },
         preview: {
             page: 'Pagina',

@@ -71,21 +71,6 @@
             />
         </section>
 
-        <section
-            v-if="isDesktopRuntime"
-            class="settings-card settings-card--span"
-        >
-            <SettingsAgentPanel
-                :assistant-panel-enabled="settings.assistantPanelEnabled"
-                :status="agentMcpStatus"
-                :is-busy="isAgentMcpBusy"
-                @update:assistant-panel-enabled="updateAssistantPanelEnabled"
-                @set-enabled="setAgentMcpEnabled"
-                @refresh="refreshAgentMcpStatus"
-                @open-install="openAgentMcpInstall"
-            />
-        </section>
-
         <section class="settings-card">
             <SettingsShortcutsPanel
                 :description="shortcutsDescription"
@@ -107,9 +92,27 @@
             />
         </section>
 
+        <!-- Keep the async-hydrating agent MCP panel below static panels so
+             provider/status expansion cannot shift Shortcuts or Updates controls. -->
+        <section
+            v-if="isDesktopRuntime"
+            class="settings-card settings-card--span"
+        >
+            <SettingsAgentPanel
+                :assistant-panel-enabled="settings.assistantPanelEnabled"
+                :status="agentMcpStatus"
+                :is-busy="isAgentMcpBusy"
+                @update:assistant-panel-enabled="updateAssistantPanelEnabled"
+                @set-enabled="setAgentMcpEnabled"
+                @refresh="refreshAgentMcpStatus"
+                @open-install="openAgentMcpInstall"
+            />
+        </section>
+
         <section class="settings-card settings-card--span settings-about-card">
             <div class="settings-about-copy">
                 <h2 class="settings-about-title">{{ t('settings.aboutTitle') }}</h2>
+                <p class="settings-about-version">{{ t('about.version', {version: appVersion}) }}</p>
                 <p class="settings-about-description">{{ t('settings.aboutDescription') }}</p>
             </div>
             <NuxtLink
@@ -153,6 +156,7 @@ import {useShortcutHelpItems} from '@app/constants/shortcuts';
 import {setRendererDiagnosticsPreference} from '@app/utils/failureReporter';
 
 const {isDesktopRuntime} = useRuntimeEnvironment();
+const appVersion = String(useRuntimeConfig().public.appVersion);
 const LOCALE_FLAGS = {
     en: 'i-circle-flags-gb',
     ru: 'i-circle-flags-ru',
@@ -703,8 +707,14 @@ onBeforeUnmount(() => {
 }
 
 .settings-about-title,
+.settings-about-version,
 .settings-about-description {
     margin: 0;
+}
+
+.settings-about-version {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
 }
 
 .settings-about-title {

@@ -325,11 +325,15 @@ fn photo_jpeg(width: u16, height: u16, quality: u8) -> Vec<u8> {
             ]);
         }
     }
-    let mut bytes = Vec::new();
-    jpeg_encoder::Encoder::new(&mut bytes, quality)
-        .encode(&pixels, width, height, jpeg_encoder::ColorType::Rgb)
-        .unwrap();
-    bytes
+    evb_image_codecs::jpeg::encode_pixels_as_jpeg(
+        &pixels,
+        u32::from(width),
+        u32::from(height),
+        3,
+        quality,
+    )
+    .unwrap()
+    .0
 }
 
 fn jpeg_object(document: &mut Document, width: u16, height: u16, quality: u8) -> ObjectId {

@@ -52,6 +52,9 @@ describe('inspect-pdf-optimize report', () => {
             isPartial: true,
         };
         expect(v.parse(INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, noImages)).toEqual(noImages);
+        const withSample = {...inspectReport, samplePageNumber: 2};
+        expect(v.parse(INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, withSample)).toEqual(withSample);
+        expect(v.safeParse(INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, {...inspectReport, samplePageNumber: 0}).success).toBe(false);
     });
 
     it.each([
@@ -108,7 +111,7 @@ describe('recompress-images instructions and report', () => {
             {maxByteRatio: 1, losslessOnly: true, stripThumbnails: true},
             {targetDpi: null, quality: 84, maxByteRatio: 0.9, recompressFlateImages: true},
             {targetDpi: 150, quality: 60, maxByteRatio: 0.9, colorMode: 'grayscale', skipPages: [2, 3]},
-            {targetDpi: 300, maxByteRatio: 0.9, colorMode: 'original'},
+            {targetDpi: 300, imageScale: 0.75, maxByteRatio: 0.9, colorMode: 'original'},
         ]) {
             expect(v.parse(RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA, instructions)).toEqual(instructions);
         }
@@ -120,6 +123,8 @@ describe('recompress-images instructions and report', () => {
         {maxByteRatio: 0.9, quality: 82.5},
         {maxByteRatio: 0.9, losslessOnly: 'true'},
         {maxByteRatio: 0.9, targetDpi: Number.NaN},
+        {maxByteRatio: 0.9, imageScale: 0.1},
+        {maxByteRatio: 0.9, imageScale: 1.5},
         {quality: 82},
         {maxByteRatio: 0.9, unexpected: true},
     ])('refuses malformed instructions %#', (instructions) => {

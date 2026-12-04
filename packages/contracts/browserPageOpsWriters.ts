@@ -91,6 +91,8 @@ export const RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA = v.strictObject({
     recompressFlateImages: v.optional(v.boolean()),
     /** Change no pixel: strip JPEG metadata and re-encode one-bit images as JBIG2 or CCITT Group 4. */
     losslessOnly: v.optional(v.boolean()),
+    /** Uniform pixel downscale factor in `[0.25, 1]`, applied via `min(dpiScale, imageScale)`. */
+    imageScale: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0.25), v.maxValue(1))),
     /** Remove pages' `/Thumb` thumbnails. */
     stripThumbnails: v.optional(v.boolean()),
 });
@@ -210,6 +212,8 @@ export const INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA = v.object({
         mixedPages: nonNegativeIntegerSchema,
         vectorOrTextOnlyPages: nonNegativeIntegerSchema,
     }),
+    /** Representative 1-based page carrying the largest image bytes for visual preview. */
+    samplePageNumber: v.optional(v.nullable(positiveIntegerSchema)),
 });
 export type IInspectPdfOptimizeReport = v.InferOutput<typeof INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA>;
 

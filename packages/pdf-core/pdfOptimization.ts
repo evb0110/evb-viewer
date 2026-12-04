@@ -39,6 +39,11 @@ export const PDF_OPTIMIZE_QUALITY_BOUNDS = {
     min: 30,
     max: 95,
 } as const;
+/** Uniform pixel downscale factor a reader may ask for. */
+export const PDF_OPTIMIZE_SCALE_BOUNDS = {
+    min: 0.25,
+    max: 1,
+} as const;
 
 /** A lossless rewrite replaces its source only when strictly smaller. */
 export const LOSSLESS_MAX_BYTE_RATIO = 1;
@@ -56,7 +61,8 @@ export const PDF_OPTIMIZE_PRESET_SETTINGS: Readonly<Record<Exclude<TPdfOptimizeP
     lossless: {
         mode: 'lossless',
         maxDpi: null,
-        jpegQuality: 84,
+        imageScale: 1,
+        jpegQuality: 78,
         colorMode: 'original',
         scope: 'all',
         recompressFlateImages: false,
@@ -67,7 +73,8 @@ export const PDF_OPTIMIZE_PRESET_SETTINGS: Readonly<Record<Exclude<TPdfOptimizeP
     highQuality: {
         mode: 'lossy',
         maxDpi: 300,
-        jpegQuality: 84,
+        imageScale: 1,
+        jpegQuality: 78,
         colorMode: 'original',
         scope: 'all',
         recompressFlateImages: true,
@@ -78,7 +85,8 @@ export const PDF_OPTIMIZE_PRESET_SETTINGS: Readonly<Record<Exclude<TPdfOptimizeP
     balancedScanned: {
         mode: 'lossy',
         maxDpi: 200,
-        jpegQuality: 80,
+        imageScale: 1,
+        jpegQuality: 72,
         colorMode: 'original',
         scope: 'all',
         recompressFlateImages: true,
@@ -89,7 +97,8 @@ export const PDF_OPTIMIZE_PRESET_SETTINGS: Readonly<Record<Exclude<TPdfOptimizeP
     smallScanned: {
         mode: 'lossy',
         maxDpi: 150,
-        jpegQuality: 60,
+        imageScale: 1,
+        jpegQuality: 58,
         colorMode: 'grayscale',
         scope: 'all',
         recompressFlateImages: true,
@@ -101,6 +110,7 @@ export const PDF_OPTIMIZE_PRESET_SETTINGS: Readonly<Record<Exclude<TPdfOptimizeP
     blackAndWhite: {
         mode: 'lossy',
         maxDpi: 300,
+        imageScale: 1,
         jpegQuality: 65,
         colorMode: 'blackAndWhite',
         scope: 'all',
@@ -162,6 +172,13 @@ function boundQuality(value: number | undefined, fallback: number) {
     return clamp(Math.round(value), PDF_OPTIMIZE_QUALITY_BOUNDS.min, PDF_OPTIMIZE_QUALITY_BOUNDS.max);
 }
 
+function boundScale(value: number | undefined, fallback: number) {
+    if (value === undefined || !Number.isFinite(value)) {
+        return fallback;
+    }
+    return clamp(Math.round(value * 100) / 100, PDF_OPTIMIZE_SCALE_BOUNDS.min, PDF_OPTIMIZE_SCALE_BOUNDS.max);
+}
+
 /**
  * The one place Optimize options become settings: the preset's settings with
  * the reader's overrides on top, DPI and quality held to their bounds, and
@@ -178,6 +195,7 @@ export function resolvePdfOptimizeSettings(options: IPdfOptimizeOptions): IResol
         ...base,
         ...overrides,
         maxDpi: boundDpi(overrides.maxDpi, base.maxDpi),
+        imageScale: boundScale(overrides.imageScale, base.imageScale),
         jpegQuality: boundQuality(overrides.jpegQuality, base.jpegQuality),
     };
     const settings: IPdfOptimizeSettings =
@@ -185,6 +203,7 @@ export function resolvePdfOptimizeSettings(options: IPdfOptimizeOptions): IResol
             ? {
                   ...merged,
                   maxDpi: null,
+                  imageScale: 1,
                   colorMode: 'original',
                   recompressFlateImages: false,
               }
@@ -217,13 +236,14 @@ export function resolvePdfOptimizeSettings(options: IPdfOptimizeOptions): IResol
  * pixel and dimension limits). Null when neither is known: the page keeps its
  * content.
  */
-export function resolveEffectiveRenderDpi(targetMaxDpi: number | null, sourceDpi: number | null | undefined) {
+export function resolveEffectiveRenderDpi(targetMaxDpi: number | null, sourceDpi: number | null | undefined, imageScale = 1) {
     const source = typeof sourceDpi === 'number' && Number.isFinite(sourceDpi) && sourceDpi > 0 ? sourceDpi : null;
     const target =
         targetMaxDpi !== null && Number.isFinite(targetMaxDpi) && targetMaxDpi > 0
             ? clamp(Math.round(targetMaxDpi), PDF_OPTIMIZE_DPI_BOUNDS.min, PDF_OPTIMIZE_DPI_BOUNDS.max)
             : null;
-    const dpi = source !== null && target !== null ? Math.min(source, target) : (source ?? target);
+    const scale = boundScale(imageScale, 1);
+    const dpi = source !== null && target !== null ? Math.min(source * scale, target) : source !== null ? source * scale : target;
     if (dpi === null) {
         return null;
     }

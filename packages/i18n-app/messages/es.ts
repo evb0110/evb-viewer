@@ -1472,15 +1472,15 @@ export default {
             },
             highQuality: {
                 label: 'Alta calidad',
-                description: 'Hasta 300 DPI, color original, calidad JPEG 84.',
+                description: 'Hasta 300 DPI, color original, calidad JPEG 78.',
             },
             balancedScanned: {
                 label: 'Equilibrado',
-                description: 'Hasta 200 DPI, color original, calidad JPEG 80. Adecuado para libros escaneados.',
+                description: 'Hasta 200 DPI, color original, calidad JPEG 72. Adecuado para libros escaneados.',
             },
             smallScanned: {
                 label: 'Compacto',
-                description: 'Hasta 150 DPI, escala de grises, calidad JPEG 60. Los escaneos legibles más pequeños.',
+                description: 'Hasta 150 DPI, escala de grises, calidad JPEG 58. Los escaneos legibles más pequeños.',
             },
             blackAndWhite: {
                 label: 'Escaneo blanco y negro',
@@ -1499,6 +1499,10 @@ export default {
             customDpi: 'Personalizada',
             customDpiInput: 'Resolución personalizada en DPI',
             dpiCaption: 'Nunca amplía imágenes con menos resolución que esta.',
+            imageScale: 'Escala de imagen',
+            scaleCaption: 'Reduce las dimensiones de las imágenes por porcentaje, incluso en escaneos de 72 DPI.',
+            scaleOriginal: '100 % (Original)',
+            scaleOption: '{percent} %',
             color: 'Color',
             colorOriginal: 'Mantener original',
             colorGrayscale: 'Escala de grises',
@@ -1540,6 +1544,11 @@ export default {
             }),
             linearized: 'Linealizado',
             inspectSample: 'Inspeccionar página de muestra',
+            comparePresets: 'Comparar preajustes',
+            minimalLossyTitle: 'No se recomprimieron imágenes',
+            minimalLossyMessage:
+                'Esta copia ahorró menos del 2 % sin cambios con pérdida en las imágenes. Prueba un preajuste más fuerte o una calidad más baja.',
+            tryPreset: 'Probar {preset}',
         },
         preview: {
             page: 'Página',
