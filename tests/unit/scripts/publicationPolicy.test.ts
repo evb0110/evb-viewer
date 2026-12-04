@@ -534,7 +534,22 @@ describe('added check and flake tolerance detection', () => {
                         .replace('[EXISTING_RULE]: true', '[EXISTING_RULE]: null')
                         .replace("'color-hex-length': 'short'", '"color-hex-length": "long"')
                         .replace("        'selector-max-id': 0,\n", '')
-                        .replace('    rules: {', "    rules: {\n        /*\n        'commented-rule': true,\n        */"),
+                        .replace('    rules: {', "    rules: {\n        /*\n        'commented-rule': true,\n        */")
+                        .replace(
+                            '    },\n};',
+                            [
+                                '    },',
+                                '    overrides: [',
+                                '        {',
+                                "            files: ['**/*.vue'],",
+                                '            rules: {',
+                                "                'color-hex-length': null,",
+                                '            },',
+                                '        },',
+                                '    ],',
+                                '};',
+                            ].join('\n'),
+                        ),
                 add: (source: string) =>
                     source
                         .replace('const plugins = [', 'const plugins = [\n    stylelint.createPlugin(EXTRA_RULE, extraRule),')

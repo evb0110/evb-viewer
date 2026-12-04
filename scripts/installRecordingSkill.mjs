@@ -1,7 +1,17 @@
 import {homedir} from 'node:os';
 import {execFileSync} from 'node:child_process';
-import {dirname, join, relative, resolve} from 'node:path';
-import {appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
+import {basename, dirname, join, relative, resolve} from 'node:path';
+import {
+    appendFileSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    readlinkSync,
+    realpathSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {parseArgs} from 'node:util';
@@ -85,6 +95,22 @@ function sha256(bytes) {
     return createHash('sha256').update(bytes).digest('hex');
 }
 
+/** @param {string} path @returns {string} */
+function resolveRealPath(path) {
+    const missing = [];
+    let current = resolve(path);
+    while (!lstatSync(current, {throwIfNoEntry: false})) {
+        const parent = dirname(current);
+        if (parent === current) {
+            break;
+        }
+        missing.push(basename(current));
+        current = parent;
+    }
+    const base = lstatSync(current, {throwIfNoEntry: false}) ? realpathSync(current) : current;
+    return join(base, ...missing.reverse());
+}
+
 /** @param {string} path @param {unknown} present @param {boolean} matches @returns {void} */
 function requireInstalled(path, present, matches) {
     if (!matches) {
@@ -120,17 +146,28 @@ function main() {
     }
 
     const installedCanonical = statSync(canonical, {throwIfNoEntry: false}) ? realpathSync(canonical) : undefined;
+    const expectedCanonical = installedCanonical ?? resolveRealPath(canonical);
     const missingLinks = destinations.filter((destination) => {
         const entry = lstatSync(destination, {throwIfNoEntry: false});
-        if (
-            entry &&
-            (!entry.isSymbolicLink() ||
-                !statSync(destination, {throwIfNoEntry: false})?.isDirectory() ||
-                realpathSync(destination) !== installedCanonical)
-        ) {
+        if (!entry) {
+            return true;
+        }
+        if (!entry.isSymbolicLink()) {
             throw new Error(`Refusing to replace an unrelated skill path: ${destination}`);
         }
-        return !entry;
+        const resolved = statSync(destination, {throwIfNoEntry: false});
+        if (resolved) {
+            if (!resolved.isDirectory() || realpathSync(destination) !== installedCanonical) {
+                throw new Error(`Refusing to replace an unrelated skill path: ${destination}`);
+            }
+            return false;
+        }
+        // Allow dangling installer-managed links when only the canonical directory was removed.
+        const linkTarget = resolve(realpathSync(dirname(destination)), readlinkSync(destination));
+        if (installedCanonical || resolveRealPath(linkTarget) !== expectedCanonical) {
+            throw new Error(`Refusing to replace an unrelated skill path: ${destination}`);
+        }
+        return false;
     });
 
     const status = {repo, deployedRepo, paths, sha256: hash};

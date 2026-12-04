@@ -37,8 +37,55 @@ interface IAttributeSelector extends ISelectorNode {
 
 // Reuse Stylelint's selector parser, including escaped names and functional pseudos.
 const requireStylelintDependency = createRequire(import.meta.resolve('stylelint'));
-const selectorParser: () => {astSync: (selector: string) => {walkAttributes: (visit: (node: IAttributeSelector) => void) => void}} =
-    requireStylelintDependency('postcss-selector-parser');
+const selectorParser: () => {
+    astSync: (selector: string) => {
+        nodes: Array<{toString: () => string}>;
+        walkAttributes: (visit: (node: IAttributeSelector) => void) => void;
+    };
+} = requireStylelintDependency('postcss-selector-parser');
+
+interface IPostcssNode {
+    parent?: IPostcssNode | undefined;
+    selector?: string | undefined;
+    type: string;
+}
+
+function splitSelectors(selector: string) {
+    return selectorParser()
+        .astSync(selector)
+        .nodes.map((node) => node.toString().trim())
+        .filter(Boolean);
+}
+
+function resolveRuleSelectors(declaration: IPostcssNode) {
+    const rules: string[] = [];
+    for (let current = declaration.parent; current; current = current.parent) {
+        if (current.type === 'rule' && typeof current.selector === 'string') {
+            rules.unshift(current.selector);
+        }
+    }
+    if (rules.length === 0) {
+        return [];
+    }
+    let resolved = [''];
+    for (const selector of rules) {
+        const parts = splitSelectors(selector);
+        const next: string[] = [];
+        for (const parent of resolved) {
+            for (const part of parts) {
+                if (!parent) {
+                    next.push(part);
+                } else if (part.includes('&')) {
+                    next.push(part.replaceAll('&', parent));
+                } else {
+                    next.push(`${parent} ${part}`);
+                }
+            }
+        }
+        resolved = next;
+    }
+    return resolved;
+}
 
 function targetsPressedState(selector: string) {
     let pressed = false;
@@ -64,13 +111,10 @@ const neutralPressedBackground: stylelint.Rule = Object.assign(
             if (!ACCENT_BACKGROUND.test(declaration.value.replace(CSS_STRING, ''))) {
                 return;
             }
-            let rule = declaration.parent;
-            while (rule?.type === 'atrule') {
-                rule = rule.parent;
-            }
-            if (rule?.type === 'rule' && targetsPressedState(rule.selector)) {
+            const pressedSelectors = resolveRuleSelectors(declaration).filter(targetsPressedState);
+            if (pressedSelectors.length > 0) {
                 stylelint.utils.report({
-                    message: `Use a neutral pressed-state background in ${rule.selector}`,
+                    message: `Use a neutral pressed-state background in ${pressedSelectors.join(', ')}`,
                     node: declaration,
                     result,
                     ruleName: neutralPressedBackground.ruleName,
@@ -238,6 +282,43 @@ describe('App UI policy', () => {
         });
 
         expect(result.results.flatMap(({source, warnings}) => warnings.map(({line, text}) => `${source}:${line} ${text}`))).toEqual([]);
+    });
+
+    it('detects nested pressed-state accent fills while allowing unpressed controls', async () => {
+        const scssConfig = await stylelint.resolveConfig(join(repoRoot, 'app/fixture.scss'));
+        if (!scssConfig?.customSyntax) {
+            throw new Error('Expected Stylelint SCSS parser configuration');
+        }
+        const {ruleName} = neutralPressedBackground;
+        const result = await stylelint.lint({
+            code: [
+                '.button[aria-pressed="true"] {',
+                '    background-color: var(--app-surface-active);',
+                '    &:hover {',
+                '        background-color: var(--ui-primary);',
+                '    }',
+                '}',
+                '.button[aria-pressed="false"] {',
+                '    &:hover {',
+                '        background-color: var(--ui-primary);',
+                '    }',
+                '}',
+                '.button:not([aria-pressed="true"]) {',
+                '    &:hover {',
+                '        background-color: var(--app-accent);',
+                '    }',
+                '}',
+            ].join('\n'),
+            config: {
+                customSyntax: scssConfig.customSyntax,
+                plugins: [stylelint.createPlugin(ruleName, neutralPressedBackground)],
+                rules: {[ruleName]: true},
+            },
+        });
+
+        expect(result.results.flatMap(({warnings}) => warnings.map(({line, text}) => `${line}:${text}`))).toEqual([
+            '4:Use a neutral pressed-state background in .button[aria-pressed="true"]:hover (evb/neutral-pressed-background)',
+        ]);
     });
 
     it('keeps the legacy note-marker size threshold in the Rust parser', () => {

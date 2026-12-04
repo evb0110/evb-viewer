@@ -124,8 +124,9 @@ This repository is developed with a heavily gated AI-assisted workflow. Every
 change, whoever or whatever writes it, goes through the same lint, type, unit,
 integration, and packaged-app checks before it lands, and a commit that adds or
 weakens a check is rejected unless a human asked for it. The commit count is
-high for that reason. The rules that workflow runs under are in
-[AGENTS.md](AGENTS.md), in the open. The design decisions are mine.
+high for that reason. The repository-specific rules that workflow runs under are in
+[AGENTS.md](AGENTS.md) (which also points to machine-local shared rules outside
+this repository). The design decisions are mine.
 
 ## Status
 

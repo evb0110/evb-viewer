@@ -178,4 +178,18 @@ describe('installRecordingSkill', () => {
         expect(result.stderr).toContain(destination);
         expect(snapshot()).toEqual(drifted);
     });
+
+    it('recovers when only the canonical skill directory is removed while keeping --check read-only', () => {
+        expect(run().status).toBe(0);
+        rmSync(join(home, '.agents', 'skills', name), {recursive: true, force: true});
+        const broken = snapshot();
+
+        const checkResult = run('--check');
+        expect(checkResult.status).toBe(1);
+        expect(checkResult.stderr).toContain(join(home, skill));
+        expect(snapshot()).toEqual(broken);
+
+        expect(run().status).toBe(0);
+        expect(run('--check').status).toBe(0);
+    });
 });

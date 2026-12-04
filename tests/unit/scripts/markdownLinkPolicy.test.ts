@@ -77,7 +77,7 @@ function parseMarkdown(markdown: string) {
                 }
                 anchors.add(slug);
             }
-            if (token.type === 'link' && token.raw.startsWith('[') && token.raw.endsWith(')')) {
+            if (token.type === 'link') {
                 links.push({line: source.slice(0, start).split('\n').length, target: token.href});
             } else if (token.type === 'list') {
                 visit(token.items, start, end);
@@ -167,6 +167,12 @@ describe('Markdown link parsing', () => {
             '| Head |',
             '| --- |',
             '| [cell](table.md) |',
+            '',
+            'See [guide][g], [collapsed][], and [shortcut].',
+            '',
+            '[g]: ref-target.md',
+            '[collapsed]: collapsed.md',
+            '[shortcut]: shortcut.md',
         ].join('\n');
 
         expect(parseMarkdown(markdown).links).toEqual([
@@ -175,6 +181,9 @@ describe('Markdown link parsing', () => {
             {line: 12, target: 'a(b).md'},
             {line: 13, target: 'next.md'},
             {line: 19, target: 'table.md'},
+            {line: 21, target: 'ref-target.md'},
+            {line: 21, target: 'collapsed.md'},
+            {line: 21, target: 'shortcut.md'},
         ]);
     });
 

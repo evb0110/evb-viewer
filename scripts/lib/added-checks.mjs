@@ -52,6 +52,7 @@ const STYLELINT_CONFIG_PATTERN = /^stylelint\.config\.mjs$/u;
 const DEPENDENCY_CRUISER_CONFIG_PATTERN = /^\.dependency-cruiser\.cjs$/u;
 const STYLELINT_PLUGIN_PATTERN = /^\s*stylelint\.createPlugin\(\s*([^,\s]+)?/u;
 const STYLELINT_RULE_PATTERN = /^\s*(?:['"]([a-z][\w/-]*)['"]|\[([\w$]+)\])\s*:/u;
+const STYLELINT_DISABLED_RULE_PATTERN = /^\s*(?:['"][a-z][\w/-]*['"]|\[[\w$]+\])\s*:\s*null\b/u;
 const ADD_ZONE_PATTERN = /^\s*addZone\(/u;
 const BOUNDARY_NAME_PATTERN = /^\s*(?:\{\s*)?name:\s*['"]([^'"]+)['"]/u;
 
@@ -334,7 +335,10 @@ function changedConfigRules(lines, sign, stylelint) {
             continue;
         }
         const plugin = stylelint ? STYLELINT_PLUGIN_PATTERN.exec(code) : null;
-        const rule = stylelint && scopeIndent >= 0 && indent === entryIndent ? STYLELINT_RULE_PATTERN.exec(code) : null;
+        const rule =
+            stylelint && scopeIndent >= 0 && indent === entryIndent && !STYLELINT_DISABLED_RULE_PATTERN.test(code)
+                ? STYLELINT_RULE_PATTERN.exec(code)
+                : null;
         const boundary = !stylelint && scopeIndent >= 0 && indent > scopeIndent ? BOUNDARY_NAME_PATTERN.exec(code) : null;
         if (plugin) {
             rules.push({key: `plugin:${plugin[1] ?? code}`, line});

@@ -14,5 +14,20 @@ for contributors.
 Keep pull requests focused. Explain the user-visible change and how you
 verified it. Include screenshots or a recording for UI changes.
 
+## Development setup
+
+Prerequisites:
+
+- Node.js `26.x`
+- `pnpm` `10.x`
+- Rust via `rustup` with WebAssembly targets: `rustup target add wasm32-unknown-unknown wasm32-wasip1-threads`
+
+Common commands:
+
+- `pnpm install` — install dependencies and prepare Nuxt and PDF.js assets
+- `pnpm run dev` / `pnpm run dev:web` — run the Electron or browser app locally
+- `pnpm run build:desktop` — build the web bundle, Electron main/preload, and native tools
+- `pnpm run lint`, `pnpm run typecheck`, `pnpm run test:unit` (or `pnpm exec vitest run --project unit-*`) — verify changes
+
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues
 privately through the [security policy](SECURITY.md).
