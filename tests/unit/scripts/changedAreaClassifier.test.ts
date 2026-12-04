@@ -639,6 +639,76 @@ describe('changed-area classifier', () => {
         }
     });
 
+    it.each([false, true])(
+        'burns in import-shaped edits inside multiline fixture strings while skipping real preamble shrinks (includeWorktree=%s)',
+        (includeWorktree) => {
+            const root = createTempRepository();
+            const viewerTest = 'tests/e2e/electron/viewer/viewerSmoke.e2e.test.ts';
+            const headerWithMultilineImport = [
+                '/* file header comment */',
+                'import {',
+                '    describe,',
+                "} from 'vitest';",
+                "import {expect, it, vi} from 'vitest';",
+                '',
+            ].join('\n');
+            const shrunkHeader = headerWithMultilineImport.replace(
+                "import {expect, it, vi} from 'vitest';",
+                "import {expect, it} from 'vitest';",
+            );
+            const columnZeroFixtureBefore = [
+                "import {expect, it} from 'vitest';",
+                'const fixture = `',
+                "import {expect, it, vi} from 'vitest';",
+                '`;',
+                "it('checks fixture', () => expect(fixture.length).toBeGreaterThan(0));",
+                '',
+            ].join('\n');
+            const columnZeroFixtureAfter = columnZeroFixtureBefore.replace(
+                "import {expect, it, vi} from 'vitest';",
+                "import {expect, it} from 'vitest';",
+            );
+            const indentedFixtureBefore = [
+                "import {expect, it} from 'vitest';",
+                'const fixture = `',
+                "    import {expect, it, vi} from 'vitest';",
+                '`;',
+                "it('checks indented fixture', () => expect(fixture.length).toBeGreaterThan(0));",
+                '',
+            ].join('\n');
+            const indentedFixtureAfter = indentedFixtureBefore.replace(
+                "    import {expect, it, vi} from 'vitest';",
+                "    import {expect, it} from 'vitest';",
+            );
+            try {
+                for (const {file, content} of [
+                    {
+                        file: viewerTest,
+                        content: `${headerWithMultilineImport}it('kept', () => expect(true).toBe(true));\nit('removed', () => expect(false).toBe(false));\n`,
+                    },
+                    {file: ELECTRON_TEST, content: columnZeroFixtureBefore},
+                    {file: BROWSER_TEST, content: indentedFixtureBefore},
+                ]) {
+                    const filePath = join(root, file);
+                    mkdirSync(resolve(filePath, '..'), {recursive: true});
+                    writeFileSync(filePath, content);
+                }
+                const base = commitAll(root, 'add fixture and preamble tests');
+                writeFileSync(join(root, viewerTest), `${shrunkHeader}it('kept', () => expect(true).toBe(true));\n`);
+                writeFileSync(join(root, ELECTRON_TEST), columnZeroFixtureAfter);
+                writeFileSync(join(root, BROWSER_TEST), indentedFixtureAfter);
+                const head = includeWorktree ? base : commitAll(root, 'edit fixture strings and shrink preamble import');
+
+                const classification = runClassifierForRange(root, base, head, {event: 'pull_request', includeWorktree});
+
+                expect(classification.changed_electron_tests).toEqual({'e2e-smoke': [ELECTRON_TEST]});
+                expect(classification.changed_browser_tests).toEqual([BROWSER_TEST]);
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
+        },
+    );
+
     it('classifies deletion of a landing source from an executable git diff', () => {
         const root = createTempRepository();
         try {
