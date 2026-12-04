@@ -1,6 +1,6 @@
 use super::external_tool;
 
-use jpeg_encoder::{ColorType, Encoder};
+use jpeg_encoder::{ColorType, Encoder, QuantizationTableType, SamplingFactor};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
 use std::{
@@ -73,6 +73,31 @@ fn photo_jpeg(width: u16, height: u16, quality: u8, neutral: bool, cmyk: bool) -
                 ColorType::Rgb
             },
         )
+        .unwrap();
+    bytes
+}
+
+fn compact_photo_jpeg(width: u16, height: u16, quality: u8) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for y in 0..u32::from(height) {
+        for x in 0..u32::from(width) {
+            let texture = ((x * 17 + y * 31 + x * y % 23) % 13) as u8;
+            let r = (30 + x * 160 / u32::from(width)) as u8 + texture;
+            let g = (40 + y * 150 / u32::from(height)) as u8 + texture;
+            let b = (50 + (x + y) * 120 / (u32::from(width) + u32::from(height))) as u8 + texture;
+            pixels.extend_from_slice(&[r, g, b]);
+        }
+    }
+    let mut bytes = Vec::new();
+    let mut encoder = Encoder::new(&mut bytes, quality);
+    encoder.set_quantization_tables(
+        QuantizationTableType::ImageMagick,
+        QuantizationTableType::ImageMagick,
+    );
+    encoder.set_optimized_huffman_tables(true);
+    encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
+    encoder
+        .encode(&pixels, width, height, ColorType::Rgb)
         .unwrap();
     bytes
 }
@@ -274,7 +299,20 @@ fn typeset_page_downsamples_photo_and_keeps_text_page_identity_and_link() {
 fn near_target_low_quality_photo_is_not_replaced_by_a_larger_encoding() {
     let scratch = Scratch::new("not-smaller");
     let mut pdf = Pdf::new();
-    let image = pdf.image(420, 280, 40, false, false);
+    let mut image_stream = Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 420,
+            "Height" => 280,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+            "Filter" => "DCTDecode",
+        },
+        compact_photo_jpeg(420, 280, 40),
+    );
+    image_stream.allows_compression = false;
+    let image = pdf.document.add_object(image_stream);
     pdf.page(
         dictionary! { "Photo" => image },
         "q 144 0 0 96 40 500 cm /Photo Do Q",
@@ -1295,7 +1333,20 @@ fn refused_replacement_control_keeps_original_shared_image_bytes_and_pixels() {
     // and replacement is refused, preserving the exact original stream and pixels.
     let scratch = Scratch::new("l12-refusal-control");
     let mut pdf = Pdf::new();
-    let shared_low_q = pdf.image(512, 512, 40, false, false);
+    let mut shared_stream = Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 512,
+            "Height" => 512,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+            "Filter" => "DCTDecode",
+        },
+        compact_photo_jpeg(512, 512, 40),
+    );
+    shared_stream.allows_compression = false;
+    let shared_low_q = pdf.document.add_object(shared_stream);
     let eligible = pdf.image(1200, 900, 96, false, false);
     add_page_with_box(
         &mut pdf,
@@ -1801,4 +1852,85 @@ fn neutral_rgb_jpeg_under_form_default_rgb_or_default_gray_keeps_rgb_encoding() 
         before_p3, after_p3,
         "/DefaultGray page must be pixel-identical"
     );
+}
+
+#[test]
+fn image_scale_downscales_72_dpi_scan_and_rejects_out_of_range() {
+    let scratch = Scratch::new("image-scale-72dpi");
+    let mut pdf = Pdf::new();
+    // 400x400 pixels drawn on a 400x400 pt box => 72 DPI (1 pt per pixel).
+    let img = pdf.image(400, 400, 92, false, false);
+    add_page_with_box(
+        &mut pdf,
+        400,
+        dictionary! { "XObject" => dictionary! { "Im0" => img } },
+        "q 400 0 0 400 0 0 cm /Im0 Do Q\n",
+    );
+    let source = scratch.path("source.pdf");
+    let output = scratch.path("output.pdf");
+    pdf.save(&source);
+
+    // Even though targetDpi=300 is above 72 DPI, imageScale=0.5 shrinks 400x400 -> 200x200.
+    let instructions_path = scratch.path("scale.json");
+    fs::write(
+        &instructions_path,
+        serde_json::to_vec(&json!({
+            "targetDpi": 300.0,
+            "imageScale": 0.5,
+            "quality": 72,
+            "maxByteRatio": 0.9,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+        .arg("recompress-images")
+        .arg("--input")
+        .arg(&source)
+        .arg("--output")
+        .arg(&output)
+        .arg("--instructions-file")
+        .arg(&instructions_path)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "recompress-images failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    image_report(&report, img, "recompressed");
+
+    let after = Document::load(&output).unwrap();
+    let stream = after.get_object(img).unwrap().as_stream().unwrap();
+    assert_eq!(stream.dict.get(b"Width").unwrap().as_i64().unwrap(), 200);
+    assert_eq!(stream.dict.get(b"Height").unwrap().as_i64().unwrap(), 200);
+
+    // Out-of-range imageScale values are rejected cleanly.
+    for bad in [0.1, 1.5] {
+        let bad_path = scratch.path("bad-scale.json");
+        fs::write(
+            &bad_path,
+            serde_json::to_vec(&json!({
+                "imageScale": bad,
+                "maxByteRatio": 0.9,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let bad_run = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+            .arg("recompress-images")
+            .arg("--input")
+            .arg(&source)
+            .arg("--output")
+            .arg(scratch.path("bad-out.pdf"))
+            .arg("--instructions-file")
+            .arg(&bad_path)
+            .output()
+            .unwrap();
+        assert!(
+            !bad_run.status.success(),
+            "expected imageScale={bad} to fail"
+        );
+    }
 }

@@ -1493,15 +1493,15 @@ export default {
             },
             highQuality: {
                 label: 'Hohe Qualität',
-                description: 'Bis zu 300 DPI, Originalfarben, JPEG-Qualität 84.',
+                description: 'Bis zu 300 DPI, Originalfarben, JPEG-Qualität 78.',
             },
             balancedScanned: {
                 label: 'Ausgewogen',
-                description: 'Bis zu 200 DPI, Originalfarben, JPEG-Qualität 80. Gut für gescannte Bücher.',
+                description: 'Bis zu 200 DPI, Originalfarben, JPEG-Qualität 72. Gut für gescannte Bücher.',
             },
             smallScanned: {
                 label: 'Kompakt',
-                description: 'Bis zu 150 DPI, Graustufen, JPEG-Qualität 60. Die kleinsten gut lesbaren Scans.',
+                description: 'Bis zu 150 DPI, Graustufen, JPEG-Qualität 58. Die kleinsten gut lesbaren Scans.',
             },
             blackAndWhite: {
                 label: 'Schwarz-Weiß-Scan',
@@ -1520,6 +1520,10 @@ export default {
             customDpi: 'Benutzerdefiniert',
             customDpiInput: 'Benutzerdefinierte Auflösung in DPI',
             dpiCaption: 'Bilder unter dieser Auflösung werden nie hochskaliert.',
+            imageScale: 'Bildskalierung',
+            scaleCaption: 'Verkleinert Bildabmessungen prozentual, auch bei 72-DPI-Scans.',
+            scaleOriginal: '100 % (Original)',
+            scaleOption: '{percent} %',
             color: 'Farbe',
             colorOriginal: 'Original beibehalten',
             colorGrayscale: 'Graustufen',
@@ -1561,6 +1565,11 @@ export default {
             }),
             linearized: 'Linearisiert',
             inspectSample: 'Beispielseite prüfen',
+            comparePresets: 'Voreinstellungen vergleichen',
+            minimalLossyTitle: 'Keine Bilder wurden neu komprimiert',
+            minimalLossyMessage:
+                'Diese Kopie spart unter 2 % ohne verlustbehaftete Bildänderungen. Versuchen Sie eine stärkere Voreinstellung oder geringere Qualität.',
+            tryPreset: '{preset} versuchen',
         },
         preview: {
             page: 'Seite',

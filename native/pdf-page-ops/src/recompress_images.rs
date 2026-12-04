@@ -76,6 +76,11 @@ pub(crate) struct RecompressImagesFile {
     /// resolution are ignored.
     #[serde(default)]
     pub(crate) lossless_only: bool,
+    /// Optional uniform pixel downscale factor in `[0.25, 1.0]`. Applied on top
+    /// of `targetDpi` via `min(dpi_scale, image_scale)`, so scans with inflated
+    /// 72-DPI page boxes can still be downscaled.
+    #[serde(default)]
+    pub(crate) image_scale: Option<f64>,
     /// Removes page `/Thumb` thumbnails.
     #[serde(default)]
     pub(crate) strip_thumbnails: bool,
@@ -184,6 +189,11 @@ fn validate_recompress_images(instructions: RecompressImagesFile) -> Result<Reco
     if let Some(target_dpi) = instructions.target_dpi {
         if !(target_dpi.is_finite() && target_dpi >= MIN_TARGET_DPI) {
             return Err("recompress-images targetDpi must be at least 36".into());
+        }
+    }
+    if let Some(image_scale) = instructions.image_scale {
+        if !(image_scale.is_finite() && (0.25..=1.0).contains(&image_scale)) {
+            return Err("recompress-images imageScale must be in [0.25, 1]".into());
         }
     }
     if !(1..=100).contains(&instructions.quality) {
@@ -1284,11 +1294,15 @@ fn rewrite_image_losslessly(
 
 /// The fraction of its stored pixels an image keeps on each axis.
 fn resample_scale(usage: &ImageUse, instructions: &RecompressImagesFile) -> f64 {
-    if instructions.target_dpi.is_some() && usage.needed_scale * DOWNSAMPLE_ABOVE_TARGET < 1.0 {
+    let dpi_scale = if instructions.target_dpi.is_some()
+        && usage.needed_scale * DOWNSAMPLE_ABOVE_TARGET < 1.0
+    {
         usage.needed_scale
     } else {
         1.0
-    }
+    };
+    let user_scale = instructions.image_scale.unwrap_or(1.0);
+    dpi_scale.min(user_scale)
 }
 
 fn recompress_image(

@@ -318,7 +318,7 @@ describe('optimizePdfCandidateFile', () => {
         expect(basename(lossyPass!.input)).toBe('replaced-pages.pdf');
         expect(lossyPass?.instructions).toEqual({
             targetDpi: 200,
-            quality: 80,
+            quality: 72,
             maxByteRatio: 0.9,
             skipPages: [2, 3],
             colorMode: 'original',
@@ -351,7 +351,21 @@ describe('optimizePdfCandidateFile', () => {
         );
         expect(state.renderCalls).toHaveLength(0);
         expect(state.recompressCalls).toHaveLength(1);
-        expect(state.recompressCalls[0]?.instructions).toMatchObject({targetDpi: 150, quality: 60, colorMode: 'grayscale'});
+        expect(state.recompressCalls[0]?.instructions).toMatchObject({targetDpi: 150, quality: 58, colorMode: 'grayscale'});
+    });
+
+    it('forwards imageScale to recompressImages and scales render DPI for low-DPI scans', async () => {
+        const scaled = resolvePdfOptimizeSettings({preset: 'balancedScanned', settings: {imageScale: 0.5}});
+        expect(resolveOptimizePageRenderDpi(scaled, {outcome: 'eligible', sourceDpi: 72, directRecompressEligible: false})).toBe(36);
+
+        state.classified = new Map([[1, {outcome: 'eligible', sourceDpi: 72, directRecompressEligible: true}]]);
+        await optimizePdfCandidateFile(
+            inputPath,
+            join(state.tempRoot, 'candidate.pdf'),
+            {preset: 'balancedScanned', settings: {imageScale: 0.75, losslessImageOptimization: false}},
+            {requestId: requireRequestId('scaled')},
+        );
+        expect(state.recompressCalls[0]?.instructions).toMatchObject({targetDpi: 200, imageScale: 0.75, quality: 72});
     });
 
     it('reports not-smaller with the compacted size and removes the copy', async () => {

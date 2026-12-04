@@ -1458,15 +1458,15 @@ export default {
             },
             highQuality: {
                 label: 'High quality',
-                description: 'Up to 300 DPI, original color, JPEG quality 84.',
+                description: 'Up to 300 DPI, original color, JPEG quality 78.',
             },
             balancedScanned: {
                 label: 'Balanced',
-                description: 'Up to 200 DPI, original color, JPEG quality 80. Good for scanned books.',
+                description: 'Up to 200 DPI, original color, JPEG quality 72. Good for scanned books.',
             },
             smallScanned: {
                 label: 'Compact',
-                description: 'Up to 150 DPI, grayscale, JPEG quality 60. Smallest readable scans.',
+                description: 'Up to 150 DPI, grayscale, JPEG quality 58. Smallest readable scans.',
             },
             blackAndWhite: {
                 label: 'Black and white scan',
@@ -1485,6 +1485,10 @@ export default {
             customDpi: 'Custom',
             customDpiInput: 'Custom resolution in DPI',
             dpiCaption: 'Never upscales images below this DPI.',
+            imageScale: 'Image scale',
+            scaleCaption: 'Shrinks image dimensions by percentage, even on 72 DPI scans.',
+            scaleOriginal: '100% (Original)',
+            scaleOption: '{percent}%',
             color: 'Color',
             colorOriginal: 'Keep original',
             colorGrayscale: 'Grayscale',
@@ -1526,6 +1530,11 @@ export default {
             }),
             linearized: 'Linearized',
             inspectSample: 'Inspect sample page',
+            comparePresets: 'Compare presets',
+            minimalLossyTitle: 'No images were recompressed',
+            minimalLossyMessage:
+                'This copy saved under 2% without lossy image changes. Try a stronger preset or lower quality for a smaller copy.',
+            tryPreset: 'Try {preset}',
         },
         preview: {
             page: 'Page',

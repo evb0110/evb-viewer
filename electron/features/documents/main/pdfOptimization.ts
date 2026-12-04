@@ -932,7 +932,7 @@ export function resolveOptimizePageRenderDpi(resolved: IResolvedPdfOptimizeSetti
     if (resolved.colorMode !== 'blackAndWhite' && resolved.recompressFlateImages && page.directRecompressEligible && directImageFits) {
         return null;
     }
-    return resolveEffectiveRenderDpi(resolved.pageRaster.maxDpi, page.sourceDpi);
+    return resolveEffectiveRenderDpi(resolved.pageRaster.maxDpi, page.sourceDpi, resolved.imageScale);
 }
 
 /** Groups pages by the DPI they render at, keeping page order within each group. */
@@ -1275,6 +1275,7 @@ async function runOptimizePasses(
             skipPages: replacedPages,
             colorMode: resolved.imageColorMode,
             recompressFlateImages: resolved.recompressFlateImages,
+            ...(resolved.imageScale < 1 ? {imageScale: resolved.imageScale} : {}),
             stripThumbnails: resolved.stripThumbnails,
         });
         if (resolved.losslessImageOptimization) {

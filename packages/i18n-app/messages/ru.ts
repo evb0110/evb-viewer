@@ -1492,15 +1492,15 @@ export default {
             },
             highQuality: {
                 label: 'Высокое качество',
-                description: 'До 300 DPI, исходный цвет, качество JPEG 84.',
+                description: 'До 300 DPI, исходный цвет, качество JPEG 78.',
             },
             balancedScanned: {
                 label: 'Сбалансированный',
-                description: 'До 200 DPI, исходный цвет, качество JPEG 80. Подходит для отсканированных книг.',
+                description: 'До 200 DPI, исходный цвет, качество JPEG 72. Подходит для отсканированных книг.',
             },
             smallScanned: {
                 label: 'Компактный',
-                description: 'До 150 DPI, оттенки серого, качество JPEG 60. Самые маленькие читаемые сканы.',
+                description: 'До 150 DPI, оттенки серого, качество JPEG 58. Самые маленькие читаемые сканы.',
             },
             blackAndWhite: {
                 label: 'Чёрно-белый скан',
@@ -1520,6 +1520,10 @@ export default {
             customDpi: 'Другое',
             customDpiInput: 'Своё разрешение в DPI',
             dpiCaption: 'Изображения с меньшим разрешением не увеличиваются.',
+            imageScale: 'Масштаб изображений',
+            scaleCaption: 'Уменьшает размеры изображений в процентах, даже для сканов 72 DPI.',
+            scaleOriginal: '100% (Оригинал)',
+            scaleOption: '{percent}%',
             color: 'Цвет',
             colorOriginal: 'Как в оригинале',
             colorGrayscale: 'Оттенки серого',
@@ -1571,6 +1575,11 @@ export default {
             }),
             linearized: 'Линеаризован',
             inspectSample: 'Сравнить страницу',
+            comparePresets: 'Сравнить профили',
+            minimalLossyTitle: 'Изображения не пересжимались',
+            minimalLossyMessage:
+                'Эта копия меньше менее чем на 2% без сжатия изображений с потерями. Попробуйте более сильный профиль или меньшее качество.',
+            tryPreset: 'Попробовать «{preset}»',
         },
         preview: {
             page: 'Страница',

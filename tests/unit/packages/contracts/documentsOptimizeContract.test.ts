@@ -61,6 +61,7 @@ describe('optimize options across IPC', () => {
         const settings = {
             mode: 'lossy',
             maxDpi: null,
+            imageScale: 0.75,
             jpegQuality: 70,
             colorMode: 'blackAndWhite',
             scope: 'embeddedImagesOnly',
@@ -85,6 +86,7 @@ describe('optimize options across IPC', () => {
         {preset: 'ultra'},
         {preset: 'custom', settings: {colorMode: 'sepia'}},
         {preset: 'custom', settings: {maxDpi: Number.NaN}},
+        {preset: 'custom', settings: {imageScale: '0.5'}},
         {preset: 'custom', settings: {jpegQuality: '80'}},
         {preset: 'custom', settings: {linearize: 1}},
         {preset: 'custom', settings: {maxDpi: undefined}},
@@ -186,6 +188,8 @@ describe('optimize inspection, save, discard, cancel and preview', () => {
         const decode = codec('inspectPdfForOptimization');
         expect(decode.decodeArgs(['/tmp/fixture.pdf'])).toEqual(['/tmp/fixture.pdf', undefined]);
         expect(decode.decodeResult(inspection)).toEqual(inspection);
+        expect(decode.decodeResult({...inspection, samplePageNumber: 2})).toEqual({...inspection, samplePageNumber: 2});
+        expect(accepts(() => decode.decodeResult({...inspection, samplePageNumber: 0}))).toBe(false);
         expect(accepts(() => decode.decodeResult({...inspection, fileBytes: -1}))).toBe(false);
         expect(accepts(() => decode.decodeResult({pageCount: 2}))).toBe(false);
     });

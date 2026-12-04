@@ -1481,15 +1481,15 @@ export default {
             },
             highQuality: {
                 label: 'Hoge kwaliteit',
-                description: 'Tot 300 DPI, originele kleuren, JPEG-kwaliteit 84.',
+                description: 'Tot 300 DPI, originele kleuren, JPEG-kwaliteit 78.',
             },
             balancedScanned: {
                 label: 'Gebalanceerd',
-                description: 'Tot 200 DPI, originele kleuren, JPEG-kwaliteit 80. Geschikt voor gescande boeken.',
+                description: 'Tot 200 DPI, originele kleuren, JPEG-kwaliteit 72. Geschikt voor gescande boeken.',
             },
             smallScanned: {
                 label: 'Compact',
-                description: 'Tot 150 DPI, grijstinten, JPEG-kwaliteit 60. De kleinste leesbare scans.',
+                description: 'Tot 150 DPI, grijstinten, JPEG-kwaliteit 58. De kleinste leesbare scans.',
             },
             blackAndWhite: {
                 label: 'Zwart-witscan',
@@ -1508,6 +1508,10 @@ export default {
             customDpi: 'Aangepast',
             customDpiInput: 'Aangepaste resolutie in DPI',
             dpiCaption: 'Afbeeldingen met een lagere resolutie worden nooit vergroot.',
+            imageScale: 'Beeldschaal',
+            scaleCaption: 'Verkleint afbeeldingsafmetingen procentueel, ook bij scans van 72 DPI.',
+            scaleOriginal: '100% (Origineel)',
+            scaleOption: '{percent}%',
             color: 'Kleur',
             colorOriginal: 'Origineel behouden',
             colorGrayscale: 'Grijstinten',
@@ -1549,6 +1553,11 @@ export default {
             }),
             linearized: 'Gelineariseerd',
             inspectSample: 'Voorbeeldpagina bekijken',
+            comparePresets: 'Voorinstellingen vergelijken',
+            minimalLossyTitle: 'Geen afbeeldingen opnieuw gecomprimeerd',
+            minimalLossyMessage:
+                'Deze kopie bespaarde minder dan 2% zonder beeldcompressie met verlies. Probeer een sterkere voorinstelling of lagere kwaliteit.',
+            tryPreset: 'Probeer {preset}',
         },
         preview: {
             page: 'Pagina',

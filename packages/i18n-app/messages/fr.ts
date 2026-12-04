@@ -1485,15 +1485,15 @@ export default {
             },
             highQuality: {
                 label: 'Haute qualité',
-                description: 'Jusqu’à 300 DPI, couleurs d’origine, qualité JPEG 84.',
+                description: 'Jusqu’à 300 DPI, couleurs d’origine, qualité JPEG 78.',
             },
             balancedScanned: {
                 label: 'Équilibré',
-                description: 'Jusqu’à 200 DPI, couleurs d’origine, qualité JPEG 80. Adapté aux livres numérisés.',
+                description: 'Jusqu’à 200 DPI, couleurs d’origine, qualité JPEG 72. Adapté aux livres numérisés.',
             },
             smallScanned: {
                 label: 'Compact',
-                description: 'Jusqu’à 150 DPI, niveaux de gris, qualité JPEG 60. Les scans lisibles les plus légers.',
+                description: 'Jusqu’à 150 DPI, niveaux de gris, qualité JPEG 58. Les scans lisibles les plus légers.',
             },
             blackAndWhite: {
                 label: 'Scan noir et blanc',
@@ -1512,6 +1512,10 @@ export default {
             customDpi: 'Personnalisée',
             customDpiInput: 'Résolution personnalisée en DPI',
             dpiCaption: 'N’agrandit jamais les images de résolution inférieure.',
+            imageScale: 'Échelle d’image',
+            scaleCaption: 'Réduit les dimensions des images en pourcentage, même sur des scans à 72 DPI.',
+            scaleOriginal: '100 % (Original)',
+            scaleOption: '{percent} %',
             color: 'Couleur',
             colorOriginal: 'Conserver l’original',
             colorGrayscale: 'Niveaux de gris',
@@ -1553,6 +1557,11 @@ export default {
             }),
             linearized: 'Linéarisé',
             inspectSample: 'Inspecter une page d’exemple',
+            comparePresets: 'Comparer les préréglages',
+            minimalLossyTitle: 'Aucune image n’a été recompressée',
+            minimalLossyMessage:
+                'Cette copie a économisé moins de 2 % sans compression avec perte des images. Essayez un préréglage plus fort ou une qualité inférieure.',
+            tryPreset: 'Essayer {preset}',
         },
         preview: {
             page: 'Page',

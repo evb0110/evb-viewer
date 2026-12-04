@@ -3154,31 +3154,51 @@ function inspectHostSourceMeta(filePath: string, fileName: string): IInspectedSo
     }
 }
 
+const OPTIMIZED_HUFFMAN_MAX_PIXELS = 16_000_000;
+
+function estimateJpegEncodeWorkingSetBytes(width: number, height: number, channels: number): number {
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    const comps = channels === 1 ? 1 : 3;
+    const mcu = comps === 1 ? 8 : 16;
+    const bufferWidth = Math.ceil(width / mcu) * mcu;
+    if (width * height <= OPTIMIZED_HUFFMAN_MAX_PIXELS) {
+        const bufferHeight = Math.ceil(height / mcu) * mcu;
+        // Matches Rust `estimate_jpeg_encode_working_set_bytes`: full-frame padded `row` (`u8`) + `blocks` (`[i16; 64]`).
+        return bufferWidth * bufferHeight * comps * 3;
+    }
+    return bufferWidth * mcu * comps;
+}
+
 function estimateSourcePrepareFootprintBytes(
     meta: IInspectedSourceMeta,
-    options: {rotated?: boolean; bilevelProcessing?: boolean},
+    options: {rotated?: boolean; bilevelProcessing?: boolean; jpegEncoding?: boolean},
 ): number {
     if (meta.fileSize <= 0 && meta.rawDecodedBytes <= 0) {
         return 0;
     }
     const baseLoaded = meta.fileSize;
+    const isBytePerChannelRaster = meta.rawDecodedBytes >= meta.width * meta.height;
+    const jpegExtra =
+        options.jpegEncoding && isBytePerChannelRaster ? estimateJpegEncodeWorkingSetBytes(meta.width, meta.height, meta.channels) : 0;
     if (meta.format === 'netpbm') {
         const raster = Math.max(baseLoaded, meta.rawDecodedBytes);
         const bwExtra = options.bilevelProcessing ? meta.width * meta.height * 3 : 0;
         // Loaded raster + Flate/JPEG/bilevel encode working set (matches Rust estimate_loaded_spec_decode_bytes).
-        return raster + meta.rawDecodedBytes + bwExtra;
+        return raster + meta.rawDecodedBytes + bwExtra + jpegExtra;
     }
     if (meta.format === 'jpeg') {
-        if (options.rotated || options.bilevelProcessing) {
-            return baseLoaded + meta.rawDecodedBytes * 2;
+        if (options.rotated || options.bilevelProcessing || options.jpegEncoding) {
+            return baseLoaded + meta.rawDecodedBytes * 2 + jpegExtra;
         }
         // Unrotated JPEG passes compressed bytes straight through to PDF.
         return baseLoaded;
     }
     if (meta.format === 'png' || meta.format === 'bmp') {
-        return baseLoaded + meta.rawDecodedBytes * 2;
+        return baseLoaded + meta.rawDecodedBytes * 2 + jpegExtra;
     }
-    return Math.max(baseLoaded * 2, meta.rawDecodedBytes);
+    return Math.max(baseLoaded * 2, meta.rawDecodedBytes) + jpegExtra;
 }
 
 function inspectPlanSources(plan: IPreparedHostBuildPlan): IInspectedSourceMeta[] {
@@ -3218,6 +3238,7 @@ function estimateSingleSpecPrepareBytes(specPlan: IPreparedSingleSpecPlan, sourc
     }
     const lineKind = specPlan.spec.line.split('\t', 1)[0] ?? '';
     const bilevelProcessing = lineKind === 'image-bw';
+    const jpegEncoding = lineKind.endsWith('-jpeg');
     let total = 0;
     const seen = new Set<number>();
     for (const src of specPlan.spec.sources) {
@@ -3227,7 +3248,7 @@ function estimateSingleSpecPrepareBytes(specPlan: IPreparedSingleSpecPlan, sourc
         seen.add(src.sourceIndex);
         const meta = sourceMetas[src.sourceIndex];
         if (meta) {
-            total += estimateSourcePrepareFootprintBytes(meta, {bilevelProcessing});
+            total += estimateSourcePrepareFootprintBytes(meta, {bilevelProcessing, jpegEncoding});
         }
     }
     return total;

@@ -329,6 +329,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
                 preset: 'custom',
                 settings: {
                     maxDpi: 150,
+                    imageScale: 0.75,
                     jpegQuality: 50,
                     colorMode: 'grayscale',
                     linearize: true,
@@ -348,6 +349,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         expect(state.recompressInstructions).toEqual([
             {
                 targetDpi: 150,
+                imageScale: 0.75,
                 quality: 50,
                 colorMode: 'grayscale',
                 recompressFlateImages: true,
@@ -436,6 +438,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
 
         expect(inspection.fileBytes).toBe(state.sourceBytes.byteLength);
         expect(inspection.pageCount).toBe(1);
+        expect(inspection.samplePageNumber).toBe(1);
         expect(inspection.imageSummary.imageCount).toBeGreaterThan(0);
         expect(inspection.bytesBreakdown.jpegImages).toBeGreaterThan(0);
         expect('format' in inspection).toBe(false);
