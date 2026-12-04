@@ -372,6 +372,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         if (isOptimizeDialogSaving.value) {
             return;
         }
+        optimizeNotice.value = null;
         dropCandidate();
     }
 
@@ -407,6 +408,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             return;
         }
         const generation = dialogGeneration;
+        optimizeNotice.value = null;
         isOptimizeDialogSaving.value = true;
         const saving = saveService.saveOptimizedPdfCandidate(session);
         void (async () => {

@@ -311,31 +311,6 @@
                         </template>
                     </UCollapsible>
 
-                    <UAlert
-                        v-if="visibleNotice"
-                        :color="visibleNotice.kind === 'notSmaller' ? 'info' : 'warning'"
-                        variant="soft"
-                        :icon="visibleNotice.kind === 'notSmaller' ? 'i-ph-info' : 'i-ph-warning-circle'"
-                        :title="visibleNotice.title"
-                        :description="visibleNotice.message"
-                        data-testid="optimize-pdf-notice"
-                    >
-                        <template
-                            v-if="noticeAction"
-                            #actions
-                        >
-                            <UButton
-                                size="xs"
-                                color="neutral"
-                                variant="outline"
-                                :label="noticeAction.label"
-                                :disabled="isRunning"
-                                data-testid="optimize-pdf-notice-action"
-                                @click="applySuggestion(noticeAction.suggestion)"
-                            />
-                        </template>
-                    </UAlert>
-
                     <div
                         v-if="isRunning"
                         class="flex flex-col gap-2"
@@ -355,6 +330,31 @@
                         <AppProgressBar :value="progressPercent" />
                     </div>
                 </template>
+
+                <UAlert
+                    v-if="visibleNotice"
+                    :color="visibleNotice.kind === 'notSmaller' ? 'info' : 'warning'"
+                    variant="soft"
+                    :icon="visibleNotice.kind === 'notSmaller' ? 'i-ph-info' : 'i-ph-warning-circle'"
+                    :title="visibleNotice.title"
+                    :description="visibleNotice.message"
+                    data-testid="optimize-pdf-notice"
+                >
+                    <template
+                        v-if="noticeAction"
+                        #actions
+                    >
+                        <UButton
+                            size="xs"
+                            color="neutral"
+                            variant="outline"
+                            :label="noticeAction.label"
+                            :disabled="isRunning"
+                            data-testid="optimize-pdf-notice-action"
+                            @click="applySuggestion(noticeAction.suggestion)"
+                        />
+                    </template>
+                </UAlert>
             </div>
         </template>
 

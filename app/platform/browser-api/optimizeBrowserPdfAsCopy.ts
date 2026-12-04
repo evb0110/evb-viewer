@@ -817,7 +817,19 @@ export async function prepareBrowserOptimizedPdfCandidate(
             }
             // A run for the same path that finished meanwhile is superseded by this one.
             // Loop until no other candidate is indexed on `path` when registration commits synchronously.
-            while (stagedCandidateIdByPath.has(path)) {
+            while (true) {
+                const existingId = stagedCandidateIdByPath.get(path);
+                if (existingId === undefined) {
+                    break;
+                }
+                const existing = stagedCandidates.get(existingId);
+                if (!existing) {
+                    stagedCandidateIdByPath.delete(path);
+                    break;
+                }
+                if (existing.saving) {
+                    throw new Error('The optimized copy is already being saved');
+                }
                 await discardCandidateForPath(path);
                 if (controller.signal.aborted) {
                     controller.signal.throwIfAborted();
