@@ -16,8 +16,8 @@ interface IPdfSkeletonContext {
 const pdfSkeletonContextKey: InjectionKey<IPdfSkeletonContext> = Symbol('PdfSkeletonContext');
 
 function buildFallbackInsets(width: number, height: number): IContentInsets {
-    const horizontal = clamp(width * 0.08, 24, width / 3);
-    const vertical = clamp(height * 0.1, 32, height / 3);
+    const horizontal = clamp(width * 0.08, 8, width / 3);
+    const vertical = clamp(height * 0.1, 10, height / 3);
 
     return {
         top: vertical,

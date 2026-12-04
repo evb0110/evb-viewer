@@ -10,7 +10,7 @@
         aria-hidden="true"
     >
         <div class="inner flex flex-col">
-            <div class="header flex flex-col gap-2">
+            <div class="header flex flex-col">
                 <div class="title-line"></div>
                 <div class="subtitle-line"></div>
             </div>
@@ -57,7 +57,7 @@ interface IPadding {
 }
 
 interface IProps {
-    padding?: IPadding;
+    padding?: IPadding | undefined;
     contentHeight: number | null;
     /**
      * Stay transparent for a moment after mounting, so a page that paints
@@ -69,21 +69,23 @@ interface IProps {
     deferred?: boolean;
 }
 
-// Mirrors `--app-document-page-skeleton-*` in `app/assets/css/main.css` (and `.header` `gap-2`).
+// Mirrors the desktop ceiling of the `--skeleton-*` container-query rules below.
 const ROOT_FONT_SIZE_PX = 16;
+const REFERENCE_PAGE_HEIGHT_PX = 760;
+const MIN_HEIGHT_SCALE = 0.38;
 const SKELETON_LAYOUT_REM = {
-    innerGap: 0.9,
-    headerGap: 0.5,
-    headerMarginBottom: 0.5,
-    titleHeight: 1.2,
-    subtitleHeight: 0.95,
-    paragraphGap: 0.65,
-    lineTallHeight: 1.05,
-    lineHeight: 0.95,
-    lineShortHeight: 0.85,
-    formulaMarginTop: 0.55,
-    formulaHeight: 1.3,
-    formulaInlineMarginTop: 0.45,
+    innerGap: 1.15,
+    headerGap: 0.4,
+    headerMarginBottom: 0.55,
+    titleHeight: 0.8,
+    subtitleHeight: 0.52,
+    paragraphGap: 0.45,
+    lineTallHeight: 0.52,
+    lineHeight: 0.48,
+    lineShortHeight: 0.44,
+    formulaMarginTop: 0.38,
+    formulaHeight: 0.9,
+    formulaInlineMarginTop: 0.36,
 } as const;
 
 const HEADER_HEIGHT_REM = SKELETON_LAYOUT_REM.titleHeight + SKELETON_LAYOUT_REM.headerGap + SKELETON_LAYOUT_REM.subtitleHeight;
@@ -126,19 +128,33 @@ const paddingStyle = computed(() =>
 
 const repeatParagraphs = computed(() => {
     const height = contentHeight ?? 0;
+    const scale = Math.min(1, Math.max(MIN_HEIGHT_SCALE, height / REFERENCE_PAGE_HEIGHT_PX));
     const paddingY = (padding?.top ?? 0) + (padding?.bottom ?? 0);
-    const availableHeight = Math.max(height - paddingY - FIXED_RESERVED_HEIGHT_PX, 0);
-    return Math.max(0, Math.floor(availableHeight / PARAGRAPH_STRIDE_PX));
+    const availableHeight = Math.max(height - paddingY - FIXED_RESERVED_HEIGHT_PX * scale, 0);
+    return Math.max(0, Math.floor(availableHeight / (PARAGRAPH_STRIDE_PX * scale)));
 });
 </script>
 
 <style scoped>
 .document-page-skeleton {
-    --document-page-skeleton-default-padding: 56px;
+    --document-page-skeleton-default-padding: clamp(0.625rem, 8.5cqh, 3.25rem) clamp(0.625rem, 8.5cqw, 3.25rem);
+    --skeleton-gap: clamp(0.42rem, 2.8cqw, 1.15rem);
+    --skeleton-header-margin: clamp(0.2rem, 1.4cqw, 0.55rem);
+    --skeleton-title-height: clamp(0.28rem, 1.9cqw, 0.8rem);
+    --skeleton-subtitle-height: clamp(0.2rem, 1.25cqw, 0.52rem);
+    --skeleton-paragraph-gap: clamp(0.16rem, 1.1cqw, 0.45rem);
+    --skeleton-line-tall-height: clamp(0.2rem, 1.25cqw, 0.52rem);
+    --skeleton-line-height: clamp(0.18rem, 1.15cqw, 0.48rem);
+    --skeleton-line-short-height: clamp(0.16rem, 1.05cqw, 0.44rem);
+    --skeleton-formula-margin: clamp(0.14rem, 0.95cqw, 0.38rem);
+    --skeleton-formula-height: clamp(0.32rem, 2.2cqw, 0.9rem);
+    --skeleton-inline-gap: clamp(0.18rem, 1.3cqw, 0.5rem);
+    --skeleton-inline-margin: clamp(0.14rem, 0.9cqw, 0.36rem);
 
     position: absolute;
     inset: 0;
     z-index: var(--app-z-document-page-skeleton);
+    container-type: size;
     display: flex;
     box-sizing: border-box;
     align-items: flex-start;
@@ -157,13 +173,14 @@ const repeatParagraphs = computed(() => {
 
 .inner {
     position: relative;
-    gap: var(--app-document-page-skeleton-gap);
+    gap: var(--skeleton-gap);
     width: 100%;
     max-width: 100%;
     height: 100%;
     padding: 0;
     box-sizing: border-box;
-    animation: document-page-skeleton-pulse 1s ease-in-out infinite;
+    mask-image: linear-gradient(to bottom, #000 0%, #000 88%, transparent 100%);
+    animation: document-page-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
 .inner > * {
@@ -172,7 +189,8 @@ const repeatParagraphs = computed(() => {
 }
 
 .header {
-    margin-bottom: var(--app-document-page-skeleton-header-margin);
+    gap: clamp(0.16rem, 1cqw, 0.4rem);
+    margin-bottom: var(--skeleton-header-margin);
 }
 
 .title-line,
@@ -180,41 +198,41 @@ const repeatParagraphs = computed(() => {
 .line,
 .formula,
 .formula-inline {
-    border-radius: var(--app-radius-full);
-    background: color-mix(in oklab, var(--ui-text-muted) 18%, var(--ui-bg-muted) 82%);
+    border-radius: clamp(2px, 0.45cqw, 4px);
+    background: color-mix(in oklab, var(--ui-text-muted) 11%, var(--app-document-page-bg) 89%);
 }
 
 .title-line {
-    width: 60%;
-    height: var(--app-document-page-skeleton-title-height);
-    background: color-mix(in oklab, var(--ui-text-muted) 24%, var(--ui-bg-muted) 76%);
+    width: 54%;
+    height: var(--skeleton-title-height);
+    background: color-mix(in oklab, var(--ui-text-muted) 16%, var(--app-document-page-bg) 84%);
 }
 
 .subtitle-line {
-    width: 42%;
-    height: var(--app-document-page-skeleton-subtitle-height);
-    opacity: 0.8;
+    width: 36%;
+    height: var(--skeleton-subtitle-height);
+    opacity: 0.85;
 }
 
 .paragraph {
-    gap: var(--app-document-page-skeleton-paragraph-gap);
+    gap: var(--skeleton-paragraph-gap);
 }
 
 .line {
     width: 100%;
-    height: var(--app-document-page-skeleton-line-height);
+    height: var(--skeleton-line-height);
 }
 
 .paragraph .line:nth-child(1) {
-    height: var(--app-document-page-skeleton-line-tall-height);
+    height: var(--skeleton-line-tall-height);
 }
 
 .paragraph .line:nth-child(2) {
-    height: var(--app-document-page-skeleton-line-height);
+    height: var(--skeleton-line-height);
 }
 
 .paragraph .line:nth-child(3) {
-    height: var(--app-document-page-skeleton-line-short-height);
+    height: var(--skeleton-line-short-height);
 }
 
 .is-short {
@@ -222,23 +240,23 @@ const repeatParagraphs = computed(() => {
 }
 
 .formula-block {
-    margin-top: var(--app-document-page-skeleton-formula-margin);
+    margin-top: var(--skeleton-formula-margin);
 }
 
 .formula {
     width: 100%;
-    height: var(--app-document-page-skeleton-formula-height);
+    height: var(--skeleton-formula-height);
 }
 
 .formula-inline-row {
     display: flex;
-    gap: var(--app-document-page-skeleton-inline-gap);
-    margin-top: var(--app-document-page-skeleton-inline-margin);
+    gap: var(--skeleton-inline-gap);
+    margin-top: var(--skeleton-inline-margin);
 }
 
 .formula-inline {
     flex: 1;
-    height: var(--app-document-page-skeleton-line-height);
+    height: var(--skeleton-line-height);
 }
 
 @keyframes document-page-skeleton-reveal {
@@ -254,7 +272,7 @@ const repeatParagraphs = computed(() => {
 @keyframes document-page-skeleton-pulse {
     0%,
     100% {
-        opacity: 0.72;
+        opacity: 0.55;
     }
 
     50% {

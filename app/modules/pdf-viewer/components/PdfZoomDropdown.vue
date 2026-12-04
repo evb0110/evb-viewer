@@ -604,10 +604,10 @@ function selectCustomZoomInput(event: FocusEvent) {
 .zoom-controls-skeleton {
     width: var(--app-control-height-md);
     max-width: 100%;
-    height: var(--app-space-2xl);
-    border-radius: var(--app-radius-full);
-    background: color-mix(in oklab, var(--ui-text-muted) 22%, var(--ui-bg-muted) 78%);
-    animation: zoom-controls-skeleton-pulse 1.2s ease-in-out infinite;
+    height: var(--app-space-lg);
+    border-radius: var(--app-radius-xs);
+    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
+    animation: zoom-controls-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
 @keyframes zoom-controls-skeleton-pulse {

@@ -112,4 +112,15 @@ describe('usePdfSkeletonInsets', () => {
             left: 96,
         });
     });
+
+    it('scales fallback insets down cleanly for small zoomed-out pages', async () => {
+        const {skeleton} = await mountSkeletonInsetsHarness(150, 210);
+
+        expect(skeleton.skeletonContentInsets.value).toEqual({
+            top: 21,
+            right: 12,
+            bottom: 21,
+            left: 12,
+        });
+    });
 });
