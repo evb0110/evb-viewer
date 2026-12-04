@@ -175,7 +175,8 @@ pub(crate) fn run_file_request(request: &[u8]) -> Result<Vec<u8>> {
         | OP_READ_PAGE_SIZES
         | OP_APPEND_ADMISSION
         | OP_INSPECT_SCAN_CLEANUP_PDF_FILE
-        | OP_CLASSIFY_PAGE_IMAGES => {
+        | OP_CLASSIFY_PAGE_IMAGES
+        | OP_INSPECT_PDF_OPTIMIZE => {
             return read_source(operation, after_page, &pages, tail, source_count)
         }
         _ if !tail.is_empty() => return Err("Invalid page-op WASM file request length".into()),
@@ -399,6 +400,15 @@ fn read_source(
             encode_bytes(
                 RESPONSE_JSON,
                 classify_page_images_from_source(HostSource(0), len, pages)?,
+            )
+        }
+        OP_INSPECT_PDF_OPTIMIZE => {
+            if after_page != 0 {
+                return Err("inspect-pdf-optimize takes no flags".into());
+            }
+            encode_bytes(
+                RESPONSE_JSON,
+                inspect_pdf_optimize_from_source(HostSource(0), len)?,
             )
         }
         _ => {

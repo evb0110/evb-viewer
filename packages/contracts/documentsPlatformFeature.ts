@@ -1,6 +1,7 @@
 import type {
     ICreateCombinedPdfFromFilesOptions,
     IPdfSerializedSaveOptions,
+    TPreparedPdfOptimizeCandidateSave,
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
 import {PDF_SERIALIZED_COMMIT_CALLBACKS_SCHEMA} from '@contracts/electronApiDocuments';
@@ -18,10 +19,12 @@ import {
     createWorkingCopyFromDataArgs,
     createWorkingCopyFromPathArgs,
     conformanceResult,
+    discardOptimizedCandidateArgs,
     documentRevisionArgs,
     documentRevisionEvent,
     documentSaveResult,
     fileStatResult,
+    inspectOptimizationArgs,
     longNativeIpcTimeoutMs,
     managedHandleArgs,
     managedHandleResult,
@@ -38,7 +41,10 @@ import {
     openingGeometryArgs,
     openingGeometryResult,
     optimizeAsCopyArgs,
+    optimizeCandidateResult,
+    optimizeInspectionResult,
     optimizeInteractionArgs,
+    optimizePreviewPairResult,
     optimizeProgress,
     optimizeResult,
     pageSizesArgs,
@@ -46,6 +52,7 @@ import {
     pathArgs,
     pdfPathArgs,
     pinDocumentRevisionArgs,
+    prepareOptimizedCandidateArgs,
     printPdfDataArgs,
     PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA,
     printPdfPathArgs,
@@ -56,6 +63,7 @@ import {
     recentFilesResult,
     releaseManagedHandleArgs,
     releasePinnedDocumentRevisionArgs,
+    renderOptimizedPreviewPairArgs,
     repairPdfArgs,
     replaceWorkingCopyArgs,
     replaceWorkingCopyFromStagedNativeMutationArgs,
@@ -63,6 +71,7 @@ import {
     retainDocumentRevisionsArgs,
     revisionResult,
     saveFileStructuredArgs,
+    saveOptimizedCandidateArgs,
     savePdfAsArgs,
     savePdfDialogArgs,
     statFileArgs,
@@ -368,6 +377,28 @@ const savePdfDataLocalArgs = v.pipe(
 
 const prepareOptimizeAsCopyArgs = v.strictTuple([documentRefResult]);
 const preparedOptimizeAsCopyResult = v.custom<TPreparedPdfOptimizeCopy | null>((value) => value === null || typeof value === 'function');
+const prepareSaveOptimizedCandidateArgs = prepareOptimizeAsCopyArgs;
+const preparedOptimizedCandidateSaveResult = v.custom<TPreparedPdfOptimizeCandidateSave | null>(
+    (value) => value === null || typeof value === 'function',
+);
+
+/** A long-running optimize method both shells implement, with its native timeout. */
+function defineOptimizeIpcMethod<
+    const TName extends string,
+    const TChannel extends string,
+    const TArgs extends TPlatformFeatureSchema<unknown[]>,
+    const TResult extends TPlatformFeatureSchema,
+>(name: TName, channel: TChannel, args: TArgs, result: TResult) {
+    return {
+        ...defineIpcMethod(name, channel, args, result, name, 'sender'),
+        ipc: {
+            args,
+            result,
+            timeoutMs: longNativeIpcTimeoutMs,
+        },
+        ...browserImplementedOptional,
+    } as const;
+}
 
 export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
     path: ['documentFiles'],
@@ -531,6 +562,64 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             ...browserImplementedOptional,
             lazy: 'direct',
         },
+        inspectPdfForOptimization: defineOptimizeIpcMethod(
+            'inspectPdfForOptimization',
+            'file:inspectPdfForOptimization',
+            inspectOptimizationArgs,
+            optimizeInspectionResult,
+        ),
+        prepareOptimizedPdfCandidate: defineOptimizeIpcMethod(
+            'prepareOptimizedPdfCandidate',
+            'file:prepareOptimizedPdfCandidate',
+            prepareOptimizedCandidateArgs,
+            optimizeCandidateResult,
+        ),
+        // Desktop's Save dialog stays open inside this call.
+        saveOptimizedPdfCandidate: defineOptimizeIpcMethod(
+            'saveOptimizedPdfCandidate',
+            'file:saveOptimizedPdfCandidate',
+            saveOptimizedCandidateArgs,
+            optimizeResult,
+        ),
+        // Its picker must open inside the Save Copy gesture, so it is called directly.
+        prepareSaveOptimizedPdfCandidate: {
+            ...defineLocalMethod(
+                'prepareSaveOptimizedPdfCandidate',
+                'async',
+                prepareSaveOptimizedCandidateArgs,
+                preparedOptimizedCandidateSaveResult,
+            ),
+            ...browserImplementedOptional,
+            lazy: 'direct',
+        },
+        discardOptimizedPdfCandidate: {
+            ...defineIpcMethod(
+                'discardOptimizedPdfCandidate',
+                'file:discardOptimizedPdfCandidate',
+                discardOptimizedCandidateArgs,
+                booleanResult,
+                'discardOptimizedPdfCandidate',
+                'sender',
+            ),
+            ...browserImplementedOptional,
+        },
+        cancelPdfOptimize: {
+            ...defineIpcMethod(
+                'cancelPdfOptimize',
+                'file:cancelPdfOptimize',
+                cancelRequestArgs,
+                cancellationResult,
+                'cancelPdfOptimize',
+                'sender',
+            ),
+            ...browserImplementedOptional,
+        },
+        renderOptimizedPdfPreviewPair: defineOptimizeIpcMethod(
+            'renderOptimizedPdfPreviewPair',
+            'file:renderOptimizedPdfPreviewPair',
+            renderOptimizedPreviewPairArgs,
+            optimizePreviewPairResult,
+        ),
         applyPdfNativeMutationsToWorkingCopy: {
             ...defineIpcMethod(
                 'applyPdfNativeMutationsToWorkingCopy',

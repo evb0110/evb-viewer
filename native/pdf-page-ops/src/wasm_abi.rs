@@ -237,6 +237,10 @@ abi! {
         // `after_page != 0` reuses a cached scan-cleanup session. Answers
         // WRITTEN_HEADER followed by discriminated JSON (`extracted | unsupported | failed`).
         OP_EXTRACT_MRC_DECODED_FILE = 49 => "extractMrcDecodedFile";
+        // FILE_REQUEST_HEADER framing over source 0 with no pages, flags or
+        // tail: range-backed optimization inspection (stream bytes by role,
+        // image resolution and page classification). Answers RESPONSE_JSON.
+        OP_INSPECT_PDF_OPTIMIZE = 50 => "inspectPdfOptimize";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {

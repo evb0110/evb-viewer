@@ -253,19 +253,27 @@ vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
 
 vi.mock('@electron/features/documents/main/pdfOptimizationPasses', () => ({
     classifyPageImages: async (_inputPath: string, _tempDir: string, firstPage: number, lastPage: number) =>
-        new Set(Array.from({length: Math.max(0, lastPage - firstPage + 1)}, (_, index) => firstPage + index)),
+        new Map(
+            Array.from({length: Math.max(0, lastPage - firstPage + 1)}, (_, index) => [
+                firstPage + index,
+                {outcome: 'eligible', sourceDpi: null, directRecompressEligible: false},
+            ]),
+        ),
     replacePageImages: async (paths: {output: string}, pages: IReplacementPage[]) => {
         state.replacedPageRequests.push(...pages);
         // Write a strictly smaller PDF so optimizePdfToFile publishes outcome='saved'.
         await writeFile(paths.output, Buffer.from('%PDF-1.4\n%small\n', 'ascii'));
         return pages.map((p) => p.pageNumber);
     },
-    recompressImages: async () => [],
+    recompressImages: async () => ({format: 'evb-pdf-recompress-images', images: [], pages: []}),
 }));
 
-vi.mock('@electron/features/documents/main/pdfSaveAsOptimization', () => ({
-    optimizePdfForSave: async () => undefined,
-}));
+vi.mock('@electron/features/documents/main/pdfSaveAsOptimization', async () => {
+    const {copyFile} = await import('node:fs/promises');
+    return {
+        rewritePdfForOptimize: async (sourcePath: string, outputPath: string) => copyFile(sourcePath, outputPath),
+    };
+});
 
 vi.mock('@electron/features/documents/main/pdfConformance', () => ({
     analyzePdfConformanceFile: async () => ({

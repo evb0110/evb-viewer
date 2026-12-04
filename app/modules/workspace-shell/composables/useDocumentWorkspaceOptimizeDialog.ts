@@ -1,76 +1,294 @@
-import type {IPdfOptimizeOptions, IPdfOptimizeProgress, IPdfOptimizeResult, TPdfOptimizePreset} from '@contracts/electronApiDocuments';
+import type {
+    IPdfOptimizeCandidateResult,
+    IPdfOptimizeInspection,
+    IPdfOptimizeOptions,
+    IPdfOptimizeProgress,
+    IPdfOptimizeResult,
+} from '@contracts/electronApiDocuments';
 import {createRequestId} from '@contracts/shared';
 import type {TRequestId} from '@contracts/shared';
+import {resolvePdfOptimizeSettings} from '@pdf-core/pdfOptimization';
 import {getDocumentMenuCapability} from '@app/utils/platformDocuments';
+import {BrowserLogger} from '@app/utils/browserLogger';
+import {getDocumentRefBaseName} from '@app/utils/documentRef';
+import {getErrorMessage} from '@app/utils/error';
 import {formatBytes} from '@app/utils/formatters';
+import type {
+    IOptimizedPdfCandidateSession,
+    useWorkspaceSaveService,
+} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 
-interface IUseDocumentWorkspaceOptimizeDialogOptions {
-    handleOptimizePdfAsCopy: (
-        options: IPdfOptimizeOptions,
-        requestId: TRequestId,
-        onResult: (result: IPdfOptimizeResult) => void,
-    ) => Promise<boolean>;
+type TOptimizeSaveService = Pick<
+    ReturnType<typeof useWorkspaceSaveService>,
+    | 'canSave'
+    | 'isOptimizedPdfCandidateCurrent'
+    | 'inspectPdfForOptimization'
+    | 'prepareOptimizedPdfCandidate'
+    | 'cancelPdfOptimize'
+    | 'discardOptimizedPdfCandidate'
+    | 'renderOptimizedPdfPreviewPair'
+    | 'saveOptimizedPdfCandidate'
+>;
+
+/** Why Optimize refuses a document: rewriting it would end what makes it one. */
+export type TPdfOptimizeIneligibleReason = 'signed' | 'encrypted' | 'pdfa' | 'xfa';
+
+export interface IPdfOptimizeDialogInspection {
+    status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
+    data: IPdfOptimizeInspection | null;
+    ineligibleReason: TPdfOptimizeIneligibleReason | null;
 }
 
-export const useDocumentWorkspaceOptimizeDialog = ({handleOptimizePdfAsCopy}: IUseDocumentWorkspaceOptimizeDialogOptions) => {
+/** A one-click change to the settings that may get a smaller copy. */
+export type TPdfOptimizeSuggestion = 'switchToHighQuality' | 'disableLinearize' | 'openCustom';
+
+export interface IPdfOptimizeDialogNotice {
+    kind: 'notSmaller' | 'invalid' | 'documentChanged' | 'failed';
+    title: string;
+    message: string;
+    suggestion: TPdfOptimizeSuggestion | null;
+    /** The settings the notice is about; null when it holds for any. */
+    options: IPdfOptimizeOptions | null;
+}
+
+export interface IPdfOptimizeSizeSummary {
+    original: string;
+    optimized: string;
+    /** The reduction with its percent sign: `70%`, or `<1%` for any smaller copy under one percent. */
+    percent: string;
+}
+
+/** A lossy preset under this share of image bytes has little to work on. */
+const MOSTLY_TEXT_IMAGE_SHARE = 0.4;
+const IDLE_INSPECTION: IPdfOptimizeDialogInspection = {
+    status: 'idle',
+    data: null,
+    ineligibleReason: null,
+};
+
+/**
+ * The reduction from `originalBytes` to `optimizedBytes`, as the dialog shows
+ * it. A copy that saves under one percent says `<1%` rather than rounding up
+ * to a saving it did not make.
+ */
+export function formatPdfOptimizeReduction(originalBytes: number, optimizedBytes: number) {
+    if (originalBytes <= 0 || optimizedBytes >= originalBytes) {
+        return '0%';
+    }
+    const percent = (1 - optimizedBytes / originalBytes) * 100;
+    return percent < 1 ? '<1%' : `${Math.min(99, Math.round(percent))}%`;
+}
+
+/** Reads which kind of document Optimize refused from the platform's refusal. */
+export function readPdfOptimizeIneligibleReason(error: unknown): TPdfOptimizeIneligibleReason | null {
+    const match = /Optimize PDF does not rewrite an? ([^:]+?) PDF:/u.exec(getErrorMessage(error));
+    if (!match?.[1]) {
+        return null;
+    }
+    const kind = match[1].toLowerCase();
+    if (kind === 'signed') {
+        return 'signed';
+    }
+    if (kind === 'encrypted') {
+        return 'encrypted';
+    }
+    if (kind === 'xfa') {
+        return 'xfa';
+    }
+    return kind.startsWith('pdf/a') ? 'pdfa' : null;
+}
+
+function imageByteShare(inspection: IPdfOptimizeInspection) {
+    const {bytesBreakdown} = inspection;
+    const images =
+        bytesBreakdown.jpegImages + bytesBreakdown.flateOrRawImages + bytesBreakdown.monochromeImages + bytesBreakdown.otherImages;
+    const total = images + bytesBreakdown.fonts + bytesBreakdown.contentStreams + bytesBreakdown.thumbnails + bytesBreakdown.other;
+    return total > 0 ? images / total : 0;
+}
+
+export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveService) => {
     const {t, locale} = useTypedI18n();
     const toast = useToast();
     const optimizeDialogOpen = ref(false);
+    const optimizeInspection = shallowRef<IPdfOptimizeDialogInspection>(IDLE_INSPECTION);
+    const optimizeCandidate = shallowRef<IOptimizedPdfCandidateSession | null>(null);
     const optimizeProgress = ref<IPdfOptimizeProgress | null>(null);
     const optimizeRequestId = ref<TRequestId | null>(null);
-    const optimizeNotice = ref<{
-        preset: TPdfOptimizePreset;
-        message: string;
-    } | null>(null);
+    const isOptimizeDialogCancelling = ref(false);
+    const isOptimizeDialogSaving = ref(false);
+    const optimizeNotice = shallowRef<IPdfOptimizeDialogNotice | null>(null);
     const isOptimizeDialogRunning = computed(() => optimizeRequestId.value !== null);
+    // Each opening is a generation; work an earlier one started lands nowhere.
+    let dialogGeneration = 0;
 
-    function createOptimizeRequestId() {
-        return createRequestId('pdf-optimize');
+    function sizesOf(originalBytes: number | null, optimizedBytes: number | null): IPdfOptimizeSizeSummary | null {
+        if (originalBytes === null || optimizedBytes === null) {
+            return null;
+        }
+        return {
+            original: formatBytes(originalBytes, {
+                t,
+                locale: locale.value,
+            }),
+            optimized: formatBytes(optimizedBytes, {
+                t,
+                locale: locale.value,
+            }),
+            percent: formatPdfOptimizeReduction(originalBytes, optimizedBytes),
+        };
+    }
+
+    const optimizeReadySizes = computed(() => {
+        const candidate = optimizeCandidate.value?.candidate;
+        return candidate ? sizesOf(candidate.originalBytes, candidate.optimizedBytes) : null;
+    });
+
+    function dropCandidate() {
+        const session = optimizeCandidate.value;
+        optimizeCandidate.value = null;
+        if (session) {
+            saveService.discardOptimizedPdfCandidate(session.candidate.candidateId);
+        }
+    }
+
+    function documentChangedNotice(): IPdfOptimizeDialogNotice {
+        return {
+            kind: 'documentChanged',
+            title: t('optimizePdf.notice.documentChangedTitle'),
+            message: t('optimizePdf.notice.documentChanged'),
+            suggestion: null,
+            options: null,
+        };
+    }
+
+    async function loadInspection(generation: number) {
+        optimizeInspection.value = {
+            status: 'loading',
+            data: null,
+            ineligibleReason: null,
+        };
+        try {
+            const data = await saveService.inspectPdfForOptimization();
+            if (generation !== dialogGeneration) {
+                return;
+            }
+            optimizeInspection.value = data
+                ? {
+                      status: 'ready',
+                      data,
+                      ineligibleReason: null,
+                  }
+                : {
+                      status: 'error',
+                      data: null,
+                      ineligibleReason: null,
+                  };
+        } catch (error) {
+            if (generation !== dialogGeneration) {
+                return;
+            }
+            const ineligibleReason = readPdfOptimizeIneligibleReason(error);
+            if (!ineligibleReason) {
+                BrowserLogger.warn('workspace', 'Optimize PDF could not inspect the document', {error});
+            }
+            optimizeInspection.value = {
+                status: ineligibleReason ? 'ineligible' : 'error',
+                data: null,
+                ineligibleReason,
+            };
+        }
+    }
+
+    function resetDialogState() {
+        dialogGeneration += 1;
+        // A run the closed dialog started ends there; its late result lands nowhere.
+        if (optimizeRequestId.value !== null) {
+            saveService.cancelPdfOptimize(optimizeRequestId.value);
+            optimizeRequestId.value = null;
+            isOptimizeDialogCancelling.value = false;
+        }
+        dropCandidate();
+        optimizeProgress.value = null;
+        optimizeNotice.value = null;
+        optimizeInspection.value = IDLE_INSPECTION;
     }
 
     function openOptimizePdfForInteractionDialog() {
-        optimizeProgress.value = null;
-        optimizeNotice.value = null;
+        resetDialogState();
         optimizeDialogOpen.value = true;
+        void loadInspection(dialogGeneration);
         return true;
     }
 
     function handleOptimizeDialogOpenChange(value: boolean) {
-        if (!value && isOptimizeDialogRunning.value) {
+        if (value === optimizeDialogOpen.value) {
             return;
         }
-
-        optimizeDialogOpen.value = value;
         if (value) {
-            optimizeProgress.value = null;
-            optimizeNotice.value = null;
+            openOptimizePdfForInteractionDialog();
+            return;
         }
+        // The copy is being written; desktop's own Save dialog is still open.
+        if (isOptimizeDialogSaving.value) {
+            return;
+        }
+        resetDialogState();
+        optimizeDialogOpen.value = false;
     }
 
-    function describeSizes(result: IPdfOptimizeResult) {
-        if (result.originalBytes === null || result.optimizedBytes === null) {
-            return undefined;
+    /** Why a run made no candidate, and what to try instead. */
+    function describeDeclined(result: Exclude<IPdfOptimizeCandidateResult, {outcome: 'ready'}>, options: IPdfOptimizeOptions) {
+        if (result.outcome === 'invalid') {
+            return {
+                kind: 'invalid',
+                title: t('optimizePdf.notice.invalidTitle'),
+                message: t('optimizePdf.notice.invalid'),
+                suggestion: null,
+                options,
+            } satisfies IPdfOptimizeDialogNotice;
         }
-        return {
-            original: formatBytes(result.originalBytes, {
-                t,
-                locale: locale.value,
-            }),
-            optimized: formatBytes(result.optimizedBytes, {
-                t,
-                locale: locale.value,
-            }),
-            percent: Math.max(1, Math.round((1 - result.optimizedBytes / result.originalBytes) * 100)),
-        };
+        const settings = resolvePdfOptimizeSettings(options);
+        const inspection = optimizeInspection.value.data;
+        const sizes = sizesOf(result.originalBytes, result.optimizedBytes);
+        const notice = (message: string, suggestion: TPdfOptimizeSuggestion | null): IPdfOptimizeDialogNotice => ({
+            kind: 'notSmaller',
+            title: t('optimizePdf.notice.notSmallerTitle'),
+            message,
+            suggestion,
+            options,
+        });
+        if (settings.linearize) {
+            return notice(t('optimizePdf.notice.linearize'), 'disableLinearize');
+        }
+        if (settings.mode === 'lossless') {
+            return inspection === null || inspection.imageSummary.imageCount > 0
+                ? notice(t('optimizePdf.notice.losslessNothing'), 'switchToHighQuality')
+                : notice(t('optimizePdf.notice.alreadyCompact'), null);
+        }
+        if (inspection && imageByteShare(inspection) < MOSTLY_TEXT_IMAGE_SHARE) {
+            return notice(t('optimizePdf.notice.mostlyText'), null);
+        }
+        const maxImageDpi = inspection?.imageSummary.maxDpi ?? null;
+        if (maxImageDpi !== null && settings.maxDpi !== null && maxImageDpi <= settings.maxDpi) {
+            return notice(t('optimizePdf.notice.imagesAlreadyLow', {dpi: settings.maxDpi}), 'openCustom');
+        }
+        // With no page re-encoded, the candidate is a structural rewrite of the
+        // same content; its size says nothing useful.
+        return notice(
+            result.optimizedPages && sizes ? t('optimizePdf.notice.notSmallerSizes', sizes) : t('optimizePdf.notice.alreadyCompact'),
+            'openCustom',
+        );
     }
 
     async function handleOptimizeDialogSubmit(options: IPdfOptimizeOptions) {
-        if (isOptimizeDialogRunning.value) {
+        if (isOptimizeDialogRunning.value || isOptimizeDialogSaving.value || optimizeInspection.value.status === 'ineligible') {
             return;
         }
-
-        const requestId = createOptimizeRequestId();
+        dropCandidate();
+        const generation = dialogGeneration;
+        const requestId = createRequestId('pdf-optimize');
         optimizeRequestId.value = requestId;
+        isOptimizeDialogCancelling.value = false;
         optimizeNotice.value = null;
         optimizeProgress.value = {
             requestId,
@@ -80,43 +298,178 @@ export const useDocumentWorkspaceOptimizeDialog = ({handleOptimizePdfAsCopy}: IU
             total: 1,
             percent: 0,
         };
-
-        // A picker or preflight that fails still ends the request.
         try {
-            const reported: {result: IPdfOptimizeResult | null} = {result: null};
-            const success = await handleOptimizePdfAsCopy(options, requestId, (result) => {
-                reported.result = result;
-            });
-            const result = reported.result;
-            const sizes = result === null ? undefined : describeSizes(result);
-            if (success) {
-                optimizeDialogOpen.value = false;
-                toast.add({
-                    color: 'success',
-                    title: t('optimizePdf.successTitle'),
-                    ...(sizes ? {description: t('optimizePdf.savedDescription', sizes)} : {}),
-                });
-            } else {
-                // A copy that would not be smaller is not written; the dialog says
-                // so and stays open for another preset. Other refusals were already
-                // reported by the save surface.
-                optimizeProgress.value = null;
-                if (result?.outcome === 'not-smaller') {
-                    // With no page re-encoded, the candidate is a structural
-                    // rewrite of the same content; its size says nothing useful.
-                    optimizeNotice.value = {
-                        preset: options.preset,
-                        message: result.optimizedPages && sizes ? t('optimizePdf.notSmaller', sizes) : t('optimizePdf.alreadyCompact'),
-                    };
+            const outcome = await saveService.prepareOptimizedPdfCandidate(options, requestId);
+            if (generation !== dialogGeneration) {
+                if (outcome.status === 'ready') {
+                    saveService.discardOptimizedPdfCandidate(outcome.session.candidate.candidateId);
                 }
+                return;
+            }
+            switch (outcome.status) {
+                case 'ready':
+                    optimizeCandidate.value = outcome.session;
+                    break;
+                case 'declined':
+                    optimizeNotice.value = describeDeclined(outcome.result, options);
+                    break;
+                case 'stale':
+                    optimizeNotice.value = documentChangedNotice();
+                    break;
+                case 'unavailable':
+                    optimizeNotice.value = {
+                        kind: 'failed',
+                        title: t('optimizePdf.notice.failedTitle'),
+                        message: t('optimizePdf.notice.unavailable'),
+                        suggestion: null,
+                        options: null,
+                    };
+                    break;
+                case 'cancelled':
+                    break;
             }
         } catch (error) {
-            optimizeProgress.value = null;
-            throw error;
+            if (generation !== dialogGeneration) {
+                return;
+            }
+            const ineligibleReason = readPdfOptimizeIneligibleReason(error);
+            if (ineligibleReason) {
+                optimizeInspection.value = {
+                    status: 'ineligible',
+                    data: optimizeInspection.value.data,
+                    ineligibleReason,
+                };
+                return;
+            }
+            BrowserLogger.warn('workspace', 'Optimize PDF could not prepare an optimized copy', {error});
+            optimizeNotice.value = {
+                kind: 'failed',
+                title: t('optimizePdf.notice.failedTitle'),
+                message: t('optimizePdf.notice.failed'),
+                suggestion: null,
+                options,
+            };
         } finally {
-            optimizeRequestId.value = null;
+            if (optimizeRequestId.value === requestId) {
+                optimizeRequestId.value = null;
+                optimizeProgress.value = null;
+                isOptimizeDialogCancelling.value = false;
+            }
         }
     }
+
+    function handleCancelOptimize() {
+        const requestId = optimizeRequestId.value;
+        if (requestId === null || isOptimizeDialogCancelling.value) {
+            return;
+        }
+        isOptimizeDialogCancelling.value = true;
+        saveService.cancelPdfOptimize(requestId);
+    }
+
+    /** Back to the settings; the candidate is dropped. */
+    function handleAdjustOptimizeSettings() {
+        if (isOptimizeDialogSaving.value) {
+            return;
+        }
+        optimizeNotice.value = null;
+        dropCandidate();
+    }
+
+    function loadOptimizePreview(pageNumber: number) {
+        const session = optimizeCandidate.value;
+        return session ? saveService.renderOptimizedPdfPreviewPair(session, pageNumber) : Promise.resolve(null);
+    }
+
+    function announceSaved(result: IPdfOptimizeResult, adoptionFailed: boolean) {
+        const sizes = sizesOf(result.originalBytes, result.optimizedBytes);
+        if (adoptionFailed) {
+            toast.add({
+                color: 'warning',
+                title: t('optimizePdf.adoptionFailedTitle'),
+                description: t('optimizePdf.adoptionFailedDescription', {name: getDocumentRefBaseName(result.path) ?? ''}),
+            });
+            return;
+        }
+        toast.add({
+            color: 'success',
+            title: t('optimizePdf.successTitle'),
+            ...(sizes ? {description: t('optimizePdf.savedSizes', sizes)} : {}),
+        });
+    }
+
+    /**
+     * Saves the ready candidate. Runs synchronously up to the platform call so
+     * the browser's picker opens inside the Save Copy click.
+     */
+    function handleSaveOptimizedCopy() {
+        const session = optimizeCandidate.value;
+        if (!session || isOptimizeDialogSaving.value) {
+            return;
+        }
+        const generation = dialogGeneration;
+        optimizeNotice.value = null;
+        isOptimizeDialogSaving.value = true;
+        const saving = saveService.saveOptimizedPdfCandidate(session);
+        void (async () => {
+            try {
+                const outcome = await saving;
+                if (generation !== dialogGeneration) {
+                    return;
+                }
+                switch (outcome.outcome) {
+                    case 'saved':
+                        // The platform removed the saved candidate.
+                        optimizeCandidate.value = null;
+                        optimizeDialogOpen.value = false;
+                        resetDialogState();
+                        announceSaved(outcome.result, outcome.adoptionFailed);
+                        break;
+                    case 'stale':
+                        dropCandidate();
+                        optimizeNotice.value = documentChangedNotice();
+                        break;
+                    case 'failed':
+                        if (!saveService.isOptimizedPdfCandidateCurrent(session)) {
+                            dropCandidate();
+                        }
+                        break;
+                    case 'cancelled':
+                    case 'busy':
+                        break;
+                }
+            } catch (error) {
+                BrowserLogger.warn('workspace', 'Saving the optimized PDF copy failed', {error});
+                if (generation === dialogGeneration) {
+                    optimizeNotice.value = {
+                        kind: 'failed',
+                        title: t('optimizePdf.notice.failedTitle'),
+                        message: t('optimizePdf.notice.failed'),
+                        suggestion: null,
+                        options: null,
+                    };
+                }
+            } finally {
+                // The dialog cannot close while saving, so this save is still its own.
+                isOptimizeDialogSaving.value = false;
+            }
+        })();
+    }
+
+    // An edit, a save or another document makes the candidate describe bytes
+    // the reader no longer has; it goes, and the dialog says why.
+    watch(
+        () => {
+            const session = optimizeCandidate.value;
+            return session !== null && !isOptimizeDialogSaving.value && !saveService.isOptimizedPdfCandidateCurrent(session);
+        },
+        (stale) => {
+            if (stale) {
+                dropCandidate();
+                optimizeNotice.value = documentChangedNotice();
+            }
+        },
+    );
 
     let unsubscribeProgress: (() => void) | null = null;
     onMounted(() => {
@@ -126,15 +479,28 @@ export const useDocumentWorkspaceOptimizeDialog = ({handleOptimizePdfAsCopy}: IU
             }
         });
     });
-    onBeforeUnmount(() => unsubscribeProgress?.());
+    onBeforeUnmount(() => {
+        unsubscribeProgress?.();
+        resetDialogState();
+    });
 
     return {
+        handleAdjustOptimizeSettings,
+        handleCancelOptimize,
         handleOptimizeDialogOpenChange,
         handleOptimizeDialogSubmit,
+        handleSaveOptimizedCopy,
+        hasUnsavedChanges: saveService.canSave,
+        isOptimizeDialogCancelling,
         isOptimizeDialogRunning,
+        isOptimizeDialogSaving,
+        loadOptimizePreview,
         openOptimizePdfForInteractionDialog,
+        optimizeCandidate,
         optimizeDialogOpen,
+        optimizeInspection,
         optimizeNotice,
         optimizeProgress,
+        optimizeReadySizes,
     };
 };

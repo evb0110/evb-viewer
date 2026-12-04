@@ -10,11 +10,15 @@ export const BROWSER_QPDF_MAX_INPUT_BYTES = BROWSER_PAGE_OPS_MAX_REQUEST_BYTES;
 /** The bound desktop puts on a native tool's captured stderr. */
 export const BROWSER_QPDF_MAX_DIAGNOSTIC_CHARACTERS = 262_144;
 
+/** The qpdf commands whose command line the request names completely. */
+const BROWSER_QPDF_FIXED_COMMANDS = ['check', 'page-count', 'rewrite', 'lossless-rewrite', 'conformance-repair'] as const;
+/** Optimize PDF's structure pass; its request carries `optimize`, two flags, never argv. */
+export const BROWSER_QPDF_OPTIMIZE_COMMAND = 'optimize-rewrite';
 /**
  * The qpdf commands the browser may run, by name: the worker builds each
  * command line from `@pdf-core/qpdfCommands`, so no argv crosses the boundary.
  */
-export const BROWSER_QPDF_COMMANDS = ['check', 'page-count', 'rewrite', 'lossless-rewrite', 'conformance-repair'] as const;
+export const BROWSER_QPDF_COMMANDS = [...BROWSER_QPDF_FIXED_COMMANDS, BROWSER_QPDF_OPTIMIZE_COMMAND] as const;
 export type TBrowserQpdfCommand = (typeof BROWSER_QPDF_COMMANDS)[number];
 
 /**
@@ -47,13 +51,30 @@ const inputSchema = v.pipe(
 );
 const diagnosticSchema = v.pipe(v.string(), v.maxLength(BROWSER_QPDF_MAX_DIAGNOSTIC_CHARACTERS));
 
+/**
+ * `getQpdfOptimizeRewriteArgs`'s two choices. Compressing streams adds
+ * `--stream-data=compress --recompress-flate --compression-level=9`; these
+ * booleans are the only way a request reaches those flags.
+ */
+export const BROWSER_QPDF_OPTIMIZE_OPTIONS_SCHEMA = v.strictObject({
+    compressStreams: v.boolean(),
+    linearize: v.boolean(),
+});
+
 const requestSchema = v.object({
     id: requestIdSchema,
     type: v.literal('run'),
-    payload: v.object({
-        command: v.picklist(BROWSER_QPDF_COMMANDS),
-        input: inputSchema,
-    }),
+    payload: v.variant('command', [
+        v.object({
+            command: v.picklist(BROWSER_QPDF_FIXED_COMMANDS),
+            input: inputSchema,
+        }),
+        v.object({
+            command: v.literal(BROWSER_QPDF_OPTIMIZE_COMMAND),
+            input: inputSchema,
+            optimize: BROWSER_QPDF_OPTIMIZE_OPTIONS_SCHEMA,
+        }),
+    ]),
 });
 
 export const BROWSER_QPDF_RUN_RESULT_SCHEMA = v.object({

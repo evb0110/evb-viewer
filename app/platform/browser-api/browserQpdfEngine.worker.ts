@@ -8,6 +8,7 @@ import {
     parseBrowserQpdfEngineRequest,
     type IBrowserQpdfRunResult,
     type TBrowserQpdfCommand,
+    type TBrowserQpdfEngineRequest,
 } from '@contracts/browserQpdfEngine';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
@@ -15,6 +16,7 @@ import {
     getQpdfCheckArgs,
     getQpdfConformanceRepairArgs,
     getQpdfLosslessRewriteArgs,
+    getQpdfOptimizeRewriteArgs,
     getQpdfPageCountArgs,
     getQpdfRewriteArgs,
     isQpdfSuccessExitCode,
@@ -78,14 +80,27 @@ const ERRNO_EPERM = 63;
 const ERRNO_ENOENT = 44;
 const ERRNO_EINVAL = 28;
 
-const COMMAND_ARGS: Record<TBrowserQpdfCommand, () => string[]> = {
+type TQpdfRunPayload = TBrowserQpdfEngineRequest['payload'];
+
+/** Each command line, built here from the request's command and, for Optimize, its two flags. */
+const COMMAND_ARGS: {[K in TBrowserQpdfCommand]: (payload: Extract<TQpdfRunPayload, {command: K}>) => string[]} = {
     check: () => getQpdfCheckArgs(INPUT_PATH),
     'page-count': () => getQpdfPageCountArgs(INPUT_PATH),
     rewrite: () => getQpdfRewriteArgs(INPUT_PATH, OUTPUT_PATH),
     'lossless-rewrite': () => getQpdfLosslessRewriteArgs(INPUT_PATH, OUTPUT_PATH),
     'conformance-repair': () => getQpdfConformanceRepairArgs(INPUT_PATH, OUTPUT_PATH),
+    'optimize-rewrite': (payload) => getQpdfOptimizeRewriteArgs(INPUT_PATH, OUTPUT_PATH, payload.optimize),
 };
-const WRITING_COMMANDS: ReadonlySet<TBrowserQpdfCommand> = new Set(['rewrite', 'lossless-rewrite', 'conformance-repair']);
+const WRITING_COMMANDS: ReadonlySet<TBrowserQpdfCommand> = new Set([
+    'rewrite',
+    'lossless-rewrite',
+    'conformance-repair',
+    'optimize-rewrite',
+]);
+
+function commandArgs(payload: TQpdfRunPayload) {
+    return (COMMAND_ARGS[payload.command] as (request: TQpdfRunPayload) => string[])(payload);
+}
 
 class EngineUnavailableError extends Error {}
 
@@ -221,7 +236,8 @@ function mountBlob(fs: IQpdfModule['FS'], blob: Blob) {
  * a Blob is mounted read-only and read by range, and the mount ends with the
  * instance, whether the command succeeded or not.
  */
-async function runQpdf(command: TBrowserQpdfCommand, input: Uint8Array | Blob): Promise<IBrowserQpdfRunResult> {
+async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult> {
+    const {command, input} = payload;
     const engine = await loadQpdf();
     const log = {
         stdout: '',
@@ -263,7 +279,7 @@ async function runQpdf(command: TBrowserQpdfCommand, input: Uint8Array | Blob): 
     };
     let exitCode: number;
     try {
-        exitCode = instance.callMain(COMMAND_ARGS[command]());
+        exitCode = instance.callMain(commandArgs(payload));
     } catch (error) {
         if (!(error instanceof OutputBudgetError)) {
             throw error;
@@ -313,7 +329,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         return;
     }
     try {
-        const data = await runQpdf(request.payload.command, request.payload.input);
+        const data = await runQpdf(request.payload);
         self.postMessage(
             {
                 id: request.id,

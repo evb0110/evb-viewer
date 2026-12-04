@@ -1,6 +1,7 @@
 //! Shared pure-Rust and browser-WASM image codecs for PDF page operations
 //! and image-to-PDF assembly.
 
+pub mod bilevel;
 pub mod bmp;
 pub mod ccitt;
 pub mod gif_codec;

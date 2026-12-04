@@ -2969,6 +2969,25 @@ function dispatchDesktopPageOpsCommand(
             });
         }
 
+        case 'inspect-pdf-optimize': {
+            if (parsed.outputPath !== undefined) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    'inspect-pdf-optimize prints its result on stdout and takes no --output',
+                );
+            }
+            return withHostFiles({sourcePaths: [parsed.inputPath]}, (io) => {
+                const request = encodeFileRequest({
+                    operation: OPERATION_CODES.inspectPdfOptimize,
+                    sourceCount: 1,
+                });
+                return {
+                    result: okResult(decodeJsonResponse(runner.runFileRequest(request, io))),
+                    commitOutput: false,
+                };
+            });
+        }
+
         case 'replace-page-images': {
             const outputPath = requireOutputPath(parsed);
             const instructionsFile = requireFlag(parsed.instructionsFile, '--instructions-file');

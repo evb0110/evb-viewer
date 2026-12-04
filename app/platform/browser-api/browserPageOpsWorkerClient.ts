@@ -432,6 +432,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'repairPageTree' ||
         type === 'ocrTextVisibility' ||
         type === 'classifyPageImages' ||
+        type === 'inspectPdfOptimize' ||
         type === 'inspectScanCleanupPdf' ||
         type === 'splitPages' ||
         type === 'renderScanCleanupRaster' ||
