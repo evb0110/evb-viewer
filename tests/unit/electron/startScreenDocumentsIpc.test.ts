@@ -1,6 +1,6 @@
-import {mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
 import type {IpcMainInvokeEvent} from 'electron';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
@@ -153,7 +153,7 @@ describe('Start-screen document IPC split and prewarm', () => {
             await expect(handlers.get(DOCUMENT_WINDOW_PLATFORM_FEATURE.methods.showItemInFolder.channel)!(event, recentRef)).resolves.toBe(
                 true,
             );
-            expect(mocks.showItemInFolder).toHaveBeenCalledWith(realpathSync.native(recentPath));
+            expect(mocks.showItemInFolder).toHaveBeenCalledWith(resolve(recentPath));
 
             // Removing the Recent entry revokes reveal rights.
             await handlers.get(DOCUMENT_RECENT_FILES_PLATFORM_FEATURE.methods.remove.channel)!(event, recentRef);
