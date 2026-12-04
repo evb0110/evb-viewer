@@ -31,6 +31,7 @@ interface IChangedAreaClassifierModule {
             event?: string;
             fastGateOnly?: boolean;
             fileExists?: (file: string) => boolean;
+            hasBurnInChanges?: (file: string) => boolean;
             lanes?: IElectronLane[];
             verifiedTree?: boolean;
         },
@@ -177,6 +178,21 @@ describe('changed-area classifier', () => {
         {event: 'pull_request', verifiedTree: true},
     ])('omits admission burn-in for %j even when real-app tests change', (options) => {
         expect(classifyChangedFiles([ELECTRON_TEST, BROWSER_TEST], {...options, fileExists: () => true})).toMatchObject(NO_BURN_IN);
+    });
+
+    it('keeps the regular jobs and lane for tests with no burn-in changes', () => {
+        expect(
+            classifyChangedFiles([ELECTRON_TEST, BROWSER_TEST], {
+                event: 'pull_request',
+                fileExists: () => true,
+                hasBurnInChanges: () => false,
+            }),
+        ).toEqual({
+            ...NO_BURN_IN,
+            selected: BROWSER_AND_ELECTRON_JOBS,
+            lanes: ['e2e-smoke'],
+            verifiedTree: false,
+        });
     });
 
     it.each([{files: ['app/app.vue', 'native/pdf-page-ops/src/incremental.rs']}, {files: null}])(
@@ -583,6 +599,41 @@ describe('changed-area classifier', () => {
                 `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
                 `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
             ]);
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
+    it.each([false, true])('burns in only additions and edits to real-app tests (includeWorktree=%s)', (includeWorktree) => {
+        const root = createTempRepository();
+        const viewerTest = 'tests/e2e/electron/viewer/viewerSmoke.e2e.test.ts';
+        const newViewerTest = 'tests/e2e/electron/viewer/printNativeFallback.e2e.test.ts';
+        const keptTest = "it('kept', () => expect(true).toBe(true));\n";
+        const removedTest = "it('removed', () => expect(false).toBe(false));\n";
+        const originalImport = "import {expect, it, vi} from 'vitest';\n";
+        const shrunkImport = "import {expect, it} from 'vitest';\n";
+        try {
+            for (const file of [viewerTest, ELECTRON_TEST, BROWSER_TEST]) {
+                const filePath = join(root, file);
+                mkdirSync(resolve(filePath, '..'), {recursive: true});
+                writeFileSync(filePath, originalImport + keptTest + removedTest);
+            }
+            const base = commitAll(root, 'add real-app tests');
+            writeFileSync(join(root, viewerTest), shrunkImport + keptTest);
+            writeFileSync(join(root, BROWSER_TEST), originalImport + keptTest);
+            writeFileSync(join(root, ELECTRON_TEST), originalImport + keptTest.replace('true', 'false') + removedTest);
+            writeFileSync(join(root, newViewerTest), shrunkImport + removedTest);
+            const head = includeWorktree ? base : commitAll(root, 'extract and update real-app tests');
+
+            const classification = runClassifierForRange(root, base, head, {event: 'pull_request', includeWorktree});
+
+            expect(classification.selected).toEqual(BROWSER_AND_ELECTRON_JOBS);
+            expect(classification.lanes).toEqual(['e2e-smoke', 'e2e-viewer']);
+            expect(classification.changed_electron_tests).toEqual({
+                'e2e-smoke': [ELECTRON_TEST],
+                'e2e-viewer': [newViewerTest],
+            });
+            expect(classification.changed_browser_tests).toEqual([]);
         } finally {
             removeTemporaryDirectorySync(root);
         }

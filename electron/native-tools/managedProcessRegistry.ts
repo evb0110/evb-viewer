@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {realpathSync} from 'node:fs';
 import {mkdir, readFile, readdir, unlink, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
 import {removeManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
@@ -77,12 +78,29 @@ function normalizeIdentityPath(path: string, platform: NodeJS.Platform) {
     return platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
+function executablePathsMatch(recordedPath: string, observedPath: string, platform: NodeJS.Platform) {
+    const recorded = normalizeIdentityPath(recordedPath, platform);
+    const observed = normalizeIdentityPath(observedPath, platform);
+    if (recorded === observed) {
+        return true;
+    }
+    if (platform !== 'darwin') {
+        return false;
+    }
+    // proc_pidpath reports the real executable path; markers record its launch spelling.
+    try {
+        return realpathSync.native(recorded) === observed;
+    } catch {
+        return false;
+    }
+}
+
 // An older build's child must also carry its recorded manifest, exact TMPDIR
 // environment entry, or creator pid: its older start-time format is not proof.
 function processIdentityMatches(entry: IManagedProcessRegistryEntry, identity: IProcessIdentity, platform: NodeJS.Platform) {
     const manifestIndex = identity.arguments.indexOf('--manifest');
     return (
-        normalizeIdentityPath(identity.executablePath, platform) === normalizeIdentityPath(entry.binaryPath, platform) &&
+        executablePathsMatch(entry.binaryPath, identity.executablePath, platform) &&
         (entry.processStartTime === undefined ||
             startTimesMatch(entry.processStartTime, identity.startTime, platform) ||
             (!isExactStartTime(entry.processStartTime, platform) &&

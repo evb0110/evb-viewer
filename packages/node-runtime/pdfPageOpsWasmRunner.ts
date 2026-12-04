@@ -3660,9 +3660,7 @@ export function resolvePdfPageOpsWasmPath(
     const override = options.envOverridePath?.trim();
     if (override) {
         const resolved = resolve(override);
-        if (existsSync(resolved)) {
-            return resolved;
-        }
+        return existsSync(resolved) ? resolved : null;
     }
     const currentDir = options.currentDir ?? __dirname;
     const isPackaged = options.isPackaged ?? currentDir.includes('app.asar');

@@ -157,7 +157,7 @@ const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**'
 
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
 /** @typedef {IChangedRealAppTests & {lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -279,13 +279,14 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     const normalizedFiles = files.map(normalizePath).filter(Boolean);
-    // The job classifier keeps deletions. Burn-in only runs files present in the checkout.
+    // The job classifier keeps deletions. Burn-in runs surviving tests with added or changed code.
     if (event === 'pull_request') {
         const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
+        const hasBurnInChanges = options.hasBurnInChanges ?? (() => true);
         for (const file of [...new Set(normalizedFiles)].sort()) {
             if (file.endsWith('.e2e.test.ts') && !file.startsWith('tests/e2e/electron/nightly/')) {
                 const lane = availableLanes.find(({directory}) => path.posix.dirname(file) === directory);
-                if (lane && fileExists(file)) {
+                if (lane && fileExists(file) && hasBurnInChanges(file)) {
                     (changedTests.changed_electron_tests[lane.name] ??= []).push(file);
                 }
             }
@@ -293,7 +294,8 @@ export function classifyChangedFiles(files, options = {}) {
                 file.startsWith('tests/integration/browser/') &&
                 file.endsWith('.test.ts') &&
                 file !== LANDING_BROWSER_ENTRY_TEST &&
-                fileExists(file)
+                fileExists(file) &&
+                hasBurnInChanges(file)
             ) {
                 changedTests.changed_browser_tests.push(file);
             }
@@ -435,6 +437,65 @@ function readNullDelimitedGitOutput(arguments_) {
     return execFileSync('git', arguments_, {encoding: 'utf8'}).split('\0').filter(Boolean);
 }
 
+const namedImportLine = /^\s*import\s*(type\s+)?\{([^{}]+)\}\s*from\s*('[^']+'|"[^"]+")\s*;?\s*$/u;
+const namedImportBinding = /^(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?$/u;
+
+/** @param {string} before @param {string} after @returns {boolean} */
+function isNamedImportShrink(before, after) {
+    const oldImport = namedImportLine.exec(before);
+    const newImport = namedImportLine.exec(after);
+    if (!oldImport || !newImport || oldImport[1] !== newImport[1] || oldImport[3] !== newImport[3]) {
+        return false;
+    }
+
+    const oldBindings = (oldImport[2] ?? '')
+        .replace(/,\s*$/u, '')
+        .split(',')
+        .map((binding) => binding.trim());
+    const newBindings = (newImport[2] ?? '')
+        .replace(/,\s*$/u, '')
+        .split(',')
+        .map((binding) => binding.trim());
+    return (
+        newBindings.length < oldBindings.length &&
+        oldBindings.every((binding) => namedImportBinding.test(binding)) &&
+        oldBindings.filter((binding) => newBindings.includes(binding)).join(',') === newBindings.join(',')
+    );
+}
+
+/** @param {string} file @param {string} base @param {string} head @param {boolean} includeWorktree @returns {boolean} */
+function testDiffHasBurnInChanges(file, base, head, includeWorktree) {
+    try {
+        const range = includeWorktree ? execFileSync('git', ['merge-base', base, head], {encoding: 'utf8'}).trim() : `${base}...${head}`;
+        const patch = execFileSync(
+            'git',
+            ['diff', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', range, '--', file],
+            {encoding: 'utf8'},
+        );
+        const hunks = patch.split(/^@@ .* @@.*$/mu).slice(1);
+        // An untracked file has no patch. Keep it and other files without a textual diff in burn-in.
+        return (
+            hunks.length === 0 ||
+            hunks.some((hunk) => {
+                const lines = hunk.split('\n');
+                const removed = lines.filter((line) => line.startsWith('-')).map((line) => line.slice(1));
+                return lines
+                    .filter((line) => line.startsWith('+'))
+                    .some((line) => {
+                        const index = removed.findIndex((before) => isNamedImportShrink(before, line.slice(1)));
+                        if (index < 0) {
+                            return true;
+                        }
+                        removed.splice(0, index + 1);
+                        return false;
+                    });
+            })
+        );
+    } catch {
+        return true;
+    }
+}
+
 /** @param {{base?: string | undefined, head?: string | undefined, includeWorktree?: boolean}} options @returns {string[] | null} */
 export function getChangedFiles({base, head, includeWorktree = false}) {
     if (!base || !head) {
@@ -486,6 +547,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     const selection = classifyChangedFiles(files, {
         event,
         fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
+        ...(base && head ? {hasBurnInChanges: (file) => testDiffHasBurnInChanges(file, base, head, includeWorktree)} : {}),
         verifiedTree: isVerifiedTree,
     });
     const outputLines = [

@@ -1,8 +1,8 @@
-import {access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile} from 'node:fs/promises';
 import {execFileSync, spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
     SCAN_CLEANUP_PID_ROOT_PREFIX,
@@ -241,11 +241,16 @@ describe('scan-cleanup durability', () => {
         const manifestPath = join(scratchPath, 'manifest.json');
         const scratchBytes = 'native command still owns these bytes';
         await writeFile(manifestPath, scratchBytes, 'utf8');
-        const binaryPath =
-            process.platform === 'darwin' ? join(namespacePath, 'EVB Viewer.app', 'Contents', 'MacOS', 'node') : process.execPath;
-        if (binaryPath !== process.execPath) {
-            await mkdir(dirname(binaryPath), {recursive: true});
-            await copyFile(process.execPath, binaryPath);
+        let binaryPath = process.execPath;
+        if (process.platform === 'darwin') {
+            // Exercise proc_pidpath's canonical spelling even when TMPDIR has no symlink.
+            const appPath = join(namespacePath, 'EVB Viewer.app');
+            const appAlias = join(namespacePath, 'App Alias.app');
+            const executablesPath = join(appPath, 'Contents', 'MacOS');
+            await mkdir(executablesPath, {recursive: true});
+            await symlink(process.execPath, join(executablesPath, 'node'));
+            await symlink(appPath, appAlias, 'dir');
+            binaryPath = join(appAlias, 'Contents', 'MacOS', 'node');
         }
         // runNativeCommand starts a tool in its own process group, with its
         // temporary folder at its scratch.
