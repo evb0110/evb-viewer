@@ -12,12 +12,13 @@ import {
     setBrowserDocumentDrafts,
 } from '@app/platform/browser/browserWorkspaceRecovery';
 import {browserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {holdBrowserLock} from '@app/platform/browser/runBrowserLock';
+import {holdBrowserLock, runBrowserLock} from '@app/platform/browser/runBrowserLock';
 import * as v from 'valibot';
 const WINDOW_TABS_CHANNEL = 'evb-viewer:browserWindowTabs';
 const WINDOW_ID_QUERY_PARAM = 'evbWindowId';
 const WINDOW_NAME_PREFIX = 'evb-viewer-window:';
 const WINDOW_TABS_STATE_KEY = '__evbBrowserWindowTabsState';
+const RECOVERY_CLAIM_LOCK = 'evb-workspace-recovery';
 const FALLBACK_WINDOW_TITLE = 'EVB Viewer';
 
 interface IBrowserWindowTabsState {
@@ -507,8 +508,13 @@ export const browserWindowTabsCapability: IWindowTabsCapability = {
         if (!windowId) {
             return null;
         }
-        // A page that replaced another in this tab inherits its window's unsaved work first.
-        return claimBrowserWorkspaceCheckpoint(windowId, inheritedWindowId === null ? null : String(inheritedWindowId));
+        // Serialize startup collection and checkpoint claiming across windows so two
+        // windows opening together cannot contend on transient document and window
+        // locks and leave an unsaved checkpoint unclaimed.
+        return runBrowserLock(RECOVERY_CLAIM_LOCK, () =>
+            // A page that replaced another in this tab inherits its window's unsaved work first.
+            claimBrowserWorkspaceCheckpoint(windowId, inheritedWindowId === null ? null : String(inheritedWindowId)),
+        );
     },
     async transfer(request) {
         return {
