@@ -365,8 +365,13 @@ export function restoreCachedWasmArtifact({artifact, cacheDir, cacheKey, root}) 
         rmSync(cachedPath, {force: true});
         return false;
     }
-    writePrebuiltWasmBytes(path.join(root, artifact.publicRelativePath), bytes);
-    return true;
+    try {
+        writePrebuiltWasmBytes(path.join(root, artifact.publicRelativePath), bytes);
+        return true;
+    } catch (error) {
+        console.warn(`Ignoring unusable cached ${artifact.label}: ${getCliErrorMessage(error)}`);
+        return false;
+    }
 }
 
 /**
@@ -394,25 +399,25 @@ export function storeCachedWasmArtifact({artifact, cacheDir, cacheKey, root}) {
  * native sources, and fetches the prebuilt ones that are missing or differ from
  * their pin. A web deploy uploads prebuilt files without native/, so there
  * they only have to exist.
- * @param {{browserOnly?: boolean, env?: NodeJS.ProcessEnv, root?: string}} [options]
+ * @param {{browserOnly?: boolean, env?: NodeJS.ProcessEnv}} [options]
  */
-export async function ensureWasmArtifacts({browserOnly = false, env = process.env, root = projectRoot} = {}) {
+export async function ensureWasmArtifacts({browserOnly = false, env = process.env} = {}) {
     for (const artifact of WASM_ARTIFACTS) {
         if (!artifact.desktopOnly) {
             continue;
         }
-        const canonicalPath = path.join(root, artifact.publicRelativePath);
-        const legacyPublicPath = path.join(root, 'public', 'wasm', path.basename(artifact.publicRelativePath));
+        const canonicalPath = path.join(projectRoot, artifact.publicRelativePath);
+        const legacyPublicPath = path.join(projectRoot, 'public', 'wasm', path.basename(artifact.publicRelativePath));
         if (legacyPublicPath !== canonicalPath && existsSync(legacyPublicPath)) {
             await rm(legacyPublicPath, {force: true});
         }
     }
-    await ensurePrebuiltWasmFiles(root, {env});
-    const stale = findWasmArtifactsToBuild(root, {
+    await ensurePrebuiltWasmFiles(projectRoot, {env});
+    const stale = findWasmArtifactsToBuild(projectRoot, {
         browserOnly,
         env,
     });
-    if (!existsSync(path.join(root, 'native', 'Cargo.toml'))) {
+    if (!existsSync(path.join(projectRoot, 'native', 'Cargo.toml'))) {
         if (stale.length > 0) {
             throw new Error(
                 `Missing ${stale.map(({artifact}) => artifact.publicRelativePath).join(', ')} and no native/ sources to build them from.`,
@@ -425,12 +430,12 @@ export async function ensureWasmArtifacts({browserOnly = false, env = process.en
     }
 
     const localCacheDir = resolveLocalArtifactCacheDir(env);
-    const recorded = readRecordedBuildIds(root);
+    const recorded = readRecordedBuildIds(projectRoot);
     /** @type {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null, cacheKey: string | null}>} */
     const toBuild = [];
     let restoredAny = false;
     for (const entry of stale) {
-        const cacheKey = localCacheDir && entry.buildId ? computeWasmCacheKey(root, entry.artifact, env) : null;
+        const cacheKey = localCacheDir && entry.buildId ? computeWasmCacheKey(projectRoot, entry.artifact, env) : null;
         if (
             localCacheDir &&
             cacheKey &&
@@ -439,7 +444,7 @@ export async function ensureWasmArtifacts({browserOnly = false, env = process.en
                 artifact: entry.artifact,
                 cacheDir: localCacheDir,
                 cacheKey,
-                root,
+                root: projectRoot,
             })
         ) {
             recorded[entry.artifact.id] = entry.buildId;
@@ -453,8 +458,8 @@ export async function ensureWasmArtifacts({browserOnly = false, env = process.en
         });
     }
     if (restoredAny) {
-        mkdirSync(path.dirname(buildIdsPathFor(root)), {recursive: true});
-        writeFileSync(buildIdsPathFor(root), `${JSON.stringify(recorded, null, 2)}\n`);
+        mkdirSync(path.dirname(buildIdsPathFor(projectRoot)), {recursive: true});
+        writeFileSync(buildIdsPathFor(projectRoot), `${JSON.stringify(recorded, null, 2)}\n`);
     }
     if (toBuild.length === 0) {
         return;
@@ -475,7 +480,7 @@ export async function ensureWasmArtifacts({browserOnly = false, env = process.en
     const cargoTargetDirectory = [...groups.values()].some((group) => group.length > 1)
         ? resolveCargoTargetDirectory({
               manifestPath: 'native/Cargo.toml',
-              projectRoot: root,
+              projectRoot,
           })
         : null;
 
@@ -492,12 +497,12 @@ export async function ensureWasmArtifacts({browserOnly = false, env = process.en
                     artifact,
                     cacheDir: localCacheDir,
                     cacheKey,
-                    root,
+                    root: projectRoot,
                 });
             }
         }
-        mkdirSync(path.dirname(buildIdsPathFor(root)), {recursive: true});
-        writeFileSync(buildIdsPathFor(root), `${JSON.stringify(recorded, null, 2)}\n`);
+        mkdirSync(path.dirname(buildIdsPathFor(projectRoot)), {recursive: true});
+        writeFileSync(buildIdsPathFor(projectRoot), `${JSON.stringify(recorded, null, 2)}\n`);
     }
 }
 

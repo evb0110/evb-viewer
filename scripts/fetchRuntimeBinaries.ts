@@ -18,7 +18,7 @@ import {
 } from '@scripts/nativeResourceManifest';
 import {RUNTIME_BINARY_MANIFEST} from '@scripts/runtimeBinaryManifest';
 import {validateRuntimeBinaryArchivePaths} from '@scripts/validateRuntimeBinaryArchivePaths';
-import {resolveLocalArtifactCacheDir} from './lib/local-artifact-cache.mjs';
+import {pruneLocalCacheDirectory, resolveLocalArtifactCacheDir} from './lib/local-artifact-cache.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_RUNTIME_BINARY_DOWNLOAD_REDIRECTS = 3;
@@ -264,6 +264,14 @@ export async function fetchRuntimeBinaries({
                 throw error;
             }
         }
+    }
+
+    const sharedCacheDir = resolveLocalArtifactCacheDir(env);
+    if (sharedCacheDir && path.resolve(cacheDirectory) === path.join(sharedCacheDir, 'runtime-binaries')) {
+        pruneLocalCacheDirectory(cacheDirectory, {
+            keepCount: 8,
+            suffix: '.tar.gz',
+        });
     }
 
     return {

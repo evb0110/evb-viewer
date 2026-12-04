@@ -114,7 +114,7 @@ describe('local-artifact-cache', () => {
             sourcePaths: [path.join(rootA, 'native', 'demo', 'src'), externalConfig],
             toolchain,
         });
-        const keyB = await computeNativeToolCacheKey({
+        const baseOptionsB = {
             cargoArgs: ['build', '--release'],
             environment: {
                 EVB_CARGO_RUSTFLAGS: JSON.stringify([`--remap-path-prefix=${rootB}=/evb-viewer`]),
@@ -124,8 +124,17 @@ describe('local-artifact-cache', () => {
             projectRoot: rootB,
             sourcePaths: [path.join(rootB, 'native', 'demo', 'src'), externalConfig],
             toolchain,
-        });
+        };
+        const keyB = await computeNativeToolCacheKey(baseOptionsB);
         expect(keyA).toBe(keyB);
+
+        // Changing nativeBuildId, cargoArgs, toolchain, or source content must invalidate the key.
+        expect(await computeNativeToolCacheKey({...baseOptionsB, nativeBuildId: 'build-id-2'})).not.toBe(keyB);
+        expect(await computeNativeToolCacheKey({...baseOptionsB, cargoArgs: ['build', '--release', '--features', 'x']})).not.toBe(keyB);
+        expect(await computeNativeToolCacheKey({...baseOptionsB, toolchain: {...toolchain, rustc: 'rustc 1.86.0'}})).not.toBe(keyB);
+        writeFileSync(path.join(rootB, 'native', 'demo', 'src', 'main.rs'), 'fn main() { println!("changed"); }\n');
+        expect(await computeNativeToolCacheKey(baseOptionsB)).not.toBe(keyB);
+        writeFileSync(path.join(rootB, 'native', 'demo', 'src', 'main.rs'), 'fn main() {}\n');
 
         const payload = Buffer.from('#!/bin/sh\necho ok\n');
         const payloadSha = createHash('sha256').update(payload).digest('hex');

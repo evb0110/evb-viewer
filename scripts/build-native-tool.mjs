@@ -2,11 +2,12 @@ import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {rmSync} from 'node:fs';
-import {chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tsImport} from 'tsx/esm/api';
 import {
+    collectFiles,
     copyCargoArtifactVerified,
     collectCargoSourceInputs,
     computeCargoInputFingerprint,
@@ -132,25 +133,6 @@ export {getCargoBuildEnvironment} from './lib/build-environment.mjs';
 
 export {getCargoFingerprintEnvironment} from './lib/build-environment.mjs';
 
-async function collectFilesForCacheKey(sourcePaths) {
-    const files = [];
-
-    async function visit(sourcePath) {
-        const metadata = await stat(sourcePath);
-        if (metadata.isDirectory()) {
-            const entries = await readdir(sourcePath, {withFileTypes: true});
-            await Promise.all(entries.map((entry) => visit(path.join(sourcePath, entry.name))));
-            return;
-        }
-        if (metadata.isFile()) {
-            files.push(sourcePath);
-        }
-    }
-
-    await Promise.all(sourcePaths.map(visit));
-    return files.sort();
-}
-
 /**
  * Worktree-independent cache key for a native tool binary. Normalizes checkout
  * root paths in environment variables and external host config labels so
@@ -174,7 +156,7 @@ export async function computeNativeToolCacheKey({cargoArgs, environment, nativeB
             toolchain,
         }),
     );
-    const files = await collectFilesForCacheKey(sourcePaths);
+    const files = await collectFiles(sourcePaths);
     const labeled = files
         .map((filePath) => ({
             filePath,
@@ -226,33 +208,42 @@ export async function restoreCachedNativeTool({cacheDir, cacheKey, plan, toolcha
         return false;
     }
     const stageDir = path.dirname(plan.destinationPath);
-    await rm(stageDir, {
-        recursive: true,
-        force: true,
-    });
-    await mkdir(stageDir, {recursive: true});
-    const temporaryPath = `${plan.destinationPath}.${process.pid}.tmp`;
     try {
-        await writeFile(temporaryPath, bytes);
-        await rename(temporaryPath, plan.destinationPath);
-    } finally {
-        await rm(temporaryPath, {force: true});
+        await rm(stageDir, {
+            recursive: true,
+            force: true,
+        });
+        await mkdir(stageDir, {recursive: true});
+        const temporaryPath = `${plan.destinationPath}.${process.pid}.tmp`;
+        try {
+            await writeFile(temporaryPath, bytes);
+            await rename(temporaryPath, plan.destinationPath);
+        } finally {
+            await rm(temporaryPath, {force: true});
+        }
+        if (plan.platform !== 'win32') {
+            await chmod(plan.destinationPath, 0o755);
+        }
+        await writeCargoBuildReceipt({
+            artifact: {
+                byteLength: bytes.byteLength,
+                sha256: actualSha,
+            },
+            binaryPath: plan.destinationPath,
+            fileCount: plan.input.fileCount,
+            fingerprint: plan.input.fingerprint,
+            receiptPath: plan.receiptPath,
+            toolchain,
+        });
+        return true;
+    } catch (error) {
+        console.warn(`Ignoring unusable cached ${plan.binaryName}: ${getCliErrorMessage(error)}`);
+        await rm(stageDir, {
+            recursive: true,
+            force: true,
+        }).catch(() => undefined);
+        return false;
     }
-    if (plan.platform !== 'win32') {
-        await chmod(plan.destinationPath, 0o755);
-    }
-    await writeCargoBuildReceipt({
-        artifact: {
-            byteLength: bytes.byteLength,
-            sha256: actualSha,
-        },
-        binaryPath: plan.destinationPath,
-        fileCount: plan.input.fileCount,
-        fingerprint: plan.input.fingerprint,
-        receiptPath: plan.receiptPath,
-        toolchain,
-    });
-    return true;
 }
 
 /**

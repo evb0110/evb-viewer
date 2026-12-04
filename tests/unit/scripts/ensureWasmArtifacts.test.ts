@@ -5,6 +5,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
 import {
     assertWasmArtifactsCurrent,
+    computeWasmCacheKey,
     ensurePrebuiltWasmFiles,
     findPrebuiltWasmFilesToFetch,
     findWasmArtifactsToBuild,
@@ -225,5 +226,32 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             }),
         ).toBe(false);
         expect(existsSync(cachedPath)).toBe(false);
+    });
+
+    it('computes identical WASM cache keys across sibling worktrees and invalidates on source or flag changes', () => {
+        const rootA = mkdtempSync(path.join(tmpdir(), 'evb-wasm-key-a-'));
+        const rootB = mkdtempSync(path.join(tmpdir(), 'evb-wasm-key-b-'));
+        tempRoots.push(rootA, rootB);
+
+        const artifact = WASM_ARTIFACTS.find((entry) => entry.id === 'evb-raster-io')!;
+        for (const root of [rootA, rootB]) {
+            mkdirSync(path.join(root, 'native', artifact.crateName, 'src'), {recursive: true});
+            writeFileSync(path.join(root, 'native', 'Cargo.toml'), '[workspace]\nmembers = ["raster-io"]\n');
+            writeFileSync(path.join(root, 'native', 'Cargo.lock'), '# lock\n');
+            writeFileSync(path.join(root, 'native', 'rust-toolchain.toml'), '[toolchain]\nchannel = "1.85.0"\n');
+            writeFileSync(path.join(root, 'native', artifact.crateName, 'Cargo.toml'), '[package]\nname = "evb-raster-io"\n');
+            writeFileSync(path.join(root, 'native', artifact.crateName, 'src', 'lib.rs'), 'pub fn a() -> u32 { 1 }\n');
+        }
+
+        const keyA = computeWasmCacheKey(rootA, artifact, {});
+        const keyB = computeWasmCacheKey(rootB, artifact, {});
+        expect(keyA).toBe(keyB);
+
+        // Changing RUSTFLAGS must invalidate the cache key.
+        expect(computeWasmCacheKey(rootB, artifact, {RUSTFLAGS: '-C opt-level=z'})).not.toBe(keyB);
+
+        // Changing native source bytes must invalidate the cache key.
+        writeFileSync(path.join(rootB, 'native', artifact.crateName, 'src', 'lib.rs'), 'pub fn a() -> u32 { 2 }\n');
+        expect(computeWasmCacheKey(rootB, artifact, {})).not.toBe(keyB);
     });
 });
