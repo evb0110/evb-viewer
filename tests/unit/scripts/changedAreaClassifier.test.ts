@@ -1195,7 +1195,7 @@ exec "${process.execPath}" --input-type=module -e '
             const mobileLayout = selectLocalPrelandChecks([
                 'app/modules/workspace-shell/components/AppShellRoot.css',
                 'app/modules/workspace-shell/components/DocumentWorkspaceTab.vue',
-                'app/components/toolbar/ToolbarAppMenu.vue',
+                'app/components/toolbar/ToolbarOverflowMenu.vue',
             ]);
             expect(mobileLayout.unit_projects).toEqual(['unit-app']);
             expect(mobileLayout.browser_specs).toEqual(
@@ -1206,6 +1206,24 @@ exec "${process.execPath}" --input-type=module -e '
             );
             expect(mobileLayout.electron_lanes).toEqual(['e2e-viewer']);
             expect(mobileLayout.recommend_linux_host).toBe(true);
+
+            const appMenuAndSettings = selectLocalPrelandChecks([
+                'app/components/settings/SettingsContent.vue',
+                'app/components/toolbar/ToolbarAppMenu.vue',
+            ]);
+            expect(appMenuAndSettings.unit_projects).toEqual(['unit-app']);
+            expect(appMenuAndSettings.browser_specs).toEqual([
+                'tests/integration/browser/documentSettingsUi.test.ts',
+                'tests/integration/browser/documentStartupUi.test.ts',
+                'tests/integration/browser/workspaceMenuCommandsUi.test.ts',
+            ]);
+            expect(appMenuAndSettings.electron_lanes).toEqual(['e2e-smoke']);
+            expect(appMenuAndSettings.recommend_linux_host).toBe(true);
+
+            const menuBindings = selectLocalPrelandChecks(['app/modules/workspace-shell/menu/registerTabsMenuBindings.ts']);
+            expect(menuBindings.browser_specs).toContain('tests/integration/browser/workspaceMenuCommandsUi.test.ts');
+            expect(menuBindings.electron_lanes).toEqual(expect.arrayContaining(['e2e-documents', 'e2e-smoke']));
+            expect(menuBindings.electron_lanes).not.toContain('e2e-viewer');
 
             const optimizeSave = selectLocalPrelandChecks([
                 'app/modules/pdf-viewer/components/PdfOptimizeDialog.vue',
