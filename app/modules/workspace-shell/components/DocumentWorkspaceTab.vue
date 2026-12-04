@@ -87,7 +87,7 @@
             />
         </div>
         <div
-            v-if="isOpening && !extensionLaunchCard"
+            v-if="showOpeningIndicator"
             class="workspace-host__opening-indicator"
             data-testid="document-opening-indicator"
             role="status"
@@ -308,6 +308,9 @@ const isOpening = computed(() => {
     const transaction = snapshot.value.activeTransaction;
     return transaction !== null && transaction.kind !== 'close';
 });
+const showOpeningIndicator = computed(
+    () => isOpening.value && !extensionLaunchCard.value && !documentView.value?.toolbarSnapshot.value.initialVisualReady,
+);
 const openingIndicatorLabel = computed(() => {
     const fileName = snapshot.value.openingLabel ?? snapshot.value.activeTransaction?.target?.fileName ?? null;
     return fileName ? t('emptyState.openingFile', {name: fileName}) : t('emptyState.openingDocument');
@@ -514,15 +517,10 @@ onMounted(() => {
     pointer-events: none;
 }
 
-/* Yield the exact frame an opening page shell, page skeleton, or rendered page
-   takes over the viewport so there is never a competing loader or double skeleton. */
-.workspace-host:has(
-        .document-viewer-chassis__opening-page,
-        .page_container--rendered,
-        .page_container .document-page-skeleton,
-        .document-source-viewer__page
-    )
-    .workspace-host__opening-indicator {
+/* Yield the exact frame an exact-geometry opening page shell takes over the viewport.
+   Live page/skeleton hiding is driven reactively by initialVisualReady so Blink never
+   evaluates :has() against scrolling .page_container mutations. */
+.workspace-host:has(.document-viewer-chassis__opening-page) .workspace-host__opening-indicator {
     display: none;
 }
 
