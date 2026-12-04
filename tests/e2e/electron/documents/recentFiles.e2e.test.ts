@@ -465,9 +465,11 @@ async function waitForRecentFileRow(session: IElectronE2ESession, sourcePath: st
     await waitForFunctionInPage(
         session.page,
         (targetSourcePath: string) => {
-            return Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data:not(.recent-row--skeleton)')).some(
-                (row) => row.dataset.recentSource === targetSourcePath,
-            );
+            return Array.from(
+                document.querySelectorAll<HTMLElement>(
+                    '.workspace-host[data-workspace-active="true"] .recent-row--data:not(.recent-row--skeleton)',
+                ),
+            ).some((row) => row.dataset.recentSource === targetSourcePath);
         },
         {timeout: RECENT_ROW_TIMEOUT_MS},
         sourcePath,
@@ -480,7 +482,11 @@ async function clickRecentFile(session: IElectronE2ESession, sourcePath: string)
     await clickFoundAsUser(
         session.page,
         (targetSourcePath: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data:not(.recent-row--skeleton)'))
+            Array.from(
+                document.querySelectorAll<HTMLElement>(
+                    '.workspace-host[data-workspace-active="true"] .recent-row--data:not(.recent-row--skeleton)',
+                ),
+            )
                 .find((candidate) => candidate.dataset.recentSource === targetSourcePath)
                 ?.querySelector<HTMLButtonElement>('button.recent-open'),
         sourcePath,
