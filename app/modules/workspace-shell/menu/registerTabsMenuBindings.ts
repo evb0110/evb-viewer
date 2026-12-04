@@ -149,11 +149,11 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
             const result = action();
             if (result instanceof Promise) {
                 void result.catch((error) => {
-                    BrowserLogger.warn('tabs-menu', `Menu action failed: ${actionName}`, error);
+                    BrowserLogger.warn('tabs-menu', 'Menu action failed', {actionName, error});
                 });
             }
         } catch (error) {
-            BrowserLogger.warn('tabs-menu', `Menu action threw: ${actionName}`, error);
+            BrowserLogger.warn('tabs-menu', 'Menu action threw', {actionName, error});
         }
     };
 
@@ -174,7 +174,7 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                 try {
                     await action();
                 } catch (error) {
-                    BrowserLogger.warn('tabs-menu', `Queued document open failed: ${actionName}`, error);
+                    BrowserLogger.warn('tabs-menu', 'Queued document open failed', {actionName, error});
                 }
             });
     };

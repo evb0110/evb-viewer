@@ -122,7 +122,8 @@ interface IChatSession {
 const instances = new Map<string, IInstanceEntry>();
 const sessions = new Map<string, IChatSession>();
 const persistence = new AssistantChatPersistence({
-    onError: (message, error) => logger.warn(`${message}: ${sanitizeAssistantProviderText(getErrorMessage(error))}`),
+    onError: (message, error) =>
+        logger.warn('Assistant chat persistence event', {message, error: sanitizeAssistantProviderText(getErrorMessage(error))}),
 });
 let sessionsReady: Promise<void> | null = null;
 
@@ -142,7 +143,7 @@ function publish(event: IAssistantEvent) {
             window,
             AGENT_PLATFORM_FEATURE.eventChannels.onAssistantEvent,
             event,
-            (error) => logger.warn(`Failed to send assistant event: ${sanitizeAssistantProviderText(getErrorMessage(error))}`),
+            (error) => logger.warn('Failed to send assistant event', {error: sanitizeAssistantProviderText(getErrorMessage(error))}),
         );
     }
 }
@@ -609,7 +610,10 @@ function startProbe(entry: IInstanceEntry, force = false) {
     }
     const probe = probeEntry(entry)
         .catch((error: unknown) =>
-            logger.warn(`Assistant instance ${entry.config.id} probe failed: ${sanitizeAssistantProviderText(getErrorMessage(error))}`),
+            logger.warn('Assistant instance probe failed', {
+                instanceId: entry.config.id,
+                error: sanitizeAssistantProviderText(getErrorMessage(error)),
+            }),
         )
         .finally(() => {
             if (entry.probe === probe) {
@@ -736,7 +740,7 @@ function ensureSessionsReady() {
             }
         })
         .catch((error: unknown) => {
-            logger.warn(`Assistant chats could not be recovered: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+            logger.warn('Assistant chats could not be recovered', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
         });
     return sessionsReady;
 }
@@ -1604,9 +1608,9 @@ async function interruptActiveTurn(session: IChatSession) {
         }
         // An unconfirmed stop ends the provider process before the document
         // grant is released, so old work cannot continue under a new grant.
-        logger.warn(
-            `Assistant interrupt was not confirmed; stopping the provider: ${sanitizeAssistantProviderText(getErrorMessage(error))}`,
-        );
+        logger.warn('Assistant interrupt was not confirmed; stopping the provider', {
+            error: sanitizeAssistantProviderText(getErrorMessage(error)),
+        });
         if (codexTurn) {
             await codexTurn.runtime.shutdown().catch(() => undefined);
         } else if (claude) {

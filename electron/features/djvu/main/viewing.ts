@@ -72,7 +72,7 @@ async function safeDeleteDjvuTempPdf(tempPdfPath: string) {
         await unlink(normalizedPath);
     } catch (error) {
         if (!isErrnoException(error) || error.code !== 'ENOENT') {
-            logger.warn(`Failed to remove DjVu temp PDF "${normalizedPath}": ${String(error)}`);
+            logger.warn('Failed to remove DjVu temp PDF', {path: normalizedPath, error: String(error)});
         }
     }
 }
@@ -292,7 +292,7 @@ export async function handleDjvuOpenForViewing(
             adoptDjvuViewingPath(context, djvuPath, source);
         }
 
-        logger.info(`Native DjVu viewing ready: ${djvuPath} (${pageCount} pages)`);
+        logger.info('Native DjVu viewing ready', {djvuPath, pageCount});
         return {
             success: true,
             pageCount,
@@ -325,10 +325,14 @@ function failDjvuOpen(
     detectedFormat?: TDocumentOpenErrorEnvelope['detectedFormat'],
 ): IDjvuOpenResult {
     const message = getErrorMessage(error);
-    const failure = logger.error(`DjVu open failed: ${message}`, {
-        code: 'MAIN_DJVU_VIEWING_FAILED',
-        cause: error,
-    });
+    const failure = logger.error(
+        'DjVu open failed',
+        {
+            code: 'MAIN_DJVU_VIEWING_FAILED',
+            cause: error,
+        },
+        {message},
+    );
     return {
         success: false,
         error: message,

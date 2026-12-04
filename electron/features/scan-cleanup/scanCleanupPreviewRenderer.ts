@@ -211,9 +211,9 @@ export async function scanCleanupPreviewRenderer(
                     code: 'matched-canvas-geometry-unmeasured',
                     detail,
                 });
-                logger.warn(`Scan cleanup preview dropped matched page size: ${detail}`);
+                logger.warn('Scan cleanup preview dropped matched page size', {detail});
             } else {
-                logger.debug(`Scan cleanup preview kept the 150-DPI geometry fallback: ${getErrorMessage(error)}`);
+                logger.debug('Scan cleanup preview kept the 150-DPI geometry fallback', {error: getErrorMessage(error)});
             }
         }
         let boundedRasterSource: IScanCleanupPageRasterSource | null = null;
@@ -537,11 +537,11 @@ export async function scanCleanupPreviewRenderer(
                 );
                 trustedMrcLayers =
                     extracted !== null && resolveSourceMrcLayerRejection(pageSize, extracted) === undefined ? extracted : null;
-                logger.debug(
-                    `Scan cleanup preview source-layer extraction page ${String(request.pageNumber)} ` +
-                        `reused=${String(trustedMrcLayers !== null)} ` +
-                        `durationMs=${(performance.now() - extractionStartedAt).toFixed(0)}`,
-                );
+                logger.debug('Scan cleanup preview source-layer extraction', {
+                    pageNumber: request.pageNumber,
+                    reused: trustedMrcLayers !== null,
+                    durationMs: Number((performance.now() - extractionStartedAt).toFixed(0)),
+                });
             } catch (error) {
                 if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                     throw error;
@@ -550,10 +550,10 @@ export async function scanCleanupPreviewRenderer(
                     throw error;
                 }
                 signal.throwIfAborted();
-                logger.warn(
-                    `Scan cleanup preview could not reuse page ${String(request.pageNumber)}'s ` +
-                        `compact MRC foreground; using raster reconstruction (${getErrorMessage(error)})`,
-                );
+                logger.warn('Scan cleanup preview could not reuse compact MRC foreground, using raster reconstruction', {
+                    pageNumber: request.pageNumber,
+                    error: getErrorMessage(error),
+                });
             }
         }
         const manifest = buildRunnableNativeScanCleanupManifest({
@@ -713,7 +713,7 @@ export async function scanCleanupPreviewRenderer(
         }
         // A native reader whose stop is unproven may still hold these inputs.
         if (unprovenTermination) {
-            logger.warn(`Retaining scan-cleanup preview inputs until the native sidecar is reaped: ${request.sourcePdfPath}`);
+            logger.warn('Retaining scan-cleanup preview inputs until the native sidecar is reaped', {sourcePdfPath: request.sourcePdfPath});
         } else {
             await Promise.all(
                 [...claimedRasterPages.values()].map(([pageNumber, dpi]) =>

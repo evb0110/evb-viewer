@@ -557,7 +557,8 @@ async function buildDjvuPdfWithWasm(options: {
             // Nothing is staged outside memory.
             cleanupStaged: () => Promise.resolve(),
         });
-        BrowserLogger.info('djvu-browser', `${modeLabel} pages encoded`, {
+        BrowserLogger.info('djvu-browser', 'DjVu pages encoded', {
+            modeLabel,
             pageCount,
             routes: Object.fromEntries(routes),
         });

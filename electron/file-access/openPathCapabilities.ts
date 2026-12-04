@@ -256,5 +256,5 @@ export function removeAllowedRevealPath(filePath: string) {
 export function logRejectedOpenPath(filePath: string) {
     const normalizedPath = normalizeExistingPath(filePath);
     const displayPath = normalizedPath ? normalizedPath.split(sep).slice(-3).join(sep) : '<invalid>';
-    logger.warn(`Rejected renderer direct-open request without a main-issued capability: ${displayPath}`);
+    logger.warn('Rejected renderer direct-open request without a main-issued capability', {displayPath});
 }

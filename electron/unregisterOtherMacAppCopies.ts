@@ -46,9 +46,9 @@ export async function unregisterOtherMacAppCopies() {
                 continue;
             }
             await execFileAsync(LSREGISTER, ['-u', path], {timeout: 10_000});
-            logger.info(`Unregistered another copy of the app: ${path}`);
+            logger.info('Unregistered another copy of the app', {path});
         }
     } catch (error) {
-        logger.warn(`Failed to unregister other app copies: ${getErrorMessage(error)}`);
+        logger.warn('Failed to unregister other app copies', {error: getErrorMessage(error)});
     }
 }

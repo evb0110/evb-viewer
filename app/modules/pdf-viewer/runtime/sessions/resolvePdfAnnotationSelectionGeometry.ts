@@ -131,7 +131,7 @@ export async function resolvePdfAnnotationSelectionGeometry(
             if (!isCurrent()) {
                 return {status: 'stale'};
             }
-            BrowserLogger.debug('annotations', `Failed to resolve selected text geometry on page ${candidate.pageNumber}`, error);
+            BrowserLogger.debug('annotations', 'Failed to resolve selected text geometry', {pageNumber: candidate.pageNumber, error});
             continue;
         } finally {
             lease?.release();

@@ -57,7 +57,7 @@ async function prepareInsertionSourcePdf(
                     await unlink(tempSourcePdfPath);
                 }
             } catch (cleanupError) {
-                log.debug(`Failed to cleanup insertion source PDF "${tempSourcePdfPath}": ${getErrorMessage(cleanupError)}`);
+                log.debug('Failed to cleanup insertion source PDF', {tempSourcePdfPath, error: getErrorMessage(cleanupError)});
             }
         },
     };

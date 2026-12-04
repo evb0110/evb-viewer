@@ -23,7 +23,7 @@ export function broadcastDocumentRevisionChanged(event: IDocumentRevisionChanged
         try {
             window.webContents.send(DOCUMENTS_EVENT_CHANNELS.documentRevisionChanged, event satisfies TDocumentRevisionChangedPayload);
         } catch (error) {
-            logger.debug(`Failed to send document revision event: ${getErrorMessage(error)}`);
+            logger.debug('Failed to send document revision event', {error: getErrorMessage(error)});
         }
     }
 }

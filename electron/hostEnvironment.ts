@@ -91,7 +91,7 @@ function sendHostRasterBudgetToWindow(window: BrowserWindow, snapshot: IHostRast
         sendHostEvent(webContents, HOST_PLATFORM_FEATURE.eventChannels.onRasterBudgetChange, snapshot);
         lastSentRasterBudgetByWindow.set(window, snapshot);
     } catch (error) {
-        logger.warn(`Failed to send host raster budget update: ${getErrorMessage(error)}`);
+        logger.warn('Failed to send host raster budget update', {error: getErrorMessage(error)});
     }
 }
 
@@ -134,13 +134,13 @@ function readScaleFactorForWindow(window: BrowserWindow | null) {
             return display.scaleFactor;
         }
     } catch (error) {
-        logger.warn(`Failed to read window display scale factor: ${getErrorMessage(error)}`);
+        logger.warn('Failed to read window display scale factor', {error: getErrorMessage(error)});
     }
 
     try {
         return screen.getPrimaryDisplay().scaleFactor;
     } catch (error) {
-        logger.warn(`Failed to read primary display scale factor: ${getErrorMessage(error)}`);
+        logger.warn('Failed to read primary display scale factor', {error: getErrorMessage(error)});
         return 1;
     }
 }
@@ -184,7 +184,7 @@ function focusZenWindowContents(window: BrowserWindow) {
         window.focus();
         window.webContents.focus();
     } catch (error) {
-        logger.warn(`Failed to focus zen window contents: ${getErrorMessage(error)}`);
+        logger.warn('Failed to focus zen window contents', {error: getErrorMessage(error)});
     }
 }
 
@@ -199,7 +199,7 @@ function captureZenWindowPlacement(window: BrowserWindow) {
             wasMaximized: window.isMaximized(),
         });
     } catch (error) {
-        logger.warn(`Failed to capture pre-zen window placement: ${getErrorMessage(error)}`);
+        logger.warn('Failed to capture pre-zen window placement', {error: getErrorMessage(error)});
     }
 }
 
@@ -211,7 +211,7 @@ function resolveZenRestoreBounds(placement: IZenWindowPlacement) {
     try {
         return screen.getDisplayMatching(placement.bounds).workArea;
     } catch (error) {
-        logger.warn(`Failed to resolve maximized restore bounds: ${getErrorMessage(error)}`);
+        logger.warn('Failed to resolve maximized restore bounds', {error: getErrorMessage(error)});
         return placement.bounds;
     }
 }
@@ -230,7 +230,7 @@ function restoreZenWindowPlacement(window: BrowserWindow, options: {preservePlac
         window.setBounds(resolveZenRestoreBounds(placement), false);
         focusZenWindowContents(window);
     } catch (error) {
-        logger.warn(`Failed to restore pre-zen window placement: ${getErrorMessage(error)}`);
+        logger.warn('Failed to restore pre-zen window placement', {error: getErrorMessage(error)});
     }
 
     if (options.preservePlacement !== true) {
@@ -433,7 +433,7 @@ function broadcastHostEnvironmentForWindow(window: BrowserWindow) {
         sendHostEvent(window.webContents, HOST_PLATFORM_FEATURE.eventChannels.onEnvironmentChange, snapshot);
         state.lastSentSnapshot = snapshot;
     } catch (error) {
-        logger.warn(`Failed to send host environment update: ${getErrorMessage(error)}`);
+        logger.warn('Failed to send host environment update', {error: getErrorMessage(error)});
     }
 }
 
@@ -476,7 +476,7 @@ function broadcastHostZenModeForWindow(window: BrowserWindow, snapshot = snapsho
     try {
         sendHostEvent(window.webContents, HOST_PLATFORM_FEATURE.eventChannels.onZenModeChange, snapshot);
     } catch (error) {
-        logger.warn(`Failed to send host zen mode update: ${getErrorMessage(error)}`);
+        logger.warn('Failed to send host zen mode update', {error: getErrorMessage(error)});
     }
 }
 
@@ -557,7 +557,7 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
 
         event.preventDefault();
         void setHostZenModeForWindow(window, false).catch((error: unknown) => {
-            logger.warn(`Failed to exit zen mode from Escape key: ${getErrorMessage(error)}`);
+            logger.warn('Failed to exit zen mode from Escape key', {error: getErrorMessage(error)});
         });
     };
 

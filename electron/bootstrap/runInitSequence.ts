@@ -136,7 +136,7 @@ export function createStartupExternalOpenClaimTracker(
 
         const paths = Array.from(claim);
         options.externalOpenManager.acknowledgeClaimedOpenPaths(paths);
-        options.logger.warn(`Requeued ${paths.length} unacknowledged startup external open path(s) after ${reason}`);
+        options.logger.warn('Requeued unacknowledged startup external open paths', {pathCount: paths.length, reason});
     }
 
     function track(sender: WebContents, paths: string[]) {
@@ -236,7 +236,7 @@ async function bootDevDockIcon(options: IRunInitSequenceOptions) {
         try {
             app.dock?.hide();
         } catch (error) {
-            logger.warn(`Failed to hide dock before window creation in automation mode: ${getErrorMessage(error)}`);
+            logger.warn('Failed to hide dock before window creation in automation mode', {errorMessage: getErrorMessage(error)});
         }
         app.hide();
     }
@@ -251,7 +251,7 @@ async function bootDevDockIcon(options: IRunInitSequenceOptions) {
         app.dock?.setIcon(devDockIcon ?? devDockIconPath);
         app.dock?.setBadge(devDockBadgeText);
     } catch (error) {
-        logger.warn(`Failed to set dock icon: ${getErrorMessage(error)}`);
+        logger.warn('Failed to set dock icon', {errorMessage: getErrorMessage(error)});
     }
 }
 
@@ -304,10 +304,14 @@ function bootIpc(
             }
         })()
             .catch((error: unknown) => {
-                logger.error(`Failed to create a workspace recovery window: ${getErrorMessage(error)}`, {
-                    code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
-                    cause: error,
-                });
+                logger.error(
+                    'Failed to create a workspace recovery window',
+                    {
+                        code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
+                        cause: error,
+                    },
+                    {errorMessage: getErrorMessage(error)},
+                );
             })
             .finally(() => {
                 recoveryWindowCreationInFlight = null;
@@ -415,7 +419,7 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
                       run: async () => {
                           const removed = await cleanupStaleAppTempNamespaces();
                           if (removed > 0) {
-                              logger.info(`Removed stale EVB app temp namespaces: ${removed}`);
+                              logger.info('Removed stale EVB app temp namespaces', {removed});
                           }
                       },
                   },
@@ -462,7 +466,7 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
             run: async () => {
                 const result = await cleanupStaleWorkingCopyDirectories();
                 if (result.removedDirectories > 0) {
-                    logger.info(`Removed stale working-copy directories: ${result.removedDirectories}`);
+                    logger.info('Removed stale working-copy directories', {removedDirectories: result.removedDirectories});
                 }
             },
         },
@@ -483,7 +487,10 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
                         await step.run();
                         options.logStartupPhase(`Post-renderer startup maintenance step completed: ${step.label}`);
                     } catch (error) {
-                        logger.warn(`Post-renderer startup maintenance failed for ${step.label}: ${getErrorMessage(error)}`);
+                        logger.warn('Post-renderer startup maintenance step failed', {
+                            stepLabel: step.label,
+                            errorMessage: getErrorMessage(error),
+                        });
                         options.logStartupPhase(`Post-renderer startup maintenance step failed: ${step.label}`);
                     }
                 }
@@ -587,10 +594,14 @@ function bootWindowLifecycle(options: IRunInitSequenceOptions, startupExternalOp
 
         if (!hasWindows()) {
             void createWindow().catch((error) => {
-                logger.error(`Failed to create window on activate: ${getErrorMessage(error)}`, {
-                    code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
-                    cause: error,
-                });
+                logger.error(
+                    'Failed to create window on activate',
+                    {
+                        code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
+                        cause: error,
+                    },
+                    {errorMessage: getErrorMessage(error)},
+                );
             });
             return;
         }
@@ -616,7 +627,7 @@ async function bootMainWindow(options: IRunInitSequenceOptions) {
                 app.dock.hide();
             }
         } catch (error) {
-            logger.warn(`Failed to hide dock in automation mode: ${getErrorMessage(error)}`);
+            logger.warn('Failed to hide dock in automation mode', {errorMessage: getErrorMessage(error)});
         }
         app.hide();
     }
@@ -627,10 +638,14 @@ async function bootUpdates(options: IRunInitSequenceOptions) {
         await options.initializeUpdates(options.broadcastUpdateStatus);
         options.logStartupPhase('Update service initialized');
     } catch (error) {
-        options.logger.error(`Failed to initialize updates: ${getErrorMessage(error)}`, {
-            code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
-            cause: error,
-        });
+        options.logger.error(
+            'Failed to initialize updates',
+            {
+                code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
+                cause: error,
+            },
+            {errorMessage: getErrorMessage(error)},
+        );
     }
 }
 
@@ -639,10 +654,14 @@ function bootMenu(options: IRunInitSequenceOptions) {
         options.setupMenu();
         options.logStartupPhase('Application menu initialized from cached data');
     } catch (error) {
-        options.logger.error(`Failed to initialize application menu: ${getErrorMessage(error)}`, {
-            code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
-            cause: error,
-        });
+        options.logger.error(
+            'Failed to initialize application menu',
+            {
+                code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
+                cause: error,
+            },
+            {errorMessage: getErrorMessage(error)},
+        );
     }
 }
 
@@ -653,10 +672,14 @@ export async function runInitSequence(options: IRunInitSequenceOptions) {
     // te() serves English until the locale bundle resolves, and nothing before the menu
     // renders localized text, so the non-English chunk load must not delay the window.
     const electronTranslationsReady = options.initializeElectronTranslations().catch((error: unknown) => {
-        options.logger.error(`Failed to initialize Electron translations: ${getErrorMessage(error)}`, {
-            code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
-            cause: error,
-        });
+        options.logger.error(
+            'Failed to initialize Electron translations',
+            {
+                code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
+                cause: error,
+            },
+            {errorMessage: getErrorMessage(error)},
+        );
     });
     await options.initializeResourceRuntime();
     await bootDevDockIcon(options);
@@ -678,15 +701,23 @@ export async function runInitSequence(options: IRunInitSequenceOptions) {
             options.updateRecentFilesMenu();
             options.logStartupPhase('Application menu patched after recent files refresh');
         } catch (error) {
-            options.logger.error(`Failed to initialize recent files cache: ${getErrorMessage(error)}`, {
-                code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
-                cause: error,
-            });
+            options.logger.error(
+                'Failed to initialize recent files cache',
+                {
+                    code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
+                    cause: error,
+                },
+                {errorMessage: getErrorMessage(error)},
+            );
         }
     })().catch((error) => {
-        options.logger.error(`Failed to initialize application menu: ${getErrorMessage(error)}`, {
-            code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
-            cause: error,
-        });
+        options.logger.error(
+            'Failed to initialize application menu',
+            {
+                code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
+                cause: error,
+            },
+            {errorMessage: getErrorMessage(error)},
+        );
     });
 }

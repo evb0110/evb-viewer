@@ -85,14 +85,18 @@ function installPreloadDocumentRevisionBridge(context: IFeatureRegistrationConte
             void import('@electron/features/ocr/public')
                 .then(({cancelOcrJobsForWorkingCopy}) => cancelOcrJobsForWorkingCopy(event.documentRef, reason))
                 .catch((error: unknown) => {
-                    featureRegistrationLogger.warn(`Failed to invalidate OCR on document revision: ${getErrorMessage(error)}`);
+                    featureRegistrationLogger.warn('Failed to invalidate OCR on document revision', {
+                        errorMessage: getErrorMessage(error),
+                    });
                 });
         }
         if (context.isSubsystemLoaded?.('search')) {
             void import('@electron/features/search/public')
                 .then(({searchService}) => searchService.cancelRequestsForPdfPath(event.documentRef, reason))
                 .catch((error: unknown) => {
-                    featureRegistrationLogger.warn(`Failed to invalidate search on document revision: ${getErrorMessage(error)}`);
+                    featureRegistrationLogger.warn('Failed to invalidate search on document revision', {
+                        errorMessage: getErrorMessage(error),
+                    });
                 });
         }
     });
@@ -358,9 +362,10 @@ export const FEATURE_REGISTRATION_DESCRIPTORS: readonly IFeatureRegistrationDesc
                                 // Ignore port cleanup failures after load error.
                             }
                         }
-                        featureRegistrationLogger.warn(
-                            `[ipc] failed to load ${DOCUMENTS_CHANNELS.fileSavePdfDataPort}: ${getErrorMessage(error)}`,
-                        );
+                        featureRegistrationLogger.warn('[ipc] Failed to load save PDF data port', {
+                            channel: DOCUMENTS_CHANNELS.fileSavePdfDataPort,
+                            errorMessage: getErrorMessage(error),
+                        });
                     },
                 );
             });

@@ -61,10 +61,14 @@ export async function setElectronLocale(locale: TLocale) {
         activeLocale = resolvedLocale;
         activeMessages = messages;
     } catch (error) {
-        logger.error(`Failed to load Electron locale ${resolvedLocale}: ${getErrorMessage(error)}`, {
-            code: 'MAIN_ELECTRON_LOCALE_LOAD_FAILED',
-            cause: error,
-        });
+        logger.error(
+            'Failed to load Electron locale',
+            {
+                code: 'MAIN_ELECTRON_LOCALE_LOAD_FAILED',
+                cause: error,
+            },
+            {locale: resolvedLocale, error: getErrorMessage(error)},
+        );
         if (requestGeneration !== localeRequestGeneration) {
             return;
         }
@@ -78,7 +82,7 @@ export async function initializeElectronTranslations() {
         const settings = await loadSettings();
         await setElectronLocale(settings.locale);
     } catch (error) {
-        logger.warn(`Failed to initialize Electron translations: ${getErrorMessage(error)}`);
+        logger.warn('Failed to initialize Electron translations', {error: getErrorMessage(error)});
         activeLocale = DEFAULT_LOCALE;
         activeMessages = en;
     }

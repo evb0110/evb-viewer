@@ -431,10 +431,14 @@ function createScanCleanupJobRegistry(): TScanCleanupJobRegistry {
             const existingFailure = getWorkerTaskFailureReceipt(cause);
             const failure =
                 existingFailure ??
-                scanCleanupJobLogger.error(`Scan cleanup job failed: ${message}`, {
-                    code: 'MAIN_SCAN_CLEANUP_FAILED',
-                    cause,
-                });
+                scanCleanupJobLogger.error(
+                    'Scan cleanup job failed',
+                    {
+                        code: 'MAIN_SCAN_CLEANUP_FAILED',
+                        cause,
+                    },
+                    {message},
+                );
             return {
                 code: classifyPreviewError(cause, false),
                 message,
@@ -685,7 +689,7 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
         })
             .then(() => undefined)
             .catch((error) => {
-                scanCleanupJobLogger.warn(`Could not recover abandoned scan-cleanup scratch directories: ${getErrorMessage(error)}`);
+                scanCleanupJobLogger.warn('Could not recover abandoned scan-cleanup scratch directories', {error: getErrorMessage(error)});
             });
         return abandonedScratchRecoveryPromise;
     };
@@ -1052,15 +1056,15 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                     job.markCommitStarted();
                                     if (completedCheckpointEntryDir !== null) {
                                         await reclaimScanCleanupCheckpoint(checkpointDir, completedCheckpointEntryDir).catch((error) => {
-                                            scanCleanupJobLogger.warn(
-                                                `Could not remove completed scan-cleanup checkpoint: ${getErrorMessage(error)}`,
-                                            );
+                                            scanCleanupJobLogger.warn('Could not remove completed scan-cleanup checkpoint', {
+                                                error: getErrorMessage(error),
+                                            });
                                         });
                                     }
                                     await recordScanCleanupCompletedOutput(outputPdfPath).catch((error) => {
-                                        scanCleanupJobLogger.warn(
-                                            `Could not journal completed scan-cleanup output: ${getErrorMessage(error)}`,
-                                        );
+                                        scanCleanupJobLogger.warn('Could not journal completed scan-cleanup output', {
+                                            error: getErrorMessage(error),
+                                        });
                                     });
                                     const completedPageMetadata = resolveCompletedPageMetadata(request, summary.inputPages);
                                     return {
@@ -1092,7 +1096,7 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                 errorCode === SCAN_CLEANUP_STREAMING_EVIDENCE_ERROR_CODE
                             ) {
                                 retainRunArtifacts = true;
-                                scanCleanupJobLogger.warn(`Retaining invalid scan-cleanup output for diagnostics: ${scratchPath}`);
+                                scanCleanupJobLogger.warn('Retaining invalid scan-cleanup output for diagnostics', {scratchPath});
                             }
                             if (!retainRunArtifacts) {
                                 await rm(dirname(outputPdfPath), {
@@ -1100,7 +1104,7 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                     force: true,
                                 }).catch(() => undefined);
                             } else {
-                                scanCleanupJobLogger.warn(`Retaining scan-cleanup output artifacts: ${dirname(outputPdfPath)}`);
+                                scanCleanupJobLogger.warn('Retaining scan-cleanup output artifacts', {outputDir: dirname(outputPdfPath)});
                             }
                             throw error;
                         } finally {
@@ -1109,7 +1113,7 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                     recursive: true,
                                     force: true,
                                 }).catch((error) => {
-                                    scanCleanupJobLogger.warn(`Could not remove scan-cleanup run scratch: ${getErrorMessage(error)}`);
+                                    scanCleanupJobLogger.warn('Could not remove scan-cleanup run scratch', {error: getErrorMessage(error)});
                                 });
                             }
                             await detectionResultStoreLease?.release();

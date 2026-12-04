@@ -433,9 +433,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
             throw new Error('Compact DjVu export did not establish source identity');
         }
         await assertDjvuSourceIdentity(options.djvuPath, sourceIdentity, options.signal);
-        logger.info(
-            `[${options.jobId}] Compact DjVu PDF manifest ready: ${bitonalCount} bitonal, ${layeredCount} layered, ${layeredColorCount} layered-color, ${photoCount} photo page(s)`,
-        );
+        logger.info('Compact DjVu PDF manifest ready', {jobId: options.jobId, bitonalCount, layeredCount, layeredColorCount, photoCount});
 
         const wasmPath = resolveHostPdfImageCombineWasmPath();
         if (!wasmPath) {
@@ -685,7 +683,7 @@ async function readDjvuPageStructures(
         closeSync(fileDescriptor);
         fileDescriptor = null;
         if (rawStructures.length > 0) {
-            logger.debug(`[${jobId}] Read DjVu native layer structure for ${rawStructures.length} page(s)`);
+            logger.debug('Read DjVu native layer structure', {jobId, pageCount: rawStructures.length});
         }
         return outputPath;
     } catch (error) {
@@ -1194,7 +1192,7 @@ async function readNativeNetpbmProbe(
         if (options?.signal?.aborted || isAbortError(error) || (error instanceof PdfImageCombineHostNativeError && error.cancelled)) {
             throw createAbortError('DjVu conversion canceled');
         }
-        logger.debug(`Host WASM Netpbm probe failed for "${path}", using JS fallback: ${getErrorMessage(error)}`);
+        logger.debug('Host WASM Netpbm probe failed, using JS fallback', {path, error: getErrorMessage(error)});
         return null;
     }
 }

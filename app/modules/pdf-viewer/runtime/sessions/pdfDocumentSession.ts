@@ -648,7 +648,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }),
         );
         if (isCurrent() && failedPageCount > 0) {
-            BrowserLogger.warn('pdf-document', `Unable to measure ${failedPageCount} PDF pages`, firstFailure);
+            BrowserLogger.warn('pdf-document', 'Unable to measure PDF pages', {failedPageCount, error: firstFailure});
         }
         if (!isCurrent()) {
             return;

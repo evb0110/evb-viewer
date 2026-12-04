@@ -529,7 +529,14 @@ describe('scan cleanup renderer preference store', () => {
         await Promise.resolve();
 
         expect(capability.value.updateSettings).not.toHaveBeenCalled();
-        expect(warning).toHaveBeenCalledWith('scan-cleanup', expect.stringContaining('persist'), expect.any(Function));
+        const message = 'Cannot access document preferences without the authoritative source SHA-256';
+        expect(warning).toHaveBeenCalledWith('scan-cleanup', message, expect.any(Function));
+        const payload = warning.mock.calls.find(([section, loggedMessage]) => section === 'scan-cleanup' && loggedMessage === message)?.[2];
+        expect(typeof payload === 'function' ? payload() : payload).toEqual({
+            action: 'persist',
+            reason: 'missing-authoritative-source-sha256',
+            hasLegacyDocumentKey: true,
+        });
         warning.mockRestore();
     });
 

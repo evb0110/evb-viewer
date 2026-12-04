@@ -49,12 +49,12 @@ export const usePdfAppAnnotationHistory = (options: {
         notifyAfterReplay('emit annotation history state', emitCombinedState);
     }
 
-    function notifyAfterReplay(message: string, notify: () => void) {
+    function notifyAfterReplay(action: string, notify: () => void) {
         try {
             notify();
         } catch (error) {
             try {
-                BrowserLogger.warn('annotations', `Failed to ${message} after replay`, error);
+                BrowserLogger.warn('annotations', 'Annotation history callback failed', {action, error});
             } catch {
                 // Diagnostics must not turn a successful replay into a failure.
             }

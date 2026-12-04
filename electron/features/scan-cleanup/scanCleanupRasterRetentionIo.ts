@@ -59,7 +59,7 @@ export function closeScanCleanupPageSizeStores(document: IRetainedDocument, pend
     const closing = Promise.all(
         [...stores].map((store) =>
             store.close().catch((error) => {
-                logger.warn(`Scan cleanup could not close the raster page-size store: ${getErrorMessage(error)}`);
+                logger.warn('Scan cleanup could not close the raster page-size store', {error: getErrorMessage(error)});
             }),
         ),
     ).then(() => undefined);
@@ -152,7 +152,7 @@ export function createScanCleanupRasterRemovalCoordinator(input: {
                 force: true,
                 recursive: true,
             })
-            .catch((error) => logger.warn(`Failed to drop a retained scan cleanup raster: ${getErrorMessage(error)}`));
+            .catch((error) => logger.warn('Failed to drop a retained scan cleanup raster', {error: getErrorMessage(error)}));
     const remove = (path: string) => {
         const cleanup: Promise<void> = input.enqueue(path, async () => {
             await removeQuietly(path);

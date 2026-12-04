@@ -496,7 +496,7 @@ function notifyRevisionChanged(entry: IOpenDocument, previousToken: TDocumentRev
         try {
             listener(event);
         } catch (error) {
-            log.debug(`Failed to notify a document revision listener: ${getErrorMessage(error)}`);
+            log.debug('Failed to notify a document revision listener', {errorMessage: getErrorMessage(error)});
         }
     }
     return event;
@@ -1105,9 +1105,10 @@ function materializePin(pin: IPinnedRevision) {
                 pin.state = 'unavailable';
                 pin.error = error;
             }
-            log.warn(`A pinned document revision could not be kept: ${getErrorMessage(error)}`, {
+            log.warn('A pinned document revision could not be kept', {
                 ref: pin.entry.ref,
                 revision: pin.revisionToken,
+                errorMessage: getErrorMessage(error),
             });
         }
     })();
@@ -1312,7 +1313,7 @@ function collected() {
     collection ??= (async () => {
         // No pin outlives its run, so every copy there is one a crash or a reader that would not stop left.
         await rm(pinnedRevisionsDirectory(), {recursive: true, force: true}).catch((error: unknown) =>
-            log.warn(`Kept pinned revisions an earlier run left: ${getErrorMessage(error)}`),
+            log.warn('Kept pinned revisions an earlier run left', {errorMessage: getErrorMessage(error)}),
         );
         if (normalizedStorePaths) {
             normalizedStorePaths.pinnedRevisionsDir = null;
@@ -1331,7 +1332,11 @@ function collected() {
                 continue;
             }
             const kept = (error: unknown) =>
-                log.warn(`Document ${DOCUMENTS_DIR}/${id} kept an interrupted save for later: ${getErrorMessage(error)}`);
+                log.warn('Kept an interrupted document save for later', {
+                    directory: DOCUMENTS_DIR,
+                    documentId: id,
+                    errorMessage: getErrorMessage(error),
+                });
             // Opening keeps a save it cannot settle recorded without failing; the reason is told here. Desktop
             // publication always settles.
             const {publication} = docStore;
@@ -1353,11 +1358,11 @@ function collected() {
         // Nothing is open yet, so every directory is the collection's to decide.
         const result = await collectDocuments(docStore, () => Promise.resolve(() => undefined));
         for (const {path, error} of result.unreadable) {
-            log.warn(`Kept recovery data that cannot be read: ${path}: ${getErrorMessage(error)}`);
+            log.warn('Kept recovery data that cannot be read', {path, errorMessage: getErrorMessage(error)});
         }
         return result;
     })().catch((error: unknown) => {
-        log.warn(`Document collection stopped: ${getErrorMessage(error)}`);
+        log.warn('Document collection stopped', {errorMessage: getErrorMessage(error)});
         return {removed: [], unsaved: [], held: [], unreadable: []};
     });
     return collection;

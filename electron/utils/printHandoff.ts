@@ -1202,7 +1202,7 @@ async function waitForPrintSurfacePainted(printWindow: BrowserWindow, signal?: A
                 return true;
             }
         } catch (error) {
-            logger.debug(`Print surface paint probe failed: ${getErrorMessage(error)}`);
+            logger.debug('Print surface paint probe failed', {errorMessage: getErrorMessage(error)});
         }
         await waitForPrintHandoffDelay(PRINT_SURFACE_PROBE_INTERVAL_MS, signal);
     }
@@ -1215,9 +1215,9 @@ function revealPrintWindowForNativeDialog(printWindow: BrowserWindow, painted: b
     }
 
     if (!painted) {
-        logger.warn(
-            `Print surface did not paint within ${PRINT_SURFACE_READY_TIMEOUT_MS}ms; opening the native dialog with the visible fallback`,
-        );
+        logger.warn('Print surface did not paint in time; opening the native dialog with the visible fallback', {
+            timeoutMs: PRINT_SURFACE_READY_TIMEOUT_MS,
+        });
     }
     // Chromium needs a compositor-visible PDF plugin window on macOS, but the
     // native print sheet does not need its dark backing surface to be visible.
@@ -1466,7 +1466,7 @@ function runNativePrintDialog(
             try {
                 onNativeDialogOpened?.();
             } catch (error) {
-                logger.warn(`Failed to report native print dialog handoff: ${getErrorMessage(error)}`);
+                logger.warn('Failed to report native print dialog handoff', {errorMessage: getErrorMessage(error)});
             }
         } catch (error) {
             finish({
@@ -1498,7 +1498,7 @@ export async function openNativePrintDialogForPath(
                     error: 'Print handoff canceled',
                 };
             }
-            logger.warn(`Failed to open macOS PDF print dialog: ${getErrorMessage(error)}`);
+            logger.warn('Failed to open macOS PDF print dialog', {errorMessage: getErrorMessage(error)});
             return {
                 success: false,
                 error: getErrorMessage(error),
@@ -1583,7 +1583,7 @@ export async function openNativePrintDialogForPath(
                 error: 'Print handoff canceled',
             };
         }
-        logger.warn(`Failed to open native print dialog: ${getErrorMessage(error)}`);
+        logger.warn('Failed to open native print dialog', {errorMessage: getErrorMessage(error)});
         return {
             success: false,
             error: error instanceof Error ? getErrorMessage(error) : 'Failed to open native print dialog',

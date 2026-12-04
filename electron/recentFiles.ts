@@ -111,7 +111,7 @@ const recentFilesDataSchema = v.pipe(
         files: files.flatMap((candidate, index) => {
             const parsed = v.safeParse(recentFileSchema, candidate, {abortEarly: true});
             if (!parsed.success) {
-                logger.warn(`Dropped invalid recent file entry ${index}`);
+                logger.warn('Dropped invalid recent file entry', {index});
                 return [];
             }
             return [parsed.output];
@@ -246,15 +246,17 @@ async function tryBootstrapRecentFiles(bootstrapPath: string): Promise<TRecentFi
         };
         await saveRecentFilesData(migratedData);
         if (STARTUP_TRACE_ENABLED) {
-            logger.info(
-                `[startup] recentFiles bootstrap (${filtered.files.length} file(s) from ${bootstrapPath}, ` +
-                    `removedMissing=${filtered.removedMissingCount}, unreadable=${filtered.unreadableCount})`,
-            );
+            logger.info('[startup] recentFiles bootstrap', {
+                fileCount: filtered.files.length,
+                bootstrapPath,
+                removedMissingCount: filtered.removedMissingCount,
+                unreadableCount: filtered.unreadableCount,
+            });
         }
         return migratedData;
     } catch (bootstrapError) {
         if (!isErrnoException(bootstrapError) || bootstrapError.code !== 'ENOENT') {
-            logger.warn(`Failed to bootstrap recent files from ${bootstrapPath}: ${getErrorMessage(bootstrapError)}`);
+            logger.warn('Failed to bootstrap recent files', {bootstrapPath, error: getErrorMessage(bootstrapError)});
         }
         return null;
     }
@@ -286,10 +288,14 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
             const bootstrapData = await loadBootstrapRecentFilesData();
             return bootstrapData ?? emptyRecentFilesData();
         }
-        const receipt = logger.error(`Failed to read recent files: ${getErrorMessage(err)}`, {
-            code: 'MAIN_RECENT_FILES_LOAD_FAILED',
-            cause: err,
-        });
+        const receipt = logger.error(
+            'Failed to read recent files',
+            {
+                code: 'MAIN_RECENT_FILES_LOAD_FAILED',
+                cause: err,
+            },
+            {error: getErrorMessage(err)},
+        );
         throw attachFailureReceipt(err, receipt);
     }
 
@@ -298,20 +304,28 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
         const parsed: unknown = JSON.parse(content);
         normalizedData = v.parse(recentFilesDataSchema, parsed, {abortEarly: true});
     } catch (err) {
-        const receipt = logger.error(`Failed to load recent files: ${getErrorMessage(err)}`, {
-            code: 'MAIN_RECENT_FILES_LOAD_FAILED',
-            cause: err,
-        });
+        const receipt = logger.error(
+            'Failed to load recent files',
+            {
+                code: 'MAIN_RECENT_FILES_LOAD_FAILED',
+                cause: err,
+            },
+            {error: getErrorMessage(err)},
+        );
         const emptyData = emptyRecentFilesData();
         try {
             const quarantinePath = await quarantineCorruptFile(storagePath);
             await saveRecentFilesData(emptyData);
-            logger.warn(`Quarantined corrupt recent-files state at ${quarantinePath ?? storagePath}`);
+            logger.warn('Quarantined corrupt recent-files state', {path: quarantinePath ?? storagePath});
         } catch (recoveryError) {
-            logger.error(`Failed to recover corrupt recent files: ${getErrorMessage(recoveryError)}`, {
-                code: 'MAIN_RECENT_FILES_RECOVERY_FAILED',
-                cause: recoveryError,
-            });
+            logger.error(
+                'Failed to recover corrupt recent files',
+                {
+                    code: 'MAIN_RECENT_FILES_RECOVERY_FAILED',
+                    cause: recoveryError,
+                },
+                {error: getErrorMessage(recoveryError)},
+            );
         }
         attachFailureReceipt(err, receipt);
         return emptyData;
@@ -326,7 +340,7 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
         try {
             await saveRecentFilesData(normalizedData);
         } catch (rewriteError) {
-            logger.warn(`Failed to persist canonicalized recent files: ${getErrorMessage(rewriteError)}`);
+            logger.warn('Failed to persist canonicalized recent files', {error: getErrorMessage(rewriteError)});
         }
     }
     return normalizedData;
@@ -339,10 +353,14 @@ async function saveRecentFilesData(data: TRecentFilesData) {
         await writeFile(tempPath, JSON.stringify(data, null, 2), 'utf-8');
         await atomicReplace(tempPath, storagePath);
     } catch (err) {
-        const receipt = logger.error(`Failed to save recent files: ${getErrorMessage(err)}`, {
-            code: 'MAIN_RECENT_FILES_SAVE_FAILED',
-            cause: err,
-        });
+        const receipt = logger.error(
+            'Failed to save recent files',
+            {
+                code: 'MAIN_RECENT_FILES_SAVE_FAILED',
+                cause: err,
+            },
+            {error: getErrorMessage(err)},
+        );
         try {
             await unlink(tempPath);
         } catch {
@@ -396,10 +414,11 @@ function refreshRecentFilesCache(): Promise<IRecentFile[]> {
         recentFilesCache = cloneRecentFiles(filtered.files);
         cacheTimestamp = Date.now();
         if (STARTUP_TRACE_ENABLED) {
-            logger.info(
-                `[startup] recentFiles:get disk refresh (${filtered.files.length} file(s), ` +
-                    `removedMissing=${filtered.removedMissingCount}, unreadable=${filtered.unreadableCount})`,
-            );
+            logger.info('[startup] recentFiles:get disk refresh', {
+                fileCount: filtered.files.length,
+                removedMissingCount: filtered.removedMissingCount,
+                unreadableCount: filtered.unreadableCount,
+            });
         }
         return cloneRecentFiles(recentFilesCache);
     });
@@ -433,7 +452,7 @@ function resolveRecentOriginalPathWithStore(
     // no longer maps to a file, dropping the entry is safer than leaking a
     // volatile store path into persistent Recent Files state.
     if (store.isWorkingCopyDocumentPath(filePath)) {
-        logger.warn(`Refusing to persist unmapped managed working-copy path as recent: ${filePath}`);
+        logger.warn('Refusing to persist unmapped managed working-copy path as recent', {filePath});
         return null;
     }
 
@@ -518,7 +537,7 @@ export async function getRecentFiles(): Promise<IRecentFile[]> {
     await operationsAtCallTime;
     if (Date.now() - cacheTimestamp < CACHE_TTL_MS) {
         if (STARTUP_TRACE_ENABLED) {
-            logger.info(`[startup] recentFiles:get cache hit (${recentFilesCache.length} file(s), +${Date.now() - startedAt}ms)`);
+            logger.info('[startup] recentFiles:get cache hit', {fileCount: recentFilesCache.length, elapsedMs: Date.now() - startedAt});
         }
         return cloneRecentFiles(recentFilesCache);
     }

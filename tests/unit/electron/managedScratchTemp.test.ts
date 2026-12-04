@@ -96,7 +96,7 @@ describe('managed scratch temp cleanup', () => {
         expect(existsSync(deadMarkedPath)).toBe(false);
         expect(existsSync(unmarkedManagedPath)).toBe(true);
         expect(existsSync(unrelatedPath)).toBe(true);
-        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up 1 stale managed scratch directory');
+        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up stale managed scratch directories', {deletedCount: 1});
     });
 
     it('puts back an original whose record names a pid an unrelated live process now holds', async () => {
@@ -354,7 +354,10 @@ describe('managed scratch temp cleanup', () => {
                 } finally {
                     await chmod(rootPath, 0o755);
                     expect(existsSync(retainedPath)).toBe(true);
-                    expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining(retainedPath));
+                    expect(mocks.logger.warn).toHaveBeenCalledWith('Keeping managed scratch for the stale sweep', {
+                        scratchPath: retainedPath,
+                        reason: expect.stringContaining('removal failed:'),
+                    });
                 }
             };
             await expect(runLocked(() => 'converted')).resolves.toBe('converted');
@@ -450,7 +453,9 @@ describe('managed scratch temp cleanup', () => {
         expect(existsSync(stagePath)).toBe(true);
         await expect(readFile(join(folder, 'report.pdf'), 'utf8')).resolves.toBe('report');
         expect(existsSync(recordPath)).toBe(true);
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining(recordPath));
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Keeping the entire managed scratch record because a line is unreadable', {
+            recordPath,
+        });
     });
 
     it('leaves the stages recorded by a live owner alone', async () => {

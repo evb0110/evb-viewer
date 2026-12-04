@@ -42,19 +42,19 @@ export function createWindowSecurity(options: ICreateWindowSecurityOptions) {
         const decision = inspectAllowedExternalUrl(url);
         if (!decision.ok) {
             if (decision.reason === 'unsupported-protocol') {
-                options.logger.warn(`Blocked ${source} URL with unsupported protocol: ${url}`);
+                options.logger.warn('Blocked URL with unsupported protocol', {source, url});
                 return;
             }
 
-            options.logger.warn(`Blocked ${source} URL with invalid value: ${url}`);
+            options.logger.warn('Blocked URL with invalid value', {source, url});
             return;
         }
         if (shouldThrottleExternalOpen(window, source)) {
-            options.logger.warn(`Blocked repeated ${source} URL open: ${decision.normalizedUrl}`);
+            options.logger.warn('Blocked repeated URL open', {source, normalizedUrl: decision.normalizedUrl});
             return;
         }
         void shell.openExternal(decision.normalizedUrl).catch((error) => {
-            options.logger.warn(`Failed to open external URL (${source}): ${getErrorMessage(error)}`);
+            options.logger.warn('Failed to open external URL', {source, errorMessage: getErrorMessage(error)});
         });
     }
 

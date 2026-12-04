@@ -55,7 +55,7 @@ export function quarantineWorkingCopy(workingCopyPath: string, reason: string) {
     // a user-visible runtime report while still reaching logs and telemetry.
     // The log carries the path the caller used, which is the one that appears in
     // the rest of that caller's log lines.
-    logger.warn(`Quarantined working copy "${workingCopyPath.trim()}": ${reason}`);
+    logger.warn('Quarantined working copy', {workingCopyPath: workingCopyPath.trim(), reason});
 }
 
 export function isWorkingCopyQuarantined(workingCopyPath: string) {

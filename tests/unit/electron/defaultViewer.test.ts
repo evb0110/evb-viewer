@@ -105,7 +105,7 @@ describe('default viewer prompt', () => {
         await promptSetDefaultViewer({} as never);
 
         expect(mocks.shell.openExternal).toHaveBeenCalledWith('ms-settings:defaultapps');
-        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to open Windows default apps settings: unsupported protocol');
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to open Windows default apps settings', {error: 'unsupported protocol'});
         expect(mocks.dialog.showMessageBox).toHaveBeenCalledTimes(2);
         expect(mocks.dialog.showMessageBox).toHaveBeenLastCalledWith(
             {},

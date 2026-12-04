@@ -87,7 +87,7 @@ export async function getDjvuMetadata(filePath: string, options: IDjvuMetadataOp
         if (isAbortError(error)) {
             throw error;
         }
-        logger.debug(`Failed to read DjVu metadata for ${filePath}: ${String(error)}`);
+        logger.debug('Failed to read DjVu metadata', {filePath, error: String(error)});
         return {};
     }
 }
@@ -143,7 +143,7 @@ export async function getDjvuResolution(filePath: string, options: IDjvuMetadata
         if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-        logger.debug(`Failed to read DjVu resolution for ${filePath}: ${String(error)}`);
+        logger.debug('Failed to read DjVu resolution', {filePath, error: String(error)});
         return DEFAULT_DJVU_SOURCE_DPI;
     }
 }
@@ -155,7 +155,7 @@ export async function getDjvuHasText(filePath: string, options: IDjvuMetadataOpt
         if (isAbortError(error)) {
             throw error;
         }
-        logger.debug(`Failed to detect DjVu text layer for ${filePath}: ${String(error)}`);
+        logger.debug('Failed to detect DjVu text layer', {filePath, error: String(error)});
         return false;
     }
 }

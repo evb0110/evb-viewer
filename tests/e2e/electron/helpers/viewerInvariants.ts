@@ -7,7 +7,7 @@ import type {
 } from '@app/modules/viewer-invariants/viewerInvariantTypes';
 import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 
-// The Settled definition in docs/architecture/behavior-contract.md.
+// Allow ten seconds for input and navigation to settle before checking the viewer.
 const DEFAULT_SETTLE_TIMEOUT_MS = 10_000;
 
 /**

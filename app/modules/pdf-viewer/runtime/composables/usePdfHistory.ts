@@ -63,15 +63,11 @@ export const usePdfHistory = (deps: {
     }
 
     function reportMissingTimelineSource(route: Extract<THistoryRoute, {kind: 'command'}>) {
-        BrowserLogger.warn(
-            HISTORY_LOG_SECTION,
-            `${route.direction === 'undo' ? 'Undo' : 'Redo'} requested but no timeline history source was available`,
-            {
-                direction: route.direction,
-                canUndo: canUndo.value,
-                canRedo: canRedo.value,
-            },
-        );
+        BrowserLogger.warn(HISTORY_LOG_SECTION, 'History command requested without a timeline history source', {
+            direction: route.direction,
+            canUndo: canUndo.value,
+            canRedo: canRedo.value,
+        });
     }
 
     async function runTimelineHistoryRoute(direction: THistoryDirection, runHistory: () => Promise<boolean>) {

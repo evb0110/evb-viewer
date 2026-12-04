@@ -212,7 +212,9 @@ describe('file-backed scan-cleanup settings store', () => {
         const quarantinedName = (await readdir(directory)).find((name) => /^scan-cleanup-settings\.json\.\d+\.corrupt$/u.test(name));
         expect(quarantinedName).toBeDefined();
         await expect(readFile(join(directory, quarantinedName!), 'utf8')).resolves.toBe(corruptRaw);
-        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Quarantined corrupt scan-cleanup settings'));
+        expect(logger.warn).toHaveBeenCalledWith('Quarantined corrupt scan-cleanup settings', {
+            path: join(directory, quarantinedName!),
+        });
     });
 
     it('quarantines an unsupported future schema and replaces it with defaults', async () => {
@@ -244,7 +246,9 @@ describe('file-backed scan-cleanup settings store', () => {
         const quarantinedName = (await readdir(directory)).find((name) => /^scan-cleanup-settings\.json\.\d+\.corrupt$/u.test(name));
         expect(quarantinedName).toBeDefined();
         await expect(readFile(join(directory, quarantinedName!), 'utf8')).resolves.toBe(futureRaw);
-        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Quarantined corrupt scan-cleanup settings'));
+        expect(logger.warn).toHaveBeenCalledWith('Quarantined corrupt scan-cleanup settings', {
+            path: join(directory, quarantinedName!),
+        });
     });
 
     it('quarantines settings whose document overrides are not an object', async () => {
@@ -274,7 +278,9 @@ describe('file-backed scan-cleanup settings store', () => {
         const quarantinedName = (await readdir(directory)).find((name) => /^scan-cleanup-settings\.json\.\d+\.corrupt$/u.test(name));
         expect(quarantinedName).toBeDefined();
         await expect(readFile(join(directory, quarantinedName!), 'utf8')).resolves.toBe(corruptRaw);
-        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Quarantined corrupt scan-cleanup settings'));
+        expect(logger.warn).toHaveBeenCalledWith('Quarantined corrupt scan-cleanup settings', {
+            path: join(directory, quarantinedName!),
+        });
     });
 
     it('reports repaired preferences when normalization drops malformed stored data', async () => {

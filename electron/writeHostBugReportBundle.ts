@@ -151,7 +151,7 @@ export async function writeHostBugReportBundle(
         }
     } catch (error) {
         // A missing screenshot must not lose the report that names the defect.
-        logger.warn(`Bug report screenshot failed: ${getErrorMessage(error)}`);
+        logger.warn('Bug report screenshot failed', {error: getErrorMessage(error)});
     }
 
     try {
@@ -159,10 +159,10 @@ export async function writeHostBugReportBundle(
     } catch (error) {
         // Retention is housekeeping. A bundle that is already on disk stays
         // reportable even when the old ones cannot be removed.
-        logger.warn(`Bug report retention failed: ${getErrorMessage(error)}`);
+        logger.warn('Bug report retention failed', {error: getErrorMessage(error)});
     }
 
-    logger.info(`Wrote bug report bundle ${directoryName}`);
+    logger.info('Wrote bug report bundle', {directoryName});
     return {
         directoryName,
         screenshotWritten,

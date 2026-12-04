@@ -183,7 +183,8 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         if (ack.accepted) {
             return;
         }
-        BrowserLogger.warn('agent', `Agent ${kind} response was not accepted`, {
+        BrowserLogger.warn('agent', 'Agent response was not accepted', {
+            kind,
             requestId,
             reason: ack.reason ?? 'unknown-request',
         });

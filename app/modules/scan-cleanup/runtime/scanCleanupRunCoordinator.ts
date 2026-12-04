@@ -930,7 +930,7 @@ async function surfacePendingCompletedOutputs(capability: NonNullable<ReturnType
     try {
         paths = (await capability.getPendingCompletedOutputs?.()) ?? [];
     } catch (error) {
-        BrowserLogger.warn('scan-cleanup', `Could not read completed output journal: ${getErrorMessage(error)}`);
+        BrowserLogger.warn('scan-cleanup', 'Could not read completed output journal', {error: getErrorMessage(error)});
         return;
     }
     for (const path of paths) {
@@ -947,7 +947,7 @@ async function surfacePendingCompletedOutputs(capability: NonNullable<ReturnType
             // entry stays for the next replay.
             if (reason === 'opened') {
                 await capability.acknowledgeCompletedOutputs?.([path]).catch((error) => {
-                    BrowserLogger.warn('scan-cleanup', `Could not acknowledge completed output journal: ${getErrorMessage(error)}`);
+                    BrowserLogger.warn('scan-cleanup', 'Could not acknowledge completed output journal', {error: getErrorMessage(error)});
                 });
             }
         } finally {

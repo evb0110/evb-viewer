@@ -70,9 +70,13 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
             return;
         }
         fatalShutdownForceTimer = setTimeout(() => {
-            options.logger.error(`Fatal shutdown exceeded deadline (${FATAL_SHUTDOWN_FORCE_EXIT_DELAY_MS}ms); forcing exit`, {
-                code: 'MAIN_SHUTDOWN_FAILED',
-            });
+            options.logger.error(
+                'Fatal shutdown exceeded deadline; forcing exit',
+                {
+                    code: 'MAIN_SHUTDOWN_FAILED',
+                },
+                {deadlineMs: FATAL_SHUTDOWN_FORCE_EXIT_DELAY_MS},
+            );
             fatalShutdownForceTimer = null;
             isQuittingAfterCleanup = true;
             options.app.exit(exitCode);
@@ -86,8 +90,9 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
         }
         gracefulQuitForceTimer = setTimeout(() => {
             options.logger.error(
-                `Best-effort shutdown cleanup exceeded deadline (${SHUTDOWN_CLEANUP_TIMEOUT_MS + GRACEFUL_QUIT_FORCE_EXIT_DELAY_MS}ms); forcing exit`,
+                'Best-effort shutdown cleanup exceeded deadline; forcing exit',
                 {code: 'MAIN_SHUTDOWN_FAILED'},
+                {deadlineMs: SHUTDOWN_CLEANUP_TIMEOUT_MS + GRACEFUL_QUIT_FORCE_EXIT_DELAY_MS},
             );
             isQuittingAfterCleanup = true;
             options.app.exit(1);
@@ -100,10 +105,14 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
             await options.runPreservationSteps(context);
         } catch (error) {
             context.preserveRecoveryState = true;
-            options.logger.error(`Shutdown preservation failed; retaining workspace recovery state: ${getErrorMessage(error)}`, {
-                code: 'MAIN_SHUTDOWN_FAILED',
-                cause: error,
-            });
+            options.logger.error(
+                'Shutdown preservation failed; retaining workspace recovery state',
+                {
+                    code: 'MAIN_SHUTDOWN_FAILED',
+                    cause: error,
+                },
+                {errorMessage: getErrorMessage(error)},
+            );
         }
 
         if (context.retryablePreservationFailure === true && !isFatalShutdownInProgress) {
@@ -118,16 +127,24 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
             await options.runBestEffortCleanupSteps(context);
         } catch (error) {
             if (isTimeoutError(error)) {
-                options.logger.error(`Best-effort shutdown cleanup timed out after ${SHUTDOWN_CLEANUP_TIMEOUT_MS}ms`, {
-                    code: 'MAIN_SHUTDOWN_FAILED',
-                    cause: error,
-                });
+                options.logger.error(
+                    'Best-effort shutdown cleanup timed out',
+                    {
+                        code: 'MAIN_SHUTDOWN_FAILED',
+                        cause: error,
+                    },
+                    {timeoutMs: SHUTDOWN_CLEANUP_TIMEOUT_MS},
+                );
                 return;
             }
-            options.logger.error(`Best-effort shutdown cleanup failed: ${getErrorMessage(error)}`, {
-                code: 'MAIN_SHUTDOWN_FAILED',
-                cause: error,
-            });
+            options.logger.error(
+                'Best-effort shutdown cleanup failed',
+                {
+                    code: 'MAIN_SHUTDOWN_FAILED',
+                    cause: error,
+                },
+                {errorMessage: getErrorMessage(error)},
+            );
         }
     }
 
@@ -169,10 +186,14 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
 
         void cleanupPromise
             .catch((error: unknown) => {
-                options.logger.error(`Shutdown cleanup rejected unexpectedly: ${getErrorMessage(error)}`, {
-                    code: 'MAIN_SHUTDOWN_FAILED',
-                    cause: error,
-                });
+                options.logger.error(
+                    'Shutdown cleanup rejected unexpectedly',
+                    {
+                        code: 'MAIN_SHUTDOWN_FAILED',
+                        cause: error,
+                    },
+                    {errorMessage: getErrorMessage(error)},
+                );
             })
             .then(async () => {
                 clearGracefulQuitForceTimer();
@@ -190,10 +211,14 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                     try {
                         await afterCleanup();
                     } catch (error) {
-                        options.logger.error(`Graceful quit post-cleanup action failed: ${getErrorMessage(error)}`, {
-                            code: 'MAIN_SHUTDOWN_FAILED',
-                            cause: error,
-                        });
+                        options.logger.error(
+                            'Graceful quit post-cleanup action failed',
+                            {
+                                code: 'MAIN_SHUTDOWN_FAILED',
+                                cause: error,
+                            },
+                            {errorMessage: getErrorMessage(error)},
+                        );
                         options.app.quit();
                     }
                     return;
@@ -275,8 +300,9 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
             if (!systemShutdownForceTimer) {
                 systemShutdownForceTimer = setTimeout(() => {
                     options.logger.error(
-                        `System shutdown preservation exceeded deadline (${SYSTEM_SHUTDOWN_TIMEOUT_MS}ms); forcing exit with recovery state retained`,
+                        'System shutdown preservation exceeded deadline; forcing exit with recovery state retained',
                         {code: 'MAIN_SHUTDOWN_FAILED'},
+                        {timeoutMs: SYSTEM_SHUTDOWN_TIMEOUT_MS},
                     );
                     clearGracefulQuitForceTimer();
                     systemShutdownForceTimer = null;

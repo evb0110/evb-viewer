@@ -172,7 +172,9 @@ describe('native tool path resolution', () => {
             }),
         ).toBe(bundledPath);
 
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring packaged native tool override'));
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Ignoring packaged native tool override because diagnostic paths are disabled', {
+            crateName: baseOptions.crateName,
+        });
     });
 
     it('logs and rejects packaged cwd-relative fallback candidates when the bundled path is missing', () => {
@@ -187,7 +189,10 @@ describe('native tool path resolution', () => {
             }),
         ).toBeNull();
 
-        expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring packaged native tool fallback'));
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Ignoring packaged native tool fallback because diagnostic paths are disabled', {
+            crateName: baseOptions.crateName,
+            unsafeFallbackPath: stagedPath,
+        });
     });
 
     it('allows packaged override and fallback diagnostics behind an explicit flag', () => {

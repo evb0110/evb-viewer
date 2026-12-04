@@ -92,9 +92,9 @@ export class CodexAppServerClient {
         kind: 'resource-cleanup',
         cancel: () => {
             void this.shutdown().catch((error) => {
-                logger.warn(
-                    `Failed to shut down Codex app-server during lifecycle cancellation: ${sanitizeAssistantProviderText(getErrorMessage(error))}`,
-                );
+                logger.warn('Failed to shut down Codex app-server during lifecycle cancellation', {
+                    error: sanitizeAssistantProviderText(getErrorMessage(error)),
+                });
             });
         },
     });
@@ -408,7 +408,7 @@ export class CodexAppServerClient {
             .map((line) => line.trim())
             .filter(Boolean);
         for (const line of lines) {
-            logger.info(`[app-server] ${sanitizeAssistantProviderText(line)}`);
+            logger.info('Codex app-server stderr', {line: sanitizeAssistantProviderText(line)});
         }
     }
 
@@ -426,7 +426,7 @@ export class CodexAppServerClient {
         try {
             parsed = JSON.parse(line);
         } catch (error) {
-            logger.warn(`Ignoring non-JSON app-server output: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
+            logger.warn('Ignoring non-JSON app-server output', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
             return;
         }
 
@@ -478,7 +478,7 @@ export class CodexAppServerClient {
 
     private handleServerRequest(request: Record<string, unknown>) {
         const method = typeof request.method === 'string' ? request.method : '';
-        logger.warn(`Denying unexpected Codex app-server request: ${sanitizeAssistantProviderText(method)}`);
+        logger.warn('Denying unexpected Codex app-server request', {method: sanitizeAssistantProviderText(method)});
         if (method === 'item/commandExecution/requestApproval') {
             this.respond(request.id, {decision: 'denied'});
             return;
@@ -528,9 +528,9 @@ export class CodexAppServerClient {
                 this.shutdownPromise = shutdownPromise;
             }
             void this.shutdownPromise.catch((terminationError) => {
-                logger.warn(
-                    `Failed to terminate Codex app-server after an error: ${sanitizeAssistantProviderText(getErrorMessage(terminationError))}`,
-                );
+                logger.warn('Failed to terminate Codex app-server after an error', {
+                    error: sanitizeAssistantProviderText(getErrorMessage(terminationError)),
+                });
             });
         }
     }
