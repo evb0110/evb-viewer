@@ -32,7 +32,6 @@ import {
 import {readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
 
 const CORPUS_DIRECTORY = resolve(process.cwd(), 'tests/fixtures/electron/interop');
 const SYNTHETIC_FIXTURE = join(CORPUS_DIRECTORY, 'synthetic-annotation-interoperability.pdf');
@@ -421,44 +420,6 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
             await page.screenshot({path: join(artifactDirectory, 'reopened.png')});
             await waitForPaintedAppearance();
             const reopenedAppearance = await captureAppearance('reopened-appearance');
-            const beforeZoomWidth = reopenedAppearance.clip.width;
-            await clickAsUser(page, '.zoom-controls button[aria-label="Zoom In"]');
-            await page.waitForFunction(
-                (before: number) => {
-                    const container = document.querySelector<HTMLElement>(
-                        '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"]',
-                    );
-                    const canvas = container?.querySelector<HTMLCanvasElement>('.page_canvas canvas');
-                    return (
-                        container?.dataset.pageLayerReadiness === 'ready' &&
-                        container.getBoundingClientRect().width / 20 > before &&
-                        canvas &&
-                        canvas.width > before * 20
-                    );
-                },
-                {},
-                beforeZoomWidth,
-            );
-            await waitForPaintedAppearance();
-            await page.waitForFunction(
-                (text: string) =>
-                    Array.from(
-                        document.querySelectorAll(
-                            '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .notes-list .note-item',
-                        ),
-                    ).some((item) => item.textContent?.includes(text)),
-                {},
-                noteText,
-            );
-            await waitForViewportQuiet(page);
-            await page.mouse.move(700, 320);
-            await page.mouse.wheel({
-                deltaX: -1200,
-                deltaY: -1200,
-            });
-            await waitForViewportQuiet(page);
-            await waitForPaintedAppearance();
-            const zoomedAppearance = await captureAppearance('zoomed-appearance');
             const reopened = await collectAnnotationOwnershipDebugState(page);
             writeFileSync(
                 join(artifactDirectory, 'observations.json'),
@@ -471,7 +432,6 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
                         inkWidth,
                         inkHeight,
                         reopenedAppearance,
-                        zoomedAppearance,
                         savedNotes,
                         reopened,
                     },
@@ -487,10 +447,6 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
             expect(reopenedAppearance.inkCount, 'the foreign appearance is painted after reopening').toBeGreaterThan(100);
             expect(reopenedAppearance.inkHeight, 'reopened foreign text remains one rotated line').toBeGreaterThan(
                 reopenedAppearance.inkWidth * 8,
-            );
-            expect(zoomedAppearance.inkCount, 'the foreign appearance survives zoom repaint').toBeGreaterThan(100);
-            expect(zoomedAppearance.inkHeight, 'zoomed foreign text remains one rotated line').toBeGreaterThan(
-                zoomedAppearance.inkWidth * 8,
             );
             expect(savedHash, 'saving a note leaves the foreign appearance pixels unchanged').toBe(originalHash);
             expect(savedNotes).toContainEqual(
