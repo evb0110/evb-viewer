@@ -649,6 +649,7 @@ describe('browser qpdf engine worker', () => {
         expect(normalizeTrailerId(rewrittenBlob.data.output)).toEqual(normalizeTrailerId(rewrittenBytes.data.output));
         // The input was read in blocks, never whole, and about twice at most for a rewrite.
         expect(Math.max(...reads)).toBeLessThanOrEqual(256 * 1024);
+        expect(reads.length).toBeGreaterThan(0);
         expect(Math.max(...reads)).toBeLessThan(pdf.byteLength);
         expect(reads.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(3 * pdf.byteLength);
     });
@@ -763,6 +764,7 @@ describe('browser qpdf engine worker', () => {
             isPartial: false,
             imageSummary: expect.objectContaining({imageCount: expect.any(Number)}),
         });
+        expect(reads.length).toBeGreaterThan(0);
         expect(Math.max(...reads)).toBeLessThan(pdf.byteLength);
     });
 });

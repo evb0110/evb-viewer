@@ -795,6 +795,8 @@ export async function prepareBrowserOptimizedPdfCandidate(
                 validation: optimized.validation,
             };
         }
+        const sha256 = await sha256Hex(optimized.bytes);
+        controller.signal.throwIfAborted();
         const stagedRef = await stageOptimizedBytes(run.fileName, optimized.bytes);
         const candidate: IStagedCandidate = {
             id: crypto.randomUUID(),
@@ -802,20 +804,33 @@ export async function prepareBrowserOptimizedPdfCandidate(
             revision: optimized.revision,
             sourceRef: optimized.sourceRef,
             stagedRef,
-            sha256: await sha256Hex(optimized.bytes),
+            sha256,
             validation: optimized.validation!,
             sizes: optimized.sizes,
             saving: false,
             previews: new AbortController(),
         };
-        if (controller.signal.aborted) {
-            await browserDocumentStore.remove(stagedRef).catch(() => undefined);
-            controller.signal.throwIfAborted();
+        let registered = false;
+        try {
+            if (controller.signal.aborted) {
+                controller.signal.throwIfAborted();
+            }
+            // A run for the same path that finished meanwhile is superseded by this one.
+            // Loop until no other candidate is indexed on `path` when registration commits synchronously.
+            while (stagedCandidateIdByPath.has(path)) {
+                await discardCandidateForPath(path);
+                if (controller.signal.aborted) {
+                    controller.signal.throwIfAborted();
+                }
+            }
+            stagedCandidates.set(candidate.id, candidate);
+            stagedCandidateIdByPath.set(path, candidate.id);
+            registered = true;
+        } finally {
+            if (!registered) {
+                await browserDocumentStore.remove(stagedRef).catch(() => undefined);
+            }
         }
-        // A run for the same path that finished meanwhile is superseded by this one.
-        await discardCandidateForPath(path);
-        stagedCandidates.set(candidate.id, candidate);
-        stagedCandidateIdByPath.set(path, candidate.id);
         return {
             ...candidate.sizes,
             outcome: 'ready',

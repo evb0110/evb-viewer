@@ -1,4 +1,4 @@
-import {open, rm, stat, writeFile} from 'fs/promises';
+import {rm, stat, writeFile} from 'fs/promises';
 import {join} from 'path';
 import {app} from 'electron';
 import * as v from 'valibot';
@@ -79,7 +79,6 @@ import {resolvePdfRasterDimensions, resolvePopplerPageRenderPlan, type IPopplerP
 const logger = createLogger('documents-pdfOptimization');
 const PDF_OPTIMIZE_RENDER_CHUNK_PAGES = 10;
 const PDF_OPTIMIZE_CLASSIFY_WINDOW_PAGES = 100;
-const NETPBM_HEADER_BYTES = 512;
 const BOX_EQUALITY_EPSILON = 1e-4;
 
 const OPTIMIZE_SKIPPABLE_PDF_RASTER_HOST_CODES: ReadonlySet<TPdfRasterFailureCode> = new Set([
@@ -249,29 +248,6 @@ interface IRenderedOptimizePage {
     pageNumber: number;
     path: string;
     plan: IPopplerPageRenderPlan;
-}
-
-/** Width and height in pixels from the Netpbm header the raster host writes. */
-async function readNetpbmDimensions(path: string) {
-    const handle = await open(path, 'r');
-    let header: string;
-    try {
-        const buffer = Buffer.alloc(NETPBM_HEADER_BYTES);
-        const {bytesRead} = await handle.read(buffer, 0, buffer.byteLength, 0);
-        header = buffer.toString('latin1', 0, bytesRead);
-    } finally {
-        await handle.close();
-    }
-    const fields = header.replace(/#[^\n]*\n/gu, ' ').match(/^P[56]\s+(\d+)\s+(\d+)\s+255\s/u);
-    const width = Number(fields?.[1]);
-    const height = Number(fields?.[2]);
-    if (!(width > 0 && height > 0)) {
-        throw new Error(`Rendered page is not an 8-bit Netpbm image: ${path}`);
-    }
-    return {
-        width,
-        height,
-    };
 }
 
 function hasFinitePositiveBox(
@@ -651,7 +627,7 @@ async function renderPdfRange(
     const markPageRendered = (pageNumber: number) => {
         if (!renderedPageNumbers.has(pageNumber)) {
             renderedPageNumbers.add(pageNumber);
-            onPageRendered(range.firstPage - 1 + renderedPageNumbers.size);
+            onPageRendered(renderedPageNumbers.size);
         }
     };
 
@@ -883,7 +859,6 @@ async function renderPdfRange(
 async function writeChunkManifest(renderedPages: readonly IRenderedOptimizePage[], manifestPath: string, raster: IOptimizeRasterSettings) {
     const lines: string[] = [];
     for (const renderedPage of renderedPages) {
-        await readNetpbmDimensions(renderedPage.path);
         const pageSize = [renderedPage.plan.widthPts.toFixed(6), renderedPage.plan.heightPts.toFixed(6)];
         lines.push(
             raster.encoding.kind === 'black-and-white'
@@ -898,7 +873,7 @@ async function assembleRenderedChunk(
     renderedPages: readonly IRenderedOptimizePage[],
     renderDir: string,
     chunkPath: string,
-    rangeLastPage: number,
+    assembledBeforeChunk: number,
     pageCount: number,
     raster: IOptimizeRasterSettings,
     context: IOptimizeProgressContext,
@@ -928,13 +903,7 @@ async function assembleRenderedChunk(
                 combineThreads: workerCount,
                 maxPages: renderedPages.length,
                 outputMode: 'file-backed',
-                onProgress: (progress) =>
-                    emitProgress(
-                        context,
-                        'assembling',
-                        progress.processed > 0 ? (renderedPages[progress.processed - 1]?.pageNumber ?? rangeLastPage) : 0,
-                        pageCount,
-                    ),
+                onProgress: (progress) => emitProgress(context, 'assembling', assembledBeforeChunk + progress.processed, pageCount),
                 ...(context.signal ? {signal: context.signal} : {}),
             }),
     );
@@ -1060,6 +1029,8 @@ async function renderScanPageReplacements(
         const channels: TPdfRasterChannels = encoding.kind === 'black-and-white' || encoding.grayscale ? 1 : 3;
         let classifiedUpTo = 0;
         let classifiedWindow = new Map<number, IClassifiedPage>();
+        let renderedPagesDone = 0;
+        let assembledPagesDone = 0;
         for (const range of createPageRanges(pageCount)) {
             context.signal?.throwIfAborted();
             if (range.firstPage > classifiedUpTo) {
@@ -1067,6 +1038,7 @@ async function renderScanPageReplacements(
                 classifiedWindow = await classifyPageImages(inputPath, tempDir, range.firstPage, windowEnd, signalOptions(context));
                 classifiedUpTo = windowEnd;
             }
+            const rangePageCount = range.lastPage - range.firstPage + 1;
             const renderDpiByPage = new Map<number, number>();
             for (let pageNumber = range.firstPage; pageNumber <= range.lastPage; pageNumber += 1) {
                 const page = classifiedWindow.get(pageNumber);
@@ -1078,9 +1050,14 @@ async function renderScanPageReplacements(
                     renderDpiByPage.set(pageNumber, dpi);
                 }
             }
+            const skippedInRange = rangePageCount - renderDpiByPage.size;
+            if (skippedInRange > 0) {
+                renderedPagesDone += skippedInRange;
+                assembledPagesDone += skippedInRange;
+                emitProgress(context, 'rendering', renderedPagesDone, pageCount);
+                emitProgress(context, 'assembling', assembledPagesDone, pageCount);
+            }
             if (renderDpiByPage.size === 0) {
-                emitProgress(context, 'rendering', range.lastPage, pageCount);
-                emitProgress(context, 'assembling', range.lastPage, pageCount);
                 continue;
             }
             const rangePageSizes = (await pageSizeStore.readRange(range.firstPage, range.lastPage + 1)).filter((page) =>
@@ -1095,6 +1072,9 @@ async function renderScanPageReplacements(
                 const plannedPages = pageSizes.map((pageSize) => planOptimizePdfRasterPage(pageSize, dpi));
                 for (const chunk of splitOptimizeRasterPageChunks(plannedPages, dpi, channels)) {
                     const chunkPath = join(tempDir, `chunk-${String(chunk.range.firstPage).padStart(6, '0')}.pdf`);
+                    const chunkPageCount = chunk.plannedPages.length;
+                    const renderedBeforeChunk = renderedPagesDone;
+                    const assembledAfterChunk = assembledPagesDone + chunkPageCount;
                     await usingManagedScratchScope('pdfExport-', tempDir, async (renderDir) => {
                         const renderedRange = await renderPdfRange(
                             inputPath,
@@ -1105,17 +1085,18 @@ async function renderScanPageReplacements(
                             raster,
                             expectedSourceWitness,
                             context,
-                            (processedCount) => emitProgress(context, 'rendering', processedCount, pageCount),
+                            (renderedInChunk) => emitProgress(context, 'rendering', renderedBeforeChunk + renderedInChunk, pageCount),
                         );
                         let chunkError: unknown;
                         try {
-                            emitProgress(context, 'rendering', chunk.range.lastPage, pageCount);
+                            renderedPagesDone = renderedBeforeChunk + chunkPageCount;
+                            emitProgress(context, 'rendering', renderedPagesDone, pageCount);
                             if (renderedRange.pages.length > 0) {
                                 await assembleRenderedChunk(
                                     renderedRange.pages,
                                     renderDir,
                                     chunkPath,
-                                    chunk.range.lastPage,
+                                    assembledPagesDone,
                                     pageCount,
                                     raster,
                                     context,
@@ -1128,6 +1109,8 @@ async function renderScanPageReplacements(
                                     });
                                 }
                             }
+                            assembledPagesDone = assembledAfterChunk;
+                            emitProgress(context, 'assembling', assembledPagesDone, pageCount);
                         } catch (error) {
                             chunkError = error;
                             throw error;
@@ -1139,7 +1122,6 @@ async function renderScanPageReplacements(
                     });
                 }
             }
-            emitProgress(context, 'assembling', range.lastPage, pageCount);
         }
     } catch (error) {
         rasterError = error;
@@ -1357,6 +1339,7 @@ export async function optimizePdfCandidateFile(
     candidatePath: string,
     options: IPdfOptimizeOptions,
     optimizeOptions: IOptimizePdfToFileOptions,
+    publish?: () => Promise<void>,
 ): Promise<IPdfOptimizeCandidateFile> {
     const resolved = resolvePdfOptimizeSettings(normalizePdfOptimizeOptions(options));
     const context: IOptimizeProgressContext = {
@@ -1387,11 +1370,13 @@ export async function optimizePdfCandidateFile(
             return {...result, outcome: 'invalid', optimizedBytes: null};
         }
         const optimizedBytes = (await stat(candidatePath)).size;
-        emitProgress(context, 'complete', 1, 1);
         if (optimizedBytes >= originalBytes) {
+            emitProgress(context, 'complete', 1, 1);
             return {...result, outcome: 'not-smaller', optimizedBytes};
         }
-        keepCandidate = true;
+        await publish?.();
+        emitProgress(context, 'complete', 1, 1);
+        keepCandidate = !publish;
         return {...result, outcome: 'ready', optimizedBytes};
     } finally {
         if (!keepCandidate) {
@@ -1412,16 +1397,10 @@ export async function optimizePdfToFile(
     optimizeOptions: IOptimizePdfToFileOptions,
 ): Promise<IPdfOptimizeResult> {
     const candidatePath = makeSiblingTempPath(outputPath);
-    try {
-        const {outcome, validation, ...sizes} = await optimizePdfCandidateFile(inputPath, candidatePath, options, optimizeOptions);
-        if (outcome !== 'ready') {
-            return {...sizes, outcome, path: null, validation};
-        }
-        await atomicReplace(candidatePath, outputPath, {
-            assertDestinationCurrent: () => assertDestinationWritable(outputPath),
-        });
-        return {...sizes, outcome: 'saved', path: requireDocumentRef(outputPath), validation};
-    } finally {
-        await rm(candidatePath, {force: true}).catch(() => undefined);
-    }
+    const {outcome, validation, ...sizes} = await optimizePdfCandidateFile(inputPath, candidatePath, options, optimizeOptions, () =>
+        atomicReplace(candidatePath, outputPath, {assertDestinationCurrent: () => assertDestinationWritable(outputPath)}),
+    );
+    return outcome === 'ready'
+        ? {...sizes, outcome: 'saved', path: requireDocumentRef(outputPath), validation}
+        : {...sizes, outcome, path: null, validation};
 }

@@ -207,8 +207,10 @@ describe('resolveEffectiveRenderDpi', () => {
         expect(resolveEffectiveRenderDpi(Number.NaN, 150)).toBe(150);
     });
 
-    it('clamps user caps to DPI bounds while preserving measured source DPI', () => {
-        expect(resolveEffectiveRenderDpi(null, 299.7)).toBe(300);
+    it('clamps user caps to DPI bounds while preserving measured source DPI without upscaling', () => {
+        expect(resolveEffectiveRenderDpi(null, 299.7)).toBe(299);
+        expect(resolveEffectiveRenderDpi(300, 149.6)).toBe(149);
+        expect(resolveEffectiveRenderDpi(300, 0.4)).toBeNull();
         expect(resolveEffectiveRenderDpi(null, 1200)).toBe(1200);
         expect(resolveEffectiveRenderDpi(null, 60)).toBe(60);
         expect(resolveEffectiveRenderDpi(300, 60)).toBe(60);

@@ -108,8 +108,17 @@ interface IStagedOptimizeCandidate {
 
 interface IActiveOptimizeRun {
     senderId: number;
+    documentRef: string | null;
     controller: AbortController;
     cancelGroup: string;
+}
+
+function isDocumentStillOpenWithRef(workingPath: string, senderId: number, expectedRef: string) {
+    try {
+        return requireOpenDocument(workingPath, senderId).ref === expectedRef;
+    } catch {
+        return false;
+    }
 }
 
 const candidates = new Map<string, IStagedOptimizeCandidate>();
@@ -228,6 +237,9 @@ export async function inspectPdfForOptimization(
             // A document Optimize refuses says so here, before the reader picks a preset.
             await assertPdfOptimizationEligible(physicalPath, undefined);
             const [{size}, report] = await Promise.all([stat(physicalPath), inspectPdfOptimize(physicalPath, {})]);
+            if (expected !== null) {
+                await assertWorkingCopyRevisionCurrent(path, expected, context.senderId);
+            }
             return {...omit(report, ['format']), fileBytes: size};
         },
         {ownerWebContentsId: context.senderId},
@@ -267,7 +279,12 @@ export async function prepareOptimizedPdfCandidate(
     if (activeRuns.has(key)) {
         throw new Error('An Optimize run with this request ID is already running');
     }
-    const run: IActiveOptimizeRun = {senderId, controller: new AbortController(), cancelGroup: `pdf-optimize:${senderId}:${requestId}`};
+    const run: IActiveOptimizeRun = {
+        senderId,
+        documentRef: null,
+        controller: new AbortController(),
+        cancelGroup: `pdf-optimize:${senderId}:${requestId}`,
+    };
     activeRuns.set(key, run);
     const {signal} = run.controller;
     let pinnedRef: TDocumentRef | null = null;
@@ -275,6 +292,7 @@ export async function prepareOptimizedPdfCandidate(
     let stored = false;
     try {
         const entry = await requireManagedWorkingCopy(path, senderId);
+        run.documentRef = entry.ref;
         const revisionToken = expected ?? (await getWorkingCopyRevision(path, senderId)).token;
         pinnedRef = await pinOpenDocumentRevision(path, revisionToken, senderId);
         signal.throwIfAborted();
@@ -326,11 +344,25 @@ export async function prepareOptimizedPdfCandidate(
             readers: 0,
             dropped: false,
         };
+        // A cancel, close, or document teardown that arrived before registration still wins.
+        signal.throwIfAborted();
+        if (!isDocumentStillOpenWithRef(path, senderId, entry.ref)) {
+            return notReadyResult('cancelled', options.preset);
+        }
         // One candidate per window and document: a new one replaces the last.
         const replaced = [...candidates.values()].filter((other) => other.senderId === senderId && other.documentRef === entry.ref);
         candidates.set(candidate.candidateId, candidate);
         stored = true;
         await Promise.all(replaced.map(dropCandidate));
+        if (
+            signal.aborted ||
+            candidate.dropped ||
+            candidates.get(candidate.candidateId) !== candidate ||
+            !isDocumentStillOpenWithRef(path, senderId, entry.ref)
+        ) {
+            await dropCandidate(candidate);
+            return notReadyResult('cancelled', options.preset);
+        }
         return {
             outcome: 'ready',
             candidateId: candidate.candidateId,
@@ -461,8 +493,15 @@ export async function saveOptimizedPdfCandidate(
         };
         await dropCandidate(candidate);
         allowOpenPath(savedPath, context.sender);
-        await addRecentFile(savedPath);
-        updateRecentFilesMenu();
+        try {
+            await addRecentFile(savedPath);
+            updateRecentFilesMenu();
+        } catch (recentError) {
+            logger.warn('Failed to update recent files after saving optimized PDF copy', {
+                savedPath,
+                error: getErrorMessage(recentError),
+            });
+        }
         context.parentWindow?.setRepresentedFilename(savedPath);
         return result;
     } finally {
@@ -708,13 +747,19 @@ async function renderCandidatePreview(candidate: IStagedOptimizeCandidate, pageN
     }
 }
 
-/** Removes the window's candidates for a document it closed. */
+/** Removes the window's candidates and aborts active Optimize runs for a document it closed. */
 export async function discardOptimizedPdfCandidatesForDocument(senderId: number, workingPath: string) {
     let documentRef: string;
     try {
         documentRef = requireOpenDocument(workingPath, senderId).ref;
     } catch {
         documentRef = workingPath;
+    }
+    for (const run of activeRuns.values()) {
+        if (run.senderId === senderId && (run.documentRef === documentRef || run.documentRef === workingPath)) {
+            run.controller.abort();
+            cancelNativeCommandGroup(run.cancelGroup);
+        }
     }
     await Promise.all(
         [...candidates.values()]

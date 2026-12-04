@@ -411,15 +411,24 @@ impl ImageWalk<'_> {
         if let Ok(smask) = dict.get(b"SMask") {
             match smask {
                 Object::Dictionary(smask_dict) => pending.push(PinItem::Dict(smask_dict.clone())),
-                // Only soft-mask dictionaries (from ExtGState), not Image /SMask streams.
                 Object::Reference(_) => {
                     if let Ok((Some(id), Object::Dictionary(_))) =
                         self.document().dereference(smask)
                     {
                         pending.push(PinItem::Object(id));
+                    } else if dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")
+                    {
+                        if let Ok(id) = smask.as_reference() {
+                            pending.push(PinItem::Object(id));
+                        }
                     }
                 }
                 _ => {}
+            }
+        }
+        if dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image") {
+            if let Ok(Object::Reference(id)) = dict.get(b"Mask") {
+                pending.push(PinItem::Object(*id));
             }
         }
         if let Ok(group_form) = dict.get(b"G") {
@@ -711,6 +720,20 @@ impl ImageWalk<'_> {
         };
         let subtype = stream.dict.get(b"Subtype").and_then(Object::as_name).ok();
         if subtype == Some(b"Image") {
+            // A stream referenced as another image's /SMask or /Mask carries
+            // opacity or stencil data and must never be lossily re-encoded.
+            let mask_refs = [
+                stream
+                    .dict
+                    .get(b"SMask")
+                    .ok()
+                    .and_then(|obj| obj.as_reference().ok()),
+                stream
+                    .dict
+                    .get(b"Mask")
+                    .ok()
+                    .and_then(|obj| obj.as_reference().ok()),
+            ];
             let size = |key: &[u8]| {
                 stream
                     .dict
@@ -719,7 +742,11 @@ impl ImageWalk<'_> {
                     .ok()
                     .filter(|value| *value > 0)
             };
-            let (Some(width), Some(height)) = (size(b"Width"), size(b"Height")) else {
+            let dimensions = (size(b"Width"), size(b"Height"));
+            for mask_id in mask_refs.into_iter().flatten() {
+                self.pinned.insert(mask_id);
+            }
+            let (Some(width), Some(height)) = dimensions else {
                 self.pinned.insert(id);
                 return Ok(());
             };
@@ -1078,6 +1105,7 @@ fn recompress_images_with_pin_budget(
     let mut reports = Vec::with_capacity(uses.len());
     let mut pages = BTreeSet::new();
     let mut summary = RecompressSummary::default();
+    let mut installed_jbig2 = false;
     for (id, usage) in uses {
         let result = if instructions.lossless_only {
             rewrite_image_losslessly(incremental, structural, id, instructions)?
@@ -1086,6 +1114,7 @@ fn recompress_images_with_pin_budget(
         };
         if result.outcome == ImageOutcome::Recompressed {
             pages.extend(usage.pages.iter().copied());
+            installed_jbig2 |= result.method == Some(RewriteMethod::BilevelJbig2);
         }
         summary.count(&result);
         let mut report = serde_json::json!({
@@ -1118,7 +1147,38 @@ fn recompress_images_with_pin_budget(
 
     let changed = !pages.is_empty() || summary.thumbnails_stripped > 0;
     if changed {
-        incremental.new_document.version = incremental.get_prev_documents().version.clone();
+        let prev_version = incremental.get_prev_documents().version.clone();
+        // /JBIG2Decode requires PDF 1.4+ (ISO 32000-1 §7.4.7). Raise the
+        // effective version via Catalog /Version when an incremental update
+        // installs JBIG2 into a pre-1.4 base document.
+        let needs_v14 = installed_jbig2 && is_pdf_version_below_1_4(&prev_version);
+        if needs_v14 {
+            incremental.new_document.version = "1.4".to_string();
+            if let Ok(catalog_id) = incremental
+                .previous_document
+                .trailer
+                .get(b"Root")
+                .and_then(Object::as_reference)
+            {
+                let catalog_version_below_1_4 = incremental
+                    .previous_document
+                    .get_dictionary(catalog_id)
+                    .ok()
+                    .and_then(|dict| dict.get(b"Version").ok())
+                    .and_then(|obj| obj.as_name().ok())
+                    .and_then(|name| std::str::from_utf8(name).ok())
+                    .is_none_or(is_pdf_version_below_1_4);
+                if catalog_version_below_1_4 {
+                    incremental.opt_clone_object_to_new_document(catalog_id)?;
+                    incremental
+                        .new_document
+                        .get_dictionary_mut(catalog_id)?
+                        .set("Version", Object::Name(b"1.4".to_vec()));
+                }
+            }
+        } else {
+            incremental.new_document.version = prev_version;
+        }
     }
     Ok(PassReport {
         json: serde_json::json!({
@@ -1129,6 +1189,18 @@ fn recompress_images_with_pin_budget(
         }),
         changed,
     })
+}
+
+/// Whether a PDF version string like `"1.3"` is strictly lower than 1.4.
+fn is_pdf_version_below_1_4(version: &str) -> bool {
+    let mut parts = version.trim().split('.');
+    let Some(major) = parts.next().and_then(|part| part.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(minor) = parts.next().and_then(|part| part.parse::<u32>().ok()) else {
+        return false;
+    };
+    (major, minor) < (1, 4)
 }
 
 /// Whether a new encoding of `new_len` bytes is kept over `source_len`.

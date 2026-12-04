@@ -321,10 +321,13 @@ describe('desktop Optimize candidates', () => {
             return writeReadyCandidate(call);
         };
         const preparing = prepareReady();
-        await started.promise;
-        // An edit queued while the candidate renders runs at once.
-        await expect(enqueueWorkingCopyMutation(DOC, async () => 'edited')).resolves.toBe('edited');
-        finish.resolve();
+        try {
+            await started.promise;
+            // An edit queued while the candidate renders runs at once.
+            await expect(enqueueWorkingCopyMutation(DOC, async () => 'edited')).resolves.toBe('edited');
+        } finally {
+            finish.resolve();
+        }
         const result = await preparing;
 
         expect(result).toMatchObject({outcome: 'ready', optimizedBytes: 9, diagnostics: DIAGNOSTICS});

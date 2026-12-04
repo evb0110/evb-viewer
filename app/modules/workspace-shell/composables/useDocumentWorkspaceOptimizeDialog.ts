@@ -438,6 +438,15 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                 }
             } catch (error) {
                 BrowserLogger.warn('workspace', 'Saving the optimized PDF copy failed', {error});
+                if (generation === dialogGeneration) {
+                    optimizeNotice.value = {
+                        kind: 'failed',
+                        title: t('optimizePdf.notice.failedTitle'),
+                        message: t('optimizePdf.notice.failed'),
+                        suggestion: null,
+                        options: null,
+                    };
+                }
             } finally {
                 // The dialog cannot close while saving, so this save is still its own.
                 isOptimizeDialogSaving.value = false;

@@ -10,6 +10,7 @@ const WORKING = requireDocumentRef('/browser/working.pdf');
 const state = vi.hoisted(() => ({
     revision: 'rev-1',
     source: new Uint8Array(),
+    sourceBlob: null as Blob | null,
     compacted: new Uint8Array(),
     stored: new Map<string, {bytes: Uint8Array; retention: unknown}>(),
     nextStored: 0,
@@ -45,7 +46,7 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
             if (expected && expected.token !== state.revision) {
                 throw new Error('stale revision');
             }
-            return {blob: new Blob([state.source as Uint8Array<ArrayBuffer>]), token: state.revision};
+            return {blob: state.sourceBlob ?? new Blob([state.source as Uint8Array<ArrayBuffer>]), token: state.revision};
         },
         assertDocumentRevisionCurrent: async (_ref: string, token: string) => {
             if (token !== state.revision) {
@@ -191,6 +192,7 @@ describe('browser Optimize PDF candidates', () => {
         vi.resetModules();
         state.revision = 'rev-1';
         state.source = new Uint8Array(1000).fill(7);
+        state.sourceBlob = null;
         state.compacted = new Uint8Array(400).fill(3);
         state.stored = new Map();
         state.nextStored = 0;
@@ -348,12 +350,24 @@ describe('browser Optimize PDF candidates', () => {
         expect(resolveBrowserOptimizeMemoryBudgetBytes(0.5)).toBe(512 * 1024 ** 2);
         vi.stubGlobal('navigator', {deviceMemory: 0.5});
         try {
-            state.source = new Uint8Array(129 * 1024 * 1024);
+            const failRead = () => {
+                throw new Error('Oversized source must be refused before reading bytes');
+            };
+            state.sourceBlob = {
+                size: 129 * 1024 * 1024,
+                type: 'application/pdf',
+                arrayBuffer: failRead,
+                bytes: failRead,
+                slice: failRead,
+                stream: failRead,
+                text: failRead,
+            } as unknown as Blob;
             await expect(prepareBrowserOptimizedPdfCandidate(WORKING, {preset: 'balancedScanned'})).rejects.toMatchObject({
                 code: 'browser-byte-limit',
             });
             expect(state.recompress).toEqual([]);
         } finally {
+            state.sourceBlob = null;
             vi.unstubAllGlobals();
         }
     });
@@ -364,6 +378,7 @@ describe('browser Optimize PDF capability methods', () => {
         vi.resetModules();
         state.revision = 'rev-1';
         state.source = new Uint8Array(1000).fill(7);
+        state.sourceBlob = null;
         state.compacted = new Uint8Array(400).fill(3);
         state.stored = new Map();
         state.recompress = [];

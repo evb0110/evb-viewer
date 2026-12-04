@@ -522,6 +522,8 @@ async function executeStagedRepairSave(
     };
 }
 
+const candidateAdoptionChecks = new WeakMap<TPreparedPdfOptimizeCopy, () => boolean>();
+
 async function executeOptimizationSave(
     plan: Extract<TWorkspaceSavePlan, {kind: 'optimization'}>,
     deps: IWorkspaceSaveDependencies,
@@ -534,6 +536,7 @@ async function executeOptimizationSave(
     if (!persist) {
         return notSavedBeforeWrite('capability-unavailable', plan.target.expectedRevisionToken);
     }
+    const isAdoptable = plan.request.preparedOptimize ? candidateAdoptionChecks.get(plan.request.preparedOptimize) : undefined;
     const persisted = await timedSavePhase('persist-optimize-copy-native-working-copy', () =>
         persist(plan.request.options, plan.request.requestId, {
             saveMode: getSaveMode(plan),
@@ -541,6 +544,7 @@ async function executeOptimizationSave(
             expectedDocumentRevisionToken: plan.target.expectedRevisionToken,
             ...(plan.request.onResult ? {onResult: plan.request.onResult} : {}),
             ...(plan.request.preparedOptimize ? {preparedOptimize: plan.request.preparedOptimize} : {}),
+            ...(isAdoptable ? {isAdoptable} : {}),
             ...(plan.request.signal ? {signal: plan.request.signal} : {}),
         }),
     );
@@ -883,6 +887,12 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 if (committedRevision) {
                     onCommitted?.(committedRevision);
                 }
+                if (isCandidateSave(request) && result.persisted.adoption) {
+                    const adoptionOutcome = await result.persisted.adoption.catch(() => ({status: 'failed' as const}));
+                    if (adoptionOutcome.status !== 'presented') {
+                        return false;
+                    }
+                }
                 saveSucceeded = true;
                 return true;
             } finally {
@@ -975,7 +985,9 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
     const OPTIMIZE_ENCRYPTED_REFUSAL_ERROR = 'Optimize PDF does not rewrite an encrypted PDF: it would no longer be one.';
 
     async function inspectPdfForOptimization(): Promise<IPdfOptimizeInspection | null> {
+        const sessionKey = deps.document.sessionKey.value;
         const path = deps.document.workingCopyPath.value;
+        const revisionToken = deps.document.revisionToken.value;
         const inspect = getDocumentFilesCapability().inspectPdfForOptimization;
         if (!path || !inspect) {
             return null;
@@ -983,8 +995,19 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         if (deps.document.wasEncrypted?.value === true) {
             throw new Error(OPTIMIZE_ENCRYPTED_REFUSAL_ERROR);
         }
-        const inspection = await inspect(path, revisionOptionsFor(deps.document.revisionToken.value));
-        return deps.document.workingCopyPath.value === path ? inspection : null;
+        const isStillSameRevision = () =>
+            deps.document.sessionKey.value === sessionKey &&
+            deps.document.workingCopyPath.value === path &&
+            deps.document.revisionToken.value === revisionToken;
+        try {
+            const inspection = await inspect(path, revisionOptionsFor(revisionToken));
+            return isStillSameRevision() ? inspection : null;
+        } catch (error) {
+            if (!isStillSameRevision()) {
+                return null;
+            }
+            throw error;
+        }
     }
 
     function discardOptimizedPdfCandidate(candidateId: string) {
@@ -1095,7 +1118,13 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 controller.signal.removeEventListener('abort', cancelRun);
             }
             if (result.outcome !== 'ready') {
-                return result.outcome === 'cancelled' || controller.signal.aborted ? {status: 'cancelled'} : {status: 'declined', result};
+                if (result.outcome === 'cancelled' || controller.signal.aborted) {
+                    return {status: 'cancelled'};
+                }
+                if (!isOptimizedPdfCandidateCurrent(binding)) {
+                    return {status: 'stale'};
+                }
+                return {status: 'declined', result};
             }
             const session: IOptimizedPdfCandidateSession = {...binding, candidate: result};
             if (controller.signal.aborted || !isOptimizedPdfCandidateCurrent(session)) {
@@ -1173,6 +1202,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     return written.outcome === 'saved' && !isOptimizedPdfCandidateCurrent(session) ? {...written, path: null} : written;
                 };
                 candidateWriters.add(writer);
+                candidateAdoptionChecks.set(writer, () => isOptimizedPdfCandidateCurrent(session));
                 const adopted = await save({
                     kind: 'optimize-copy',
                     options: {preset: session.candidate.preset},

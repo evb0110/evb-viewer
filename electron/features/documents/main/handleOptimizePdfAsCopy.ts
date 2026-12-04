@@ -98,32 +98,32 @@ export async function handleOptimizePdfAsCopy(
     if (isReservedTempPath(targetPath)) {
         throw new Error('Invalid file path: cannot save into reserved application directory');
     }
-    const openEntry = requireOpenDocument(normalizedWorkingPath, context.senderId);
-    const originalDestination = openEntry.doc.state().destination;
-    const originalIdentity =
-        getProtectedSignedOriginal(openEntry) ??
-        (originalDestination ? await captureProtectedSignedOriginalIdentity(originalDestination, openEntry.admission) : null);
-    if (originalIdentity && (await isSameProtectedSignedOriginalPath(targetPath, originalIdentity))) {
-        throw new Error('Cannot overwrite the original PDF with an optimized copy; choose a different file location.');
-    }
+    const assertTargetNotOriginal = async (entry: ReturnType<typeof requireOpenDocument>) => {
+        const destination = entry.doc.state().destination;
+        const identity =
+            getProtectedSignedOriginal(entry) ??
+            (destination ? await captureProtectedSignedOriginalIdentity(destination, entry.admission) : null);
+        if (identity && (await isSameProtectedSignedOriginalPath(targetPath, identity))) {
+            throw new Error('Cannot overwrite the original PDF with an optimized copy; choose a different file location.');
+        }
+    };
+    await assertTargetNotOriginal(requireOpenDocument(normalizedWorkingPath, context.senderId));
 
     const result = await enqueueWorkingCopyMutation(normalizedWorkingPath, async (operation) => {
         await assertQueuedWorkingCopyMutationPreconditions(normalizedWorkingPath, expectedDocumentRevisionToken);
         if (!(await ensureWorkingCopyDirectory(normalizedWorkingPath, context.senderId))) {
             throw new Error('Working copy path is not managed');
         }
+        const currentEntry = requireOpenDocument(normalizedWorkingPath, context.senderId);
+        // Re-check inside the mutation queue in case a queued Save As changed the destination.
+        await assertTargetNotOriginal(currentEntry);
 
-        return optimizePdfToFile(
-            await requireDocumentFile(requireOpenDocument(normalizedWorkingPath, context.senderId)),
-            targetPath,
-            options,
-            {
-                requestId,
-                signal: operation.signal,
-                cancelGroup: operation.cancelGroup,
-                onProgress: createOptimizeProgressReporter(context, requestId),
-            },
-        );
+        return optimizePdfToFile(await requireDocumentFile(currentEntry), targetPath, options, {
+            requestId,
+            signal: operation.signal,
+            cancelGroup: operation.cancelGroup,
+            onProgress: createOptimizeProgressReporter(context, requestId),
+        });
     });
 
     if (result.path) {

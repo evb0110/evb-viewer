@@ -11,7 +11,10 @@ use crate::Result;
 
 fn validate_rows(rows: &[u8], width: u32, height: u32) -> Result<usize> {
     let stride = (width as usize).div_ceil(8);
-    if width == 0 || height == 0 || rows.len() != stride * height as usize {
+    let expected = stride
+        .checked_mul(height as usize)
+        .ok_or("Bilevel rows do not match their dimensions")?;
+    if width == 0 || height == 0 || rows.len() != expected {
         return Err("Bilevel rows do not match their dimensions".into());
     }
     Ok(stride)

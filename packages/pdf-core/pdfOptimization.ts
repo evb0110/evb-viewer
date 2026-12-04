@@ -224,7 +224,11 @@ export function resolveEffectiveRenderDpi(targetMaxDpi: number | null, sourceDpi
             ? clamp(Math.round(targetMaxDpi), PDF_OPTIMIZE_DPI_BOUNDS.min, PDF_OPTIMIZE_DPI_BOUNDS.max)
             : null;
     const dpi = source !== null && target !== null ? Math.min(source, target) : (source ?? target);
-    return dpi === null ? null : Math.max(1, Math.round(dpi));
+    if (dpi === null) {
+        return null;
+    }
+    const floored = Math.floor(dpi);
+    return floored >= 1 ? floored : null;
 }
 
 /** Images below this share of the bytes leave little for a lossy preset to save. */
