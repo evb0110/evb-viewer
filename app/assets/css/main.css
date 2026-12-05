@@ -522,8 +522,8 @@
     --app-search-progress-height: 3px;
     --app-ocr-dialog-max-width: 72rem;
 
-    /* Holds the settings and a dozen language rows; the list scrolls past that. */
-    --app-ocr-dialog-height: 40rem;
+    /* Holds the settings; a longer language list grows the dialog. */
+    --app-ocr-dialog-min-height: 40rem;
     --app-ocr-dialog-top: 4rem;
     --app-ocr-dialog-gutter-x: 4rem;
     --app-ocr-dialog-gutter-y: 5rem;

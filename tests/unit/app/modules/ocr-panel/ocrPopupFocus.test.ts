@@ -36,7 +36,8 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
         t: resolveEnglishMessage,
     }),
 }));
-vi.mock('@vueuse/core', () => ({
+vi.mock('@vueuse/core', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@vueuse/core')>()),
     useClipboard: () => ({copy: vi.fn(async () => {})}),
     useTimeoutFn: () => ({
         start: vi.fn(),

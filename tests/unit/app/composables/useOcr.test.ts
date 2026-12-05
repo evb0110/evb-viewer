@@ -141,10 +141,11 @@ describe('useOcr run state', () => {
             diagnostics: [warning(3)],
             omittedCount: 0,
         });
-        // The page error and the preprocessing warning both show.
-        const shown = state.error.value!.split('; ');
-        expect(shown).toHaveLength(2);
-        expect(shown[1]).toBe('ocr.diagnostic.preprocessingFailed:{"page":3}');
+        // The page error and the preprocessing warning both show, a line each.
+        expect(state.error.value!.split('\n')).toEqual([
+            'errors.ocr.createSearchablePdf: Page 7: Tesseract did not finish within its time limit',
+            'ocr.diagnostic.preprocessingFailed:{"page":3}',
+        ]);
     });
 
     it('keeps a bounded number of errors and diagnostics and counts the rest', async () => {

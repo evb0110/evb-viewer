@@ -44,11 +44,13 @@
 
         <template #body>
             <div
+                ref="ocrBodyRef"
                 class="ocr-body flex min-h-0 flex-1 flex-col gap-4"
-                :class="{'is-configuring': viewState === 'configure' || viewState === 'error'}"
+                :class="{'is-configuring': isConfiguring}"
+                :style="searchFrameStyle"
             >
                 <!-- Configuration stays editable after an OCR error so errors remain recoverable -->
-                <template v-if="viewState === 'configure' || viewState === 'error'">
+                <template v-if="isConfiguring">
                     <div class="ocr-settings app-scrollbar app-scroll-region--balanced flex flex-col gap-4">
                         <div
                             v-if="viewState === 'error'"
@@ -414,7 +416,7 @@
                         role="alert"
                         aria-live="assertive"
                     >
-                        <span class="results-warning-text">{{ effectiveError }}</span>
+                        <p class="results-warning-text app-scrollbar">{{ effectiveError }}</p>
                         <AppTooltip
                             :text="copyLogsTooltip"
                             :delay-duration="1200"
@@ -457,19 +459,19 @@
                     @click="handleCancelDocxExport"
                 />
                 <UButton
+                    color="neutral"
+                    variant="outline"
+                    :label="t('common.close')"
+                    :disabled="isExporting"
+                    @click="isOpen = false"
+                />
+                <UButton
                     color="primary"
                     icon="i-ph-file-text"
                     :label="t('ocr.exportDocx')"
                     :loading="isExporting"
                     :disabled="isExporting || !workingCopyPath"
                     @click="handleExportDocx"
-                />
-                <UButton
-                    color="neutral"
-                    variant="outline"
-                    :label="t('common.close')"
-                    :disabled="isExporting"
-                    @click="isOpen = false"
                 />
             </template>
             <template v-else>
@@ -507,6 +509,7 @@ import type {TOcrLanguageModelDisplayState, TOcrPopupPresenter} from '@app/modul
 import {getReaderCommandToolbarIcon} from '@app/utils/readerCommandIcons';
 import type {TOcrPageRange} from '@app/utils/ocr/ocrTypes';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
+import {useWindowSize} from '@vueuse/core';
 
 const {t} = useTypedI18n();
 type TOcrQualityProfileLabelKey = Extract<TTranslationKey, `ocr.qualityProfile.options.${string}`>;
@@ -547,11 +550,6 @@ const ocrPageSegmentationOptions = [
     labelKey: TOcrPageSegmentationLabelKey;
     helpKey: TOcrPageSegmentationHelpKey;
 }>;
-const ocrModalUi = {
-    content: 'ocr-dialog-content',
-    body: 'ocr-dialog-body',
-    footer: 'ocr-dialog-footer',
-} as const;
 const formFieldUi = {label: 'label ocr-setting-legend'} as const;
 const listRadioGroupUi = {
     fieldset: 'gap-y-2',
@@ -654,6 +652,36 @@ function handleExportDocx() {
 function handleCancelDocxExport() {
     emit('cancel-docx-export');
 }
+
+const isConfiguring = computed(() => viewState.value === 'configure' || viewState.value === 'error');
+const ocrModalUi = computed(() => ({
+    content: isConfiguring.value ? 'ocr-dialog-content is-configuring' : 'ocr-dialog-content',
+    body: 'ocr-dialog-body',
+    footer: 'ocr-dialog-footer',
+}));
+
+// The dialog grows with its content, so filtering languages would shrink it
+// under the pointer. For as long as a query stays (the query outlives the
+// dialog) the body keeps the height the full list gave it; the watcher runs
+// before the filtered list renders. A shorter window takes its loss out of
+// that height, so the held frame never passes the window cap.
+const ocrBodyRef = useTemplateRef<HTMLElement>('ocrBodyRef');
+const {height: windowHeight} = useWindowSize();
+const searchFrame = ref<{bodyHeight: number; windowHeight: number} | null>(null);
+watch(
+    () => languageSearchQueryModel.value.trim() !== '',
+    (isSearching) => {
+        const bodyHeight = ocrBodyRef.value?.offsetHeight;
+        searchFrame.value = isSearching && bodyHeight ? {bodyHeight, windowHeight: windowHeight.value} : null;
+    },
+);
+const searchFrameStyle = computed(() => {
+    if (!isConfiguring.value || searchFrame.value === null) {
+        return undefined;
+    }
+    const windowLoss = Math.max(0, searchFrame.value.windowHeight - windowHeight.value);
+    return {minHeight: `${searchFrame.value.bodyHeight - windowLoss}px`};
+});
 
 const repeatAdvancedOpen = ref(false);
 const languagePickerListRef = useTemplateRef<HTMLElement>('languagePickerListRef');
@@ -824,13 +852,22 @@ function getLanguageModelStateIcon(state: string) {
 </script>
 
 <style lang="scss">
+/* The dialog takes its content's height up to the window. Progress and
+   results get a status-sized frame; the settings get the wide one, at least
+   as tall as the settings column, and the language list fills the rest of
+   the window before it scrolls. */
 .ocr-dialog-content {
     container: ocr-dialog / inline-size;
     width: calc(100vw - var(--app-ocr-dialog-gutter-x));
-    max-width: var(--app-ocr-dialog-max-width);
-    height: min(var(--app-ocr-dialog-height), calc(100dvh - var(--app-ocr-dialog-gutter-y)));
+    max-width: var(--app-content-width-md);
+    max-height: calc(100dvh - var(--app-ocr-dialog-gutter-y));
     top: var(--app-ocr-dialog-top);
     translate: -50% 0;
+}
+
+.ocr-dialog-content.is-configuring {
+    max-width: var(--app-ocr-dialog-max-width);
+    min-height: min(var(--app-ocr-dialog-min-height), calc(100dvh - var(--app-ocr-dialog-gutter-y)));
 }
 
 .ocr-dialog-body {
@@ -1218,12 +1255,10 @@ function getLanguageModelStateIcon(state: string) {
     text-align: center;
 }
 
-/* The dialog keeps its configured height, so the running and finished states
-   sit in its middle rather than under the header with the space left below. */
 .ocr-progress-panel {
     width: min(var(--app-content-width-sm), 100%);
-    margin: auto;
-    padding: var(--app-space-9xl) 0;
+    margin-inline: auto;
+    padding: var(--app-space-6xl) 0;
 }
 
 .progress-text {
@@ -1233,8 +1268,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .ocr-results-panel {
-    margin-block: auto;
-    padding: var(--app-space-9xl) 0;
+    padding: var(--app-space-6xl) 0;
     text-align: center;
 }
 
@@ -1251,17 +1285,31 @@ function getLanguageModelStateIcon(state: string) {
     color: var(--ui-text);
 }
 
+/* One warning per line in a bounded box; a run with many affected pages
+   scrolls here instead of stretching the dialog. */
 .results-warning {
     display: flex;
     align-items: flex-start;
+    align-self: stretch;
     gap: var(--app-space-sm);
-    color: var(--ui-warning);
+    margin-block-start: var(--app-space-3xl);
+    padding: var(--app-space-3xl) var(--app-space-3xl) var(--app-space-3xl) var(--app-space-6xl);
+    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-warning) 35%, transparent);
+    border-radius: var(--app-radius-md);
+    background: color-mix(in oklab, var(--ui-warning) 8%, transparent);
+    color: var(--ui-text);
     font-size: var(--app-text-size-kicker);
-    text-align: left;
+    line-height: var(--app-line-height-body);
+    text-align: start;
 }
 
 .results-warning-text {
+    flex: 1;
+    min-width: 0;
+    max-block-size: calc(var(--app-line-height-body) * 10em);
+    overflow-y: auto;
     overflow-wrap: anywhere;
+    white-space: pre-line;
 }
 
 .error {
@@ -1280,6 +1328,7 @@ function getLanguageModelStateIcon(state: string) {
 .error-text {
     align-self: stretch;
     overflow-wrap: anywhere;
+    white-space: pre-line;
 }
 
 .error-retry-hint {
