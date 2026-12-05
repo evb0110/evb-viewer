@@ -77,7 +77,8 @@ let emitStatus: TUpdateStatusBroadcast = () => {};
 // Requesters belong to the operation, including its asynchronous install callback.
 let operationRequesters: Set<number> | null = null;
 let statusRequesters: Set<number> | null = null;
-let pendingStartupFailure: IAppUpdateStatus | null = null;
+// A startup outcome (failed or applied install) waits for the first window that asks.
+let pendingStartupReport: IAppUpdateStatus | null = null;
 let initialized = false;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let currentCheckPromise: Promise<void> | null = null;
@@ -101,7 +102,8 @@ const progressPump = createIpcProgressPump<IAppUpdateStatus>({
     replayMode: {kind: 'external', getReplayPayloads: () => []},
 });
 const autoUpdaterListenerUnsubscribe: Array<() => void> = [];
-type TUpdateInstallShutdownRequester = (install: () => Promise<void>) => void;
+// `onHeld` runs when the quit is held to keep open work, so the install never starts.
+type TUpdateInstallShutdownRequester = (install: () => Promise<void>, onHeld: () => void) => void;
 function runUpdateInstallImmediately(install: () => Promise<void>) {
     // No coordinator is wired up, so nothing awaits the install; its failure has
     // to be reported here or it becomes an unhandled rejection.
@@ -147,16 +149,19 @@ export function projectUpdateStatusForWindow(snapshot: IAppUpdateStatus, senderI
 
 function updateStatus(next: Partial<IAppUpdateStatus>, requesters = operationRequesters) {
     statusRequesters = requesters;
+    const previousPercent = status.percent;
     const message =
         next.message === undefined ? status.message : typeof next.message === 'string' ? redactLogText(next.message) : next.message;
+    // Byte counts describe only the progress event that carried them.
+    const {bytes: _previousBytes, ...previous} = status;
     status = {
-        ...status,
+        ...previous,
         ...next,
         message,
         reason: next.reason ?? (next.message === undefined ? status.reason : undefined),
     };
-    // 0% and 100% go out at once and open a new throttle window.
-    if (status.percent === 0 || status.percent === 100) {
+    // The first measured progress, 0% and 100% go out at once and open a new throttle window.
+    if ((previousPercent === null && status.percent !== null) || status.percent === 0 || status.percent === 100) {
         progressPump.clear();
     }
     progressPump.enqueue(status);
@@ -181,6 +186,12 @@ function isUpdaterRuntimeSupported() {
         ((process.platform === 'darwin' && process.arch === 'arm64') ||
             (process.platform === 'win32' && (process.arch === 'x64' || process.arch === 'arm64')))
     );
+}
+
+// A failure while fetching an offered update leaves the offer in place, so
+// the user can retry it; only a release without an updater feed cannot be.
+function toDownloadFailureReason(reason: TAppUpdateReason): TAppUpdateReason {
+    return reason === 'feed-unavailable' ? reason : 'download-failed';
 }
 
 function getUpdateFailureReason(error: unknown, operation: 'check' | 'download' | 'install'): TAppUpdateReason {
@@ -533,6 +544,7 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
             origin: currentCheckOrigin,
             version: pendingVersion,
             percent: progress.percent,
+            ...(progress.total > 0 ? {bytes: {transferred: clamp(progress.transferred, 0, progress.total), total: progress.total}} : {}),
             message: null,
         });
     };
@@ -758,7 +770,8 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
 }
 
 async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
-    if (isShuttingDown) {
+    // A slow download owns the status; an automatic poll would publish over it.
+    if (isShuttingDown || (origin === 'auto' && currentDownloadPromise)) {
         return;
     }
     if (currentCheckPromise) {
@@ -922,7 +935,7 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
                         code: 'MAIN_UPDATE_STARTUP_FAILED',
                         cause: marker,
                     });
-                    pendingStartupFailure = {
+                    pendingStartupReport = {
                         phase: 'error',
                         reason: 'install-failed',
                         origin: 'manual',
@@ -930,7 +943,7 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
                         percent: null,
                         message,
                     };
-                    updateStatus(pendingStartupFailure, new Set());
+                    updateStatus(pendingStartupReport, new Set());
                 } else if (marker && marker.startupAttempts >= UPDATE_STARTUP_FAILURE_THRESHOLD) {
                     logger.error(
                         'Update failed to reach renderer readiness on consecutive startups',
@@ -995,11 +1008,11 @@ export async function triggerManualUpdateCheck(requester: IUpdateRequester) {
 }
 
 export function getUpdateStatus(requester?: IUpdateRequester) {
-    if (requester && pendingStartupFailure) {
-        const failure = pendingStartupFailure;
-        pendingStartupFailure = null;
+    if (requester && pendingStartupReport) {
+        const report = pendingStartupReport;
+        pendingStartupReport = null;
         return {
-            ...failure,
+            ...report,
             requestedHere: true,
         };
     }
@@ -1024,11 +1037,12 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
     operationRequesters = requesters;
     let candidateVersion = pendingVersion;
     currentCheckOrigin = 'manual';
+    // No percentage until bytes arrive: the offer may first be refreshed.
     updateStatus({
         phase: 'downloading',
         origin: 'manual',
         version: candidateVersion,
-        percent: 0,
+        percent: null,
         message: null,
     });
 
@@ -1061,7 +1075,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                         updateStatus(
                             {
                                 phase: 'error',
-                                reason: decision.errorReason ?? 'check-failed',
+                                reason: toDownloadFailureReason(decision.errorReason ?? 'check-failed'),
                                 origin: 'manual',
                                 version: decision.targetVersion ?? candidateVersion,
                                 percent: null,
@@ -1107,7 +1121,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                         phase: 'downloading',
                         origin: 'manual',
                         version: candidateVersion,
-                        percent: 0,
+                        percent: null,
                         message: null,
                     });
                 } else {
@@ -1145,7 +1159,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
             updateStatus(
                 {
                     phase: 'error',
-                    reason: getUpdateFailureReason(error, 'download'),
+                    reason: toDownloadFailureReason(getUpdateFailureReason(error, 'download')),
                     origin: 'manual',
                     version: candidateVersion,
                     percent: null,
@@ -1207,11 +1221,37 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
     } catch (error) {
         logger.warn('Failed to clear skipped update version before install', {error: getErrorMessage(error)});
     }
+    // Windows show the restart as soon as the request passes its checks.
+    updateStatus(
+        {
+            phase: 'installing',
+            origin: 'manual',
+            version: candidateVersion,
+            percent: null,
+            message: null,
+        },
+        requesters,
+    );
+    const restoreReadyAfterHeldQuit = () => {
+        if (downloadedVersion !== candidateVersion || status.phase !== 'installing') {
+            return;
+        }
+        updateStatus(
+            {
+                phase: 'downloaded',
+                reason: 'restart-held',
+                origin: 'manual',
+                version: candidateVersion,
+                percent: 100,
+                message: null,
+            },
+            requesters,
+        );
+    };
     // The marker is written here rather than before the quit request, because a
     // quit that is held or superseded never reaches this callback. A marker left
     // behind by an install that was never attempted reads on the next launch as
     // a failed install, and three of those suppress the version for a week.
-    statusRequesters = requesters;
     requestUpdateInstallShutdown(async () => {
         try {
             await markUpdateInstallPending(candidateVersion);
@@ -1237,11 +1277,36 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
             throw error;
         }
         // Cleanup has already shut updater listeners down; invoke the native
-        // installer without re-registering renderer status listeners.
+        // installer without re-registering renderer status listeners. On macOS
+        // Squirrel fetches the update only now, so a failure arrives later as an
+        // event; quitting then lets the next launch report the failed install.
         const {autoUpdater} = await loadElectronUpdaterModule();
+        autoUpdater.on('error', (error: unknown) => {
+            logger.error('Native update installation failed after cleanup', {
+                code: 'MAIN_UPDATE_INSTALL_FAILED',
+                cause: error,
+            });
+            app.quit();
+        });
         autoUpdater.quitAndInstall(false, true);
-    });
+    }, restoreReadyAfterHeldQuit);
     return {started: true};
+}
+
+/** Reports, once, that this launch runs an update the app installed. */
+export function reportAppliedUpdate(version: string) {
+    if (isShuttingDown || status.phase !== 'idle') {
+        return;
+    }
+    pendingStartupReport = {
+        phase: 'idle',
+        reason: 'update-applied',
+        origin: 'auto',
+        version,
+        percent: null,
+        message: null,
+    };
+    updateStatus(pendingStartupReport, new Set());
 }
 
 export function deferDownloadedUpdate() {

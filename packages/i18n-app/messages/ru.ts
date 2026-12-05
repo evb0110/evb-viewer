@@ -638,7 +638,7 @@ export default {
                 binarization: 'Бинаризация: {value}',
                 normalizeIllumination: 'Выравнивание освещения: {value}',
                 readingOrder: 'Порядок чтения: {value}',
-                thickness: 'Толщина текста: {value}',
+                thickness: 'Порог Ч/Б: {value}',
                 crop: 'Обрезка: {value}',
                 matchPageSize: 'Подгонка размера: {value}',
                 pageAlignment: 'Выравнивание: {value}',
@@ -779,12 +779,13 @@ export default {
             autoDewarp: 'Автоматически исправлять изгиб страницы (экспериментально)',
             autoDewarpDepth: 'Глубина изгиба страницы',
             autoDewarpDepthAutomatic: 'Автоматически',
-        },
-        thickness: {
-            control: 'Толщина текста',
-            thinner: 'Тоньше',
-            default: 'По умолчанию',
-            thicker: 'Толще',
+            bwThreshold: {
+                label: 'Порог Ч/Б',
+                lessInk: 'Меньше краски',
+                moreInk: 'Больше краски',
+                previewUnaffected: 'Эта страница использует режим «{mode}». Порог Ч/Б на неё не влияет.',
+                previewUnresolved: 'Режим вывода для этой страницы ещё не определён.',
+            },
         },
         crop: {
             label: 'Обрезать каждую страницу по содержимому',
@@ -2129,6 +2130,17 @@ export default {
         checkingAction: 'Проверка...',
         unknownVersion: 'неизвестная версия',
         unknownError: 'неизвестная ошибка',
+        preparingStatus: 'Подготовка обновления...',
+        downloadingStatus: 'Обновление до {version}: {percent}%',
+        downloadedBytes: 'Загружено {transferred} из {total}',
+        restartStatus: 'Перезапустить для обновления',
+        restartingStatus: 'Перезапуск для обновления...',
+        retryStatus: 'Повторить обновление',
+        restartHeldTitle: 'Перезапуск отложен',
+        restartHeldDescription:
+            'EVB Viewer остался открытым: часть открытой работы не удалось сохранить. Сохраните документы и перезапустите приложение для обновления.',
+        appliedTitle: 'Обновлено до {version}',
+        appliedDescription: 'Обновление установлено.',
     },
     browser: {
         filePicker: {

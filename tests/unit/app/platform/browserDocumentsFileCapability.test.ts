@@ -229,7 +229,7 @@ vi.mock('utif', () => {
         },
     };
 });
-vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => pdfjsModule);
+vi.mock('pdfjs-dist', () => pdfjsModule);
 
 async function createPdfBytes(pageSize?: [number, number]) {
     const document = await PDFDocument.create();

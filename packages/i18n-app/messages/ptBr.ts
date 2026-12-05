@@ -18,7 +18,7 @@ export default {
                 binarization: 'Binarização: {value}',
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
-                thickness: 'Espessura do texto: {value}',
+                thickness: 'Limiar P&B: {value}',
                 crop: 'Corte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
@@ -159,12 +159,13 @@ export default {
             autoDewarp: 'Corrigir automaticamente a curvatura da página (experimental)',
             autoDewarpDepth: 'Profundidade da curvatura da página',
             autoDewarpDepthAutomatic: 'Automática',
-        },
-        thickness: {
-            control: 'Espessura do texto',
-            thinner: 'Mais fino',
-            default: 'Padrão',
-            thicker: 'Mais grosso',
+            bwThreshold: {
+                label: 'Limiar P&B',
+                lessInk: 'Menos tinta',
+                moreInk: 'Mais tinta',
+                previewUnaffected: 'Esta página usa o modo “{mode}”. O limiar P&B não tem efeito nesta página.',
+                previewUnresolved: 'O modo de saída desta página ainda não foi determinado.',
+            },
         },
         crop: {
             label: 'Corte cada página de saída de acordo com seu conteúdo',
@@ -2085,6 +2086,17 @@ export default {
         checkingAction: 'Verificando...',
         unknownVersion: 'versão desconhecida',
         unknownError: 'erro desconhecido',
+        preparingStatus: 'Preparando a atualização...',
+        downloadingStatus: 'Atualizando para {version}: {percent}%',
+        downloadedBytes: '{transferred} de {total} baixados',
+        restartStatus: 'Reiniciar para atualizar',
+        restartingStatus: 'Reiniciando para atualizar...',
+        retryStatus: 'Tentar atualizar novamente',
+        restartHeldTitle: 'Reinício adiado',
+        restartHeldDescription:
+            'O EVB Viewer continua aberto porque não foi possível salvar parte do trabalho aberto. Salve seus documentos e reinicie para atualizar.',
+        appliedTitle: 'Atualizado para {version}',
+        appliedDescription: 'A atualização foi instalada.',
     },
     browser: {
         filePicker: {

@@ -29,7 +29,7 @@ const browserDocumentStoreMock = vi.hoisted(() => ({
     readRange: vi.fn(),
 }));
 
-vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => pdfjsModule);
+vi.mock('pdfjs-dist', () => pdfjsModule);
 vi.mock('@app/platform/browserDocumentStore', () => ({
     BROWSER_DOCUMENT_CHUNK_SIZE: 1024 * 1024,
     browserDocumentStore: browserDocumentStoreMock,

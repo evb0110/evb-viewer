@@ -266,7 +266,7 @@ describe('browser document lifecycle UI', () => {
             await page.context().close();
         }
 
-        // Pinned legacy PDF.js builds render when post-Chrome-128 ES2025 APIs are absent in main and worker realms.
+        // The modern PDF.js builds and their ES2025 polyfill render when post-Chrome-128 APIs are absent in main and worker realms.
         {
             const chrome128MissingApisScript = `(() => {
             const targets = [
@@ -276,6 +276,7 @@ describe('browser document lifecycle UI', () => {
                 [Map.prototype, 'getOrInsertComputed'],
                 [Map.prototype, 'getOrInsert'],
                 [WeakMap.prototype, 'getOrInsertComputed'],
+                [WeakMap.prototype, 'getOrInsert'],
                 [Math, 'sumPrecise'],
                 [RegExp, 'escape'],
             ];

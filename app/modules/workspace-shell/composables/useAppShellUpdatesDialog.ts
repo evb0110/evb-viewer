@@ -4,6 +4,10 @@ import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import {useFailureToast} from '@app/composables/useFailureToast';
 import type {IUpdateDialogState} from '@app/composables/useAppUpdates';
 
+// A ready update keeps its Restart item in the status bar and toolbar, so its
+// notice may leave on its own instead of waiting over the document.
+const READY_TOAST_DURATION_MS = 8_000;
+
 interface IUseAppShellUpdatesDialogOptions {
     updatesStatus: Ref<IAppUpdateStatus>;
     updatesDialog: Ref<IUpdateDialogState>;
@@ -53,7 +57,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 description: t(ready ? 'updates.readyDescription' : 'updates.offerDescription', {
                     version: version ?? t('updates.unknownVersion'),
                 }),
-                duration: Number.POSITIVE_INFINITY,
+                duration: ready ? READY_TOAST_DURATION_MS : Number.POSITIVE_INFINITY,
                 progress: false,
                 actions: [
                     {
@@ -73,6 +77,32 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
         {immediate: true},
     );
     onScopeDispose(removeOfferToast);
+
+    // One-time outcomes go to the window that claimed them: a restart that was
+    // held to keep open work, and the update this launch now runs.
+    watch(
+        () => options.updatesStatus.value,
+        (status) => {
+            if (status.requestedHere !== true) {
+                return;
+            }
+            const version = status.version ?? t('updates.unknownVersion');
+            if (status.phase === 'downloaded' && status.reason === 'restart-held') {
+                presentNoticeToast({
+                    tone: 'warning',
+                    title: t('updates.restartHeldTitle'),
+                    description: t('updates.restartHeldDescription'),
+                });
+            } else if (status.phase === 'idle' && status.reason === 'update-applied') {
+                presentNoticeToast({
+                    tone: 'success',
+                    title: t('updates.appliedTitle', {version}),
+                    description: t('updates.appliedDescription'),
+                });
+            }
+        },
+        {immediate: true},
+    );
 
     const updatesDialogTitle = computed(() => {
         if (options.updatesDialog.value.kind === 'ready') {

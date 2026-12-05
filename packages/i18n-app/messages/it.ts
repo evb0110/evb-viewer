@@ -18,7 +18,7 @@ export default {
                 binarization: 'Binarizzazione: {value}',
                 normalizeIllumination: 'Illuminazione: {value}',
                 readingOrder: 'Ordine di lettura: {value}',
-                thickness: 'Spessore testo: {value}',
+                thickness: 'Soglia B/N: {value}',
                 crop: 'Ritaglio: {value}',
                 matchPageSize: 'Adatta pagina: {value}',
                 pageAlignment: 'Allineamento: {value}',
@@ -159,12 +159,13 @@ export default {
             autoDewarp: 'Correggi automaticamente la curvatura della pagina (sperimentale)',
             autoDewarpDepth: 'Profondità della curvatura della pagina',
             autoDewarpDepthAutomatic: 'Automatica',
-        },
-        thickness: {
-            control: 'Spessore del testo',
-            thinner: 'Più sottile',
-            default: 'Predefinito',
-            thicker: 'Più spesso',
+            bwThreshold: {
+                label: 'Soglia B/N',
+                lessInk: 'Meno inchiostro',
+                moreInk: 'Più inchiostro',
+                previewUnaffected: 'Questa pagina usa la modalità «{mode}». La soglia B/N non ha effetto su questa pagina.',
+                previewUnresolved: 'La modalità di output di questa pagina non è ancora determinata.',
+            },
         },
         crop: {
             label: 'Ritaglia ogni pagina di output in base al suo contenuto',
@@ -2079,6 +2080,17 @@ export default {
         checkingAction: 'Controllo...',
         unknownVersion: 'versione sconosciuta',
         unknownError: 'errore sconosciuto',
+        preparingStatus: 'Preparazione aggiornamento...',
+        downloadingStatus: 'Aggiornamento a {version}: {percent}%',
+        downloadedBytes: '{transferred} di {total} scaricati',
+        restartStatus: 'Riavvia per aggiornare',
+        restartingStatus: 'Riavvio per l’aggiornamento...',
+        retryStatus: 'Riprova aggiornamento',
+        restartHeldTitle: 'Riavvio rimandato',
+        restartHeldDescription:
+            'EVB Viewer è rimasto aperto perché non è stato possibile salvare parte del lavoro aperto. Salva i documenti, poi riavvia per aggiornare.',
+        appliedTitle: 'Aggiornato a {version}',
+        appliedDescription: 'L’aggiornamento è stato installato.',
     },
     browser: {
         filePicker: {

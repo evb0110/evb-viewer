@@ -359,6 +359,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
     let activeOcrCommitReceipt: TDocumentCommitReceipt | undefined;
     let activeAgentApplyCapture: ((promise: Promise<boolean>) => void) | undefined;
     const languageSearchQuery = ref('');
+    /** The dialog body height the full language list gave, held while a query stays; the popup measures it. */
+    const languageSearchFrame = ref<{bodyHeight: number; windowHeight: number} | null>(null);
 
     const {start: startCopyLogsStateReset, stop: stopCopyLogsStateReset} = useTimeoutFn(
         () => {
@@ -950,6 +952,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             applyingStatusText,
             triggerTooltip,
             languageSearchQueryModel,
+            languageSearchFrame,
             languagePickerItems,
             languagePickerGroups,
             languageInventoryState,

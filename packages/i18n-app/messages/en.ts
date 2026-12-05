@@ -628,7 +628,7 @@ export default {
                 binarization: 'Binarization: {value}',
                 normalizeIllumination: 'Illumination normalization: {value}',
                 readingOrder: 'Reading order: {value}',
-                thickness: 'Text thickness: {value}',
+                thickness: 'B&W threshold: {value}',
                 crop: 'Crop: {value}',
                 matchPageSize: 'Match page size: {value}',
                 pageAlignment: 'Alignment: {value}',
@@ -768,12 +768,13 @@ export default {
             autoDewarp: 'Automatically correct page curvature (experimental)',
             autoDewarpDepth: 'Page curvature depth',
             autoDewarpDepthAutomatic: 'Automatic',
-        },
-        thickness: {
-            control: 'Text thickness',
-            thinner: 'Thinner',
-            default: 'Default',
-            thicker: 'Thicker',
+            bwThreshold: {
+                label: 'B&W threshold',
+                lessInk: 'Less ink',
+                moreInk: 'More ink',
+                previewUnaffected: 'This page uses {mode}. The B&W threshold has no effect on this page.',
+                previewUnresolved: 'Output mode is undetermined for this page.',
+            },
         },
         crop: {
             label: 'Crop each output page to its content',
@@ -2049,6 +2050,17 @@ export default {
         checkingAction: 'Checking...',
         unknownVersion: 'unknown version',
         unknownError: 'unknown error',
+        preparingStatus: 'Preparing update...',
+        downloadingStatus: 'Updating to {version}: {percent}%',
+        downloadedBytes: '{transferred} of {total} downloaded',
+        restartStatus: 'Restart to update',
+        restartingStatus: 'Restarting to update...',
+        retryStatus: 'Retry update',
+        restartHeldTitle: 'Restart postponed',
+        restartHeldDescription:
+            'EVB Viewer stayed open because some open work could not be saved. Save your documents, then restart to update.',
+        appliedTitle: 'Updated to {version}',
+        appliedDescription: 'The update was installed.',
     },
     browser: {
         filePicker: {

@@ -324,10 +324,10 @@ export const useOcr = () => {
             return;
         }
 
-        // Page errors and warnings show together; neither hides the other.
+        // Page errors and warnings show together, a line each.
         const localizedErrors = response.errors.map((err) => localizeOcrError(err, 'errors.ocr.createSearchablePdf'));
         const localizedWarnings = diagnosticWarnings.map((diagnostic) => localizeOcrDiagnostic(diagnostic) ?? diagnostic.message);
-        error.value = uniq([...localizedErrors, ...localizedWarnings]).join('; ');
+        error.value = uniq([...localizedErrors, ...localizedWarnings]).join('\n');
     }
 
     function recordRunReport(requestId: TRequestId, response: TOcrCompleteResult) {

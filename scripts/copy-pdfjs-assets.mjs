@@ -9,6 +9,7 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(scriptDir);
 const pdfjsRoot = join(projectRoot, 'node_modules', 'pdfjs-dist');
 const publicPdfRoot = join(projectRoot, 'public', 'pdf');
+const pdfjsPolyfillPath = join(projectRoot, 'packages', 'pdf-core', 'pdfjsEs2025Polyfills.ts');
 
 const ASSET_DIRECTORIES = ['standard_fonts', 'cmaps', 'wasm', 'iccs'];
 
@@ -24,8 +25,22 @@ function readPdfjsWorkerHeader(source) {
     return source.match(/^(?:\/\*\*(?!\*)[\s\S]*?\*\/\s*)+/u)?.[0] ?? '';
 }
 
+async function readPdfjsWorkerPolyfill() {
+    const {code} = await transform(await readFile(pdfjsPolyfillPath, 'utf8'), {
+        format: 'esm',
+        loader: 'ts',
+        target: 'es2022',
+    });
+    return code;
+}
+
+// The shipped worker is the modern PDF.js worker preceded by the same ES2025
+// polyfill the browser runtime imports, so Chrome 128 workers get the missing
+// built-ins without the legacy build's core-js. The block keeps the polyfill's
+// helper names out of the worker's module scope.
 export async function minifyPdfjsWorker(source) {
-    const {code} = await transform(source, {
+    const polyfill = await readPdfjsWorkerPolyfill();
+    const {code} = await transform(`{\n${polyfill}}\n${source}`, {
         banner: readPdfjsWorkerHeader(source),
         format: 'esm',
         keepNames: true,
@@ -68,7 +83,7 @@ export async function copyPdfjsAssets({root = pdfjsRoot, targetRoot = publicPdfR
     // EVB patches the readable worker bundle to keep path-backed PDFs sparse.
     // The stable root also serves packaged Node search. The renderer binds to
     // the retained snapshot below, including lazy worker and companion loads.
-    const workerSource = await readFile(join(root, 'legacy', 'build', 'pdf.worker.mjs'), 'utf8');
+    const workerSource = await readFile(join(root, 'build', 'pdf.worker.mjs'), 'utf8');
     await writeFile(join(targetRoot, 'pdf.worker.min.mjs'), await minifyPdfjsWorker(workerSource));
 
     await cp(join(root, 'LICENSE_BROTLI'), join(targetRoot, 'LICENSE_BROTLI'));

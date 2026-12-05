@@ -109,7 +109,7 @@
             >
                 <AppUpdateToolbarButton
                     :status="updatesStatus"
-                    @download="updatesDialogBindings.handleDownloadUpdate"
+                    @download="handleToolbarUpdateDownload"
                     @open-ready="showUpdateDialog"
                 />
                 <ToolbarOverflowMenu
@@ -231,11 +231,21 @@
             @close="closeToolPage"
         />
 
-        <div
-            v-show="!activeToolPage"
-            id="editor-global-status-host"
-            class="editor-global-status-host"
-        />
+        <!-- The window, not the active document, owns update progress, so it
+             stays in place across tabs and on tool pages. -->
+        <div class="editor-global-status-row">
+            <div
+                v-show="!activeToolPage"
+                id="editor-global-status-host"
+                class="editor-global-status-host"
+            />
+            <AppUpdateStatusItem
+                ref="updateStatusItem"
+                :status="updatesStatus"
+                @download="updatesDialogBindings.handleDownloadUpdate"
+                @open-ready="showUpdateDialog"
+            />
+        </div>
         <DirtyTabCloseDialog
             :open="dirtyTabCloseDialogOpen"
             :mode="dirtyTabCloseDialogMode"
@@ -279,6 +289,7 @@ import {traceRendererStartup} from '@app/utils/traceRendererStartup';
 import {syncBrowserWindowTitle} from '@app/platform/browserWindowTabs';
 import {setBrowserExtensionAutoHandBackGuard} from '@app/platform/browserExtensionLaunch';
 import AppUpdateToolbarButton from '@app/modules/workspace-shell/components/AppUpdateToolbarButton.vue';
+import AppUpdateStatusItem from '@app/modules/workspace-shell/components/AppUpdateStatusItem.vue';
 import AppUpdatesDialog from '@app/modules/workspace-shell/components/AppUpdatesDialog.vue';
 import DirtyTabCloseDialog from '@app/modules/workspace-shell/components/DirtyTabCloseDialog.vue';
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
@@ -773,6 +784,28 @@ const updatesDialogBindings = reactive(
         skipUpdateVersion,
         installUpdateNow,
     }),
+);
+
+// The toolbar Download button leaves once the download starts, so keyboard
+// focus follows the download to its status item.
+const updateStatusItem = useTemplateRef<InstanceType<typeof AppUpdateStatusItem>>('updateStatusItem');
+let focusUpdateStatusOnDownload = false;
+function handleToolbarUpdateDownload() {
+    focusUpdateStatusOnDownload = true;
+    updatesDialogBindings.handleDownloadUpdate();
+}
+watch(
+    () => updatesStatus.value.phase,
+    async (phase) => {
+        if (!focusUpdateStatusOnDownload || phase === 'available') {
+            return;
+        }
+        focusUpdateStatusOnDownload = false;
+        if (phase === 'downloading') {
+            await nextTick();
+            updateStatusItem.value?.focus();
+        }
+    },
 );
 
 const {handleIncomingTabTransfer, moveTabToNewWindow, moveTabToWindow, mergeWindowInto} = useWindowTabTransfers({

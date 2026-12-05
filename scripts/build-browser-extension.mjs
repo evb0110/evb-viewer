@@ -12,6 +12,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import esbuild from 'esbuild';
 import {describeReleaseVersion} from './lib/release-version.mjs';
 
@@ -59,6 +60,13 @@ const CHROME_LOCALE_BY_APP_LOCALE = {
     'pt-BR': 'pt_BR',
     ru: 'ru',
 };
+const PDFJS_ASSET_MANIFEST = 'pdf/assets.json';
+const PDFJS_SNAPSHOT_ID_PATTERN = /^[a-f0-9]{64}$/u;
+const PDFJS_SNAPSHOT_PATH_PATTERN = /^pdf\/([a-f0-9]{64})(?:\/|$)/u;
+// core-js's IE8 Object.create polyfill builds a hidden iframe or ActiveX
+// document from "<script>" and "javascript:" strings. Chrome Web Store review
+// reports that as obfuscated code, so no packaged script may carry it.
+const STORE_UNREADABLE_SCRIPT_MARKERS = ['NullProtoObjectViaIFrame', 'NullProtoObjectViaActiveX', 'ActiveXObject', 'IE_PROTO'];
 const MAX_DESCRIPTION_LENGTH = 132;
 const INLINE_SCRIPT_PATTERN = /<script\b([^>]*)>([\s\S]*?)<\/script>/giu;
 const NON_EXECUTABLE_SCRIPT_TYPE = /\btype\s*=\s*["']?application\/(?:ld\+)?json\b/iu;
@@ -111,6 +119,58 @@ function buildWorkspace(appVersion) {
 /** @param {string} name */
 function isPackagedName(name) {
     return !name.startsWith('.');
+}
+
+/**
+ * Copies the workspace build into the extension. A web deployment keeps
+ * earlier PDF.js snapshots for tabs opened before an upgrade; an extension is
+ * replaced as a whole and loads only the current one (assets.json[0]).
+ * @param {string} sourceRoot
+ * @param {string} targetRoot
+ */
+export function copyWorkspaceOutput(sourceRoot, targetRoot) {
+    /** @type {unknown} */
+    const snapshotIds = JSON.parse(readFileSync(path.join(sourceRoot, PDFJS_ASSET_MANIFEST), 'utf8'));
+    const currentSnapshot = Array.isArray(snapshotIds) ? snapshotIds[0] : undefined;
+    if (typeof currentSnapshot !== 'string' || !PDFJS_SNAPSHOT_ID_PATTERN.test(currentSnapshot)) {
+        throw new Error(`${PDFJS_ASSET_MANIFEST} in the workspace build names no current PDF.js snapshot`);
+    }
+    cpSync(sourceRoot, targetRoot, {
+        recursive: true,
+        filter: (source) => {
+            const relative = path.relative(sourceRoot, source).split(path.sep).join('/');
+            const snapshot = PDFJS_SNAPSHOT_PATH_PATTERN.exec(relative)?.[1];
+            return (
+                relative === '' ||
+                (isPackagedName(path.basename(source)) &&
+                    !EXCLUDED_WORKSPACE_ENTRIES.has(relative) &&
+                    (snapshot === undefined || snapshot === currentSnapshot))
+            );
+        },
+    });
+    writeFileSync(path.join(targetRoot, PDFJS_ASSET_MANIFEST), `${JSON.stringify([currentSnapshot])}\n`);
+}
+
+/**
+ * Fails the build when a packaged script carries code the store rejects.
+ * @param {string} root
+ */
+export function assertStoreReadableScripts(root) {
+    const failures = [];
+    for (const entry of readdirSync(root, {recursive: true, withFileTypes: true})) {
+        if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) {
+            continue;
+        }
+        const file = path.join(entry.parentPath, entry.name);
+        const source = readFileSync(file, 'utf8');
+        const markers = STORE_UNREADABLE_SCRIPT_MARKERS.filter((marker) => source.includes(marker));
+        if (markers.length > 0) {
+            failures.push(`${path.relative(root, file).split(path.sep).join('/')} (${markers.join(', ')})`);
+        }
+    }
+    if (failures.length > 0) {
+        throw new Error(`Chrome Web Store review rejects core-js's IE iframe and ActiveX polyfill, found in: ${failures.join('; ')}`);
+    }
 }
 
 /**
@@ -259,13 +319,7 @@ async function main() {
         recursive: true,
     });
     mkdirSync(unpackedRoot, {recursive: true});
-    cpSync(nuxtPublicRoot, unpackedRoot, {
-        recursive: true,
-        filter: (source) => {
-            const relative = path.relative(nuxtPublicRoot, source).split(path.sep).join('/');
-            return relative === '' || (isPackagedName(path.basename(source)) && !EXCLUDED_WORKSPACE_ENTRIES.has(relative));
-        },
-    });
+    copyWorkspaceOutput(nuxtPublicRoot, unpackedRoot);
     externalizeInlineScripts(path.join(unpackedRoot, 'index.html'));
 
     cpSync(path.join(extensionSourceRoot, 'static'), unpackedRoot, {recursive: true});
@@ -282,6 +336,7 @@ async function main() {
     const manifest = createManifest(version);
     writeFileSync(path.join(unpackedRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 4)}\n`);
     assertLoadableNames(unpackedRoot);
+    assertStoreReadableScripts(unpackedRoot);
 
     const zipPath = path.join(outputRoot, `evb-viewer-chrome-${manifest.version_name ?? manifest.version}.zip`);
     run('zip', ['-q', '-r', '-X', zipPath, '.'], {cwd: unpackedRoot});
@@ -290,4 +345,6 @@ async function main() {
     );
 }
 
-await main();
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+    await main();
+}

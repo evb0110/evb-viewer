@@ -19,7 +19,7 @@ export default {
                 binarization: 'Binarisierung: {value}',
                 normalizeIllumination: 'Beleuchtung: {value}',
                 readingOrder: 'Leserichtung: {value}',
-                thickness: 'Textstärke: {value}',
+                thickness: 'S/W-Schwelle: {value}',
                 crop: 'Zuschnitt: {value}',
                 matchPageSize: 'Seitengröße anpassen: {value}',
                 pageAlignment: 'Ausrichtung: {value}',
@@ -160,12 +160,13 @@ export default {
             autoDewarp: 'Seitenkrümmung automatisch korrigieren (experimentell)',
             autoDewarpDepth: 'Tiefe der Seitenkrümmung',
             autoDewarpDepthAutomatic: 'Automatisch',
-        },
-        thickness: {
-            control: 'Textstärke',
-            thinner: 'Dünner',
-            default: 'Standard',
-            thicker: 'Dicker',
+            bwThreshold: {
+                label: 'S/W-Schwelle',
+                lessInk: 'Weniger Tinte',
+                moreInk: 'Mehr Tinte',
+                previewUnaffected: 'Diese Seite verwendet den Modus „{mode}“. Die S/W-Schwelle wirkt sich auf diese Seite nicht aus.',
+                previewUnresolved: 'Der Ausgabemodus dieser Seite steht noch nicht fest.',
+            },
         },
         crop: {
             label: 'Jede Ausgabeseite auf ihren Inhalt zuschneiden',
@@ -2098,6 +2099,17 @@ export default {
         checkingAction: 'Prüfung...',
         unknownVersion: 'unbekannte Version',
         unknownError: 'unbekannter Fehler',
+        preparingStatus: 'Update wird vorbereitet...',
+        downloadingStatus: 'Update auf {version}: {percent}%',
+        downloadedBytes: '{transferred} von {total} heruntergeladen',
+        restartStatus: 'Zum Aktualisieren neu starten',
+        restartingStatus: 'Neustart für das Update...',
+        retryStatus: 'Update wiederholen',
+        restartHeldTitle: 'Neustart verschoben',
+        restartHeldDescription:
+            'EVB Viewer bleibt geöffnet, weil einige geöffnete Arbeiten nicht gespeichert werden konnten. Speichern Sie Ihre Dokumente und starten Sie dann zum Aktualisieren neu.',
+        appliedTitle: 'Auf {version} aktualisiert',
+        appliedDescription: 'Das Update wurde installiert.',
     },
     browser: {
         filePicker: {

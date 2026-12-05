@@ -83,40 +83,6 @@
                             </UPopover>
                         </div>
                     </div>
-                    <div
-                        v-if="bilevelOutput"
-                        class="scan-cleanup-thickness"
-                    >
-                        <div class="scan-cleanup-setting-row">
-                            <span class="scan-cleanup-field-name">{{ t('scanCleanup.thickness.control') }}</span>
-                            <span
-                                class="scan-cleanup-value-readout"
-                                :class="{'is-changed': settings.thickness !== 0}"
-                                data-thickness-value
-                                aria-hidden="true"
-                                >{{ thicknessLabel }}</span
-                            >
-                        </div>
-                        <USlider
-                            class="scan-cleanup-thickness-slider"
-                            color="primary"
-                            size="sm"
-                            :min="-5"
-                            :max="5"
-                            :step="1"
-                            :model-value="settings.thickness"
-                            :aria-label="t('scanCleanup.thickness.control')"
-                            @update:model-value="emit('thickness-input', $event ?? settings.thickness)"
-                        />
-                        <div
-                            class="scan-cleanup-thickness-scale"
-                            aria-hidden="true"
-                        >
-                            <span>{{ t('scanCleanup.thickness.thinner') }}</span>
-                            <span class="scan-cleanup-thickness-zero" />
-                            <span>{{ t('scanCleanup.thickness.thicker') }}</span>
-                        </div>
-                    </div>
                 </template>
                 <div
                     v-else
@@ -454,12 +420,27 @@
                         class="scan-cleanup-advanced"
                     >
                         <template #default="{open: isAdvancedOpen}">
+                            <!-- A closed section still says when the B&W threshold is not
+                            neutral. The badge describes the trigger instead of
+                            renaming it, so the button stays "Advanced". -->
                             <button
+                                ref="advancedToggle"
                                 type="button"
                                 class="scan-cleanup-advanced-toggle"
                                 :aria-expanded="isAdvancedOpen ? 'true' : 'false'"
+                                :aria-describedby="!isAdvancedOpen && settings.thickness !== 0 ? advancedBadgeId : undefined"
                             >
-                                <span>{{ t('scanCleanup.advanced.title') }}</span>
+                                <span class="scan-cleanup-advanced-label">
+                                    <span>{{ t('scanCleanup.advanced.title') }}</span>
+                                    <span
+                                        v-if="!isAdvancedOpen && settings.thickness !== 0"
+                                        :id="advancedBadgeId"
+                                        class="scan-cleanup-advanced-badge"
+                                        data-advanced-badge
+                                        aria-hidden="true"
+                                        >{{ bwThresholdBadge }}</span
+                                    >
+                                </span>
                                 <UIcon
                                     name="i-ph-caret-right"
                                     class="scan-cleanup-advanced-icon"
@@ -480,6 +461,50 @@
                                         :aria-label="t('scanCleanup.advanced.binarization.label')"
                                         @update:model-value="updateDocument('binarization', $event)"
                                     />
+                                </div>
+                                <div
+                                    v-if="bwThresholdShown"
+                                    ref="bwThresholdRow"
+                                    class="scan-cleanup-bw-threshold"
+                                    data-bw-threshold
+                                >
+                                    <div class="scan-cleanup-setting-row">
+                                        <span class="scan-cleanup-field-name">{{ t('scanCleanup.advanced.bwThreshold.label') }}</span>
+                                        <span
+                                            class="scan-cleanup-value-readout"
+                                            :class="{'is-changed': settings.thickness !== 0}"
+                                            data-bw-threshold-value
+                                            aria-hidden="true"
+                                            >{{ bwThresholdValue }}</span
+                                        >
+                                    </div>
+                                    <USlider
+                                        class="scan-cleanup-bw-threshold-slider"
+                                        color="primary"
+                                        size="sm"
+                                        :min="-5"
+                                        :max="5"
+                                        :step="1"
+                                        :model-value="settings.thickness"
+                                        :aria-label="t('scanCleanup.advanced.bwThreshold.label')"
+                                        :aria-describedby="bwThresholdNote ? bwThresholdNoteId : undefined"
+                                        @update:model-value="emit('thickness-input', $event ?? settings.thickness)"
+                                    />
+                                    <div
+                                        class="scan-cleanup-bw-threshold-scale"
+                                        aria-hidden="true"
+                                    >
+                                        <span>{{ t('scanCleanup.advanced.bwThreshold.lessInk') }}</span>
+                                        <span class="scan-cleanup-bw-threshold-zero" />
+                                        <span>{{ t('scanCleanup.advanced.bwThreshold.moreInk') }}</span>
+                                    </div>
+                                    <p
+                                        v-if="bwThresholdNote"
+                                        :id="bwThresholdNoteId"
+                                        class="scan-cleanup-option-description"
+                                        data-bw-threshold-note
+                                        >{{ bwThresholdNote }}</p
+                                    >
                                 </div>
                                 <div
                                     v-if="bilevelOutput"
@@ -544,6 +569,7 @@
                             size="sm"
                             icon="i-ph-arrow-u-up-left"
                             :label="t('scanCleanup.settingsBadges.reset')"
+                            :ui="{label: 'scan-cleanup-footer-label'}"
                         />
                         <template #content>
                             <div class="scan-cleanup-reset-confirmation">
@@ -661,6 +687,7 @@ import type {TScanCleanupOverrideControl, TScanCleanupSettingsTab} from '@app/mo
 import type {IScanCleanupPageFacts} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import type {IScanCleanupMixedValue} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 import type {TScanCleanupMarginTarget} from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
+import {formatScanCleanupSettingsBadge, formatScanCleanupThickness} from '@app/modules/scan-cleanup/runtime/formatScanCleanupSettingsBadge';
 import {SCAN_CLEANUP_MARGIN_SIDES, scanCleanupMarginsUniform} from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
 
 interface ISelectItem<TValue extends string = string> {
@@ -700,6 +727,7 @@ const {
     pageFacts,
     pageNumber,
     placementAlignment,
+    previewOutputMode,
     readingOrderItems,
     rotation,
     rotationItems,
@@ -709,7 +737,6 @@ const {
     settings,
     showReadingOrder,
     tab,
-    thicknessLabel,
     totalPages,
 } = defineProps<{
     alignmentItems: Array<{
@@ -753,6 +780,8 @@ const {
     pageFacts: IScanCleanupPageFacts | null;
     pageNumber: number;
     placementAlignment: IScanCleanupMixedValue<TScanCleanupPageAlignment>;
+    /** The output mode of the page on screen; `undefined` while Auto has not decided it. */
+    previewOutputMode: TScanCleanupOutputMode | undefined;
     readingOrderItems: Array<ISelectItem<IScanCleanupOptions['readingOrder']>>;
     rotation: IScanCleanupMixedValue<TScanCleanupPageRotation>;
     rotationItems: ISelectItem[];
@@ -763,7 +792,6 @@ const {
     /** Reading order only matters once some page is cut into two. */
     showReadingOrder: boolean;
     tab: TScanCleanupSettingsTab;
-    thicknessLabel: string;
     totalPages: number;
 }>();
 const emit = defineEmits<{
@@ -793,6 +821,8 @@ const emit = defineEmits<{
 const {t} = useTypedI18n();
 const resetOpen = ref(false);
 const advancedOpen = ref(false);
+const advancedBadgeId = useId();
+const bwThresholdNoteId = useId();
 const lossless = computed(() => settings.preserveOriginalQuality === true);
 const documentTab = computed(() => tab === 'document');
 const tabItems = computed(() => [
@@ -970,9 +1000,9 @@ const documentManualSkewShown = computed(() => documentTab.value && !lossless.va
 const hasManualRows = computed(
     () => manualSplitState.value !== 'auto' || contentBoxesState.value !== 'auto' || documentManualSkewShown.value,
 );
-// Text thickness and speckle removal only affect black-and-white output, which
-// Auto produces for text pages, so they show while any page that is output can
-// be black and white, whether by the document's mode or its own.
+// The B&W threshold and speckle removal only affect black-and-white output,
+// which Auto produces for text pages, so they show while any page that is
+// output can be black and white, whether by the document's mode or its own.
 const bilevelOutput = computed(() => {
     if (lossless.value) {
         return false;
@@ -988,6 +1018,47 @@ const bilevelOutput = computed(() => {
             getScanCleanupPageOverride(settings.pageOverrides, requirePageNumber(page), settings.pageOverrideDefaults, settings.marginsMm),
         ),
     ].some((override) => !override.excluded && ['auto', 'bw', 'mixed'].includes(override.outputModeOverride ?? settings.outputMode));
+});
+// A threshold saved away from neutral stays in reach even when no page can
+// use it now, so it can still be returned to 0.
+const bwThresholdShown = computed(() => bilevelOutput.value || settings.thickness !== 0);
+const advancedToggle = useTemplateRef<HTMLButtonElement>('advancedToggle');
+const bwThresholdRow = useTemplateRef<HTMLElement>('bwThresholdRow');
+// Returning the threshold to 0 can hide its row while the slider has keyboard
+// focus. Focus then moves on to the next Advanced control, or back to the
+// Advanced button when none follows, instead of dropping to the page body.
+watch(
+    bwThresholdShown,
+    (shown) => {
+        const row = bwThresholdRow.value;
+        if (shown || !row?.contains(document.activeElement)) {
+            return;
+        }
+        const next = Array.from(row.parentElement?.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]') ?? []).find(
+            (element) =>
+                !row.contains(element) &&
+                element.tabIndex >= 0 &&
+                !element.matches(':disabled') &&
+                (row.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        );
+        void nextTick(() => (next?.isConnected ? next : advancedToggle.value)?.focus());
+    },
+    {flush: 'pre'},
+);
+const bwThresholdValue = computed(() => formatScanCleanupThickness(settings.thickness));
+const bwThresholdBadge = computed(() => formatScanCleanupSettingsBadge(t, 'thickness', String(settings.thickness)));
+// The slider is document-wide; the note says what it does to the page on
+// screen, and waits for Auto to decide that page before saying either way.
+const bwThresholdNote = computed(() => {
+    switch (previewOutputMode) {
+        case undefined:
+            return t('scanCleanup.advanced.bwThreshold.previewUnresolved');
+        case 'grayscale':
+        case 'color':
+            return t('scanCleanup.advanced.bwThreshold.previewUnaffected', {mode: t(`scanCleanup.output.${previewOutputMode}`)});
+        default:
+            return '';
+    }
 });
 const documentResettable = computed(() => changedSettings.length > 0 || hasDocumentOverrides);
 const footerShown = computed(() => !documentTab.value || !lossless.value || documentResettable.value);
@@ -1124,7 +1195,7 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 
 .scan-cleanup-selection-field,
 .scan-cleanup-check-field,
-.scan-cleanup-thickness,
+.scan-cleanup-bw-threshold,
 .scan-cleanup-margins-control {
     display: grid;
     min-width: 0;
@@ -1265,12 +1336,12 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     color: var(--ui-primary);
 }
 
-.scan-cleanup-thickness-slider :deep([data-slot='track']) {
+.scan-cleanup-bw-threshold-slider :deep([data-slot='track']) {
     height: var(--app-range-track-height);
 }
 
 /* The scale under the slider: its ends, and a tick under the default. */
-.scan-cleanup-thickness-scale {
+.scan-cleanup-bw-threshold-scale {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: start;
@@ -1279,11 +1350,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     line-height: var(--app-line-height-snug);
 }
 
-.scan-cleanup-thickness-scale > :last-child {
+.scan-cleanup-bw-threshold-scale > :last-child {
     text-align: end;
 }
 
-.scan-cleanup-thickness-zero {
+.scan-cleanup-bw-threshold-zero {
     width: var(--app-hairline-height);
     height: var(--app-space-lg);
     background: var(--ui-border);
@@ -1470,8 +1541,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     font-weight: inherit;
 }
 
+/* One track as wide as the rail: a long translated label wraps inside it
+   instead of widening the track and pushing the Advanced row past the rail. */
 .scan-cleanup-settings-footer {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--app-space-3xl);
     padding-block-start: var(--app-space-sm);
 }
@@ -1479,6 +1553,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 .scan-cleanup-footer-action {
     width: 100%;
     justify-content: center;
+}
+
+.scan-cleanup-footer-action :deep(.scan-cleanup-footer-label) {
+    text-align: center;
+    white-space: normal;
 }
 
 .scan-cleanup-reset-confirmation {
@@ -1511,14 +1590,17 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     padding-block: var(--app-space-sm) var(--app-space-9xl);
 }
 
-/* The disclosure is a full-width row: its title, and a chevron at the end
-   that turns down while the section is open. */
+/* The disclosure is a full-width row: its title, a badge while it hides a
+   changed value, and a chevron in its own end track that turns down while it
+   is open. When the rail is too narrow for title and badge side by side, the
+   badge moves under the title, so the chevron always stays in view. */
 .scan-cleanup-advanced-toggle {
-    display: flex;
+    display: grid;
     width: 100%;
+    min-width: 0;
     min-height: var(--app-control-height-sm);
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    justify-content: space-between;
     gap: var(--app-space-3xl);
     border: 0;
     border-radius: var(--app-radius-md);
@@ -1529,6 +1611,7 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     font-size: var(--app-text-size-caption);
     font-weight: var(--app-font-weight-semibold);
     letter-spacing: var(--app-letter-spacing-caps);
+    text-align: start;
     text-transform: uppercase;
 }
 
@@ -1541,10 +1624,33 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     outline-offset: var(--app-space-xs);
 }
 
+.scan-cleanup-advanced-label {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-xs) var(--app-space-3xl);
+}
+
+.scan-cleanup-advanced-badge {
+    min-width: 0;
+    max-width: 100%;
+    border-radius: var(--app-radius-full);
+    background: var(--ui-bg-elevated);
+    padding-inline: var(--app-space-3xl);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-caption);
+    font-variant-numeric: tabular-nums;
+    font-weight: var(--app-font-weight-medium);
+    letter-spacing: normal;
+    line-height: var(--app-scan-settings-affordance-height);
+    overflow-wrap: anywhere;
+    text-transform: none;
+}
+
 .scan-cleanup-advanced-icon {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
-    flex: none;
     color: var(--ui-text-dimmed);
     transition: transform var(--app-transition-standard);
 }

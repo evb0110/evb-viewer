@@ -1,5 +1,5 @@
 import {existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {delimiter, join} from 'node:path';
 import puppeteer from 'puppeteer-core';
 import type {Browser, Page} from 'puppeteer-core';
 import {delay} from 'es-toolkit/promise';
@@ -339,6 +339,24 @@ interface IElectronE2ESessionStartOptions {
     initialOpenPaths?: string[];
 }
 
+function findExecutableInPath(env: NodeJS.ProcessEnv, tool: string) {
+    const rawPath = env.PATH ?? env.Path ?? '';
+    const candidates = process.platform === 'win32' ? [`${tool}.exe`, tool] : [tool];
+    for (const rawEntry of rawPath.split(delimiter)) {
+        const entry = rawEntry.trim().replace(/^"(.*)"$/u, '$1');
+        if (!entry) {
+            continue;
+        }
+        for (const candidate of candidates) {
+            const fullPath = join(entry, candidate);
+            if (existsSync(fullPath)) {
+                return fullPath;
+            }
+        }
+    }
+    return undefined;
+}
+
 async function startElectronE2ESessionWithAutomationEnv(
     sessionName: string,
     options: IElectronE2ESessionStartOptions | undefined,
@@ -366,13 +384,17 @@ async function startElectronE2ESessionWithAutomationEnv(
 
     setCurrentSessionName(scopedSessionName);
     launch.seedProfile?.(electronUserDataPath(scopedSessionName));
-    const requestedEnv = createProductEnvWithoutPopplerOracle(
-        {
-            ...process.env,
-            ...(options?.extraEnv ?? {}),
-        },
-        {shadowDirRoot: sessionDir(scopedSessionName)},
-    );
+    const rawEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...(options?.extraEnv ?? {}),
+    };
+    if (rawEnv.EVB_RECORD_SESSION === '1') {
+        // On macOS, Poppler and ffmpeg share /opt/homebrew/bin; stripping
+        // Poppler from PATH drops ffmpeg unless resolved beforehand.
+        rawEnv.FFMPEG_PATH ??= findExecutableInPath(rawEnv, 'ffmpeg');
+        rawEnv.FFPROBE_PATH ??= findExecutableInPath(rawEnv, 'ffprobe');
+    }
+    const requestedEnv = createProductEnvWithoutPopplerOracle(rawEnv, {shadowDirRoot: sessionDir(scopedSessionName)});
     const startOptions = {
         env: {
             ...buildAutomationEnv(requestedEnv),

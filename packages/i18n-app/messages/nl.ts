@@ -18,7 +18,7 @@ export default {
                 binarization: 'Binarisatie: {value}',
                 normalizeIllumination: 'Belichting: {value}',
                 readingOrder: 'Leesrichting: {value}',
-                thickness: 'Tekstdikte: {value}',
+                thickness: 'Z/W-drempel: {value}',
                 crop: 'Bijsnijden: {value}',
                 matchPageSize: 'Paginagrootte: {value}',
                 pageAlignment: 'Uitlijning: {value}',
@@ -159,12 +159,13 @@ export default {
             autoDewarp: 'Paginakromming automatisch corrigeren (experimenteel)',
             autoDewarpDepth: 'Diepte van paginakromming',
             autoDewarpDepthAutomatic: 'Automatisch',
-        },
-        thickness: {
-            control: 'Tekstdikte',
-            thinner: 'Dunner',
-            default: 'Standaard',
-            thicker: 'Dikker',
+            bwThreshold: {
+                label: 'Z/W-drempel',
+                lessInk: 'Minder inkt',
+                moreInk: 'Meer inkt',
+                previewUnaffected: 'Deze pagina gebruikt de modus ‘{mode}’. De Z/W-drempel heeft geen effect op deze pagina.',
+                previewUnresolved: 'De uitvoermodus van deze pagina is nog niet bepaald.',
+            },
         },
         crop: {
             label: 'Snijd elke uitvoerpagina bij tot de inhoud ervan',
@@ -2080,6 +2081,17 @@ export default {
         checkingAction: 'Controleren...',
         unknownVersion: 'onbekende versie',
         unknownError: 'onbekende fout',
+        preparingStatus: 'Update voorbereiden...',
+        downloadingStatus: 'Bijwerken naar {version}: {percent}%',
+        downloadedBytes: '{transferred} van {total} gedownload',
+        restartStatus: 'Herstarten om bij te werken',
+        restartingStatus: 'Herstarten om bij te werken...',
+        retryStatus: 'Update opnieuw proberen',
+        restartHeldTitle: 'Herstart uitgesteld',
+        restartHeldDescription:
+            'EVB Viewer is open gebleven omdat een deel van het geopende werk niet kon worden opgeslagen. Sla je documenten op en herstart dan om bij te werken.',
+        appliedTitle: 'Bijgewerkt naar {version}',
+        appliedDescription: 'De update is geïnstalleerd.',
     },
     browser: {
         filePicker: {
