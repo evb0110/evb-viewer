@@ -674,7 +674,7 @@ function applyDrawStyle(style: TDrawStyle) {
 .annotation-style-editor-idle {
     display: flex;
     align-items: flex-start;
-    gap: 0.4rem;
+    gap: var(--app-space-xl);
     color: var(--ui-text-muted);
 }
 
@@ -692,7 +692,7 @@ function applyDrawStyle(style: TDrawStyle) {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: var(--app-space-md);
 }
 
 .style-row-width {
@@ -721,12 +721,12 @@ function applyDrawStyle(style: TDrawStyle) {
 .swatch-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.3rem;
+    gap: var(--app-space-sm);
 }
 
 .swatch {
     border: 1px solid color-mix(in oklab, var(--app-pdf-color-swatch-border) 45%, transparent);
-    border-radius: 0.3rem;
+    border-radius: var(--app-radius-xs);
     flex: 0 0 var(--app-annotation-color-control-size);
     width: var(--app-annotation-color-control-size);
     height: var(--app-annotation-color-control-size);
@@ -769,13 +769,13 @@ function applyDrawStyle(style: TDrawStyle) {
     width: 100%;
     min-width: 0;
     align-items: center;
-    gap: 0.45rem;
+    gap: var(--app-space-2xl);
 }
 
 .style-step-button {
     flex: 0 0 var(--app-annotation-action-size);
     border: 1px solid var(--ui-border);
-    border-radius: 0.4rem;
+    border-radius: var(--app-control-radius);
     background: var(--ui-bg);
     color: var(--ui-text);
     width: var(--app-annotation-action-size);
@@ -791,18 +791,18 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 
 .draw-style-row {
-    gap: 0.35rem;
+    gap: var(--app-space-md);
 }
 
 .draw-style-list {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.35rem;
+    gap: var(--app-space-md);
 }
 
 .draw-style-button {
     border: 1px solid transparent;
-    border-radius: 0.45rem;
+    border-radius: var(--app-radius-xl);
     background: transparent;
     color: var(--ui-text-muted);
     min-height: var(--app-annotation-input-min-height);

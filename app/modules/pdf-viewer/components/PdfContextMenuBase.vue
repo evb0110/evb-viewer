@@ -244,8 +244,7 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-xs);
-    padding: 0.3rem;
-    border-radius: 0.55rem;
+    padding: var(--app-space-md);
     background: var(--app-pdf-context-menu-panel-bg);
     box-shadow: var(--app-pdf-context-menu-panel-shadow);
 }

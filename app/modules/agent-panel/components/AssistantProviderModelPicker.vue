@@ -223,10 +223,7 @@ defineExpose({
     font-size: var(--app-text-size-body);
 }
 
-.picker-trigger:hover,
-.picker-trigger[data-state='open'],
-.picker-trigger:focus-visible {
-    outline: none;
+.picker-trigger[data-state='open'] {
     background: color-mix(in oklab, var(--ui-text) 8%, transparent);
 }
 
@@ -248,7 +245,6 @@ defineExpose({
     color: var(--ui-text-muted);
 }
 
-.picker-trigger:hover .trigger-traits,
 .picker-trigger[data-state='open'] .trigger-traits {
     color: var(--ui-text);
 }
@@ -309,10 +305,6 @@ defineExpose({
     border-radius: 0 var(--app-radius-md) var(--app-radius-md) 0;
 }
 
-.speed-segment:hover {
-    color: var(--ui-text);
-}
-
 .speed-segment[aria-checked='true'] {
     background: color-mix(in oklab, var(--ui-bg-accented) 72%, transparent);
     color: var(--ui-text);
@@ -321,6 +313,31 @@ defineExpose({
 .speed-icon {
     width: var(--app-space-9xl);
     height: var(--app-space-9xl);
+}
+
+.picker-trigger:focus-visible,
+.speed-segment:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+}
+
+@media (hover: hover) {
+    .picker-trigger:hover {
+        background: color-mix(in oklab, var(--ui-text) 8%, transparent);
+    }
+
+    .picker-trigger:hover .trigger-traits,
+    .speed-segment:hover {
+        color: var(--ui-text);
+    }
+}
+
+@media (forced-colors: active) {
+    .picker-trigger:focus-visible,
+    .speed-segment:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 /* A phone-width window stacks the levels under the list, as T3 Code does. */

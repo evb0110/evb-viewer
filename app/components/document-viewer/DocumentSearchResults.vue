@@ -1,5 +1,10 @@
 <template>
     <div class="document-search-results">
+        <span
+            class="sr-only"
+            role="status"
+            >{{ isSearching ? t('searchResults.searching') : '' }}</span
+        >
         <DocumentPanelEmptyState
             v-if="!submittedQuery"
             icon="i-ph-magnifying-glass"
@@ -32,12 +37,10 @@
                 <span class="document-search-results-header-summary">
                     {{ searchSummaryText }}
                 </span>
-                <UIcon
+                <AppSpinner
                     v-if="isSearching"
-                    name="i-ph-circle-notch"
-                    class="document-search-results-spinner document-search-results-header-spinner size-4"
-                    aria-live="polite"
-                    :aria-label="t('searchResults.searching')"
+                    class="shrink-0"
+                    size="sm"
                 />
                 <span
                     v-if="isSearching && progressText"
@@ -121,6 +124,7 @@ import {
     type TDocumentPageLabelLookup,
 } from '@app/modules/document-viewer/public';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
+import AppSpinner from '@app/components/AppSpinner.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentSearchResultItem from '@app/components/document-viewer/DocumentSearchResultItem.vue';
 import {formatDocumentSearchResultsSummary, resolveVirtualRowRevealScrollTop} from '@app/modules/document-viewer/public';
@@ -510,18 +514,10 @@ watch(
     @include app.truncate-single-line;
 }
 
-.document-search-results-header-spinner {
-    color: var(--ui-text-dimmed);
-}
-
 .document-search-results-header-progress {
     flex: 0 0 auto;
     margin-left: 0;
     color: var(--ui-text-dimmed);
-}
-
-.document-search-results-header-spinner:first-of-type {
-    margin-left: auto;
 }
 
 .document-search-results-progress-bar {
@@ -537,11 +533,6 @@ watch(
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     font-size: var(--app-sidebar-caption-font-size);
     color: var(--ui-text-dimmed);
-}
-
-.document-search-results-spinner {
-    flex: 0 0 auto;
-    animation: document-search-spin 1s linear infinite;
 }
 
 .document-search-results-coverage {
@@ -592,15 +583,5 @@ watch(
     min-width: 0;
 
     @include app.truncate-single-line;
-}
-
-@keyframes document-search-spin {
-    from {
-        transform: rotate(0deg);
-    }
-
-    to {
-        transform: rotate(360deg);
-    }
 }
 </style>

@@ -2,7 +2,6 @@
     <UModal
         :open="open"
         :title="t('errors.file.passwordPromptTitle')"
-        :ui="{footer: 'justify-end gap-2'}"
         :dismissible="!checking"
         :close="{disabled: checking}"
         @update:open="handleOpenUpdate"

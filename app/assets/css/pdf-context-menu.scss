@@ -29,7 +29,7 @@
 }
 
 .pdf-context-menu-base--panel .pdf-context-menu__divider {
-    margin: var(--app-space-2xs) 0.1rem;
+    margin: var(--app-space-2xs) var(--app-space-3xs);
 }
 
 .pdf-context-menu-base .pdf-context-menu__action {
@@ -53,8 +53,8 @@
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
     transition:
-        background-color 120ms ease,
-        color 120ms ease;
+        background-color var(--app-transition-quick),
+        color var(--app-transition-quick);
 }
 
 .pdf-context-menu-base--panel .pdf-context-menu__action {

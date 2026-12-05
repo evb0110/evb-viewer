@@ -560,7 +560,7 @@ defineExpose({focusSearch});
 
 .rail-indicator {
     position: absolute;
-    right: var(--app-space-sm);
+    inset-inline-end: var(--app-space-sm);
     z-index: var(--app-z-local-raised);
     width: var(--app-space-3xs);
     height: var(--app-space-15xl);
@@ -583,19 +583,9 @@ defineExpose({focusSearch});
     transition: background-color $ease-quick;
 }
 
-.rail-button:hover,
-.rail-button:focus-visible {
-    outline: none;
-    background: color-mix(in oklab, var(--ui-text) 10%, transparent);
-}
-
 .rail-button:disabled {
     cursor: not-allowed;
     opacity: 0.5;
-}
-
-.rail-button:disabled:hover {
-    background: transparent;
 }
 
 .rail-star {
@@ -617,7 +607,7 @@ defineExpose({focusSearch});
 }
 
 .picker-list-column.has-rail {
-    border-left: 1px solid var(--ui-border);
+    border-inline-start: 1px solid var(--ui-border);
 }
 
 .picker-search {
@@ -658,7 +648,8 @@ defineExpose({focusSearch});
     flex: 1 1 auto;
     flex-direction: column;
     gap: var(--app-space-3xs);
-    padding: var(--app-space-lg) var(--app-space-sm) var(--app-space-lg) var(--app-space-3xl);
+    padding-block: var(--app-space-lg);
+    padding-inline: var(--app-space-3xl) var(--app-space-sm);
     overflow: hidden auto;
     overscroll-behavior: contain;
 }
@@ -715,7 +706,7 @@ defineExpose({focusSearch});
     flex: 0 0 auto;
     align-items: center;
     gap: var(--app-space-lg);
-    margin-left: auto;
+    margin-inline-start: auto;
 }
 
 .row-star {
@@ -727,7 +718,6 @@ defineExpose({focusSearch});
     opacity: 0;
 }
 
-.picker-row:hover .row-star,
 .picker-row[data-highlighted] .row-star,
 .row-star:focus-visible,
 .row-star.is-favorite {
@@ -742,7 +732,6 @@ defineExpose({focusSearch});
     opacity: 0;
 }
 
-.picker-row:hover .row-star.on-hover,
 .row-star.on-hover:focus-visible {
     opacity: 1;
 }
@@ -761,5 +750,30 @@ defineExpose({focusSearch});
     padding: var(--app-space-3xl);
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-body-sm);
+}
+
+.rail-button:focus-visible,
+.row-star:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+}
+
+@media (hover: hover) {
+    .rail-button:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--ui-text) 10%, transparent);
+    }
+
+    .picker-row:hover .row-star {
+        opacity: 1;
+    }
+}
+
+@media (forced-colors: active) {
+    .rail-button:focus-visible,
+    .search-input:focus-visible,
+    .row-star:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 </style>

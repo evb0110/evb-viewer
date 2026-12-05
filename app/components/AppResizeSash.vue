@@ -85,4 +85,11 @@ function handleKeyDown(event: KeyboardEvent) {
 .app-resize-sash.is-active {
     transition: none;
 }
+
+@media (forced-colors: active) {
+    .app-resize-sash:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
 </style>

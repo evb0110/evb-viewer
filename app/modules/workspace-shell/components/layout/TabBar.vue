@@ -598,8 +598,6 @@ function runContextCommand(command: TTabContextCommand) {
 </script>
 
 <style lang="scss">
-@use '@app/assets/css/toolbar-menu-shared';
-
 .tab-context-menu {
     min-width: min(var(--app-tab-context-menu-min-width), var(--app-floating-panel-viewport-width));
 }
@@ -611,8 +609,8 @@ function runContextCommand(command: TTabContextCommand) {
     align-items: stretch;
     width: 100%;
     min-width: 0;
-    height: var(--app-tabbar-height, 2.375rem);
-    min-height: var(--app-tabbar-height, 2.375rem);
+    height: var(--app-tabbar-height);
+    min-height: var(--app-tabbar-height);
     background: var(--app-tabbar-bg);
     border-bottom: 1px solid var(--ui-border);
     user-select: none;
@@ -657,8 +655,8 @@ function runContextCommand(command: TTabContextCommand) {
     display: flex;
     align-items: center;
     gap: var(--app-space-sm);
-    padding: 0 calc(var(--app-tab-close-size, 1.25rem) + var(--app-space-3xl) + var(--app-space-sm)) 0 var(--app-space-9xl);
-    min-width: calc((var(--app-tab-close-size, 1.25rem) + var(--app-space-3xl) + var(--app-space-sm)) * 2);
+    padding: 0 calc(var(--app-tab-close-size) + var(--app-space-3xl) + var(--app-space-sm)) 0 var(--app-space-9xl);
+    min-width: calc((var(--app-tab-close-size) + var(--app-space-3xl) + var(--app-space-sm)) * 2);
     max-width: var(--app-tab-max-width);
     height: 100%;
     border: none;
@@ -728,8 +726,8 @@ function runContextCommand(command: TTabContextCommand) {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: var(--app-tab-close-size, 1.25rem);
-    height: var(--app-tab-close-size, 1.25rem);
+    width: var(--app-tab-close-size);
+    height: var(--app-tab-close-size);
     border: none;
     border-radius: var(--app-radius-xs);
     background: transparent;
@@ -752,9 +750,9 @@ function runContextCommand(command: TTabContextCommand) {
 .tab.is-dirty .tab-close::before {
     content: '';
     display: block;
-    width: var(--app-tab-dirty-dot-size, 0.4375rem);
-    height: var(--app-tab-dirty-dot-size, 0.4375rem);
-    flex: 0 0 var(--app-tab-dirty-dot-size, 0.4375rem);
+    width: var(--app-tab-dirty-dot-size);
+    height: var(--app-tab-dirty-dot-size);
+    flex: 0 0 var(--app-tab-dirty-dot-size);
     border-radius: 50%;
     background: currentcolor;
 }
@@ -776,6 +774,8 @@ function runContextCommand(command: TTabContextCommand) {
     opacity: 1;
     outline: 2px solid var(--app-toolbar-focus-ring);
     outline-offset: 2px;
+
+    @include app.focus-ring-forced-colors(2px);
 }
 
 .tab.is-dirty .tab-close:disabled {
@@ -800,12 +800,12 @@ function runContextCommand(command: TTabContextCommand) {
     align-self: center;
     justify-content: center;
     flex: none;
-    width: var(--app-tab-new-width, 3rem);
-    min-width: var(--app-tab-new-width, 3rem);
-    height: calc(var(--app-tabbar-height, 2.375rem) - (var(--app-tab-new-block-inset, 0.125rem) * 2));
-    margin: var(--app-tab-new-block-inset, 0.125rem) 0.25rem;
+    width: var(--app-tab-new-width);
+    min-width: var(--app-tab-new-width);
+    height: calc(var(--app-tabbar-height) - (var(--app-tab-new-block-inset) * 2));
+    margin: var(--app-tab-new-block-inset) var(--app-space-sm);
     border: none;
-    border-radius: var(--app-tab-new-radius, 0.75rem);
+    border-radius: var(--app-tab-new-radius);
     background: transparent;
     color: var(--ui-text-dimmed);
     -webkit-app-region: no-drag;
@@ -826,12 +826,9 @@ function runContextCommand(command: TTabContextCommand) {
     box-shadow: inset 0 0 0 2px var(--ui-text);
 }
 
-@media (forced-colors: active) {
-    .tab:focus-visible,
-    .tab-new:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
+.tab:focus-visible,
+.tab-new:focus-visible {
+    @include app.focus-ring-forced-colors;
 }
 
 .tab-bar:has(.is-dragging) .tab-list {

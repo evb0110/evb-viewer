@@ -284,7 +284,7 @@ const formattedPercent = computed(() =>
     border-radius: var(--app-progress-card-radius);
     background: var(--ui-bg);
     border: 1px solid var(--ui-border);
-    box-shadow: var(--ui-shadow-lg);
+    box-shadow: var(--shadow-popup);
     inline-size: min(var(--app-content-width-xs), calc(100% - (2 * var(--app-space-9xl))));
     max-inline-size: calc(100% - (2 * var(--app-space-9xl)));
     box-sizing: border-box;

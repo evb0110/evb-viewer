@@ -8,7 +8,7 @@
     >
         <UIcon
             :name="settingsLoadFailed ? 'i-ph-warning-circle' : 'i-ph-circle-notch'"
-            :class="['settings-state-icon', {'animate-spin': !settingsLoadFailed}]"
+            :class="['settings-state-icon', {'animate-spin motion-reduce:animate-none': !settingsLoadFailed}]"
         />
         <p>{{ settingsLoadFailed ? t('errors.settings.load') : t('common.loading') }}</p>
         <UButton

@@ -2,7 +2,6 @@
     <UModal
         :open="open"
         :title="dialogTitle"
-        :ui="{footer: 'justify-end gap-2'}"
         @update:open="handleOpenUpdate"
     >
         <template #description>

@@ -399,7 +399,7 @@ describe('provider instance settings', () => {
         expect(savedInstances[0]?.environment?.every((entry) => !('uiId' in entry))).toBe(true);
     });
 
-    it('adds a custom provider instance via the Add provider modal with a derived unique ID', async () => {
+    it('adds a custom provider with a derived unique ID and lets a second swatch press clear the accent', async () => {
         const host = mount();
         await settle();
         click(host, 'assistant.addProvider');
@@ -411,6 +411,14 @@ describe('provider instance settings', () => {
         inputs[0]!.dispatchEvent(new Event('input', {bubbles: true}));
         await settle();
         expect(inputs[1]!.value).toBe('codex_proxy_b');
+        const swatch = dialog.querySelector<HTMLButtonElement>('button[aria-label="#2563eb"]')!;
+        expect(swatch.getAttribute('aria-pressed')).toBe('false');
+        swatch.click();
+        await nextTick();
+        expect(swatch.getAttribute('aria-pressed')).toBe('true');
+        swatch.click();
+        await nextTick();
+        expect(swatch.getAttribute('aria-pressed')).toBe('false');
         click(dialog, 'assistant.addProvider');
         await settle();
         expect(api.saveAssistantInstances).toHaveBeenLastCalledWith(
@@ -423,6 +431,24 @@ describe('provider instance settings', () => {
                 }),
             ]),
         );
+        expect(storedConfigs.find((instance) => instance.id === 'codex_proxy_b')?.accentColor).toBeUndefined();
+    });
+
+    it('shows the stored accent as pressed in Edit Provider and clears it with the separate action', async () => {
+        storedConfigs[0]!.accentColor = '#2563eb';
+        const host = mount();
+        await settle();
+        const swatch = host.querySelector<HTMLButtonElement>('button[aria-label="#2563eb"]')!;
+        expect(swatch.getAttribute('aria-pressed')).toBe('true');
+        swatch.click();
+        await settle();
+        expect(swatch.getAttribute('aria-pressed')).toBe('true');
+        expect(api.saveAssistantInstances).not.toHaveBeenCalled();
+
+        click(host, 'assistant.clearAccentColor');
+        await settle();
+        expect(swatch.getAttribute('aria-pressed')).toBe('false');
+        expect(storedConfigs.find((instance) => instance.id === 'codex')?.accentColor).toBeUndefined();
     });
 
     it('merges against latest stored instances so a concurrent window edit does not delete another provider', async () => {

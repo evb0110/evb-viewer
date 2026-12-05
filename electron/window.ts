@@ -1,4 +1,4 @@
-import {BrowserWindow, app, dialog, ipcMain} from 'electron';
+import {BrowserWindow, app, dialog, ipcMain, nativeTheme, screen} from 'electron';
 import {dirname, join} from 'path';
 import {fileURLToPath} from 'url';
 import {config} from '@electron/config';
@@ -9,7 +9,7 @@ import {createWindowSecurity} from '@electron/window/createWindowSecurity';
 import {setupContentSecurityPolicy} from '@electron/security/csp';
 import {getErrorMessage} from '@electron/utils/error';
 import {getWindowStartupPhase, publishWindowStartupPhase, waitForInitialRendererReady} from '@electron/window/rendererReady';
-import {loadStartupPlaceholder} from '@electron/window/loadStartupPlaceholder';
+import {loadStartupPlaceholder, STARTUP_WINDOW_BACKGROUNDS} from '@electron/window/loadStartupPlaceholder';
 import {getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow} from '@electron/window/registry';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
 import {attachShowLifecycle} from '@electron/window/attachShowLifecycle';
@@ -17,7 +17,10 @@ import {attachNativeWindowCloseHandshake} from '@electron/window/windowCloseHand
 import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
 import {captureMainFailure} from '@electron/features/diagnostics/public';
 import {createWindowStartupOptions} from '@electron/window/createWindowStartupOptions';
+import {loadSettings} from '@electron/settings';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import {UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
+import type {TUiScalePreference} from '@contracts/shared';
 import type {TRendererStartupFailure} from '@contracts/windowTabsPlatformFeature';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,6 +36,25 @@ const STARTUP_TRACE_ENABLED = runtimeConfig.startupTrace;
 const UNRESPONSIVE_RECOVERY_DELAY_MS = 15_000;
 const RENDERER_RECOVERY_WINDOW_MS = 5 * 60_000;
 const RENDERER_RECOVERY_MAX_ATTEMPTS = 3;
+
+// Match the renderer's useUiScale presets. Both use the display the window opens on.
+const STARTUP_UI_SCALES: Record<Exclude<TUiScalePreference, 'auto'>, number> = {
+    compact: 0.9,
+    default: 1,
+    comfortable: 1.1,
+    large: 1.25,
+};
+
+function resolveStartupUiScale(preference: TUiScalePreference, bounds: Electron.Rectangle) {
+    if (preference !== 'auto') {
+        return STARTUP_UI_SCALES[preference];
+    }
+    if (process.platform !== 'win32') {
+        return 1;
+    }
+    const {scaleFactor} = screen.getDisplayMatching(bounds);
+    return Math.max(0.85, Math.min(1, 1 + (1 / scaleFactor - 1) * 0.4));
+}
 
 function reportWindowFailure(code: string, message: string, cause?: unknown) {
     return logger.error(
@@ -541,6 +563,14 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
     const keepAutomationRendererActive = config.automation.hideWindow || config.automation.noFocus;
 
     const startupOptions = createWindowStartupOptions();
+    // This preload argument is emitted only when main already has cached settings.
+    // A first run or a cache miss uses the platform appearance without reading disk here.
+    const hasCachedSettings = startupOptions.additionalArguments.some((argument) =>
+        argument.startsWith(UI_SCALE_PREFERENCE_ARGUMENT_PREFIX),
+    );
+    const startupSettings = hasCachedSettings ? await loadSettings() : null;
+    const startupTheme = startupSettings?.theme ?? 'system';
+    const useDarkBackground = startupTheme === 'system' ? nativeTheme.shouldUseDarkColors : startupTheme === 'dark';
     const window = new BrowserWindow({
         ...startupOptions.bounds,
         title: config.window.title,
@@ -548,7 +578,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
         autoHideMenuBar: false,
         show: false,
         ...(keepAutomationRendererActive ? {paintWhenInitiallyHidden: true} : {}),
-        backgroundColor: config.window.backgroundColor,
+        backgroundColor: useDarkBackground ? STARTUP_WINDOW_BACKGROUNDS.dark : config.window.backgroundColor,
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
@@ -694,6 +724,8 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
     const startupPlaceholderPromise = shouldShowStartupPlaceholder
         ? loadStartupPlaceholder(window, {
               title: config.window.title,
+              theme: startupTheme,
+              uiScale: resolveStartupUiScale(startupSettings?.uiScale ?? 'auto', startupOptions.bounds),
               logger,
           })
         : Promise.resolve();

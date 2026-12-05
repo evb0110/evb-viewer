@@ -1,5 +1,5 @@
 import {execFileSync, spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, globSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {compile} from 'sass-embedded';
@@ -181,11 +181,24 @@ describe('Noto Sans unicode-range subsets and toolbar-menu stylesheet dedup', ()
         }
     });
 
-    it('emits shared toolbar-menu styles once in toolbar-menu.scss and nothing from _toolbar-menu-shared.scss', () => {
-        const sharedCompiled = compile(TOOLBAR_SHARED_SCSS_PATH).css.trim();
+    it('emits shared toolbar-menu styles from the global stylesheet alone and has no retired partial imports', () => {
         const globalCompiled = compile(TOOLBAR_GLOBAL_SCSS_PATH).css;
+        const styleSources = globSync(['app/**/*.{vue,scss,css}', 'nuxt.config.ts'], {cwd: REPO_ROOT});
+        const owners: string[] = [];
+        const partialReferences: string[] = [];
+        for (const file of styleSources) {
+            const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
+            if (/\.toolbar-menu-(?:panel|item)\s*\{/u.test(source)) {
+                owners.push(file);
+            }
+            if (source.includes('toolbar-menu-shared')) {
+                partialReferences.push(file);
+            }
+        }
 
-        expect(sharedCompiled).toBe('');
+        expect(existsSync(TOOLBAR_SHARED_SCSS_PATH)).toBe(false);
+        expect(partialReferences).toEqual([]);
+        expect(owners).toEqual(['app/assets/css/toolbar-menu.scss']);
         expect(globalCompiled).toContain('.toolbar-menu-panel');
         expect(globalCompiled).toContain('.toolbar-menu-item');
         expect(globalCompiled).toContain('var(--app-toolbar-menu-popover-bg)');

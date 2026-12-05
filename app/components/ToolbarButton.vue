@@ -72,7 +72,7 @@ const emit = defineEmits<{click: []}>();
 const slots = useSlots();
 const shortcutLabel = computed(() => shortcut.trim());
 const hasDefaultSlot = computed(() => slots.default != null);
-const resolvedIconClass = computed(() => iconClass ?? (variant === 'segmented' ? 'size-[var(--app-toolbar-icon-size)]' : 'size-5'));
+const resolvedIconClass = computed(() => iconClass ?? 'size-[var(--app-toolbar-icon-size)]');
 
 function handleClick() {
     emit('click');
@@ -139,16 +139,10 @@ function handleClick() {
 }
 
 .toolbar-btn:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
     position: relative;
     z-index: var(--app-z-local-raised);
-}
 
-@media (forced-colors: active) {
-    .toolbar-btn:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
+    @include app.focus-ring-inset;
 }
 
 .toolbar-btn:disabled {

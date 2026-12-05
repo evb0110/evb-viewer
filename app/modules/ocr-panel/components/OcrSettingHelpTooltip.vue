@@ -62,7 +62,7 @@ const {triggerLabel, options} = defineProps<IProps>();
 .ocr-setting-help-option {
     display: flex;
     flex-direction: column;
-    gap: 0.0625rem;
+    gap: calc(var(--app-space-3xs) / 2);
 }
 
 .ocr-setting-help-term {

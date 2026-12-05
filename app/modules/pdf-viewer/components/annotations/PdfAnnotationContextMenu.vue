@@ -342,8 +342,8 @@ function pasteImageFromClipboard() {
 <style scoped>
 .annotation-context-menu-color-swatch {
     display: inline-block;
-    width: 0.55rem;
-    height: 0.55rem;
+    width: var(--app-space-4xl);
+    height: var(--app-space-4xl);
     border-radius: var(--app-space-3xs);
     flex-shrink: 0;
     border: 1px solid var(--app-pdf-context-menu-swatch-border);
@@ -382,7 +382,7 @@ function pasteImageFromClipboard() {
     height: var(--app-annotation-context-swatch-size);
     padding: 0;
     border: 1px solid color-mix(in oklab, var(--app-pdf-color-swatch-border) 45%, transparent);
-    border-radius: 0.3rem;
+    border-radius: var(--app-radius-xs);
     cursor: pointer;
 }
 

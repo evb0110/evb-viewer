@@ -91,7 +91,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 /* Options share one row while they fit and wrap rather than clip, so every
    choice stays visible in a narrow rail or a longer language. The track has the
    height and fill of the zoom group beside it in the preview header. */
@@ -143,6 +143,8 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 .scan-cleanup-segmented-option:focus-visible {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-hairline-height);
+
+    @include app.focus-ring-forced-colors(var(--app-hairline-height));
 }
 
 .scan-cleanup-segmented-option:disabled {

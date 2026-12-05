@@ -29,3 +29,15 @@
     outline: 2px solid color-mix(in oklab, var(--ui-primary, #3b82f6) 80%, white 20%);
     outline-offset: 2px;
 }
+
+@media (prefers-reduced-motion: reduce) {
+    .pdfViewer .annotation-focus-pulse,
+    .pdfViewer .pdf-annotation-has-note-target.pdf-comment-focus-pulse {
+        animation: none;
+    }
+
+    .pdfViewer .pdf-annotation-has-note-target.pdf-comment-focus-pulse {
+        outline: 2px solid var(--ui-primary);
+        outline-offset: 2px;
+    }
+}
