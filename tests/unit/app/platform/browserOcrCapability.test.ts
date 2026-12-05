@@ -494,7 +494,6 @@ function mockScanCleanupPreviewSource() {
         },
     }));
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        evictBrowserPageOpsDocumentCache: vi.fn(),
         runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
             pageCount: 2,
             pages: [1, 2].map((pageNumber) => ({

@@ -377,6 +377,8 @@ function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
     };
 }
 
+const SYNC_SOURCE_DIRECT_SLICE_BYTES = 1024 * 1024;
+
 /**
  * Synchronous range reader over a Blob in a worker, backed by a bounded 1 MiB
  * LRU block cache so repeated small xref and page-tree reads do not issue one
@@ -393,7 +395,10 @@ export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
     return createBoundedBlockReader(blob.size, {
         readBlock: readRange,
         readDirect(into, at) {
-            into.set(readRange(at, into.byteLength));
+            for (let done = 0; done < into.byteLength; done += SYNC_SOURCE_DIRECT_SLICE_BYTES) {
+                const count = Math.min(SYNC_SOURCE_DIRECT_SLICE_BYTES, into.byteLength - done);
+                into.set(readRange(at + done, count), done);
+            }
         },
     });
 }
@@ -783,4 +788,93 @@ export async function runPrintAppearances(source: Blob): Promise<IBrowserPageOps
     } finally {
         memorySink.close();
     }
+}
+
+/** A memory sink that refuses to grow past `maxBytes`: the fallback output when the store has no file to write. */
+export function createBoundedMemorySink(maxBytes: number): TPageStructureSink {
+    const sink = createMemorySink(0);
+    return {
+        ...sink,
+        write(bytes, at) {
+            if (at + bytes.byteLength > maxBytes) {
+                throw new RangeError('The laid-out print document exceeds the in-memory print output ceiling');
+            }
+            sink.write(bytes, at);
+        },
+    };
+}
+
+export type TPrintLayoutFileRequest = Omit<IBrowserPageOpsWorkerRequestMap['printLayoutFile'], 'output'>;
+
+/**
+ * Composes print sheets with host-file operation 40: the engine reads `request.source` by range and writes the
+ * laid-out document to `sink` from its start, so JS holds neither the source nor the output (unless `sink` is
+ * in memory). `pageNumbers` are 1-based source pages; none lays out every page. The engine still parses the
+ * source inside its own memory, up to the print-layout ceiling `print_layout.rs` enforces. Single sheets in
+ * automatic orientation over every page are the appearance pass, `runPrintAppearances`.
+ */
+export async function runPrintLayoutFile(
+    request: TPrintLayoutFileRequest,
+    sink: TPageStructureSink,
+): Promise<{pageCount: number; length: number; report: v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_SCHEMA>} | IBrowserPageOpsWasmFailure> {
+    if (request.pageNumbers.length === 0 && request.viewMode === 'single' && request.orientation === 'auto') {
+        return createWasmFailure('invalid-request', 'Original-size printing of every page is the print appearance pass');
+    }
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => ISyncBlobReader};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'Range-backed print layout requires FileReaderSync inside a worker');
+    }
+    let exports: IPdfPageOpsWasmExports;
+    try {
+        exports = await loadPdfPageOpsWasm();
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    let writtenLength = 0;
+    const files: IPageStructureFiles = {
+        sources: [createSyncBlobSource(request.source, new FileReaderSync())],
+        sink: {
+            write(bytes, at) {
+                sink.write(bytes, at);
+                writtenLength = Math.max(writtenLength, at + bytes.byteLength);
+            },
+            read: (into, at) => sink.read(into, at),
+        },
+        copy: () => Promise.reject(new Error('Print layout copies no stream')),
+    };
+    let written: ReturnType<typeof readWritten>;
+    try {
+        written = await withOpenFiles(files, async () =>
+            readWritten(
+                runFileRequest(exports, {
+                    operation: OPERATION_CODES.printLayoutFile,
+                    sourceCount: 1,
+                    pages: request.pageNumbers,
+                    payload: new TextEncoder().encode(`${request.viewMode} ${request.orientation}`),
+                }),
+            ),
+        );
+    } catch (error) {
+        if (error instanceof RangeError) {
+            return createWasmFailure('too-large', error.message);
+        }
+        throw error;
+    }
+    if (isBrowserPageOpsWasmFailure(written)) {
+        return written;
+    }
+    if (written.pageCount < 1 || written.length <= 0 || written.length !== writtenLength) {
+        return createWasmFailure('invalid-request', 'Print layout output length did not match written bytes');
+    }
+    let reportJson: unknown;
+    try {
+        reportJson = JSON.parse(new TextDecoder().decode(written.tail));
+    } catch {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    const report = v.safeParse(PDF_PRINT_LAYOUT_REPORT_SCHEMA, reportJson, {abortEarly: true});
+    if (!report.success) {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    return {pageCount: written.pageCount, length: written.length, report: report.output};
 }

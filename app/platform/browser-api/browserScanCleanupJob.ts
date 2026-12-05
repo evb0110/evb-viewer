@@ -111,11 +111,12 @@ export interface IBrowserScanCleanupSource {
     rasterFacts: IPageRasterDetectionResult;
     /** Pages carrying any annotation, links and widgets included. */
     annotatedPages: ReadonlySet<number>;
-    /** The revision's Blob (or fallback bytes in tests), which the page-ops engine caches and rasterizes as pdftoppm does. */
+    /** The revision's Blob, which the page-ops engine reads by range and rasterizes as pdftoppm does. */
     source?: Blob;
     /** Refreshes `source` after verifying the borrowed revision is still current (recovers from stale OPFS File handles). */
     refreshSource?: () => Promise<Blob>;
-    data?: Uint8Array;
+    /** The page-ops session this revision's inspection parsed it under, which its rasters reuse; absent once closed. */
+    readonly sessionId?: number | undefined;
     /** Paints the pages the page-ops engine does not rasterize. */
     pdf: IPdfDocument;
 }
@@ -203,12 +204,12 @@ export async function renderPageRaster(
         }
         return raster;
     };
-    const runRaster = (blob = source.source) =>
+    const runRaster = (blob: Blob) =>
         runBrowserPageOpsWorkerRequest(
             'renderScanCleanupRaster',
             {
-                ...(blob !== undefined ? {source: blob} : {data: source.data}),
-                cacheKey: `${source.ref}\u0000${source.revision}`,
+                source: blob,
+                ...(source.sessionId === undefined ? {} : {sessionId: source.sessionId}),
                 request: {
                     pageNumber: pageSize.pageNumber,
                     dpi,
@@ -233,31 +234,32 @@ export async function renderPageRaster(
             }
             throw error;
         });
-    const rendered = await runRaster().catch(async (error: unknown) => {
-        // Refresh a stale OPFS File handle once if the revision is still current.
-        const isStale =
-            error instanceof Error &&
-            (error.name === 'NotReadableError' ||
-                Reflect.get(error, 'code') === 'NotReadableError' ||
-                error.message.includes('NotReadableError'));
-        if (isStale && source.refreshSource && !signal.aborted) {
-            return runRaster(await source.refreshSource());
-        }
-        throw error;
-    });
+    // A source without its Blob is painted by PDF.js.
+    const rendered =
+        source.source === undefined
+            ? null
+            : await runRaster(source.source).catch(async (error: unknown) => {
+                  // Refresh a stale OPFS File handle once if the revision is still current.
+                  const isStale =
+                      error instanceof Error &&
+                      (error.name === 'NotReadableError' ||
+                          Reflect.get(error, 'code') === 'NotReadableError' ||
+                          error.message.includes('NotReadableError'));
+                  if (isStale && source.refreshSource && !signal.aborted) {
+                      return runRaster(await source.refreshSource());
+                  }
+                  throw error;
+              });
+    // The wire schema holds a rendered page's bytes to its P6 header and size; only an exact one replaces PDF.js.
     if (
         rendered !== null &&
         !isBrowserPageOpsWasmFailure(rendered) &&
-        'width' in rendered.report &&
+        rendered.report.status === 'rendered' &&
         rendered.report.compatibility === 'exact'
     ) {
         const {width, height} = rendered.report;
         if (width > SCAN_CLEANUP_MAX_DIMENSION_PX || height > SCAN_CLEANUP_MAX_DIMENSION_PX) {
             throw tooLarge(width, height);
-        }
-        const header = new TextEncoder().encode(`P6\n${width} ${height}\n255\n`);
-        if (rendered.data.byteLength !== header.byteLength + width * height * 3 || !header.every((b, i) => rendered.data[i] === b)) {
-            throw new Error('Scan cleanup page raster does not match its size');
         }
         return cacheRaster({ppm: toTransferableUint8Array(rendered.data), width, height, dpi});
     }

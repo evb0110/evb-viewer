@@ -13,6 +13,8 @@ import {
     scanCleanupRasterCacheBudgetBytes,
 } from '@app/platform/browser-api/browserScanCleanupRasterCache';
 import {cast} from '@tests/helpers/cast';
+import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS} from '@contracts/browserPageOpsWorker';
+import * as v from 'valibot';
 
 const mocks = vi.hoisted(() => ({
     runBrowserScanCleanupWorkerRequest: vi.fn(),
@@ -48,7 +50,6 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
 
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
     BrowserPageOpsWorkerUnavailableError: class BrowserPageOpsWorkerUnavailableError extends Error {},
-    evictBrowserPageOpsDocumentCache: vi.fn(),
     runBrowserPageOpsWorkerRequest: mocks.runBrowserPageOpsWorkerRequest,
 }));
 
@@ -198,7 +199,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     ppm.set(header);
                     return {
                         data: ppm,
-                        report: {width: 10, height: 10, compatibility: 'exact'},
+                        report: renderedP6Report(10, 10),
                     };
                 }
                 if (type === 'ocrTextVisibility') {
@@ -330,7 +331,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
                 annotatedPages: new Set(),
-                data: new Uint8Array([37, 80, 68, 70]),
+                source: new Blob([new Uint8Array([37, 80, 68, 70])]),
                 pdf: {} as never,
             },
             readSource: async () => new Uint8Array([37, 80, 68, 70]),
@@ -393,7 +394,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     ppm.set(header);
                     return {
                         data: ppm,
-                        report: {width: 10, height: 10, compatibility: 'exact'},
+                        report: renderedP6Report(10, 10),
                     };
                 }
                 if (type === 'ocrTextVisibility') {
@@ -580,7 +581,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     ppm.set(header);
                     return {
                         data: ppm,
-                        report: {width: 10, height: 10, compatibility: 'exact'},
+                        report: renderedP6Report(10, 10),
                     };
                 }
                 return {status: 'failed', error: {code: 'unsupported', message: 'unused'}};
@@ -727,7 +728,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     renderedByDpi.set(dpi, ppm);
                     return {
                         data: ppm,
-                        report: {width: 8, height: 8, compatibility: 'exact'},
+                        report: renderedP6Report(8, 8),
                     };
                 }
                 return {status: 'failed', error: {code: 'unsupported', message: 'unused'}};
@@ -1000,7 +1001,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
 
         mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({
             data: workerPpm,
-            report: {width: 4, height: 3, compatibility: 'exact'},
+            report: renderedP6Report(4, 3),
         });
 
         const raster = await renderPageRaster(
@@ -1024,33 +1025,95 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         expect(raster.ppm).toBe(workerPpm);
         expect(raster.ppm.buffer).toBe(workerPpm.buffer);
 
+        // The worker boundary holds the bytes to their report: a wrong magic or a short buffer never decodes.
         const corruptHeader = workerPpm.slice();
         corruptHeader[1] = 0x35; // P5 instead of P6
-        mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({
-            data: corruptHeader,
-            report: {width: 4, height: 3, compatibility: 'exact'},
-        });
-        await expect(
-            renderPageRaster(
-                cast({
-                    ref: 'browser://documents/zero-copy-p6.pdf',
-                    revision: 'drt1:browser:zero-copy-p6:1',
-                    source: new Blob([Uint8Array.of(1, 2, 3)]),
-                    pageSizes: [],
-                    incompleteRasterPages: new Set(),
-                    pageOpsEngineSha256: null,
-                    rasterFacts: reduceScanCleanupRasterRows([]),
-                    annotatedPages: new Set(),
-                    pdf: {},
-                }),
-                makeRasterCachePageSize({pageNumber: 1}),
-                300,
-                4_000_000,
-                new AbortController().signal,
-            ),
-        ).rejects.toThrow('Scan cleanup page raster does not match its size');
+        const schema = BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.renderScanCleanupRaster;
+        expect(v.safeParse(schema, {data: workerPpm, report: renderedP6Report(4, 3)}).success).toBe(true);
+        expect(v.safeParse(schema, {data: corruptHeader, report: renderedP6Report(4, 3)}).success).toBe(false);
+        expect(v.safeParse(schema, {data: workerPpm.subarray(1), report: renderedP6Report(4, 3)}).success).toBe(false);
+        expect(
+            v.safeParse(schema, {
+                data: new Uint8Array(0),
+                report: {status: 'unsupported', unsupported: 'page has vector content', reason: 'page has vector content'},
+            }).success,
+        ).toBe(true);
+        expect(
+            v.safeParse(schema, {
+                data: workerPpm,
+                report: {status: 'unsupported', unsupported: 'page has vector content', reason: 'page has vector content'},
+            }).success,
+        ).toBe(false);
     });
 });
+
+describe('range-backed scan raster routing', () => {
+    it('asks op 48 for the page over the revision Blob and its pinned session, and leaves unsupported and near pages to PDF.js', async () => {
+        const {renderPageRaster} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const blob = new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]);
+        const getPage = vi.fn(async () => {
+            throw new Error('painted by PDF.js');
+        });
+        let sessionId: number | undefined = 7;
+        const source = cast<import('@app/platform/browser-api/browserScanCleanupJob').IBrowserScanCleanupSource>({
+            ref: 'browser://documents/op48-routing.pdf',
+            revision: 'drt1:browser:op48-routing:1',
+            source: blob,
+            get sessionId() {
+                return sessionId;
+            },
+            pageSizes: [],
+            incompleteRasterPages: new Set(),
+            pageOpsEngineSha256: null,
+            rasterFacts: reduceScanCleanupRasterRows([]),
+            annotatedPages: new Set(),
+            pdf: {getPage},
+        });
+        const header = new TextEncoder().encode('P6\n4 3\n255\n');
+        const ppm = new Uint8Array(header.byteLength + 4 * 3 * 3);
+        ppm.set(header);
+        const render = () =>
+            renderPageRaster(source, makeRasterCachePageSize({pageNumber: 2}), 300, 4_000_000, new AbortController().signal);
+
+        mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({data: ppm, report: renderedP6Report(4, 3)});
+        expect((await render()).ppm).toBe(ppm);
+        expect(mocks.runBrowserPageOpsWorkerRequest).toHaveBeenLastCalledWith(
+            'renderScanCleanupRaster',
+            {source: blob, sessionId: 7, request: {pageNumber: 2, dpi: 300, renderBox: 'cropBox', maxPixels: 4_000_000}},
+            expect.objectContaining({requireWorker: true}),
+        );
+
+        mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({
+            data: new Uint8Array(0),
+            report: {status: 'unsupported', unsupported: 'page has vector content', reason: 'page has vector content'},
+        });
+        await expect(render()).rejects.toThrow('painted by PDF.js');
+        mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({data: ppm, report: {...renderedP6Report(4, 3), compatibility: 'near'}});
+        await expect(render()).rejects.toThrow('painted by PDF.js');
+        expect(getPage).toHaveBeenCalledTimes(2);
+
+        // A closed session is not named again: the engine parses the page's source for this one request.
+        sessionId = undefined;
+        mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({data: ppm, report: renderedP6Report(4, 3)});
+        await render();
+        expect(mocks.runBrowserPageOpsWorkerRequest.mock.lastCall?.[1]).toEqual({
+            source: blob,
+            request: {pageNumber: 2, dpi: 300, renderBox: 'cropBox', maxPixels: 4_000_000},
+        });
+    });
+});
+
+/** The report `renderScanCleanupRasterFile` gives for an exact P6 page of this size. */
+function renderedP6Report(width: number, height: number) {
+    return {
+        status: 'rendered' as const,
+        format: 'ppm' as const,
+        width,
+        height,
+        compatibility: 'exact' as const,
+        byteLength: `P6\n${String(width)} ${String(height)}\n255\n`.length + width * height * 3,
+    };
+}
 
 function makeRasterCachePageSize(overrides: Partial<IPdfPageSize> = {}): IPdfPageSize {
     return {
@@ -1181,7 +1244,7 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
         retryPpm.fill(128, retryHeader.byteLength);
         mocks.runBrowserPageOpsWorkerRequest.mockRejectedValueOnce(notReadable).mockResolvedValueOnce({
             data: retryPpm,
-            report: {width: 4, height: 4, compatibility: 'exact'},
+            report: renderedP6Report(4, 4),
         });
 
         const raster = await renderPageRaster(
@@ -1284,6 +1347,76 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
         }
     });
 
+    it('gives equal-length revisions of one document separate page-ops sessions and closes only the released one', async () => {
+        const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
+        const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
+        const {borrowBrowserScanCleanupSource} = await import('@app/platform/browser-api/browserScanCleanupSources');
+        const ref = 'browser://documents/equal-length-revisions.pdf';
+        const firstToken = requireDocumentRevisionToken('drt1:browser:equal-length:1');
+        const secondToken = requireDocumentRevisionToken('drt1:browser:equal-length:2');
+        // The engine recognizes a session by its source's length alone, so these two must never share one.
+        const firstBlob = new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46, 1)]);
+        const secondBlob = new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46, 2)]);
+        expect(firstBlob.size).toBe(secondBlob.size);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockImplementation(async (_ref, options) => ({
+            blob: options?.token === firstToken ? firstBlob : secondBlob,
+            token: options!.token!,
+            byteRevision: 1,
+            instance: Symbol('entry'),
+        }));
+        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
+        mocks.runBrowserPageOpsWorkerRequest.mockImplementation(async (_type: string, payload: {closeSession?: number}) =>
+            payload.closeSession === undefined
+                ? {
+                      pageCount: 1,
+                      pages: [
+                          {
+                              pageNumber: 1,
+                              xPoints: 0,
+                              yPoints: 0,
+                              widthPoints: 612,
+                              heightPoints: 792,
+                              rotation: 0,
+                              userUnit: 1,
+                              rasterUses: [],
+                              rasterInventoryComplete: true,
+                              hasAnnotations: false,
+                          },
+                      ],
+                  }
+                : {pageCount: 0, pages: []},
+        );
+        const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfjsDocument');
+        vi.spyOn(pdfMod, 'loadBrowserPdfjsDocument').mockResolvedValue(cast({loadingTask: {destroy: vi.fn(async () => undefined)}}));
+
+        const firstBorrow = borrowBrowserScanCleanupSource(ref, firstToken);
+        const secondBorrow = borrowBrowserScanCleanupSource(ref, secondToken);
+        try {
+            const first = await firstBorrow.opened;
+            const second = await secondBorrow.opened;
+            expect(first.sessionId).toEqual(expect.any(Number));
+            expect(second.sessionId).toEqual(expect.any(Number));
+            expect(second.sessionId).not.toBe(first.sessionId);
+            const firstSession = first.sessionId;
+            const closeCalls = () =>
+                mocks.runBrowserPageOpsWorkerRequest.mock.calls.filter(
+                    (call) => (call[1] as {closeSession?: number}).closeSession !== undefined,
+                );
+            expect(closeCalls()).toHaveLength(0);
+
+            firstBorrow.release();
+            await vi.waitFor(() => expect(closeCalls()).toHaveLength(1));
+            expect((closeCalls()[0]![1] as {closeSession: number}).closeSession).toBe(firstSession);
+            expect(first.sessionId).toBeUndefined();
+            expect(second.sessionId).not.toBe(firstSession);
+            expect(second.sessionId).toEqual(expect.any(Number));
+        } finally {
+            firstBorrow.release();
+            secondBorrow.release();
+            vi.restoreAllMocks();
+        }
+    });
+
     it('inspects large browser documents in bounded 128-page windows over the Blob without buffering whole bytes', async () => {
         const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
         const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
@@ -1318,6 +1451,7 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
             .mockResolvedValueOnce({pageCount: 130, pages: makePages(1, 128)})
             .mockResolvedValueOnce({pageCount: 130, pages: makePages(129, 130)})
             .mockResolvedValueOnce({pageCount: 0, pages: []});
+        let released = false;
 
         const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfjsDocument');
         vi.spyOn(pdfMod, 'loadBrowserPdfjsDocument').mockResolvedValue(
@@ -1333,7 +1467,12 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
             expect(source.pageSizes[0]?.widthPoints).toBe(612);
             expect(source.pageSizes[129]?.pageNumber).toBe(130);
             expect('rasterRows' in source).toBe(false);
-            expect(mocks.runBrowserPageOpsWorkerRequest).toHaveBeenCalledTimes(3);
+            // The session inspection parsed the revision under stays open for its rasters.
+            expect(mocks.runBrowserPageOpsWorkerRequest).toHaveBeenCalledTimes(2);
+            borrow.release();
+            released = true;
+            await vi.waitFor(() => expect(mocks.runBrowserPageOpsWorkerRequest).toHaveBeenCalledTimes(3));
+            expect(source.sessionId).toBeUndefined();
             const firstPayload = mocks.runBrowserPageOpsWorkerRequest.mock.calls[0]?.[1] as {
                 source?: Blob;
                 data: Uint8Array;
@@ -1362,7 +1501,9 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
             expect(closePayload.source).toBeUndefined();
             expect(closePayload.closeSession).toBe(firstPayload.sessionId);
         } finally {
-            borrow.release();
+            if (!released) {
+                borrow.release();
+            }
             vi.restoreAllMocks();
         }
     });

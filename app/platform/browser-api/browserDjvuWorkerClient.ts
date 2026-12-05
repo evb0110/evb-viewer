@@ -9,7 +9,11 @@ import type {
     IDjvuRenderPageOptions,
 } from '@djvu-core/djvuLibreTypes';
 import type {TBrowserDjvuWorkerRequest, TBrowserDjvuWorkerResponse} from '@app/platform/browser-api/browserDjvuEngine.worker';
+import type {IBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 import {getErrorMessage} from '@app/utils/error';
+import {BROWSER_RASTER_IO_WASM_PATH} from '@app/platform/browser-api/browserRasterIoWasm';
+import {postPrecompiledWasmModules, registerPrecompiledWasmModule, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
+import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
 
 export type {IDjvuPageSize} from '@contracts/electronApiDjvu';
 export type {
@@ -35,6 +39,8 @@ export interface IDjvuWorker {
     getPageInfo(pageNumber: number): Promise<IDjvuPageInfo>;
     getPageLayerSummary(pageNumber: number, defaultForegroundSubsample?: number): Promise<IDjvuPageLayerSummary>;
     renderPage(pageNumber: number, options?: IDjvuRenderPageOptions): Promise<IDjvuRenderedPage>;
+    /** Full-resolution PNG encoded in the worker, or `null` when the caller must encode through Canvas. */
+    renderPagePng(pageNumber: number): Promise<IBrowserDjvuPagePng | null>;
     renderMaskPbm(pageNumber: number): Promise<Uint8Array | null>;
     renderBackgroundRgb(pageNumber: number): Promise<{
         width: number;
@@ -101,6 +107,15 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
     };
 
     worker.addEventListener('message', (event: MessageEvent<TBrowserDjvuWorkerResponse>) => {
+        // Keep the PNG encoder a worker compiled, so the next export's worker
+        // starts with it instead of fetching and compiling it again.
+        const precompiled = parsePrecompiledWasmModuleMessage(event.data);
+        if (precompiled !== null) {
+            if (precompiled.path === resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH)) {
+                registerPrecompiledWasmModule(precompiled.path, precompiled.module, precompiled.digest);
+            }
+            return;
+        }
         const response = event.data;
         if (!response || typeof response !== 'object' || typeof response.id !== 'number') {
             return;
@@ -244,6 +259,13 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
                 pageNumber,
                 ...(options ? {options} : {}),
             }),
+        renderPagePng: (pageNumber: number) => {
+            postPrecompiledWasmModules(worker, [BROWSER_RASTER_IO_WASM_PATH]);
+            return call<IBrowserDjvuPagePng | null>({
+                type: 'renderPagePng',
+                pageNumber,
+            });
+        },
         renderMaskPbm: (pageNumber: number) =>
             call<Uint8Array | null>({
                 type: 'renderMaskPbm',

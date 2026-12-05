@@ -422,6 +422,32 @@ describe('browser document lifecycle UI', () => {
             expect(readySizes).toMatch(/\d+% smaller/u);
             await page.screenshot({path: resolve(outputDirectory, 'ready.png')});
 
+            stage = 'comparing the sample page before and after';
+            const inspectToggle = dialog.getByTestId('optimize-pdf-inspect-toggle');
+            if ((await inspectToggle.getAttribute('aria-expanded')) !== 'true') {
+                await inspectToggle.click();
+            }
+            const previewImages = [dialog.getByTestId('optimize-pdf-preview-before'), dialog.getByTestId('optimize-pdf-preview-after')];
+            const previewSizes = await Promise.all(
+                previewImages.map(async (image) => {
+                    await image.waitFor({timeout: 60_000});
+                    return image.evaluate(async (element: HTMLImageElement) => {
+                        await element.decode();
+                        return [
+                            element.naturalWidth,
+                            element.naturalHeight,
+                            Number(element.getAttribute('width')),
+                            Number(element.getAttribute('height')),
+                        ];
+                    });
+                }),
+            );
+            // Both PNGs decode at the one size the pair was rendered at.
+            expect(previewSizes[0]![0]).toBeGreaterThan(0);
+            expect(previewSizes[1]).toEqual(previewSizes[0]);
+            expect(previewSizes[0]!.slice(0, 2)).toEqual(previewSizes[0]!.slice(2));
+            await page.screenshot({path: resolve(outputDirectory, 'preview.png')});
+
             stage = 'cancelling the Save Copy picker';
             await page.evaluate(() => Reflect.set(window, '__optimizePickerMode', 'cancel'));
             await dialog.getByTestId('optimize-pdf-save-copy').click();

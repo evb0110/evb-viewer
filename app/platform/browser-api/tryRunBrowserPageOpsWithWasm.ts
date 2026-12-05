@@ -14,7 +14,6 @@ import {
     RESPONSE_JSON,
     RESPONSE_REPORTED_INCREMENT,
     RESPONSE_REPORTED_PDF,
-    RESPONSE_REPORTED_RASTER,
     RESPONSE_WRITTEN,
     U32_BYTES,
     WRITTEN_HEADER,
@@ -29,15 +28,14 @@ import {
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import {isRecord} from '@contracts/runtimeGuards';
 import {resolvePdfjsPageCropStatus, type IPdfjsRectBox, type TPdfjsPageCropStatus} from '@pdf-core/pdfjsPageText';
-import {exceedsWasmMemoryHighWater} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {
     blobSource,
     callPdfPageOpsWasm,
+    createSyncBlobSource,
     createWasmFailure,
     createWasmLoadFailure,
     loadPdfPageOpsWasm,
-    releasePdfPageOpsWasmAboveHighWater,
     runFileRequest,
     toWasmU32,
     withOpenFiles,
@@ -51,7 +49,7 @@ import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
 // Host-file writers read and write files through the engine's host imports, not a request buffer.
-type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure' | 'printAppearances'>;
+type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure' | 'printAppearances' | 'printLayoutFile'>;
 
 const wasmCatalogResultSchema = v.pipe(
     v.unknown(),
@@ -80,7 +78,10 @@ type TFileReadType =
     | 'inspectPdfOptimize'
     | 'sha256SourceFile';
 /** Requests that carry their document in the request buffer. */
-type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree' | 'decrypt' | 'readPageCropStatuses'>;
+type TByteRequestType = Exclude<
+    TBrowserPageOpsWasmRequestType,
+    TFileReadType | 'repairPageTree' | 'decrypt' | 'readPageCropStatuses' | 'renderScanCleanupRaster'
+>;
 
 type TBrowserPageOpsWasmRequest = {
     [K in TByteRequestType]: {
@@ -88,18 +89,6 @@ type TBrowserPageOpsWasmRequest = {
         payload: IBrowserPageOpsWasmRequestMap[K];
     };
 }[TByteRequestType];
-
-interface ICachedDocumentSlot {
-    key: string;
-    handle: number;
-    tool: IPdfPageOpsWasmExports;
-}
-
-// One parsed PDF Document kept warm in this thread's page-ops WASM instance,
-// keyed by document ref + revision so sequential page rasters avoid copying
-// and re-parsing the entire PDF.
-let cachedDocument: ICachedDocumentSlot | null = null;
-let nextCachedDocumentHandle = 1;
 
 function buildStandardFrame(options: {
     operation: number;
@@ -138,52 +127,6 @@ function buildStandardFrame(options: {
     offset += dataLength;
     output.set(insertionData, offset);
     return output;
-}
-
-/**
- * Closes any parsed PDF `Document` cached in this thread's WASM instance whose
- * key matches `keyPrefix` (or any cached document when `keyPrefix` is omitted),
- * and releases the WASM instance if its memory grew past the high-water mark.
- */
-export function evictCachedBrowserPageOpsDocument(keyPrefix?: string) {
-    const slot = cachedDocument;
-    if (!slot) {
-        return;
-    }
-    if (keyPrefix !== undefined && !slot.key.startsWith(keyPrefix)) {
-        return;
-    }
-    cachedDocument = null;
-    if (exceedsWasmMemoryHighWater(slot.tool.memory)) {
-        releasePdfPageOpsWasmAboveHighWater(slot.tool);
-        return;
-    }
-    try {
-        const frame = buildStandardFrame({
-            operation: OPERATION_CODES.closeDocument,
-            pageNumber: slot.handle,
-        });
-        callPdfPageOpsWasm(slot.tool, frame);
-    } catch {
-        // Instance may already have been discarded after a trap.
-    } finally {
-        releasePdfPageOpsWasmAboveHighWater(slot.tool);
-    }
-}
-
-/**
- * Evicts any cached parsed document held by `tool` and discards the WASM
- * instance once its linear memory crossed the high-water threshold, after
- * the caller has copied its output out of WASM memory.
- */
-function evictIfAboveHighWater(tool: IPdfPageOpsWasmExports) {
-    if (!exceedsWasmMemoryHighWater(tool.memory)) {
-        return;
-    }
-    if (cachedDocument?.tool === tool) {
-        cachedDocument = null;
-    }
-    releasePdfPageOpsWasmAboveHighWater(tool);
 }
 
 interface IInstructedWasmRequest {
@@ -229,12 +172,6 @@ function buildWasmRequest(request: TBrowserPageOpsWasmRequest): Uint8Array<Array
             return buildInstructedWasmRequest(OPERATION_CODES[request.type], {
                 data: request.payload.data,
                 instructions: request.payload.instructions,
-                attachments: [],
-            });
-        case 'renderScanCleanupRaster':
-            return buildInstructedWasmRequest(OPERATION_CODES.renderScanCleanupRaster, {
-                data: request.payload.data ?? new Uint8Array(),
-                instructions: request.payload.request,
                 attachments: [],
             });
         case 'overlayText':
@@ -315,7 +252,6 @@ const REPORTED_RESPONSE_KINDS = {
     overlayText: RESPONSE_REPORTED_PDF,
     recompressImages: RESPONSE_REPORTED_INCREMENT,
     replacePageImages: RESPONSE_REPORTED_INCREMENT,
-    renderScanCleanupRaster: RESPONSE_REPORTED_RASTER,
 } as const;
 type TReportedWriterType = keyof typeof REPORTED_RESPONSE_KINDS;
 
@@ -429,113 +365,97 @@ function runWasmRequest<K extends TByteRequestType>(
         return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Page operation WASM request failed');
     }
 
-    const called = callPdfPageOpsWasm(tool, builtRequest, {
-        // Preserve an active cached Document instance while unrelated requests run.
-        ...(cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : {}),
-    });
+    const called = callPdfPageOpsWasm(tool, builtRequest);
     if (called.status === 'failed') {
-        if (cachedDocument?.tool === tool && called.error.code === 'too-large') {
-            evictCachedBrowserPageOpsDocument();
-        } else {
-            evictIfAboveHighWater(tool);
-        }
         return called;
     }
-
-    const parsed =
-        parseWasmOutput(type, called.output) ?? createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
-    evictIfAboveHighWater(tool);
-    return parsed;
+    return parseWasmOutput(type, called.output) ?? createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
 }
 
-async function runCachedScanCleanupRaster(
-    initialTool: IPdfPageOpsWasmExports,
+/** The longest header a P6 PPM of an engine-sized page has: `P6\n<width> <height>\n255\n`. */
+const P6_HEADER_MAX_BYTES = 32;
+const RASTER_SINK_INITIAL_BYTES = 1 << 20;
+
+/**
+ * Renders one page's scan raster with `renderScanCleanupRasterFile`, which reads `payload.source` by bounded
+ * range and streams the P6 PPM it paints into a sink no larger than the request's pixel budget, so the document
+ * never enters this thread or the engine whole. `payload.sessionId` reuses the source its inspection session
+ * parsed; the engine recognizes a session by the source's length alone, so its caller pins each ID to one
+ * revision and never reuses it.
+ */
+async function runScanCleanupRasterFile(
+    tool: IPdfPageOpsWasmExports,
     payload: IBrowserPageOpsWasmRequestMap['renderScanCleanupRaster'],
 ): Promise<IBrowserPageOpsWasmResultMap['renderScanCleanupRaster'] | IBrowserPageOpsWasmFailure> {
-    let tool = initialTool;
-    const cacheKey = payload.cacheKey;
-    if (cacheKey === undefined) {
-        const data = payload.data ?? new Uint8Array(await payload.source!.arrayBuffer());
-        return runWasmRequest(tool, 'renderScanCleanupRaster', {
-            ...payload,
-            data,
-        });
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'A range-backed scan cleanup raster requires FileReaderSync inside a worker');
     }
-
-    const requestJson = new TextEncoder().encode(JSON.stringify(payload.request));
-    const renderWithHandle = (activeTool: IPdfPageOpsWasmExports, handle: number) => {
-        const frame = buildStandardFrame({
-            operation: OPERATION_CODES.renderScanCleanupRasterCached,
-            pageNumber: handle,
-            insertionData: requestJson,
-        });
-        return callPdfPageOpsWasm(activeTool, frame, {skipHighWaterRelease: true});
+    const maxBytes = P6_HEADER_MAX_BYTES + payload.request.maxPixels * 3;
+    let raster = new Uint8Array(Math.min(RASTER_SINK_INITIAL_BYTES, maxBytes));
+    let rasterLength = 0;
+    const files: IPageStructureFiles = {
+        sources: [createSyncBlobSource(payload.source, new FileReaderSync())],
+        sink: {
+            write(bytes, at) {
+                const end = at + bytes.byteLength;
+                if (end > maxBytes) {
+                    throw new Error('The scan cleanup page raster exceeds its pixel budget');
+                }
+                if (end > raster.byteLength) {
+                    const grown = new Uint8Array(Math.min(maxBytes, Math.max(end, raster.byteLength * 2)));
+                    grown.set(raster.subarray(0, rasterLength));
+                    raster = grown;
+                }
+                raster.set(bytes, at);
+                rasterLength = Math.max(rasterLength, end);
+            },
+            read() {
+                throw new Error('A scan cleanup raster reads nothing back');
+            },
+        },
+        copy: () => Promise.reject(new Error('A scan cleanup raster copies nothing')),
     };
-
-    if (cachedDocument !== null && cachedDocument.key === cacheKey && cachedDocument.tool === tool) {
-        const hit = renderWithHandle(tool, cachedDocument.handle);
-        if (hit.status === 'succeeded') {
-            const parsed =
-                parseWasmOutput('renderScanCleanupRaster', hit.output) ??
-                createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
-            evictIfAboveHighWater(tool);
-            return parsed;
-        }
-        if (hit.error.code !== 'invalid-request' || !hit.error.message.includes('Cached PDF document handle is not open')) {
-            if (hit.error.code === 'too-large') {
-                evictCachedBrowserPageOpsDocument();
-            } else {
-                evictIfAboveHighWater(tool);
-            }
-            return hit;
-        }
-        cachedDocument = null;
+    const output = await withOpenFiles(files, async () =>
+        runFileRequest(tool, {
+            operation: OPERATION_CODES.renderScanCleanupRasterFile,
+            sourceCount: 1,
+            ...(payload.sessionId === undefined ? {} : {afterPage: payload.sessionId}),
+            payload: new TextEncoder().encode(JSON.stringify(payload.request)),
+        }),
+    );
+    if (isBrowserPageOpsWasmFailure(output)) {
+        return output;
     }
-
-    // Evict any prior document before loading the instance for the new revision
-    // so a retired above-high-water instance is never reused to open document B.
-    if (cachedDocument !== null) {
-        evictCachedBrowserPageOpsDocument();
-        try {
-            tool = await loadPdfPageOpsWasm();
-        } catch (error) {
-            return createWasmLoadFailure(error);
-        }
+    const malformed = () => createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    if (output.byteLength < WRITTEN_HEADER.bytes) {
+        return malformed();
     }
-
-    const bytes = payload.data ?? new Uint8Array(await payload.source!.arrayBuffer());
-    const handle = nextCachedDocumentHandle;
-    nextCachedDocumentHandle = nextCachedDocumentHandle >= 0xffff_ffff ? 1 : nextCachedDocumentHandle + 1;
-    const openFrame = buildStandardFrame({
-        operation: OPERATION_CODES.openDocument,
-        pageNumber: handle,
-        data: bytes,
-    });
-    const opened = callPdfPageOpsWasm(tool, openFrame, {skipHighWaterRelease: true});
-    if (opened.status === 'failed') {
-        releasePdfPageOpsWasmAboveHighWater(tool);
-        return opened;
+    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+    const pageCount = view.getUint32(WRITTEN_HEADER.pageCount, true);
+    if (
+        view.getUint32(WRITTEN_HEADER.kind, true) !== RESPONSE_WRITTEN ||
+        view.getFloat64(WRITTEN_HEADER.length, true) !== rasterLength ||
+        pageCount !== (rasterLength > 0 ? 1 : 0)
+    ) {
+        return malformed();
     }
-    cachedDocument = {
-        key: cacheKey,
-        handle,
-        tool,
-    };
-
-    const rendered = renderWithHandle(tool, handle);
-    if (rendered.status === 'failed') {
-        if (rendered.error.code === 'too-large') {
-            evictCachedBrowserPageOpsDocument();
-        } else {
-            evictIfAboveHighWater(tool);
-        }
-        return rendered;
+    let report: unknown;
+    try {
+        report = JSON.parse(new TextDecoder().decode(output.subarray(WRITTEN_HEADER.bytes)));
+    } catch {
+        return malformed();
     }
-    const parsed =
-        parseWasmOutput('renderScanCleanupRaster', rendered.output) ??
-        createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
-    evictIfAboveHighWater(tool);
-    return parsed;
+    // Trims the sink to what was written without a second copy where the browser can.
+    const data =
+        rasterLength === raster.byteLength
+            ? raster
+            : typeof raster.buffer.transfer === 'function'
+              ? new Uint8Array(raster.buffer.transfer(rasterLength))
+              : raster.slice(0, rasterLength);
+    // The wire schema holds the bytes to the report: a P6 header naming its size, then exactly its rows.
+    const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.renderScanCleanupRaster, {data, report}, {abortEarly: true});
+    return parsed.success && !isBrowserPageOpsWasmFailure(parsed.output) ? parsed.output : malformed();
 }
 
 const rejectReadSink = () => {
@@ -550,28 +470,20 @@ async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
-    try {
-        const tail = encodeOcrTextVisibilityTail(payload);
-        const output = await withOpenFiles(files, async () =>
-            runFileRequest(
-                tool,
-                {
-                    operation: OPERATION_CODES[type],
-                    sourceCount: 1,
-                    ...('pages' in payload ? {pages: payload.pages} : {}),
-                    ...('pageNumber' in payload ? {pages: [payload.pageNumber]} : {}),
-                    ...(tail ? {payload: tail} : {}),
-                },
-                cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : undefined,
-            ),
-        );
-        if (isBrowserPageOpsWasmFailure(output)) {
-            return output;
-        }
-        return parseWasmOutput(type, output) ?? createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
-    } finally {
-        evictIfAboveHighWater(tool);
+    const tail = encodeOcrTextVisibilityTail(payload);
+    const output = await withOpenFiles(files, async () =>
+        runFileRequest(tool, {
+            operation: OPERATION_CODES[type],
+            sourceCount: 1,
+            ...('pages' in payload ? {pages: payload.pages} : {}),
+            ...('pageNumber' in payload ? {pages: [payload.pageNumber]} : {}),
+            ...(tail ? {payload: tail} : {}),
+        }),
+    );
+    if (isBrowserPageOpsWasmFailure(output)) {
+        return output;
     }
+    return parseWasmOutput(type, output) ?? createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
 }
 
 /** Repairs eligible page-tree defects on `payload.source`, capturing only the appended incremental tail. */
@@ -609,40 +521,32 @@ async function runRepairPageTree(
         },
         copy: () => Promise.reject(new Error('Page-tree repair copies nothing')),
     };
-    try {
-        const output = await withOpenFiles(files, async () =>
-            runFileRequest(
-                tool,
-                {
-                    operation: OPERATION_CODES.repairPageTreeFile,
-                    sourceCount: 1,
-                },
-                cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : undefined,
-            ),
-        );
-        if (isBrowserPageOpsWasmFailure(output)) {
-            return output;
-        }
-        if (output.byteLength !== WRITTEN_HEADER.bytes) {
-            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
-        }
-        const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
-        const kind = view.getUint32(WRITTEN_HEADER.kind, true);
-        const pageCount = view.getUint32(WRITTEN_HEADER.pageCount, true);
-        const writtenLength = view.getFloat64(WRITTEN_HEADER.length, true);
-        if (kind !== RESPONSE_WRITTEN || pageCount < 1 || !Number.isFinite(writtenLength)) {
-            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
-        }
-        if (tailLen > 0 && writtenLength !== sourceLen + tailLen) {
-            return createWasmFailure('invalid-request', 'Page-tree repair output length did not match written bytes');
-        }
-        return {
-            data: toTransferableUint8Array(tail.slice(0, tailLen)),
-            pageCount,
-        };
-    } finally {
-        evictIfAboveHighWater(tool);
+    const output = await withOpenFiles(files, async () =>
+        runFileRequest(tool, {
+            operation: OPERATION_CODES.repairPageTreeFile,
+            sourceCount: 1,
+        }),
+    );
+    if (isBrowserPageOpsWasmFailure(output)) {
+        return output;
     }
+    if (output.byteLength !== WRITTEN_HEADER.bytes) {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+    const kind = view.getUint32(WRITTEN_HEADER.kind, true);
+    const pageCount = view.getUint32(WRITTEN_HEADER.pageCount, true);
+    const writtenLength = view.getFloat64(WRITTEN_HEADER.length, true);
+    if (kind !== RESPONSE_WRITTEN || pageCount < 1 || !Number.isFinite(writtenLength)) {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    if (tailLen > 0 && writtenLength !== sourceLen + tailLen) {
+        return createWasmFailure('invalid-request', 'Page-tree repair output length did not match written bytes');
+    }
+    return {
+        data: toTransferableUint8Array(tail.slice(0, tailLen)),
+        pageCount,
+    };
 }
 
 function decodeSidecarBox(record: Record<string, unknown>, prefix: 'media' | 'crop'): IPdfjsRectBox | null | undefined {
@@ -729,15 +633,11 @@ async function runReadPageCropStatuses(
     };
     try {
         const output = await withOpenFiles(files, async () =>
-            runFileRequest(
-                tool,
-                {
-                    operation: OPERATION_CODES.readPageSizesSidecar,
-                    sourceCount: 1,
-                    afterPage: 1,
-                },
-                cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : undefined,
-            ),
+            runFileRequest(tool, {
+                operation: OPERATION_CODES.readPageSizesSidecar,
+                sourceCount: 1,
+                afterPage: 1,
+            }),
         );
         if (isBrowserPageOpsWasmFailure(output)) {
             return output;
@@ -755,8 +655,6 @@ async function runReadPageCropStatuses(
         };
     } catch (error) {
         return createWasmFailure('invalid-request', getErrorMessage(error));
-    } finally {
-        evictIfAboveHighWater(tool);
     }
 }
 
@@ -800,12 +698,9 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         >;
     }
     if (type === 'decrypt') {
-        return runBrowserDecryptFileWasm(
-            tool,
-            payload as IBrowserPageOpsWasmRequestMap['decrypt'],
-            cachedDocument?.tool === tool,
-            evictIfAboveHighWater,
-        ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
+        return runBrowserDecryptFileWasm(tool, payload as IBrowserPageOpsWasmRequestMap['decrypt']) as Promise<
+            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
+        >;
     }
     if (type === 'repairPageTree') {
         return runRepairPageTree(tool, payload as IBrowserPageOpsWasmRequestMap['repairPageTree']) as Promise<
@@ -813,7 +708,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         >;
     }
     if (type === 'renderScanCleanupRaster') {
-        return runCachedScanCleanupRaster(tool, payload as IBrowserPageOpsWasmRequestMap['renderScanCleanupRaster']) as Promise<
+        return runScanCleanupRasterFile(tool, payload as IBrowserPageOpsWasmRequestMap['renderScanCleanupRaster']) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

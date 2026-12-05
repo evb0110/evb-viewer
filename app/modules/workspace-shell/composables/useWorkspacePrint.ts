@@ -670,11 +670,12 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
     }
 
     async function printPdfDataWithNativeHandoff(
-        printablePdf: Uint8Array,
+        printablePdf: Blob | Uint8Array,
         printTitle: string,
         signal?: AbortSignal,
         owner = 0,
         printRunOwner?: IPrintRunOwner,
+        assertBeforeHandoff?: () => Promise<void>,
     ) {
         if (printRunOwner) {
             assertPrintRunCurrent(printRunOwner);
@@ -683,7 +684,12 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         }
         const documentPdfCapability = getDocumentPdfCapability();
         const printPdfData = documentPdfCapability.printPdfData;
-        if (typeof printPdfData === 'function' && printablePdf.byteLength <= IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES) {
+        // Only bytes in hand cross to a native dialog; a browser store document prints in the page.
+        if (
+            typeof printPdfData === 'function' &&
+            printablePdf instanceof Uint8Array &&
+            printablePdf.byteLength <= IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES
+        ) {
             const requestId = createNativePrintRequestId();
             const stopNativeDialogOpenedListener = documentPdfCapability.onNativePrintDialogOpened?.((event) => {
                 if (event.requestId === requestId && (!printRunOwner || isPrintRunCurrent(printRunOwner))) {
@@ -723,7 +729,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         }
 
         try {
-            await printPdfInHiddenFrame(printablePdf, printTitle, signal, owner, printRunOwner);
+            await printPdfInHiddenFrame(printablePdf, printTitle, signal, owner, printRunOwner, undefined, assertBeforeHandoff);
             return true;
         } catch (error) {
             throwIfPrintAborted(signal);
@@ -979,9 +985,20 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 });
                 assertPrintRunCurrent(printOwner);
                 if (driverResult.status === 'printable-pdf') {
-                    let printablePdf: Uint8Array;
+                    // A browser store document is printed from its file by range; it stays until printed.
                     try {
-                        printablePdf = await readDocumentBytes(driverResult.documentRef, {signal});
+                        const documentRef = driverResult.documentRef;
+                        const printablePdf = isBrowserLegacyDocumentRef(documentRef)
+                            ? (await (await import('@app/platform/browser-api/public')).openBrowserPrintableRevision(documentRef)).blob
+                            : await readDocumentBytes(documentRef, {signal});
+                        assertPrintRunCurrent(printOwner);
+                        await printPdfDataWithNativeHandoff(
+                            printablePdf,
+                            resolveBrowserPrintTitle(payload, printOwner.fileName),
+                            signal,
+                            printRunId,
+                            printOwner,
+                        );
                     } finally {
                         await driverResult.release().catch((error: unknown) => {
                             BrowserLogger.warn('workspace-print', 'Failed to release the prepared print PDF', {
@@ -989,14 +1006,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                             });
                         });
                     }
-                    assertPrintRunCurrent(printOwner);
-                    await printPdfDataWithNativeHandoff(
-                        printablePdf,
-                        resolveBrowserPrintTitle(payload, printOwner.fileName),
-                        signal,
-                        printRunId,
-                        printOwner,
-                    );
                     return;
                 }
                 if (driverResult.status === 'completed') {
@@ -1021,37 +1030,36 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             assertPrintRunCurrent(printOwner);
 
             let printableSourceBlob: IPrintableSourceBlob | null = null;
+            let preparedPdf: TPreparedBrowserPrintPdf | null = null;
             try {
-                let preparedPdf: TPreparedBrowserPrintPdf;
-                if (originalSizeSelection) {
-                    printableSourceBlob = await resolvePrintableSourceBlob(signal);
-                    assertPrintRunCurrent(printOwner);
-                    if (!printableSourceBlob) {
-                        throw new Error('Missing printable PDF source data');
-                    }
-                    preparedPdf = await preparePdfForBrowserPrint({
-                        mode: 'original-size',
-                        source: printableSourceBlob.blob,
-                        ...(originalSizeSelection.pageNumbers ? {pageNumbers: originalSizeSelection.pageNumbers} : {}),
-                        signal,
-                    });
-                    assertPrintRunCurrent(printOwner);
-                    await printableSourceBlob.assertCurrent?.();
-                    assertPrintRunCurrent(printOwner);
-                } else {
-                    const sourceData = await deps.getPrintableSourceData({signal});
-                    assertPrintRunCurrent(printOwner);
-                    if (!sourceData) {
-                        throw new Error('Missing printable PDF source data');
-                    }
-                    preparedPdf = await preparePdfForBrowserPrint({
-                        mode: 'composed',
-                        data: sourceData,
-                        ...payload,
-                        signal,
-                    });
-                    assertPrintRunCurrent(printOwner);
+                printableSourceBlob = await resolvePrintableSourceBlob(signal);
+                assertPrintRunCurrent(printOwner);
+                if (!printableSourceBlob) {
+                    throw new Error('Missing printable PDF source data');
                 }
+                preparedPdf = await preparePdfForBrowserPrint(
+                    originalSizeSelection
+                        ? {
+                              mode: 'original-size',
+                              source: printableSourceBlob.blob,
+                              ...(originalSizeSelection.pageNumbers ? {pageNumbers: originalSizeSelection.pageNumbers} : {}),
+                              signal,
+                          }
+                        : {
+                              mode: 'composed',
+                              source: printableSourceBlob.blob,
+                              // Named pages, so single automatic sheets of every page are laid out, not original size.
+                              pageNumbers: payload.pageNumbers?.length
+                                  ? payload.pageNumbers
+                                  : Array.from({length: deps.totalPages.value}, (_, index) => index + 1),
+                              viewMode: payload.viewMode,
+                              orientation: payload.orientation,
+                              signal,
+                          },
+                );
+                assertPrintRunCurrent(printOwner);
+                await printableSourceBlob.assertCurrent?.();
+                assertPrintRunCurrent(printOwner);
 
                 if (preparedPdf.report && preparedPdf.report.omittedAnnotationCount > 0) {
                     toast.add({
@@ -1074,9 +1082,23 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                         printableSourceBlob?.assertCurrent,
                     );
                 } else {
-                    await printPdfDataWithNativeHandoff(preparedPdf.data, browserPrintTitle, signal, printRunId, printOwner);
+                    await printPdfDataWithNativeHandoff(
+                        preparedPdf.blob,
+                        browserPrintTitle,
+                        signal,
+                        printRunId,
+                        printOwner,
+                        printableSourceBlob?.assertCurrent,
+                    );
                 }
             } finally {
+                if (preparedPdf?.kind === 'composed') {
+                    await preparedPdf.release().catch((error: unknown) => {
+                        BrowserLogger.warn('workspace-print', 'Failed to release the laid-out print PDF', {
+                            error: getErrorMessage(error),
+                        });
+                    });
+                }
                 await printableSourceBlob?.dispose().catch((error: unknown) => {
                     BrowserLogger.warn('workspace-print', 'Failed to release the detached print snapshot', {
                         error: getErrorMessage(error),

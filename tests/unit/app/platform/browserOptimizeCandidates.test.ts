@@ -1,9 +1,9 @@
-import {decode as decodePng} from 'fast-png';
+import {decode as decodePng, encode as encodePng} from 'fast-png';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createRequestId} from '@contracts/shared';
-import {PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION} from '@contracts/electronApiDocuments';
+import {PDF_OPTIMIZE_PREVIEW_MAX_BYTES, PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION} from '@contracts/electronApiDocuments';
 
 const WORKING = requireDocumentRef('/browser/working.pdf');
 
@@ -27,7 +27,9 @@ const state = vi.hoisted(() => ({
     publishResult: 'saved' as 'saved' | 'cancelled',
     pickCalls: 0,
     pickCanceled: false,
-    renders: [] as Array<{scale: number; annotationMode: number}>,
+    renders: [] as Array<{scale: number; annotationMode: number; width?: number; height?: number}>,
+    /** Bytes the canvas encoder returns for a preview of this size; a real PNG when null. */
+    previewPngBytes: null as null | ((width: number, height: number) => number),
 }));
 
 vi.mock('@app/platform/browser-api/browserPdfjsDocumentInit', () => ({
@@ -172,6 +174,32 @@ vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
         image.set(header);
         return {image};
     },
+    streamBrowserPdfRasterTiles: async (
+        _page: unknown,
+        viewport: {scale: number},
+        _signal: AbortSignal,
+        options: {
+            annotationMode: number;
+            region: {width: number; height: number};
+            onTile: (tile: unknown, canvas: HTMLCanvasElement) => Promise<void>;
+        },
+    ) => {
+        const {width, height} = options.region;
+        state.renders.push({scale: viewport.scale, annotationMode: options.annotationMode, width, height});
+        const canvas = {
+            width,
+            height,
+            toBlob(callback: (blob: Blob | null) => void, type: string) {
+                const bytes =
+                    state.previewPngBytes === null
+                        ? encodePng({width, height, data: new Uint8Array(width * height * 3).fill(200), channels: 3, depth: 8})
+                        : new Uint8Array(state.previewPngBytes(width, height));
+                callback(new Blob([bytes as Uint8Array<ArrayBuffer>], {type}));
+            },
+        };
+        await options.onTile({}, canvas as unknown as HTMLCanvasElement);
+        return {width, height, tileCount: 1};
+    },
 }));
 
 async function loadOptimizer() {
@@ -204,6 +232,7 @@ describe('browser Optimize PDF candidates', () => {
         state.pickCalls = 0;
         state.pickCanceled = false;
         state.renders = [];
+        state.previewPngBytes = null;
     });
 
     it('stages one transient candidate per document, bound to its revision, with what changed', async () => {
@@ -341,6 +370,29 @@ describe('browser Optimize PDF candidates', () => {
         await expect(renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 3)).resolves.toBeNull();
         await discardBrowserOptimizedPdfCandidate(ready.candidateId);
         await expect(renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 1)).resolves.toBeNull();
+    });
+
+    it('renders a preview pair over the byte cap again smaller, and null once no attempt fits', async () => {
+        const ready = await prepareReady();
+        const {renderBrowserOptimizedPdfPreviewPair} = await loadOptimizer();
+        // Two images at the first size pass the cap; at the next, 0.75 smaller, they fit.
+        state.previewPngBytes = (width, height) => width * height * 2;
+
+        const pair = await renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 2);
+
+        expect(pair).toMatchObject({pageNumber: 2, width: 695, height: 899});
+        expect(pair!.originalPng.byteLength + pair!.optimizedPng.byteLength).toBeLessThanOrEqual(PDF_OPTIMIZE_PREVIEW_MAX_BYTES);
+        expect(state.renders.map(({width, height}) => [width, height])).toEqual([
+            [927, 1200],
+            [927, 1200],
+            [695, 899],
+            [695, 899],
+        ]);
+
+        state.renders = [];
+        state.previewPngBytes = () => PDF_OPTIMIZE_PREVIEW_MAX_BYTES;
+        await expect(renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 2)).resolves.toBeNull();
+        expect(state.renders).toHaveLength(8);
     });
 
     it('refuses a lossy run whose working set would pass the device budget before reading the document', async () => {

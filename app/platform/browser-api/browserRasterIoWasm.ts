@@ -215,6 +215,11 @@ export async function loadBrowserRasterIoWasmTool(): Promise<INativeWasmTool> {
     }
 }
 
+/** Encodes tightly packed RGB8 pixels as a fast Up-filtered PNG with a loaded tool. */
+export function encodeRgbPngFastWithWasm(tool: INativeWasmTool, width: number, height: number, rgb: Uint8Array): Uint8Array<ArrayBuffer> {
+    return runDirectRequest(tool, RASTER_IO_OP_ENCODE_RGB_PNG_FAST, width, height, rgb);
+}
+
 /**
  * Compresses one RGBA8 TIFF strip (up to 64 rows) using horizontal differencing
  * (TIFF Predictor 2) and fast Adobe Deflate (`zlib-rs`, TIFF Compression 8).

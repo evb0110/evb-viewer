@@ -448,6 +448,34 @@ describe('browser document lifecycle UI', () => {
             }
             expect(sheets).toHaveLength(2);
             expect(sheets[0]!.ink).toBeGreaterThan(1_000);
+
+            // Facing pages lay both converted pages out on one sheet.
+            await page.evaluate(() => Reflect.deleteProperty(window, '__djvuPrint'));
+            await page
+                .getByRole('button', {
+                    name: 'Print',
+                    exact: true,
+                })
+                .click();
+            await page
+                .getByRole('button', {
+                    name: 'Facing pages',
+                    exact: true,
+                })
+                .click();
+            await page
+                .getByRole('button', {
+                    name: 'Print...',
+                    exact: true,
+                })
+                .click();
+            await expect.poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__djvuPrint'))), {timeout: 60_000}).toBe(true);
+            const facing = await page.evaluate(() => Reflect.get(window, '__djvuPrint') as Array<{ink: number; image: string}>);
+            for (const [index, sheet] of facing.entries()) {
+                writeFileSync(resolve(evidenceDir, `printed-facing-${index + 1}.png`), Buffer.from(sheet.image.split(',')[1]!, 'base64'));
+            }
+            expect(facing).toHaveLength(1);
+            expect(facing[0]!.ink).toBeGreaterThan(1_000);
             expect(await page.locator('.app-toast-failure').count()).toBe(0);
             expect(problems).toEqual([]);
         } finally {

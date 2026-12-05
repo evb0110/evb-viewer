@@ -107,62 +107,6 @@ export async function preparePdfPrintAppearances(
     };
 }
 
-export type TPreparedBrowserPrintPdf =
-    | {
-          kind: 'source';
-          blob: Blob;
-          pageNumbers?: number[];
-          pageCount: number;
-          report: TWriterResult<'printAppearances'>['report'];
-      }
-    | {
-          kind: 'composed';
-          data: Uint8Array;
-          pageCount: number;
-          report: TWriterResult<'printLayout'>['report'];
-      };
-
-export type TPreparePdfForBrowserPrintRequest =
-    | {
-          mode: 'original-size';
-          source: Blob;
-          pageNumbers?: number[] | undefined;
-          signal?: AbortSignal;
-      }
-    | {
-          mode: 'composed';
-          data: Uint8Array;
-          pageNumbers?: number[] | undefined;
-          viewMode: TPdfViewMode;
-          orientation: TPrintOrientation;
-          signal?: AbortSignal;
-      };
-
-export async function preparePdfForPrint(request: TPreparePdfForBrowserPrintRequest): Promise<TPreparedBrowserPrintPdf> {
-    if (request.mode === 'original-size') {
-        const prepared = await preparePdfPrintAppearances(request.source, request.signal ? {signal: request.signal} : {});
-        return {
-            kind: 'source',
-            blob: prepared.blob,
-            ...(request.pageNumbers ? {pageNumbers: request.pageNumbers} : {}),
-            pageCount: prepared.pageCount,
-            report: prepared.report,
-        };
-    }
-    const laidOut = await layoutPdfForPrint(request.data, {
-        ...(request.pageNumbers ? {pageNumbers: request.pageNumbers} : {}),
-        viewMode: request.viewMode,
-        orientation: request.orientation,
-        ...(request.signal ? {signal: request.signal} : {}),
-    });
-    return {
-        kind: 'composed',
-        data: laidOut.data,
-        pageCount: laidOut.pageCount,
-        report: laidOut.report,
-    };
-}
-
 type TWriterResult<
     K extends
         | 'printLayout'

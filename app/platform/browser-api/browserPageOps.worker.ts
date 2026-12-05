@@ -10,16 +10,8 @@ import type {
     TBrowserPageOpsWorkerRequest,
     TBrowserPageOpsWorkerResponse,
 } from '@contracts/browserPageOpsWorker';
-import {
-    EVICT_BROWSER_PAGE_OPS_DOCUMENT_MESSAGE_TYPE,
-    getBrowserPageOpsWorkerRequestId,
-    parseBrowserPageOpsWorkerRequest,
-} from '@contracts/browserPageOpsWorker';
-import {
-    evictCachedBrowserPageOpsDocument,
-    tryRunBrowserPageOpsWithWasm,
-    isBrowserPageOpsWasmFailure,
-} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import {getBrowserPageOpsWorkerRequestId, parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
+import {tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     createMemorySink,
     createSyncBlobSource,
@@ -27,14 +19,15 @@ import {
     PDF_PAGE_OPS_WASM_PATH,
     runPageStructureEdit,
     runPrintAppearances,
+    createBoundedMemorySink,
+    runPrintLayoutFile,
     type TPageStructureSink,
 } from '@app/platform/browser/pdfPageEngine';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {handlePrecompiledWasmModuleMessage, readLoadedWasmDigest} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {createPpmRaster} from '@ocr-core/ppmRaster';
 import {getErrorMessage} from '@app/utils/error';
+import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const COPY_YIELD_BYTES = 16 * 1024 * 1024;
@@ -116,6 +109,29 @@ async function handlePageStructureRequest(
     }
 }
 
+/** Composed print sheets written to the store file `output`, or to bounded memory when the store has none. */
+async function handlePrintLayoutFileRequest(
+    request: IBrowserPageOpsWorkerRequest<'printLayoutFile'>,
+): Promise<IBrowserPageOpsWorkerResultMap['printLayoutFile']> {
+    const {output, ...layout} = request.payload;
+    const sink = output === null ? createBoundedMemorySink(BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES) : await openStoreSink(output);
+    try {
+        const result = await runPrintLayoutFile(layout, sink);
+        if (isBrowserPageOpsWasmFailure(result)) {
+            return result;
+        }
+        const data = sink.finish(result.length);
+        return {status: 'written', ...result, ...(data ? {data} : {})};
+    } catch (error) {
+        if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+            return {status: 'storage-full'};
+        }
+        throw error;
+    } finally {
+        sink.close();
+    }
+}
+
 const WASM_WRITER_REQUEST_TYPES = [
     'textBoxAppearance',
     'decrypt',
@@ -135,24 +151,6 @@ function isWasmWriterRequest(
     request: TBrowserPageOpsWorkerRequest,
 ): request is Extract<TBrowserPageOpsWorkerRequest, {type: TWasmWriterRequestType}> {
     return (WASM_WRITER_REQUEST_TYPES as readonly string[]).includes(request.type);
-}
-
-function packScanCleanupRasterPpm(
-    result: Exclude<IBrowserPageOpsWorkerResultMap['renderScanCleanupRaster'], {status: 'failed'}>,
-): Uint8Array<ArrayBuffer> {
-    if (!('width' in result.report)) {
-        return toTransferableUint8Array(result.data);
-    }
-    const {width, height} = result.report;
-    if (width > SCAN_CLEANUP_MAX_DIMENSION_PX || height > SCAN_CLEANUP_MAX_DIMENSION_PX) {
-        return new Uint8Array(0);
-    }
-    if (result.data.byteLength !== width * height * 3) {
-        throw new Error('Scan cleanup page raster does not match its size');
-    }
-    const ppm = createPpmRaster(width, height);
-    ppm.image.set(result.data, ppm.offset);
-    return ppm.image;
 }
 
 async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
@@ -192,6 +190,8 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
             return readPdfCatalog(request.payload.source);
         case 'conformance':
             return readPdfConformance(request.payload.source);
+        case 'printLayoutFile':
+            return handlePrintLayoutFileRequest(request);
     }
 }
 
@@ -209,23 +209,8 @@ async function postResponse(message: Record<string, unknown> & {ok: boolean}, tr
     );
 }
 
-function handleEvictDocumentMessage(data: unknown): boolean {
-    if (typeof data !== 'object' || data === null) {
-        return false;
-    }
-    const record = data as Record<string, unknown>;
-    if (record.type !== EVICT_BROWSER_PAGE_OPS_DOCUMENT_MESSAGE_TYPE) {
-        return false;
-    }
-    evictCachedBrowserPageOpsDocument(typeof record.keyPrefix === 'string' ? record.keyPrefix : undefined);
-    return true;
-}
-
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
-        return;
-    }
-    if (handleEvictDocumentMessage(event.data)) {
         return;
     }
     const request = parseBrowserPageOpsWorkerRequest(event.data);
@@ -253,16 +238,12 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             if (isBrowserPageOpsWasmFailure(data) || !('data' in data) || !(data.data instanceof Uint8Array)) {
                 await postResponse(response);
             } else {
+                // A scan raster arrives framed as the P6 PPM its engine wrote.
                 const result = data as Exclude<
                     IBrowserPageOpsWorkerResultMap[TWasmWriterRequestType],
                     {status: 'failed'} | {outcome: 'opened'}
                 >;
-                const transferableData =
-                    request.type === 'renderScanCleanupRaster'
-                        ? packScanCleanupRasterPpm(
-                              result as Exclude<IBrowserPageOpsWorkerResultMap['renderScanCleanupRaster'], {status: 'failed'}>,
-                          )
-                        : toTransferableUint8Array(result.data);
+                const transferableData = toTransferableUint8Array(result.data);
                 await postResponse(
                     {
                         ...response,
@@ -286,6 +267,15 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                     ok: true,
                     data: bytes ? {...result, data: bytes} : result,
                 },
+                bytes ? [bytes.buffer] : [],
+            );
+            return;
+        }
+        if (request.type === 'printLayoutFile') {
+            const result = data as IBrowserPageOpsWorkerResultMap['printLayoutFile'];
+            const bytes = result.status === 'written' && result.data ? toTransferableUint8Array(result.data) : null;
+            await postResponse(
+                {id: request.id, type: request.type, ok: true, data: bytes ? {...result, data: bytes} : result},
                 bytes ? [bytes.buffer] : [],
             );
             return;
