@@ -2,16 +2,10 @@ import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {buildWasmArtifact, createWasmToolBuildPlan} from './build-wasm-tool.mjs';
-import {
-    copyCargoArtifactVerified,
-    discardCargoBuildFromOtherWrapperFlags,
-    getCargoArtifactPath,
-    resolveCargoTargetDirectory,
-} from './cargo-artifacts.mjs';
+import {buildWasmArtifact, createWasmToolBuildPlan, stageWasmArtifact} from './build-wasm-tool.mjs';
+import {discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory} from './cargo-artifacts.mjs';
 import {getCargoBuildEnvironment, getCargoConfigurationInputs, getCargoFingerprintEnvironment} from './lib/build-environment.mjs';
 import {
     normalizeCacheInputLabel,
@@ -21,7 +15,8 @@ import {
     resolveLocalArtifactCacheDir,
     writeLocalCacheFileAtomic,
 } from './lib/local-artifact-cache.mjs';
-import {countWasmBulkMemory, lowerWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
+import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
+import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {assertWasmCodecArchivesCurrent, computeNativeWasmBuildId} from './native-build-id.mjs';
 import {assertTransferredWasm} from './wasm-transfer.mjs';
 import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
@@ -267,51 +262,6 @@ export function assertWasmArtifactsCurrent(root) {
 }
 
 /**
- * @param {Uint8Array} wasmBytes
- * @param {{label: string, requiredExports: string[]}} plan
- */
-function assertWasmExports(wasmBytes, plan) {
-    const wasmModule = new WebAssembly.Module(wasmBytes);
-    const exportNames = new Set(WebAssembly.Module.exports(wasmModule).map((entry) => entry.name));
-    const missingExports = plan.requiredExports.filter((name) => !exportNames.has(name));
-    if (missingExports.length > 0) {
-        throw new Error(`${plan.label} is missing exports: ${missingExports.join(', ')}`);
-    }
-}
-
-/**
- * Stages a freshly built WASM artifact, lowering bulk memory if configured and
- * validating required exports.
- * @param {string} sourcePath
- * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
- */
-async function stageWasmArtifact(sourcePath, artifact) {
-    const destinationPath = path.join(projectRoot, artifact.publicRelativePath);
-    await mkdir(path.dirname(destinationPath), {recursive: true});
-    if (artifact.lowerBulkMemory) {
-        const {bytes, lowered} = lowerWasmBulkMemory(await readFile(sourcePath));
-        const left = countWasmBulkMemory(bytes);
-        if (left.copy + left.fill > 0) {
-            throw new Error(`${artifact.label} still has ${left.copy} memory.copy and ${left.fill} memory.fill after lowering`);
-        }
-        assertWasmExports(bytes, artifact);
-        const partialPath = `${destinationPath}.${process.pid}.partial`;
-        try {
-            await writeFile(partialPath, bytes);
-            await rename(partialPath, destinationPath);
-        } finally {
-            await rm(partialPath, {force: true});
-        }
-        console.log(`Lowered ${lowered.copy} memory.copy and ${lowered.fill} memory.fill in ${artifact.label}`);
-    } else {
-        await copyCargoArtifactVerified(sourcePath, destinationPath);
-    }
-    const wasmBytes = await readFile(destinationPath);
-    assertWasmExports(wasmBytes, artifact);
-    console.log(`Staged ${artifact.label}: ${path.relative(projectRoot, destinationPath)} ` + `(${wasmBytes.byteLength} bytes)`);
-}
-
-/**
  * Builds stale WASM artifacts sharing a target and rustflags in a single
  * workspace Cargo invocation so shared dependencies compile once.
  * @param {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null}>} group
@@ -361,7 +311,7 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
 /**
  * Restores a built WASM artifact from the user-level cross-worktree cache
  * after validating the codec receipts, cached digest, lowered bulk-memory
- * constraint and WebAssembly exports. Returns the staged digest on a hit.
+ * constraint, and compiled ABI. Returns the staged digest on a hit.
  * @param {{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, cacheDir: string, cacheKey: string, root: string}} options
  * @returns {string | null}
  */
@@ -385,8 +335,9 @@ export function restoreCachedWasmArtifact({artifact, cacheDir, cacheKey, root}) 
                 throw new Error('bulk memory instructions present in cached artifact');
             }
         }
-        assertWasmExports(bytes, artifact);
-    } catch {
+        assertWasmBinaryAbi(bytes, artifact.abi, artifact.label);
+    } catch (error) {
+        console.warn(`Discarding invalid cached ${artifact.label}: ${getCliErrorMessage(error)}`);
         rmSync(cachedPath, {force: true});
         rmSync(digestPath, {force: true});
         return null;
@@ -432,7 +383,9 @@ export function syncDesktopWasmCopies(root = projectRoot) {
         }
         const desktopPath = path.join(root, artifact.desktopRelativePath);
         const current = readLocalCacheFile(desktopPath);
-        if (current && Buffer.compare(current, bytes) === 0) {
+        const isCurrent = current !== null && Buffer.compare(current, bytes) === 0;
+        assertWasmBinaryAbi(isCurrent ? current : bytes, artifact.abi, `${artifact.label} (${artifact.desktopRelativePath})`);
+        if (isCurrent) {
             continue;
         }
         writeWasmFileAtomic(desktopPath, bytes);
@@ -443,8 +396,8 @@ export function syncDesktopWasmCopies(root = projectRoot) {
 /**
  * Builds the WASM files that are missing or were built from other
  * native sources, and fetches the prebuilt ones that are missing or differ from
- * their pin. A web deploy uploads prebuilt files without native/, so there
- * they only have to exist. `browserOnly` leaves the desktop copies alone.
+ * their pin. Staged first-party files must pass ABI validation even when no
+ * native/ sources are available. `browserOnly` leaves the desktop copies alone.
  * @param {{browserOnly?: boolean, env?: NodeJS.ProcessEnv}} [options]
  */
 export async function ensureWasmArtifacts({browserOnly = false, env = process.env} = {}) {
@@ -462,10 +415,21 @@ export async function ensureWasmArtifacts({browserOnly = false, env = process.en
 async function ensureBrowserWasmArtifacts({env}) {
     if (!existsSync(path.join(projectRoot, 'native', 'Cargo.toml'))) {
         assertWasmArtifactsCurrent(projectRoot);
+        for (const artifact of WASM_ARTIFACTS) {
+            const bytes = readFileSync(path.join(projectRoot, artifact.publicRelativePath));
+            assertWasmBinaryAbi(bytes, artifact.abi, `${artifact.label} (${artifact.publicRelativePath})`);
+        }
         return;
     }
     await ensurePrebuiltWasmFiles(projectRoot, {env});
     const stale = findWasmArtifactsToBuild(projectRoot, {env});
+    const staleIds = new Set(stale.map(({artifact}) => artifact.id));
+    for (const artifact of WASM_ARTIFACTS) {
+        if (!staleIds.has(artifact.id)) {
+            const bytes = readFileSync(path.join(projectRoot, artifact.publicRelativePath));
+            assertWasmBinaryAbi(bytes, artifact.abi, `${artifact.label} (${artifact.publicRelativePath})`);
+        }
+    }
     if (stale.length === 0) {
         return;
     }
