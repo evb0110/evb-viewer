@@ -850,6 +850,37 @@ describe('browser document lifecycle UI', () => {
                     })
                     .isEnabled(),
             ).toBe(true);
+
+            // Facing pages compose both pages, with the unsaved note, on one sheet laid out from the store file by range.
+            await page
+                .getByRole('button', {
+                    name: 'Print',
+                    exact: true,
+                })
+                .click();
+            await page
+                .getByRole('button', {
+                    name: 'Facing pages',
+                    exact: true,
+                })
+                .click();
+            await page
+                .getByRole('button', {
+                    name: 'Print...',
+                    exact: true,
+                })
+                .click();
+            const dirtyFacing = await readSheets('dirty-facing');
+            expect(dirtyFacing).toHaveLength(1);
+            expect(dirtyFacing[0]!.yellowPixels).toBeGreaterThan(50);
+            expect(
+                await page
+                    .getByRole('button', {
+                        name: 'Save',
+                        exact: true,
+                    })
+                    .isEnabled(),
+            ).toBe(true);
         } finally {
             await page.screenshot({path: resolve(evidence, 'workspace.png')});
             writeFileSync(

@@ -443,13 +443,13 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
     }
     // Host-file writers read their files synchronously, which only a worker can.
-    if (requireWorker || type === 'pageStructure' || type === 'printAppearances') {
+    if (requireWorker || type === 'pageStructure' || type === 'printAppearances' || type === 'printLayoutFile') {
         throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${type} requires a worker`);
     }
     // Without a worker the engine runs on this thread as one long task, with
     // the same request ceiling as the worker.
     const result = await tryRunBrowserPageOpsWithWasm(
-        type as Exclude<K, 'pageStructure' | 'printAppearances'>,
+        type as Exclude<K, 'pageStructure' | 'printAppearances' | 'printLayoutFile'>,
         payload as never,
         yieldAdmitted,
     );

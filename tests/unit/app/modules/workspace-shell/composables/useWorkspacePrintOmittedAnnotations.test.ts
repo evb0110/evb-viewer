@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     onNativePrintDialogOpened: vi.fn(() => () => undefined),
     layoutReportListener: null as ((event: IPdfPrintLayoutReportEvent) => void) | null,
     preparePdfForBrowserPrint: vi.fn(),
+    openBrowserPrintableRevision: vi.fn(),
     renderPdfPagesForBrowserPrint: vi.fn(),
 }));
 
@@ -53,6 +54,7 @@ vi.mock('@app/modules/pdf-viewer/public', () => ({
 
 vi.mock('@app/platform/browser-api/public', () => ({
     preparePdfForBrowserPrint: mocks.preparePdfForBrowserPrint,
+    openBrowserPrintableRevision: mocks.openBrowserPrintableRevision,
 }));
 
 vi.mock('@app/utils/pdfPrint', () => ({
@@ -336,6 +338,197 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
                 add: mocks.toastAdd,
                 remove: mocks.toastRemove,
             }));
+        }
+    });
+    /** A hidden-frame browser print environment; returns the frame print handoffs and a teardown. */
+    function stubBrowserPrintWindow() {
+        const browserWindow = new Window({settings: {disableIframePageLoading: true}});
+        vi.stubGlobal('window', browserWindow);
+        vi.stubGlobal('document', browserWindow.document);
+        const framePrints: number[] = [];
+        Reflect.set(browserWindow, 'print', () => framePrints.push(1));
+        const append = browserWindow.document.body.append.bind(browserWindow.document.body);
+        vi.spyOn(browserWindow.document.body, 'append').mockImplementation((...nodes) => {
+            append(...nodes);
+            queueMicrotask(() => {
+                const frame = browserWindow.document.querySelector('iframe');
+                if (frame?.contentWindow) {
+                    Reflect.set(frame.contentWindow, 'print', () => framePrints.push(1));
+                }
+                frame?.dispatchEvent(new browserWindow.Event('load'));
+            });
+        });
+        return {
+            framePrints,
+            async close() {
+                await browserWindow.happyDOM.close();
+                vi.unstubAllGlobals();
+                vi.stubGlobal('useToast', () => ({
+                    add: mocks.toastAdd,
+                    remove: mocks.toastRemove,
+                }));
+            },
+        };
+    }
+
+    it('composes a noncontiguous browser print from the source Blob and prints the laid-out Blob without copying bytes', async () => {
+        const browser = stubBrowserPrintWindow();
+        const scope = effectScope();
+        try {
+            const sourceBlob = new Blob([Uint8Array.of(1, 2, 3)], {type: 'application/pdf'});
+            const laidOutBlob = new Blob([Uint8Array.of(4, 5, 6)], {type: 'application/pdf'});
+            const events: string[] = [];
+            const getPrintableSourceData = vi.fn(async () => null);
+            const printApi = scope.run(() =>
+                useWorkspacePrint({
+                    totalPages: ref(4),
+                    sourcePdf: ref(null),
+                    workingCopyPath: ref(requireDocumentRef('browser://documents/dirty.pdf')),
+                    fileName: ref('dirty.pdf'),
+                    hasPendingUnsavedChanges: ref(true),
+                    getPrintableSourceData,
+                    createPrintableSourceBlob: async () => ({
+                        blob: sourceBlob,
+                        assertCurrent: async () => {
+                            events.push('assert-source');
+                        },
+                        dispose: async () => {
+                            events.push('dispose-snapshot');
+                        },
+                    }),
+                }),
+            )!;
+            mocks.preparePdfForBrowserPrint.mockResolvedValueOnce({
+                kind: 'composed',
+                blob: laidOutBlob,
+                pageCount: 1,
+                report: {
+                    omittedAnnotationCount: 2,
+                    warnings: [{code: 'annotation-appearance-omitted', pageNumber: 4, annotationIndex: 1, reason: 'unsupported-widget'}],
+                },
+                release: async () => {
+                    events.push('release-layout');
+                },
+            });
+            mocks.renderPdfPagesForBrowserPrint.mockImplementationOnce(async () => {
+                events.push('render');
+            });
+
+            await printApi.handlePrintDialogSubmit({pageNumbers: [1, 4], viewMode: 'facing', orientation: 'landscape'});
+
+            expect(mocks.preparePdfForBrowserPrint).toHaveBeenCalledExactlyOnceWith({
+                mode: 'composed',
+                source: sourceBlob,
+                pageNumbers: [1, 4],
+                viewMode: 'facing',
+                orientation: 'landscape',
+                signal: expect.any(AbortSignal),
+            });
+            expect(getPrintableSourceData).not.toHaveBeenCalled();
+            expect(mocks.printPdfData).not.toHaveBeenCalled();
+            expect(mocks.renderPdfPagesForBrowserPrint).toHaveBeenCalledWith(
+                expect.anything(),
+                laidOutBlob,
+                expect.objectContaining({onDpiAdjusted: expect.any(Function)}),
+            );
+            expect(mocks.toastAdd).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    title: 'print.omittedAnnotationsTitle',
+                    description: 'print.omittedAnnotationsDescription:{"count":2}',
+                }),
+            );
+            // The laid-out document and the dirty snapshot outlive rendering, recheck currency before print, then both go.
+            expect(events).toEqual(['assert-source', 'render', 'assert-source', 'release-layout', 'dispose-snapshot']);
+            expect(browser.framePrints).toHaveLength(1);
+        } finally {
+            scope.stop();
+            await browser.close();
+        }
+    });
+
+    it('aborts composed print before native handoff when annotations change during sheet rendering', async () => {
+        const browser = stubBrowserPrintWindow();
+        const scope = effectScope();
+        try {
+            const sourceBlob = new Blob([Uint8Array.of(1, 2, 3)], {type: 'application/pdf'});
+            const laidOutBlob = new Blob([Uint8Array.of(4, 5, 6)], {type: 'application/pdf'});
+            let stale = false;
+            const printApi = scope.run(() =>
+                useWorkspacePrint({
+                    totalPages: ref(2),
+                    sourcePdf: ref(null),
+                    workingCopyPath: ref(null),
+                    fileName: ref('dirty.pdf'),
+                    hasPendingUnsavedChanges: ref(true),
+                    getPrintableSourceData: vi.fn(async () => null),
+                    createPrintableSourceBlob: async () => ({
+                        blob: sourceBlob,
+                        assertCurrent: async () => {
+                            if (stale) {
+                                throw new DOMException('Snapshot became stale', 'AbortError');
+                            }
+                        },
+                        dispose: async () => undefined,
+                    }),
+                }),
+            )!;
+            mocks.preparePdfForBrowserPrint.mockResolvedValueOnce({
+                kind: 'composed',
+                blob: laidOutBlob,
+                report: {omittedAnnotationCount: 0, warnings: []},
+                release: async () => undefined,
+            });
+            mocks.renderPdfPagesForBrowserPrint.mockImplementationOnce(async () => {
+                stale = true;
+            });
+
+            await printApi.handlePrintDialogSubmit({pageNumbers: [1], viewMode: 'single', orientation: 'auto'});
+            expect(browser.framePrints).toHaveLength(0);
+        } finally {
+            scope.stop();
+            await browser.close();
+        }
+    });
+
+    it('prints a prepared browser store PDF from its Blob and releases it after rendering', async () => {
+        const browser = stubBrowserPrintWindow();
+        const scope = effectScope();
+        try {
+            const preparedRef = requireDocumentRef('browser://documents/book-print-layout.pdf');
+            const preparedBlob = new Blob([Uint8Array.of(7, 8)], {type: 'application/pdf'});
+            const events: string[] = [];
+            mocks.openBrowserPrintableRevision.mockResolvedValueOnce({blob: preparedBlob, assertCurrent: async () => undefined});
+            mocks.renderPdfPagesForBrowserPrint.mockImplementationOnce(async () => {
+                events.push('render');
+            });
+            const printApi = scope.run(() =>
+                useWorkspacePrint({
+                    totalPages: ref(3),
+                    sourcePdf: ref(null),
+                    workingCopyPath: ref(requireDocumentRef('browser://documents/book.djvu')),
+                    fileName: ref('book.djvu'),
+                    hasPendingUnsavedChanges: ref(false),
+                    getPrintableSourceData: vi.fn(async () => null),
+                    preparePrintSource: async () => ({
+                        status: 'printable-pdf',
+                        documentRef: preparedRef,
+                        release: async () => {
+                            events.push('release');
+                        },
+                    }),
+                }),
+            )!;
+
+            await printApi.handlePrintDialogSubmit({viewMode: 'facing', orientation: 'auto'});
+
+            expect(mocks.openBrowserPrintableRevision).toHaveBeenCalledExactlyOnceWith(preparedRef);
+            expect(mocks.renderPdfPagesForBrowserPrint).toHaveBeenCalledWith(expect.anything(), preparedBlob, expect.anything());
+            expect(mocks.printPdfData).not.toHaveBeenCalled();
+            expect(events).toEqual(['render', 'release']);
+            expect(browser.framePrints).toHaveLength(1);
+        } finally {
+            scope.stop();
+            await browser.close();
         }
     });
 });

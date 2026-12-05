@@ -3369,6 +3369,38 @@ describe('browser page-ops WASM fast path', () => {
         expect(readAsArrayBuffer).not.toHaveBeenCalled();
     });
 
+    it('chunks large direct reads in createSyncBlobSource to bounded 1 MiB slices', async () => {
+        const {createSyncBlobSource} = await import('@app/platform/browser/pdfPageEngine');
+        const totalBytes = 2_500_000;
+        const backing = new Uint8Array(totalBytes);
+        for (let index = 0; index < totalBytes; index += 4096) {
+            backing[index] = (index / 4096) & 0xff;
+        }
+        backing[totalBytes - 1] = 0x5a;
+        const sliceSizes: number[] = [];
+        const fakeBlob = {
+            size: totalBytes,
+            slice(start = 0, end = totalBytes) {
+                const slice = backing.subarray(start, end);
+                sliceSizes.push(slice.byteLength);
+                return {slice} as unknown as Blob;
+            },
+        } as unknown as Blob;
+        const source = createSyncBlobSource(fakeBlob, {
+            readAsArrayBuffer(blob) {
+                const slice = (blob as unknown as {slice: Uint8Array}).slice;
+                return new Uint8Array(slice).buffer;
+            },
+        });
+        const into = new Uint8Array(totalBytes);
+        source.read(into, 0);
+        expect(Math.max(...sliceSizes)).toBeLessThanOrEqual(1024 * 1024);
+        expect(sliceSizes).toEqual([1024 * 1024, 1024 * 1024, totalBytes - 2 * 1024 * 1024]);
+        expect(into[0]).toBe(backing[0]);
+        expect(into[1024 * 1024]).toBe(backing[1024 * 1024]);
+        expect(into[totalBytes - 1]).toBe(0x5a);
+    });
+
     it('judges appendAdmission and reuses a scan-cleanup session across range-backed raster renders', async () => {
         const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
         const wasm = await loadWasmRunner();

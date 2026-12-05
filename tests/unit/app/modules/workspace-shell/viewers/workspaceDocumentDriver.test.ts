@@ -5,7 +5,7 @@ import {MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles
 import {requireJobId} from '@contracts/shared';
 import type * as TViMockOriginalModule from '@app/modules/document-viewer/public';
 import type * as TDjvuConversionPipelineModule from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import type * as TPageOpsCoreModule from '@app/platform/browser-api/browserPageOpsCore';
+import type * as TPageOpsWorkerClientModule from '@app/platform/browser-api/browserPageOpsWorkerClient';
 
 import {computed, markRaw, ref} from 'vue';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -29,8 +29,11 @@ import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDo
 
 const driverMocks = vi.hoisted(() => ({
     runBrowserDjvuConversion: vi.fn(async (_source: TDocumentRef, _output: TDocumentRef) => ({success: true})),
-    layoutPdfForPrint: vi.fn(async () => ({
+    // The page-ops worker's composed print layout (operation 40) in bounded memory, as a store without files takes it.
+    layoutPrintFile: vi.fn(async () => ({
+        status: 'written' as const,
         data: new Uint8Array(),
+        length: 0,
         pageCount: 1,
         report: {
             omittedAnnotationCount: 0,
@@ -65,10 +68,16 @@ vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', async (import
     ...(await importOriginal<typeof TDjvuConversionPipelineModule>()),
     runBrowserDjvuConversion: driverMocks.runBrowserDjvuConversion,
 }));
-vi.mock('@app/platform/browser-api/browserPageOpsCore', async (importOriginal) => ({
-    ...(await importOriginal<typeof TPageOpsCoreModule>()),
-    layoutPdfForPrint: driverMocks.layoutPdfForPrint,
-}));
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOriginal) => {
+    const original = await importOriginal<typeof TPageOpsWorkerClientModule>();
+    return {
+        ...original,
+        runBrowserPageOpsWorkerRequest: ((type, payload, options) =>
+            type === 'printLayoutFile'
+                ? driverMocks.layoutPrintFile()
+                : original.runBrowserPageOpsWorkerRequest(type, payload, options)) as typeof original.runBrowserPageOpsWorkerRequest,
+    };
+});
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
 vi.mock('@app/modules/document-viewer/public', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -636,7 +645,9 @@ describe('DjVu print layout cancellation storage', () => {
         const {browserDjvuCapability} = await import('@app/platform/browser-api/browserDjvuCapability');
         const layoutStarted = Promise.withResolvers<undefined>();
         const layout = Promise.withResolvers<{
+            status: 'written';
             data: Uint8Array<ArrayBuffer>;
+            length: number;
             pageCount: number;
             report: {
                 omittedAnnotationCount: number;
@@ -650,7 +661,7 @@ describe('DjVu print layout cancellation storage', () => {
             await browserDocumentStore.write(output, new TextEncoder().encode('%PDF-converted'));
             return {success: true};
         });
-        driverMocks.layoutPdfForPrint.mockImplementationOnce(() => {
+        driverMocks.layoutPrintFile.mockImplementationOnce(() => {
             layoutStarted.resolve(undefined);
             return layout.promise;
         });
@@ -689,7 +700,9 @@ describe('DjVu print layout cancellation storage', () => {
         ]);
         controller.abort();
         layout.resolve({
+            status: 'written',
             data: new TextEncoder().encode('%PDF-laid-out'),
+            length: 13,
             pageCount: 1,
             report: {
                 omittedAnnotationCount: 0,

@@ -1,4 +1,5 @@
-import type {preparePdfForPrint, preparePdfPrintAppearances} from '@app/platform/browser-api/browserPageOpsCore';
+import type {preparePdfPrintAppearances} from '@app/platform/browser-api/browserPageOpsCore';
+import type {prepareBrowserPdfForPrint} from '@app/platform/browser-api/browserPrintLayout';
 import type {createPdfjsDocumentInitFromBrowserDocument} from '@app/platform/browser-api/browserPdfjsDocumentInit';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 export {isBrowserFullReadTooLargeError} from '@app/platform/browser/browserDocumentReadError';
@@ -32,11 +33,11 @@ export {
     type IBrowserPdfRasterTileInfo,
     type IStreamBrowserPdfRasterTilesOptions,
 } from '@app/platform/browser-api/browserPdfRaster';
-export type {TPreparedBrowserPrintPdf} from '@app/platform/browser-api/browserPageOpsCore';
+export type {TPreparedBrowserPrintPdf} from '@app/platform/browser-api/browserPrintLayout';
 
-export async function preparePdfForBrowserPrint(...args: Parameters<typeof preparePdfForPrint>) {
-    const core = await import('@app/platform/browser-api/browserPageOpsCore');
-    return core.preparePdfForPrint(...args);
+export async function preparePdfForBrowserPrint(...args: Parameters<typeof prepareBrowserPdfForPrint>) {
+    const printLayout = await import('@app/platform/browser-api/browserPrintLayout');
+    return printLayout.prepareBrowserPdfForPrint(...args);
 }
 
 export async function prepareBrowserPdfPrintAppearances(...args: Parameters<typeof preparePdfPrintAppearances>) {

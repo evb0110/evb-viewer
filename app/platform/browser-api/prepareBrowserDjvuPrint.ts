@@ -4,8 +4,7 @@ import type {TJobId} from '@contracts/shared';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {getDocumentRefBaseName} from '@app/utils/documentRef';
 import {runBrowserDjvuConversion} from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import {layoutPdfForPrint} from '@app/platform/browser-api/browserPageOpsCore';
-import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
+import {writeBrowserPrintLayoutDocument} from '@app/platform/browser-api/browserPrintLayout';
 
 // Each print's cancellation, from conversion through layout and publication.
 const printCancellations = new Map<string, AbortController>();
@@ -17,8 +16,8 @@ export function cancelBrowserDjvuPrint(jobId: string) {
     return controller !== undefined;
 }
 
-function createPrintDocument(name: string, data: Uint8Array) {
-    return browserDocumentStore.createStoredDocument(name, data, {
+function createPrintDocument(name: string) {
+    return browserDocumentStore.createStoredDocument(name, new Uint8Array(), {
         kind: 'output',
         retention: 'transient',
         mimeType: 'application/pdf',
@@ -29,9 +28,11 @@ function createPrintDocument(name: string, data: Uint8Array) {
 /**
  * Prepares a DjVu for printing as desktop does (runDjvuPrintPath): the
  * selected pages are converted to PDF, then laid out on print sheets when
- * the view mode or orientation asks for it. A browser has no print dialog
- * of its own, so the prepared PDF is returned for the workspace's browser
- * print, which removes it through cleanupTemp once printed.
+ * the view mode or orientation asks for it, read by range from the converted
+ * document and written into the laid-out one. Conversion already selected the
+ * pages, so layout takes every page of the converted document. A browser has
+ * no print dialog of its own, so the prepared PDF is returned for the
+ * workspace's browser print, which removes it through cleanupTemp once printed.
  */
 export async function prepareBrowserDjvuPrint(
     djvuPath: TDocumentRef,
@@ -42,7 +43,7 @@ export async function prepareBrowserDjvuPrint(
     const cancellation = new AbortController();
     printCancellations.set(jobId, cancellation);
     const {signal} = cancellation;
-    const convertedPath = await createPrintDocument(`${baseName}-print.pdf`, new Uint8Array());
+    const convertedPath = await createPrintDocument(`${baseName}-print.pdf`);
     let printablePath: TDocumentRef | null = null;
     try {
         // Canceled while its output was being created: no conversion starts.
@@ -70,16 +71,16 @@ export async function prepareBrowserDjvuPrint(
             printablePath = convertedPath;
         } else {
             signal.throwIfAborted();
-            const laidOut = await layoutPdfForPrint(
-                await browserDocumentStore.read(convertedPath, {maxBytes: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES}),
+            const laidOut = await writeBrowserPrintLayoutDocument(
+                `${baseName}-print-layout.pdf`,
+                await browserDocumentStore.readableBlob(convertedPath),
                 {
                     viewMode: options.viewMode,
                     orientation: options.orientation,
                     signal,
                 },
             );
-            signal.throwIfAborted();
-            printablePath = await createPrintDocument(`${baseName}-print-layout.pdf`, laidOut.data);
+            printablePath = laidOut.ref;
         }
         signal.throwIfAborted();
         return {

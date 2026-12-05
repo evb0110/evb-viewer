@@ -19,12 +19,15 @@ import {
     PDF_PAGE_OPS_WASM_PATH,
     runPageStructureEdit,
     runPrintAppearances,
+    createBoundedMemorySink,
+    runPrintLayoutFile,
     type TPageStructureSink,
 } from '@app/platform/browser/pdfPageEngine';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {handlePrecompiledWasmModuleMessage, readLoadedWasmDigest} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
+import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const COPY_YIELD_BYTES = 16 * 1024 * 1024;
@@ -106,6 +109,29 @@ async function handlePageStructureRequest(
     }
 }
 
+/** Composed print sheets written to the store file `output`, or to bounded memory when the store has none. */
+async function handlePrintLayoutFileRequest(
+    request: IBrowserPageOpsWorkerRequest<'printLayoutFile'>,
+): Promise<IBrowserPageOpsWorkerResultMap['printLayoutFile']> {
+    const {output, ...layout} = request.payload;
+    const sink = output === null ? createBoundedMemorySink(BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES) : await openStoreSink(output);
+    try {
+        const result = await runPrintLayoutFile(layout, sink);
+        if (isBrowserPageOpsWasmFailure(result)) {
+            return result;
+        }
+        const data = sink.finish(result.length);
+        return {status: 'written', ...result, ...(data ? {data} : {})};
+    } catch (error) {
+        if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+            return {status: 'storage-full'};
+        }
+        throw error;
+    } finally {
+        sink.close();
+    }
+}
+
 const WASM_WRITER_REQUEST_TYPES = [
     'textBoxAppearance',
     'decrypt',
@@ -164,6 +190,8 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
             return readPdfCatalog(request.payload.source);
         case 'conformance':
             return readPdfConformance(request.payload.source);
+        case 'printLayoutFile':
+            return handlePrintLayoutFileRequest(request);
     }
 }
 
@@ -239,6 +267,15 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                     ok: true,
                     data: bytes ? {...result, data: bytes} : result,
                 },
+                bytes ? [bytes.buffer] : [],
+            );
+            return;
+        }
+        if (request.type === 'printLayoutFile') {
+            const result = data as IBrowserPageOpsWorkerResultMap['printLayoutFile'];
+            const bytes = result.status === 'written' && result.data ? toTransferableUint8Array(result.data) : null;
+            await postResponse(
+                {id: request.id, type: request.type, ok: true, data: bytes ? {...result, data: bytes} : result},
                 bytes ? [bytes.buffer] : [],
             );
             return;

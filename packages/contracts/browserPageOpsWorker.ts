@@ -237,6 +237,14 @@ const workerRequestPayloadSchemas = {
     inspectPdfOptimize: blobSourceSchema,
     /** The plain SHA-256 of the whole document, read by range in bounded chunks. */
     sha256SourceFile: blobSourceSchema,
+    /** Composed print (op 40) read from `source` by range, written to the store path `output` or returned when null. */
+    printLayoutFile: v.object({
+        source: v.instance(Blob),
+        pageNumbers: v.array(positiveIntegerSchema),
+        viewMode: v.picklist(['single', 'facing', 'facing-first-single']),
+        orientation: v.picklist(['auto', 'portrait', 'landscape']),
+        output: v.nullable(v.string()),
+    }),
 };
 
 const workerRequestSchema = v.variant(
@@ -401,6 +409,17 @@ const workerResultSchemas = {
     classifyPageImages: v.union([CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     inspectPdfOptimize: v.union([INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     sha256SourceFile: v.union([sha256SourceFileResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    printLayoutFile: v.union([
+        v.object({
+            status: v.literal('written'),
+            pageCount: v.pipe(v.number(), v.integer(), v.minValue(1)),
+            length: nonNegativeIntegerSchema,
+            report: PDF_PRINT_LAYOUT_REPORT_SCHEMA,
+            data: v.optional(pdfBytesSchema),
+        }),
+        v.object({status: v.literal('storage-full')}),
+        BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
+    ]),
 };
 type IBrowserPageOpsWorkerRequestMap = {
     [K in keyof typeof workerRequestPayloadSchemas]: v.InferOutput<(typeof workerRequestPayloadSchemas)[K]>;

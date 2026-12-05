@@ -49,7 +49,7 @@ import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
 // Host-file writers read and write files through the engine's host imports, not a request buffer.
-type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure' | 'printAppearances'>;
+type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure' | 'printAppearances' | 'printLayoutFile'>;
 
 const wasmCatalogResultSchema = v.pipe(
     v.unknown(),

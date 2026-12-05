@@ -8,8 +8,6 @@ import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserP
 import {browserHeavyWorkerAdmission} from '@app/platform/browser-api/browserWorkerAdmission';
 import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
 import {cast} from '@tests/helpers/cast';
-import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
-import {setBrowserPlatformApi} from '@app/utils/platform';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {useWorkspacePrint} from '@app/modules/workspace-shell/composables/useWorkspacePrint';
 
@@ -1043,7 +1041,7 @@ describe('browserPageOpsWorkerClient', () => {
         }
     });
 
-    it('stops reading and releases a prepared print PDF when the dialog closes', async () => {
+    it('stops and releases a prepared print PDF when the dialog closes while it opens', async () => {
         const notices: unknown[] = [];
         vi.stubGlobal('useToast', () => ({
             add: (notice: unknown) => {
@@ -1052,30 +1050,22 @@ describe('browserPageOpsWorkerClient', () => {
             },
             remove: () => undefined,
         }));
-        const firstRead = Promise.withResolvers<undefined>();
-        const continueRead = Promise.withResolvers<undefined>();
-        const chunkBytes = 4 * 1024 * 1024;
-        const size = chunkBytes * 2 + 1;
-        let bytesRead = 0;
+        const opening = Promise.withResolvers<undefined>();
+        const continueOpen = Promise.withResolvers<undefined>();
+        const render = vi.fn();
         let released = false;
-        setBrowserPlatformApi(
-            createPlatformApiFixture({
-                backend: 'browser',
-                overrides: {
-                    documentFiles: {
-                        statFile: async () => ({size}),
-                        readFileRange: async (_path, offset, length) => {
-                            if (offset === 0) {
-                                firstRead.resolve(undefined);
-                                await continueRead.promise;
-                            }
-                            bytesRead += length;
-                            return new Uint8Array(length);
-                        },
-                    },
-                },
-            }),
-        );
+        // A browser store PDF opens as a Blob read by range; the print never copies its bytes.
+        vi.doMock('@app/platform/browser-api/public', () => ({
+            openBrowserPrintableRevision: async () => {
+                opening.resolve(undefined);
+                await continueOpen.promise;
+                return {blob: new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]), assertCurrent: async () => undefined};
+            },
+        }));
+        vi.doMock('@app/utils/pdfPrint', async (original) => ({
+            ...(await original<typeof import('@app/utils/pdfPrint')>()),
+            renderPdfPagesForBrowserPrint: render,
+        }));
         const scope = effectScope();
         const print = scope.run(() =>
             useWorkspacePrint({
@@ -1103,17 +1093,19 @@ describe('browserPageOpsWorkerClient', () => {
             orientation: 'auto',
         });
         try {
-            await firstRead.promise;
+            await opening.promise;
             print.handlePrintDialogOpenChange(false);
-            continueRead.resolve(undefined);
+            continueOpen.resolve(undefined);
             await preparation;
-            expect(bytesRead).toBe(chunkBytes);
+            expect(render).not.toHaveBeenCalled();
             expect(released).toBe(true);
             expect(print.isPreparingPrint.value).toBe(false);
             expect(notices).toEqual([]);
         } finally {
-            continueRead.resolve(undefined);
+            continueOpen.resolve(undefined);
             await preparation;
+            vi.doUnmock('@app/platform/browser-api/public');
+            vi.doUnmock('@app/utils/pdfPrint');
             scope.stop();
         }
     });
