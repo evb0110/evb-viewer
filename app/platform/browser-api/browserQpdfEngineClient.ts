@@ -6,7 +6,6 @@ import {
     BROWSER_QPDF_MAX_INPUT_BYTES,
     BROWSER_QPDF_OPTIMIZE_COMMAND,
     BROWSER_QPDF_RUN_RESULT_SCHEMA,
-    type IBrowserQpdfFileRunResult,
     type IBrowserQpdfInterleaveRun,
     type IBrowserQpdfNormalizeResult,
     type IBrowserQpdfRunResult,
@@ -166,41 +165,32 @@ function requestEngine<TSchema extends v.GenericSchema>(
         .finally(() => signal?.removeEventListener('abort', onAbort));
 }
 
-/** The written store file behind a receipt, checked against the length the engine wrote. */
-async function readFileOutput(path: string, receipt: IBrowserQpdfFileRunResult): Promise<IBrowserQpdfFileOutputResult> {
-    const {outputLength, ...diagnostics} = receipt;
-    if (outputLength === null) {
-        return {
-            ...diagnostics,
-            output: null,
-        };
-    }
-    const output = await (await opfsFileHandle(path)).getFile();
-    if (output.size !== outputLength) {
-        throw new SerializableError({
-            code: BROWSER_QPDF_ENGINE_ERROR_CODES.failed,
-            message: `The qpdf output file holds ${output.size} bytes, not the ${outputLength} the engine wrote`,
-        });
-    }
-    return {
-        ...diagnostics,
-        output,
-    };
-}
-
-/** Runs a named command, returning its output as bytes or, given `outputFile`, as that store file. */
+/** Runs a named command, returning bytes or, given `outputFile`, the written store file checked against `outputLength`. */
 function runEngineCommand(
     payload: Record<string, unknown>,
     options: IBrowserQpdfRequestOptions | IBrowserQpdfFileOutputOptions,
 ): Promise<IBrowserQpdfRunResult | IBrowserQpdfFileOutputResult> {
-    if (!('outputFile' in options)) {
+    const outputFile = 'outputFile' in options ? options.outputFile : undefined;
+    if (outputFile === undefined) {
         return requestEngine('run', payload, BROWSER_QPDF_RUN_RESULT_SCHEMA, options);
     }
-    const {outputFile} = options;
     return requestEngine('run', {...payload, outputFile}, BROWSER_QPDF_FILE_RUN_RESULT_SCHEMA, options).then(
-        (receipt) => readFileOutput(outputFile, receipt),
+        async ({outputLength, ...diagnostics}) => {
+            options.signal?.throwIfAborted();
+            if (outputLength === null) {
+                return {...diagnostics, output: null};
+            }
+            const output = await (await opfsFileHandle(outputFile)).getFile();
+            options.signal?.throwIfAborted();
+            if (output.size !== outputLength) {
+                throw new SerializableError({
+                    code: BROWSER_QPDF_ENGINE_ERROR_CODES.failed,
+                    message: `The qpdf output file holds ${output.size} bytes, not the ${outputLength} the engine wrote`,
+                });
+            }
+            return {...diagnostics, output};
+        },
         (error: unknown) => {
-            // The store's own refusal, so callers read it as every other full-store write.
             if (error instanceof SerializableError && error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.storageFull) {
                 throw new DOMException(error.message, 'QuotaExceededError');
             }

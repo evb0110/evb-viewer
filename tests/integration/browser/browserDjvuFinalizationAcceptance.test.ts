@@ -124,9 +124,11 @@ beforeAll(async () => {
         `
         import * as real from ${JSON.stringify(realTiffModule)};
         export * from ${JSON.stringify(realTiffModule)};
-        export function splitTiffPageDescriptorsForClassicLimit(pages, encoder) {
-            return Reflect.get(real, 'splitTiffPageDescriptorsForClassicLimit')(pages, encoder,
-                Reflect.get(real, 'estimateMultiPageTiffByteLength')(pages.slice(0, 2), encoder));
+        export function splitTiffPageDescriptorsForClassicLimit(pages) {
+            return Reflect.get(real, 'splitTiffPageDescriptorsForClassicLimit')(
+                pages,
+                Reflect.get(real, 'estimateMultiPageTiffByteLength')(pages.slice(0, 2)),
+            );
         }
     `,
     );

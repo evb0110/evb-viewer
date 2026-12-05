@@ -367,7 +367,7 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
             throw new QpdfStorageFullError(getErrorMessage(fileOutput.storageError()));
         }
         // A stream past wasm32 limits can be skipped with exit 3 and a truncated file: refuse it, as desktop does.
-        if (limitDiagnostic !== null) {
+        if (limitDiagnostic !== null && exitCode !== 0) {
             throw new QpdfTooLargeError(`qpdf exceeded WebAssembly single-stream or memory limits: ${limitDiagnostic}`);
         }
         const wrote = writes && isQpdfSuccessExitCode(exitCode);

@@ -236,7 +236,8 @@ describe('qpdf store-file output mount', () => {
         const otherStream = otherFs.open('/store/output.pdf', 'w');
         expect(errnoOf(() => otherFs.write(otherStream, new Uint8Array(4), 0, 4))).toBe(29);
         expect(other.storageError()).toBeNull();
-        other.discard();
+        expect(() => other.commit()).toThrow(TypeError);
+        expect(otherHandle.size).toBe(0);
         output.discard();
         expect(handle.closed && otherHandle.closed).toBe(true);
     });
@@ -715,8 +716,9 @@ describe('browser qpdf engine worker', () => {
             expect(workers[0]!.terminated).toBe(true);
 
             const timedOut = client.runBrowserQpdfCommand('rewrite', primary.slice(), {outputFile: 'scratch/timeout.pdf', timeoutMs: 20});
-            await expect(timedOut).rejects.toThrow();
-            expect(workers.at(-1)!.terminated).toBe(true);
+            await expect(timedOut).rejects.toBeInstanceOf(client.BrowserQpdfEngineTimeoutError);
+            expect(workers).toHaveLength(2);
+            expect(workers[1]!.terminated).toBe(true);
         });
     });
 });

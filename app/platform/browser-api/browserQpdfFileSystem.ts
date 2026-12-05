@@ -66,10 +66,11 @@ export function mountQpdfFileOutput(fs: IQpdfFileSystem, handle: IQpdfSyncAccess
     let size = 0;
     let closed = false;
     let storageError: unknown = null;
+    let ioError: unknown = null;
     const refuse = (errno: number) => () => {
         throw new fs.ErrnoError(errno);
     };
-    // A store refusal is remembered; anything else is an I/O failure qpdf reports.
+    // A store refusal or I/O failure is remembered so commit never publishes a partial file.
     const storeCall = <T>(call: () => T) => {
         try {
             return call();
@@ -78,6 +79,7 @@ export function mountQpdfFileOutput(fs: IQpdfFileSystem, handle: IQpdfSyncAccess
                 storageError ??= error;
                 throw new fs.ErrnoError(ERRNO_ENOSPC);
             }
+            ioError ??= error;
             throw new fs.ErrnoError(ERRNO_EIO);
         }
     };
@@ -217,8 +219,12 @@ export function mountQpdfFileOutput(fs: IQpdfFileSystem, handle: IQpdfSyncAccess
     return {
         /** The store refusal that failed a write, if one did. */
         storageError: () => storageError,
-        /** Flushes and closes the file, which now holds the output, and returns its length; a failed flush empties it. */
+        /** Flushes and closes the file, which now holds the output, and returns its length; a prior I/O failure or failed flush empties it. */
         commit() {
+            if (ioError !== null) {
+                finish(false);
+                throw ioError;
+            }
             finish(true);
             return size;
         },

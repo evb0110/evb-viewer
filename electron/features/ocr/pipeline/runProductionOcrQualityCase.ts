@@ -23,7 +23,8 @@ export interface IOcrProductionQualityCase {
 
 /**
  * The corpus renders its pages as PNG; production OCR reads only the PNM
- * Poppler writes, so a PNG page becomes the same pixels as PGM or PPM here.
+ * Poppler writes, so a PNG page becomes the same pixels as RGB PPM here
+ * (expanding 1-channel grayscale so Scan Cleanup preprocessing also accepts it).
  */
 async function writeQualityCasePnm(inputPath: string, outputDirectory: string) {
     const bytes = await readFile(inputPath);
@@ -34,8 +35,22 @@ async function writeQualityCasePnm(inputPath: string, outputDirectory: string) {
     if (png.depth !== 8 || (png.channels !== 1 && png.channels !== 3)) {
         throw new Error(`OCR quality page is an unsupported ${png.depth}-bit, ${png.channels}-channel PNG`);
     }
-    const pnmPath = join(outputDirectory, png.channels === 1 ? 'quality-input.pgm' : 'quality-input.ppm');
-    await writeFile(pnmPath, encodePnm(png.width, png.height, png.channels, png.data as Uint8Array));
+    let rgb: Uint8Array;
+    if (png.channels === 3) {
+        rgb = png.data as Uint8Array;
+    } else {
+        const gray = png.data as Uint8Array;
+        rgb = new Uint8Array(gray.length * 3);
+        for (let index = 0; index < gray.length; index += 1) {
+            const value = gray[index]!;
+            const offset = index * 3;
+            rgb[offset] = value;
+            rgb[offset + 1] = value;
+            rgb[offset + 2] = value;
+        }
+    }
+    const pnmPath = join(outputDirectory, 'quality-input.ppm');
+    await writeFile(pnmPath, encodePnm(png.width, png.height, 3, rgb));
     return pnmPath;
 }
 
