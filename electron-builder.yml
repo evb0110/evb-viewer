@@ -13,7 +13,6 @@ asar: true
 asarUnpack:
   - dist-electron/package.json
   - dist-electron/djvu-engine-worker.js
-  - dist-electron/image-export-tiff-worker.js
   - dist-electron/pdf-search-worker.js
   - dist-electron/pdf-text-worker.js
   - dist-electron/pdf-page-ops-worker.js

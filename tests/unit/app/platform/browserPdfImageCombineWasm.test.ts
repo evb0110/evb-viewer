@@ -3,16 +3,13 @@ import {join} from 'node:path';
 import {deflateSync} from 'node:zlib';
 import {PDFDocument} from 'pdf-lib';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import * as utifModule from 'utif';
-import {buildTiffImageIfd, encodeTiffIfds} from '@pdf-core';
-import {encodeMultiPageTiffHeader, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
+import {buildTiffImageIfd, writeClassicUncompressedIfds} from '@pdf-core';
+import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
 import {createTiffBytes} from '../../pdf-core/createTiffBytes';
 
 const NativeWebAssembly = WebAssembly;
 const wasmGlobalMockBase = {Memory: NativeWebAssembly.Memory};
 const loggerWarn = vi.hoisted(() => vi.fn());
-
-const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
 
 vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {warn: loggerWarn}}));
 
@@ -189,18 +186,14 @@ function createTwoFrameTiffBytes() {
             t277: [3],
         };
     };
-    const header = encodeTiffIfds(
-        pages.map((page) => buildRgbTiffImageIfd(page, 0)),
-        UTIF,
-    );
-    const encoded = encodeTiffIfds(
+    const header = writeClassicUncompressedIfds(pages.map((page) => buildRgbTiffImageIfd(page, 0)));
+    const encoded = writeClassicUncompressedIfds(
         pages.map((page, index) =>
             buildRgbTiffImageIfd(
                 page,
                 header.byteLength + pages.slice(0, index).reduce((total, previous) => total + previous.dataLength, 0),
             ),
         ),
-        UTIF,
     );
     const bytes = new Uint8Array(encoded.byteLength + 9);
     bytes.set(encoded);
@@ -684,7 +677,7 @@ describe('tryCombineImageInputsWithWasm', () => {
                 dpiY: 72,
             },
         ];
-        const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(pages, UTIF);
+        const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(pages);
         const tiff = new Uint8Array(totalByteLength);
         tiff.set(header);
         tiff.set(Uint8Array.of(220, 30, 40, 255, 20, 180, 50, 255), firstDataOffset);

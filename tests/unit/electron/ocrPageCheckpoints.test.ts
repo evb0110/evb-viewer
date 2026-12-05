@@ -24,7 +24,7 @@ import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tessera
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
 import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
 import {getScanCleanupEngineIdentitySync} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
+import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCommand';
 import {afterEach, describe, expect, it} from 'vitest';
 
 const tempDirs: string[] = [];
@@ -279,7 +279,7 @@ describe('createOcrCheckpointFingerprint', () => {
                         engine: BROWSER_OCR_ENGINE_REVISION,
                         scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
                         pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
-                        poppler: getRuntimeToolArchiveIdentity('poppler'),
+                        poppler: 'a'.repeat(64),
                         qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
                         plan: [{passes: plan!.passes, models: plan!.models}],
                     },
@@ -371,7 +371,7 @@ describe('createOcrCheckpointFingerprint', () => {
                             engine: BROWSER_OCR_ENGINE_REVISION,
                             scanCleanup: scanCleanupIdentity,
                             pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
-                            ...(includePoppler ? {poppler: getRuntimeToolArchiveIdentity('poppler')} : {}),
+                            ...(includePoppler ? {poppler: 'a'.repeat(64)} : {}),
                             qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
                             raster,
                             plan: [plan],
@@ -432,7 +432,7 @@ describe('createOcrCheckpointFingerprint', () => {
                         engine: BROWSER_OCR_ENGINE_REVISION,
                         scanCleanup: getScanCleanupEngineIdentitySync(),
                         pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
-                        poppler: getRuntimeToolArchiveIdentity('poppler'),
+                        poppler: 'a'.repeat(64),
                         qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
                         raster: hostRaster,
                         plan: describeOcrRecipePlan(job.pages, job.options),
@@ -455,7 +455,7 @@ describe('createOcrCheckpointFingerprint', () => {
                         engine: BROWSER_OCR_ENGINE_REVISION,
                         scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
                         pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
-                        poppler: getRuntimeToolArchiveIdentity('poppler'),
+                        poppler: 'a'.repeat(64),
                         qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
                         plan: describeOcrRecipePlan(job.pages, job.options),
                     },

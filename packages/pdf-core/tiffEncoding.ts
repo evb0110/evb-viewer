@@ -1,16 +1,5 @@
 import {sumBy} from 'es-toolkit/math';
 
-export interface ITiffEncoderBinaryWriter {
-    writeUint(buffer: Uint8Array, offset: number, value: number): void;
-    writeUshort(buffer: Uint8Array, offset: number, value: number): void;
-}
-
-export interface ITiffEncoderModule {
-    _binBE: ITiffEncoderBinaryWriter;
-    _writeIFD(bin: ITiffEncoderBinaryWriter, data: Uint8Array, offset: number, ifd: Record<string, unknown>): [number, number];
-    ttypes: Record<number, number | undefined>;
-}
-
 export interface ITiffImageDescriptor {
     width: number;
     height: number;
@@ -27,6 +16,62 @@ export const TIFF_TYPE_BYTES: Record<number, number> = {
     4: 4,
     5: 8,
     12: 8,
+};
+
+/**
+ * ExtraSamples code for unassociated (straight) alpha. Canvas `getImageData`
+ * and the host renderer both produce straight RGBA, so every RGBA page this
+ * package writes is labeled 2, never 1 (associated, premultiplied) alpha.
+ */
+export const TIFF_EXTRA_SAMPLES_UNASSOCIATED_ALPHA = 2;
+
+/** One Classic TIFF IFD keyed `t<tag>`, with ASCII values given as one string. */
+export type TClassicTiffIfd = Readonly<Record<string, readonly number[] | readonly string[]>>;
+
+const TIFF_TAG_IMAGE_WIDTH = 256;
+const TIFF_TAG_IMAGE_LENGTH = 257;
+const TIFF_TAG_BITS_PER_SAMPLE = 258;
+const TIFF_TAG_COMPRESSION = 259;
+const TIFF_TAG_PHOTOMETRIC_INTERPRETATION = 262;
+const TIFF_TAG_STRIP_OFFSETS = 273;
+const TIFF_TAG_ORIENTATION = 274;
+const TIFF_TAG_SAMPLES_PER_PIXEL = 277;
+const TIFF_TAG_ROWS_PER_STRIP = 278;
+const TIFF_TAG_STRIP_BYTE_COUNTS = 279;
+const TIFF_TAG_X_RESOLUTION = 282;
+const TIFF_TAG_Y_RESOLUTION = 283;
+const TIFF_TAG_PLANAR_CONFIGURATION = 284;
+const TIFF_TAG_X_POSITION = 286;
+const TIFF_TAG_Y_POSITION = 287;
+const TIFF_TAG_RESOLUTION_UNIT = 296;
+const TIFF_TAG_SOFTWARE = 305;
+const TIFF_TAG_PREDICTOR = 317;
+const TIFF_TAG_EXTRA_SAMPLES = 338;
+
+const TIFF_FIELD_TYPE_ASCII = 2;
+const TIFF_FIELD_TYPE_SHORT = 3;
+const TIFF_FIELD_TYPE_LONG = 4;
+const TIFF_FIELD_TYPE_RATIONAL = 5;
+
+const CLASSIC_IFD_FIELD_TYPES: Readonly<Record<number, number>> = {
+    [TIFF_TAG_IMAGE_WIDTH]: TIFF_FIELD_TYPE_LONG,
+    [TIFF_TAG_IMAGE_LENGTH]: TIFF_FIELD_TYPE_LONG,
+    [TIFF_TAG_BITS_PER_SAMPLE]: TIFF_FIELD_TYPE_SHORT,
+    [TIFF_TAG_COMPRESSION]: TIFF_FIELD_TYPE_SHORT,
+    [TIFF_TAG_PHOTOMETRIC_INTERPRETATION]: TIFF_FIELD_TYPE_SHORT,
+    [TIFF_TAG_STRIP_OFFSETS]: TIFF_FIELD_TYPE_LONG,
+    [TIFF_TAG_ORIENTATION]: TIFF_FIELD_TYPE_SHORT,
+    [TIFF_TAG_SAMPLES_PER_PIXEL]: TIFF_FIELD_TYPE_SHORT,
+    [TIFF_TAG_ROWS_PER_STRIP]: TIFF_FIELD_TYPE_LONG,
+    [TIFF_TAG_STRIP_BYTE_COUNTS]: TIFF_FIELD_TYPE_LONG,
+    [TIFF_TAG_X_RESOLUTION]: TIFF_FIELD_TYPE_RATIONAL,
+    [TIFF_TAG_Y_RESOLUTION]: TIFF_FIELD_TYPE_RATIONAL,
+    [TIFF_TAG_PLANAR_CONFIGURATION]: TIFF_FIELD_TYPE_SHORT,
+    [TIFF_TAG_X_POSITION]: TIFF_FIELD_TYPE_RATIONAL,
+    [TIFF_TAG_Y_POSITION]: TIFF_FIELD_TYPE_RATIONAL,
+    [TIFF_TAG_RESOLUTION_UNIT]: TIFF_FIELD_TYPE_SHORT,
+    [TIFF_TAG_SOFTWARE]: TIFF_FIELD_TYPE_ASCII,
+    [TIFF_TAG_EXTRA_SAMPLES]: TIFF_FIELD_TYPE_SHORT,
 };
 
 export function buildTiffImageIfd(page: ITiffImageDescriptor, dataOffset: number) {
@@ -49,101 +94,125 @@ export function buildTiffImageIfd(page: ITiffImageDescriptor, dataOffset: number
         t287: [0],
         t296: [2],
         t305: ['EVB Viewer'],
-        t338: [1],
-    };
+        t338: [TIFF_EXTRA_SAMPLES_UNASSOCIATED_ALPHA],
+    } satisfies TClassicTiffIfd;
 }
 
-export function getTiffValueCount(value: unknown) {
-    if (Array.isArray(value)) {
-        return value.length;
-    }
-
-    if (
-        ArrayBuffer.isView(value) &&
-        'BYTES_PER_ELEMENT' in value &&
-        typeof value.BYTES_PER_ELEMENT === 'number' &&
-        value.BYTES_PER_ELEMENT > 0
-    ) {
-        return Math.floor(value.byteLength / value.BYTES_PER_ELEMENT);
-    }
-
-    return 1;
+interface IClassicIfdEntry {
+    tag: number;
+    type: number;
+    count: number;
+    byteLength: number;
+    numbers: readonly number[];
+    ascii: Uint8Array | null;
 }
 
-export function measureTiffIfdSize(ifd: Record<string, unknown>, ttypes: Record<number, number | undefined>) {
-    const keys = Object.keys(ifd);
-    let extraDataLength = 0;
+const textEncoder = new TextEncoder();
 
-    for (const key of keys) {
+function resolveClassicIfdEntries(ifd: TClassicTiffIfd): IClassicIfdEntry[] {
+    const entries = Object.entries(ifd).map(([key, values]): IClassicIfdEntry => {
         const tag = Number.parseInt(key.slice(1), 10);
-        const type = ttypes[tag];
-        if (!type) {
+        const type = CLASSIC_IFD_FIELD_TYPES[tag];
+        if (type === undefined) {
             throw new Error(`Unsupported TIFF tag type for tag ${tag}`);
         }
-
-        const rawValue = ifd[key];
-        const valueLength =
-            type === 2
-                ? `${String(Array.isArray(rawValue) ? (rawValue[0] ?? '') : (rawValue ?? ''))}\0`.length
-                : getTiffValueCount(rawValue);
-        const dataLength = (TIFF_TYPE_BYTES[type] ?? 0) * valueLength;
-        if (dataLength > 4) {
-            extraDataLength += dataLength + (dataLength & 1);
+        if (type === TIFF_FIELD_TYPE_ASCII) {
+            const ascii = textEncoder.encode(`${String(values[0] ?? '')}\0`);
+            return {tag, type, count: ascii.byteLength, byteLength: ascii.byteLength, numbers: [], ascii};
         }
-    }
-
-    return 2 + keys.length * 12 + 4 + extraDataLength;
+        const numbers = values.map((value) => {
+            if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+                throw new RangeError(`Invalid TIFF value for tag ${tag}`);
+            }
+            return value;
+        });
+        return {tag, type, count: numbers.length, byteLength: TIFF_TYPE_BYTES[type]! * numbers.length, numbers, ascii: null};
+    });
+    // TIFF 6.0 requires entries in ascending tag order.
+    return entries.sort((left, right) => left.tag - right.tag);
 }
 
-export function encodeTiffIfds(ifds: Array<Record<string, unknown>>, encoder: ITiffEncoderModule) {
-    const capacity = 8 + sumBy(ifds, (ifd) => measureTiffIfdSize(ifd, encoder.ttypes));
-    const data = new Uint8Array(capacity);
-    const bin = encoder._binBE;
+function measureClassicIfdEntries(entries: readonly IClassicIfdEntry[]) {
+    const outOfLineBytes = sumBy(entries, (entry) => (entry.byteLength > 4 ? entry.byteLength + (entry.byteLength & 1) : 0));
+    return 2 + entries.length * 12 + 4 + outOfLineBytes;
+}
 
-    data[0] = 77;
-    data[1] = 77;
-    data[3] = 42;
+/** Bytes one IFD occupies: its entry table, next-IFD pointer and word-aligned out-of-line values. */
+export function measureClassicIfdBytes(ifd: TClassicTiffIfd) {
+    return measureClassicIfdEntries(resolveClassicIfdEntries(ifd));
+}
 
-    let ifdOffset = 8;
-    bin.writeUint(data, 4, ifdOffset);
+function encodeClassicRational(value: number): [number, number] {
+    const rounded = Math.round(value);
+    if (Math.abs(value - rounded) <= 1e-6 && rounded <= CLASSIC_TIFF_MAX_BYTE_LENGTH) {
+        return [rounded, 1];
+    }
+    const numerator = Math.round(value * 10_000);
+    return numerator <= CLASSIC_TIFF_MAX_BYTE_LENGTH ? [numerator, 10_000] : [Math.min(rounded, CLASSIC_TIFF_MAX_BYTE_LENGTH), 1];
+}
 
-    for (let index = 0; index < ifds.length; index += 1) {
-        const [nextIfdPointerOffset, nextIfdOffset] = encoder._writeIFD(bin, data, ifdOffset, ifds[index]!);
-        ifdOffset = nextIfdOffset;
-        if (index < ifds.length - 1) {
-            bin.writeUint(data, nextIfdPointerOffset, ifdOffset);
+function writeClassicIfdValues(view: DataView, output: Uint8Array, offset: number, entry: IClassicIfdEntry) {
+    if (entry.ascii) {
+        output.set(entry.ascii, offset);
+        return;
+    }
+    for (const [index, value] of entry.numbers.entries()) {
+        if (entry.type === TIFF_FIELD_TYPE_SHORT) {
+            view.setUint16(offset + index * 2, value, false);
+        } else if (entry.type === TIFF_FIELD_TYPE_LONG) {
+            view.setUint32(offset + index * 4, value, false);
+        } else {
+            const [numerator, denominator] = encodeClassicRational(value);
+            view.setUint32(offset + index * 8, numerator, false);
+            view.setUint32(offset + index * 8 + 4, denominator, false);
         }
     }
+}
 
-    return data.slice(0, ifdOffset);
+/**
+ * Serializes a Big-Endian Classic TIFF header followed by chained IFDs, each
+ * directly followed by its out-of-line values. Strip offsets inside the IFDs
+ * are the caller's: the uncompressed pixel data they point at is written after
+ * this block.
+ */
+export function writeClassicUncompressedIfds(ifds: readonly TClassicTiffIfd[]): Uint8Array<ArrayBuffer> {
+    const resolved = ifds.map(resolveClassicIfdEntries);
+    const output = new Uint8Array(8 + sumBy(resolved, measureClassicIfdEntries));
+    output.set(createClassicTiffHeader());
+    const view = new DataView(output.buffer);
+    let ifdOffset = 8;
+    if (resolved.length > 0) {
+        view.setUint32(4, ifdOffset, false);
+    }
+
+    for (const [index, entries] of resolved.entries()) {
+        view.setUint16(ifdOffset, entries.length, false);
+        let entryOffset = ifdOffset + 2;
+        let outOfLineOffset = entryOffset + entries.length * 12 + 4;
+        for (const entry of entries) {
+            view.setUint16(entryOffset, entry.tag, false);
+            view.setUint16(entryOffset + 2, entry.type, false);
+            view.setUint32(entryOffset + 4, entry.count, false);
+            if (entry.byteLength > 4) {
+                view.setUint32(entryOffset + 8, outOfLineOffset, false);
+                writeClassicIfdValues(view, output, outOfLineOffset, entry);
+                outOfLineOffset += entry.byteLength + (entry.byteLength & 1);
+            } else {
+                writeClassicIfdValues(view, output, entryOffset + 8, entry);
+            }
+            entryOffset += 12;
+        }
+        view.setUint32(entryOffset, index < resolved.length - 1 ? outOfLineOffset : 0, false);
+        ifdOffset = outOfLineOffset;
+    }
+
+    return output;
 }
 
 export const CLASSIC_TIFF_MAX_BYTE_LENGTH = 0xffffffff;
 export const CLASSIC_TIFF_MAX_BYTE_LENGTH_BIGINT = 0xffffffffn;
 export const CLASSIC_TIFF_HEADER_BYTES = 8n;
 export const TIFF_DEFLATE_ROWS_PER_STRIP = 64;
-
-const TIFF_TAG_IMAGE_WIDTH = 256;
-const TIFF_TAG_IMAGE_LENGTH = 257;
-const TIFF_TAG_BITS_PER_SAMPLE = 258;
-const TIFF_TAG_COMPRESSION = 259;
-const TIFF_TAG_PHOTOMETRIC_INTERPRETATION = 262;
-const TIFF_TAG_STRIP_OFFSETS = 273;
-const TIFF_TAG_SAMPLES_PER_PIXEL = 277;
-const TIFF_TAG_ROWS_PER_STRIP = 278;
-const TIFF_TAG_STRIP_BYTE_COUNTS = 279;
-const TIFF_TAG_X_RESOLUTION = 282;
-const TIFF_TAG_Y_RESOLUTION = 283;
-const TIFF_TAG_PLANAR_CONFIGURATION = 284;
-const TIFF_TAG_RESOLUTION_UNIT = 296;
-const TIFF_TAG_SOFTWARE = 305;
-const TIFF_TAG_PREDICTOR = 317;
-const TIFF_TAG_EXTRA_SAMPLES = 338;
-
-const TIFF_FIELD_TYPE_ASCII = 2;
-const TIFF_FIELD_TYPE_SHORT = 3;
-const TIFF_FIELD_TYPE_LONG = 4;
-const TIFF_FIELD_TYPE_RATIONAL = 5;
 
 const TIFF_COMPRESSION_ADOBE_DEFLATE = 8;
 const TIFF_PREDICTOR_HORIZONTAL = 2;
@@ -383,7 +452,7 @@ export function encodeClassicDeflateTiffIfdBlock(input: IClassicDeflateTiffIfdIn
         assertUint32BigInt(softwareOffset, 'Software offset'),
     );
     writeShortInline(TIFF_TAG_PREDICTOR, TIFF_PREDICTOR_HORIZONTAL);
-    writeShortInline(TIFF_TAG_EXTRA_SAMPLES, 1);
+    writeShortInline(TIFF_TAG_EXTRA_SAMPLES, TIFF_EXTRA_SAMPLES_UNASSOCIATED_ALPHA);
 
     // Next-IFD offset starts at 0 and is patched when a following page is appended.
     view.setUint32(pos, 0, false);
@@ -419,20 +488,20 @@ export function encodeClassicDeflateTiffIfdBlock(input: IClassicDeflateTiffIfdIn
     return buffer;
 }
 
-function tiffHeaderByteLength(pages: ITiffImageDescriptor[], encoder: ITiffEncoderModule) {
-    return 8 + sumBy(pages, (page) => measureTiffIfdSize(buildTiffImageIfd(page, 0), encoder.ttypes));
+function tiffHeaderByteLength(pages: readonly ITiffImageDescriptor[]) {
+    return 8 + sumBy(pages, (page) => measureClassicIfdBytes(buildTiffImageIfd(page, 0)));
 }
 
 function alignTiffDataOffset(headerByteLength: number) {
     return Math.ceil(headerByteLength / 8) * 8;
 }
 
-export function estimateMultiPageTiffByteLength(pages: ITiffImageDescriptor[], encoder: ITiffEncoderModule) {
-    return alignTiffDataOffset(tiffHeaderByteLength(pages, encoder)) + sumBy(pages, (page) => page.dataLength);
+export function estimateMultiPageTiffByteLength(pages: readonly ITiffImageDescriptor[]) {
+    return alignTiffDataOffset(tiffHeaderByteLength(pages)) + sumBy(pages, (page) => page.dataLength);
 }
 
-export function encodeMultiPageTiffHeader(pages: ITiffImageDescriptor[], encoder: ITiffEncoderModule) {
-    const firstDataOffset = alignTiffDataOffset(tiffHeaderByteLength(pages, encoder));
+export function encodeMultiPageTiffHeader(pages: readonly ITiffImageDescriptor[]) {
+    const firstDataOffset = alignTiffDataOffset(tiffHeaderByteLength(pages));
     const totalByteLength = firstDataOffset + sumBy(pages, (page) => page.dataLength);
     if (totalByteLength > CLASSIC_TIFF_MAX_BYTE_LENGTH) {
         throw new Error('Multi-page TIFF export exceeds the Classic TIFF 4GB limit');
@@ -444,15 +513,19 @@ export function encodeMultiPageTiffHeader(pages: ITiffImageDescriptor[], encoder
         return ifd;
     });
     return {
-        header: encodeTiffIfds(ifds, encoder),
+        header: writeClassicUncompressedIfds(ifds),
         firstDataOffset,
         totalByteLength,
     };
 }
 
+/**
+ * Groups pages into Classic TIFF parts sized on uncompressed RGBA pixel data,
+ * the conservative bound for every writer: Deflate output of the same samples
+ * stays below it, so a group never overflows 32-bit offsets.
+ */
 export function splitTiffPageDescriptorsForClassicLimit<TPage extends ITiffImageDescriptor>(
-    pages: TPage[],
-    encoder: ITiffEncoderModule,
+    pages: readonly TPage[],
     maxByteLength = CLASSIC_TIFF_MAX_BYTE_LENGTH,
 ) {
     const groups: TPage[][] = [];
@@ -460,7 +533,7 @@ export function splitTiffPageDescriptorsForClassicLimit<TPage extends ITiffImage
     let headerBytes = 8;
     let dataBytes = 0;
     for (const page of pages) {
-        const ifdBytes = measureTiffIfdSize(buildTiffImageIfd(page, 0), encoder.ttypes);
+        const ifdBytes = measureClassicIfdBytes(buildTiffImageIfd(page, 0));
         if (alignTiffDataOffset(8 + ifdBytes) + page.dataLength > maxByteLength) {
             throw new Error('A single TIFF page exceeds the Classic TIFF 4GB limit');
         }

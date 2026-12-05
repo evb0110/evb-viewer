@@ -727,7 +727,6 @@ export default defineNuxtConfig({
                 'marked',
                 'unhead',
                 'scule',
-                'utif',
             ],
             exclude: ['pdfjs-dist'],
         },

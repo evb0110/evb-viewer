@@ -61,6 +61,34 @@ impl ByteSource for [u8] {
     }
 }
 
+/// The most bytes one positional read hands the source hash, so a multi-GiB
+/// source never enters wasm32 memory whole.
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+pub(crate) const SOURCE_SHA256_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// The plain lowercase-hex SHA-256 of the first `len` bytes of `source`, read
+/// in `SOURCE_SHA256_CHUNK_BYTES` positional reads.
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+pub(crate) fn sha256_source_hex<S: ByteSource + ?Sized>(
+    source: &S,
+    len: u64,
+) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut chunk =
+        vec![0; SOURCE_SHA256_CHUNK_BYTES.min(usize::try_from(len).unwrap_or(usize::MAX))];
+    let mut offset = 0;
+    while offset < len {
+        let read = chunk
+            .len()
+            .min(usize::try_from(len - offset).unwrap_or(usize::MAX));
+        source.read_at(offset, &mut chunk[..read])?;
+        hasher.update(&chunk[..read]);
+        offset += read as u64;
+    }
+    Ok(digest_hex(&hasher.finalize()))
+}
+
 /// One read at `offset` that leaves the handle's cursor alone, so reads
 /// through a shared handle never race over where it points.
 #[cfg(unix)]
@@ -4464,6 +4492,55 @@ mod tests {
 
     fn pattern(len: usize) -> Vec<u8> {
         (0..len).map(|index| (index * 31 % 251) as u8).collect()
+    }
+
+    #[test]
+    fn source_sha256_matches_one_shot_digests_in_bounded_reads() {
+        use sha2::{Digest, Sha256};
+        struct Reads<'a> {
+            bytes: &'a [u8],
+            lengths: std::cell::RefCell<Vec<usize>>,
+        }
+        impl ByteSource for Reads<'_> {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+                self.lengths.borrow_mut().push(buffer.len());
+                self.bytes.read_at(offset, buffer)
+            }
+            fn copy_range(&self, _: u64, _: u64, _: &mut impl Write) -> io::Result<()> {
+                unreachable!("hashing copies nothing")
+            }
+        }
+        let hash = |bytes: &[u8]| {
+            let source = Reads {
+                bytes,
+                lengths: Default::default(),
+            };
+            let hex = sha256_source_hex(&source, bytes.len() as u64).unwrap();
+            assert_eq!(hex, digest_hex(&Sha256::digest(bytes)));
+            (hex, source.lengths.into_inner())
+        };
+
+        let (empty, reads) = hash(b"");
+        assert_eq!(
+            empty,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert!(reads.is_empty());
+        let (abc, reads) = hash(b"abc");
+        assert_eq!(
+            abc,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(reads, [3]);
+        let large = pattern(2 * SOURCE_SHA256_CHUNK_BYTES + 17);
+        let (_, reads) = hash(&large);
+        assert_eq!(
+            reads,
+            [SOURCE_SHA256_CHUNK_BYTES, SOURCE_SHA256_CHUNK_BYTES, 17]
+        );
+
+        // A short source fails rather than hashing a partial read.
+        assert!(sha256_source_hex(&large[..10], 11).is_err());
     }
 
     struct TempFile(PathBuf);

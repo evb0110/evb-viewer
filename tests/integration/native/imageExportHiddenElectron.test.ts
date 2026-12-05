@@ -1,16 +1,16 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {existsSync, readFileSync} from 'node:fs';
-import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import esbuild from 'esbuild';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
-import * as utifModule from 'utif';
+import UTIF from 'utif';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {parsePnmHeader} from '@ocr-core/ppmRaster';
 import {readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
-import {readTiffResolutionDpi, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
+import {readTiffResolutionDpi} from '@pdf-core/tiffEncoding';
 import {readImageDpi} from '@electron/image/imageDpi';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
@@ -22,7 +22,6 @@ import {
     sanitizeElectronLaunchEnv,
 } from '@scripts/electron-run/electronRunLaunchConfig';
 
-const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 const RASTER_FIXTURES_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'pdf-raster');
 
@@ -1467,10 +1466,6 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
         destinationRoot: workRootDir,
         mainJs: bundledHarnessPath,
     });
-    const builtTiffWorker = join(REPO_ROOT, 'dist-electron', 'image-export-tiff-worker.js');
-    if (existsSync(builtTiffWorker)) {
-        await copyFile(builtTiffWorker, join(workRootDir, 'image-export-tiff-worker.js'));
-    }
 
     let command: string;
     let baseArgs: string[];

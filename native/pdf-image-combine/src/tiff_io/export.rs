@@ -11,7 +11,7 @@ use tiff::{
         colortype::{self, ColorType},
         Compression, DeflateLevel, Predictor, Rational, TiffEncoder,
     },
-    tags::ResolutionUnit,
+    tags::{ExtraSamples, ResolutionUnit, Tag},
     ColorType as TiffColorType,
 };
 
@@ -209,17 +209,7 @@ fn combine_validated_tiff_pages(
                 #[cfg(target_family = "wasm")]
                 let _ = seq;
                 let dpi = dpi.map_or((page.dpi_x, page.dpi_y), |dpi| (dpi, dpi));
-                match &page.samples {
-                    TiffExportSamples::Gray(samples) => {
-                        write_export_image::<_, colortype::Gray8>(&mut encoder, &page, dpi, samples)
-                    }
-                    TiffExportSamples::Rgb(samples) => {
-                        write_export_image::<_, colortype::RGB8>(&mut encoder, &page, dpi, samples)
-                    }
-                    TiffExportSamples::Rgba(samples) => {
-                        write_export_image::<_, colortype::RGBA8>(&mut encoder, &page, dpi, samples)
-                    }
-                }?;
+                write_export_page(&mut encoder, &page, dpi)?;
                 drop(page);
                 #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
                 drop(reservation);
@@ -240,13 +230,44 @@ fn combine_validated_tiff_pages(
     }
 }
 
+fn write_export_page<W: Write + Seek>(
+    encoder: &mut TiffEncoder<W>,
+    page: &TiffExportPage,
+    dpi: (u32, u32),
+) -> Result<()> {
+    match &page.samples {
+        TiffExportSamples::Gray(samples) => {
+            write_export_image::<_, colortype::Gray8>(encoder, page, dpi, samples, &[])
+        }
+        TiffExportSamples::Rgb(samples) => {
+            write_export_image::<_, colortype::RGB8>(encoder, page, dpi, samples, &[])
+        }
+        // Rendered and decoded RGBA samples carry straight (unassociated)
+        // alpha, the same contract as the browser writer's Canvas pixels.
+        TiffExportSamples::Rgba(samples) => write_export_image::<_, colortype::RGBA8>(
+            encoder,
+            page,
+            dpi,
+            samples,
+            &[ExtraSamples::UnassociatedAlpha],
+        ),
+    }
+}
+
+/// Writes one page. `alpha` labels channels already counted in `C` (such as
+/// RGBA8's fourth sample); `ImageEncoder::extra_samples` would instead append
+/// new channels, so the tag is written directly.
 fn write_export_image<W: Write + Seek, C: ColorType<Inner = u8>>(
     encoder: &mut TiffEncoder<W>,
     page: &TiffExportPage,
     (dpi_x, dpi_y): (u32, u32),
     samples: &[u8],
+    alpha: &[ExtraSamples],
 ) -> Result<()> {
     let mut image = encoder.new_image::<C>(page.width, page.height)?;
+    if !alpha.is_empty() {
+        image.encoder().write_tag(Tag::ExtraSamples, alpha)?;
+    }
     image.resolution_unit(ResolutionUnit::Inch);
     image.x_resolution(Rational { n: dpi_x, d: 1 });
     image.y_resolution(Rational { n: dpi_y, d: 1 });
@@ -377,17 +398,7 @@ where
                 });
             }
             let dpi = dpi.map_or((page.dpi_x, page.dpi_y), |dpi| (dpi, dpi));
-            match &page.samples {
-                TiffExportSamples::Gray(samples) => {
-                    write_export_image::<_, colortype::Gray8>(&mut encoder, &page, dpi, samples)
-                }
-                TiffExportSamples::Rgb(samples) => {
-                    write_export_image::<_, colortype::RGB8>(&mut encoder, &page, dpi, samples)
-                }
-                TiffExportSamples::Rgba(samples) => {
-                    write_export_image::<_, colortype::RGBA8>(&mut encoder, &page, dpi, samples)
-                }
-            }?;
+            write_export_page(&mut encoder, &page, dpi)?;
             drop(page);
             drop(reservation);
             processed += 1;
@@ -774,6 +785,74 @@ mod tests {
             "unexpected error: {error}"
         );
         assert_eq!(budget.metrics().peak_in_flight_bytes, 0);
+    }
+
+    #[test]
+    fn tiff_export_labels_only_rgba_pages_as_unassociated_alpha() {
+        let rgba_input = temp_path("alpha.tiff");
+        let gray_input = temp_path("gray.pgm");
+        let rgb_input = temp_path("rgb.ppm");
+        let output = temp_path("alpha-export.tiff");
+        // A saturated straight-alpha ramp: premultiplying would change these
+        // color samples, so a round trip proves they pass through unassociated.
+        let rgba: Vec<u8> = (0..4u8)
+            .flat_map(|index| [255, 0, 128, index * 85])
+            .collect();
+        {
+            let mut encoder = TiffEncoder::new(File::create(&rgba_input).unwrap()).unwrap();
+            encoder
+                .write_image::<colortype::RGBA8>(4, 1, &rgba)
+                .unwrap();
+        }
+        let mut pgm = b"P5\n2 1\n255\n".to_vec();
+        pgm.extend([10, 200]);
+        std::fs::write(&gray_input, pgm).unwrap();
+        let mut ppm = b"P6\n1 1\n255\n".to_vec();
+        ppm.extend([255, 0, 0]);
+        std::fs::write(&rgb_input, ppm).unwrap();
+
+        let result = combine_tiff_pages(
+            &[rgba_input.clone(), gray_input.clone(), rgb_input.clone()],
+            &output,
+            u64::MAX,
+            4,
+            None,
+        );
+        let bytes = std::fs::read(&output);
+        for path in [&rgba_input, &gray_input, &rgb_input, &output] {
+            let _ = std::fs::remove_file(path);
+        }
+        result.unwrap();
+
+        let mut decoder = Decoder::new(std::io::Cursor::new(bytes.unwrap())).unwrap();
+        let mut frames = Vec::new();
+        loop {
+            let extra_samples = decoder
+                .find_tag_unsigned_vec::<u16>(Tag::ExtraSamples)
+                .unwrap();
+            let samples_per_pixel = decoder
+                .find_tag_unsigned_vec::<u16>(Tag::SamplesPerPixel)
+                .unwrap()
+                .and_then(|values| values.first().copied());
+            let pixels = match decoder.read_image().unwrap() {
+                DecodingResult::U8(pixels) => pixels,
+                other => panic!("unexpected sample type: {other:?}"),
+            };
+            frames.push((samples_per_pixel, extra_samples, pixels));
+            if !decoder.more_images() {
+                break;
+            }
+            decoder.next_image().unwrap();
+        }
+
+        assert_eq!(
+            frames,
+            vec![
+                (Some(4), Some(vec![2]), rgba),
+                (Some(1), None, vec![10, 200]),
+                (Some(3), None, vec![255, 0, 0]),
+            ]
+        );
     }
 
     #[test]

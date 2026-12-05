@@ -68,6 +68,7 @@ export const OPERATION_CODES = {
     renderScanCleanupRasterFile: 48,
     extractMrcDecodedFile: 49,
     inspectPdfOptimize: 50,
+    sha256SourceFile: 51,
 } as const;
 
 export const REQUEST_HEADER = {

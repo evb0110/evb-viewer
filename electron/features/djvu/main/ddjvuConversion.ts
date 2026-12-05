@@ -17,7 +17,6 @@ import type {TDjvuNetpbmFormat} from '@electron/features/djvu/main/djvuEnginePro
 import {runPageStructureCommand} from '@electron/features/page-ops/publicNative';
 import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {resolvePdfImageCombineResidentBytes, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
-import {cancelNativeCommandGroup, runNativeCommand, type IRunCommandOptions} from '@electron/native-tools/runNativeCommand';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {
     mainJobBroker,
@@ -42,18 +41,6 @@ interface IDjvuConversionOptions {
     pages?: string;
     pageCount?: number;
     onProgress?: (percent: number) => void;
-    signal?: AbortSignal;
-}
-
-export interface IRegisteredDjvuProcessOptions {
-    env?: NodeJS.ProcessEnv;
-    timeoutResetsOnStdout?: boolean;
-    onStderr?: (chunk: string) => void;
-    onStdout?: (chunk: string) => void;
-    brokerRun?: IJobBrokerRunContext;
-    onTerminationProof?: TTerminationProofSink;
-    timeoutMs?: number;
-    maxStderrBytes?: number;
     signal?: AbortSignal;
 }
 
@@ -83,16 +70,11 @@ export interface IDjvuImageRenderOptions {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DJVU_DIRECT_PDF_JPEG_QUALITY = 92;
 const DJVU_DIRECT_PDF_PAGE_BATCH_SIZE = 24;
-const DJVU_PROCESS_TIMEOUT_MS = 4 * 60 * 1000;
 const DJVU_IMAGE_PROCESS_TIMEOUT_MS = 2 * 60 * 1000;
-const DJVU_KILL_GRACE_MS = 2_000;
-const DJVU_MAX_STDERR_BYTES = 262_144;
 const DJVU_CONVERSION_CANCELED_MESSAGE = 'DjVu conversion canceled';
 const COMPACT_MANIFEST_JSONL_FORMAT = 'evb-pdf-image-combine-jsonl';
 const COMPACT_MANIFEST_JSONL_SCHEMA_VERSION = 1;
 
-const activeProcessIds = new Set<string>();
-const canceledProcessIds = new Set<string>();
 const activeJobAbortControllers = new Map<string, Set<AbortController>>();
 
 function registerJobAbortController(jobId: string, controller: AbortController) {
@@ -594,64 +576,6 @@ export async function convertDjvuToPdfFile(
     }
 }
 
-export async function runRegisteredDjvuProcess(
-    processId: string,
-    command: string,
-    args: string[],
-    options: IRegisteredDjvuProcessOptions = {},
-): Promise<
-    | {success: true}
-    | {
-          success: false;
-          error: string;
-          cause?: unknown;
-      }
-> {
-    activeProcessIds.add(processId);
-    try {
-        const commandOptions: IRunCommandOptions = {
-            cancelGroup: processId,
-            commandLabel: command,
-            maxStderrBytes: options.maxStderrBytes ?? DJVU_MAX_STDERR_BYTES,
-            terminationGraceMs: DJVU_KILL_GRACE_MS,
-            timeoutMs: options.timeoutMs ?? DJVU_PROCESS_TIMEOUT_MS,
-        };
-        if (options.env !== undefined) {
-            commandOptions.env = options.env;
-        }
-        if (options.timeoutResetsOnStdout !== undefined) {
-            commandOptions.timeoutResetsOnStdout = options.timeoutResetsOnStdout;
-        }
-        if (options.signal !== undefined) {
-            commandOptions.signal = options.signal;
-        }
-        if (options.onStderr !== undefined) {
-            commandOptions.onStderr = options.onStderr;
-        }
-        if (options.onStdout !== undefined) {
-            commandOptions.longLived = true;
-            commandOptions.onStdout = options.onStdout;
-        }
-        if (options.brokerRun !== undefined) {
-            commandOptions.brokerRun = options.brokerRun;
-        }
-        if (options.onTerminationProof !== undefined) {
-            commandOptions.onTerminationProof = options.onTerminationProof;
-        }
-        await runNativeCommand(command, args, commandOptions);
-        return {success: true};
-    } catch (error) {
-        return {
-            success: false,
-            error: canceledProcessIds.has(processId) ? DJVU_CONVERSION_CANCELED_MESSAGE : getErrorMessage(error),
-            cause: error,
-        };
-    } finally {
-        activeProcessIds.delete(processId);
-        canceledProcessIds.delete(processId);
-    }
-}
-
 export async function cancelConversion(jobId: string) {
     let canceled = false;
     mainJobBroker.cancelOwner(jobId, DJVU_CONVERSION_CANCELED_MESSAGE);
@@ -664,20 +588,6 @@ export async function cancelConversion(jobId: string) {
                     canceled = true;
                 }
             }
-        }
-    }
-
-    if (activeProcessIds.has(jobId)) {
-        canceledProcessIds.add(jobId);
-        cancelNativeCommandGroup(jobId);
-        canceled = true;
-    }
-
-    for (const id of activeProcessIds) {
-        if (id.startsWith(`${jobId}-`)) {
-            canceledProcessIds.add(id);
-            cancelNativeCommandGroup(id);
-            canceled = true;
         }
     }
 

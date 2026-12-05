@@ -177,6 +177,7 @@ function createNativeStructuralFacts(
         tagged?: boolean;
         acroForm?: boolean;
         xfa?: boolean;
+        needsRendering?: boolean | null;
         pdfaLevel?: string | null;
         pdfaMetadataReason?: 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';
         includePdfaLevel?: boolean;
@@ -192,6 +193,7 @@ function createNativeStructuralFacts(
             isTagged: options.tagged ?? false,
             hasAcroForm: options.acroForm ?? false,
             hasXfa: options.xfa ?? false,
+            needsRendering: options.needsRendering === undefined ? false : options.needsRendering,
             ...(includePdfaLevel ? {pdfaLevel, pdfaMetadataReason} : {}),
         }),
         'utf8',
@@ -224,6 +226,7 @@ describe('analyzePdfConformanceFile', () => {
             pdfaLevel: null,
             hasAcroForm: false,
             hasXfa: false,
+            needsRendering: false,
             canIncrementalSave: true,
             saveRestrictions: [],
         });
@@ -368,12 +371,13 @@ describe('analyzePdfConformanceFileDirect', () => {
         });
     });
 
-    it('retains tagged, AcroForm, XFA, and save restriction semantics', async () => {
+    it('retains tagged, AcroForm, XFA, /NeedsRendering, and save restriction semantics', async () => {
         mocks.setFactsBytes(
             createNativeStructuralFacts({
                 tagged: true,
                 acroForm: true,
                 xfa: true,
+                needsRendering: true,
                 pdfaLevel: null,
             }),
         );
@@ -387,6 +391,7 @@ describe('analyzePdfConformanceFileDirect', () => {
             pdfaLevel: null,
             hasAcroForm: true,
             hasXfa: true,
+            needsRendering: true,
             canIncrementalSave: false,
             saveRestrictions: [
                 'xfa_forms_are_not_supported_for_rewrite',
@@ -873,6 +878,7 @@ describe('conformance admission through the main handler', () => {
             pdfaLevel: null,
             hasAcroForm: false,
             hasXfa: false,
+            needsRendering: false,
             canIncrementalSave: true,
             saveRestrictions: [],
         };
@@ -882,6 +888,7 @@ describe('conformance admission through the main handler', () => {
             isTagged: false,
             hasAcroForm: false,
             hasXfa: false,
+            needsRendering: false,
             pdfaLevel: null,
             pdfaMetadataReason: 'absent',
         });

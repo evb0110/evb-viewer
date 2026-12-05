@@ -169,6 +169,7 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
         case 'ocrTextVisibility':
         case 'classifyPageImages':
         case 'inspectPdfOptimize':
+        case 'sha256SourceFile':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload);
         case 'inspectScanCleanupPdf':
             if (request.payload.source !== undefined || request.payload.closeSession !== undefined) {

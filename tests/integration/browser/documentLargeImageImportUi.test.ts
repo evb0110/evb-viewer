@@ -2,9 +2,8 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import {PDFDocument, rgb, type PDFPage} from 'pdf-lib';
-import * as utifModule from 'utif';
 import {describe, expect, it} from 'vitest';
-import {encodeMultiPageTiffHeader, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
+import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
 import {
     collectConsoleProblems,
     lifecycle,
@@ -13,8 +12,6 @@ import {
     settleActiveOpen,
     waitForOpenFileReady,
 } from './documentLifecycleTestHelpers';
-
-const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
 
 function createExifOrientation6Jpeg(width: number, height: number) {
     const canvas = createCanvas(width, height);
@@ -45,7 +42,6 @@ function createTwoFrameRgbaTiff(frames: Array<{width: number; height: number; rg
             dpiX: 72,
             dpiY: 72,
         })),
-        UTIF,
     );
     const tiff = Buffer.alloc(totalByteLength);
     tiff.set(header, 0);

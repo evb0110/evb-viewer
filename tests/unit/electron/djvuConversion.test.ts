@@ -10,7 +10,6 @@ import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from 
 const mocks = vi.hoisted(() => ({
     runDjvuEngine: vi.fn(),
     runNativeCommand: vi.fn(),
-    cancelNativeCommandGroup: vi.fn(),
     runPdfImageCombineHostInWorker: vi.fn(),
     tryResolvePdfImageCombineHostWasmPath: vi.fn(),
     runPageStructureCommand: vi.fn(),
@@ -27,7 +26,6 @@ vi.mock('electron', () => ({
 vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
 vi.mock('@electron/native-tools/runNativeCommand', () => ({
     runNativeCommand: mocks.runNativeCommand,
-    cancelNativeCommandGroup: mocks.cancelNativeCommandGroup,
 }));
 vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
@@ -49,8 +47,7 @@ vi.mock('@electron/resources/hostResourceProfile', () => ({
     }),
 }));
 
-const {cancelConversion, convertDjvuToPdfFile, renderDjvuPageToImage, runRegisteredDjvuProcess} =
-    await import('@electron/features/djvu/main/ddjvuConversion');
+const {cancelConversion, convertDjvuToPdfFile, renderDjvuPageToImage} = await import('@electron/features/djvu/main/ddjvuConversion');
 
 describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () => {
     let tempDir = '';
@@ -309,7 +306,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
         });
     });
 
-    it('cancels active WASM conversion jobs and registered child processes by parent job prefix', async () => {
+    it('cancels active WASM conversion jobs by parent job prefix', async () => {
         const started = Promise.withResolvers<undefined>();
         let observedSignal: AbortSignal | undefined;
 
@@ -324,27 +321,11 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
         const renderPromise = renderDjvuPageToImage('/tmp/book.djvu', join(tempDir, 'canceled.ppm'), 1, 'job-parent-page-1');
         await started.promise;
 
-        const processStarted = Promise.withResolvers<undefined>();
-        const releaseProcess = Promise.withResolvers<undefined>();
-        mocks.runNativeCommand.mockImplementationOnce(async () => {
-            processStarted.resolve(undefined);
-            await releaseProcess.promise;
-            throw new Error('killed');
-        });
-        const procPromise = runRegisteredDjvuProcess('job-parent-combine', '/tools/evb-pdf-image-combine', []);
-        await processStarted.promise;
-
         const canceled = await cancelConversion('job-parent');
-        releaseProcess.resolve(undefined);
 
         expect(canceled).toBe(true);
         expect(observedSignal?.aborted).toBe(true);
-        expect(mocks.cancelNativeCommandGroup).toHaveBeenCalledWith('job-parent-combine');
         await expect(renderPromise).resolves.toMatchObject({
-            success: false,
-            error: 'DjVu conversion canceled',
-        });
-        await expect(procPromise).resolves.toMatchObject({
             success: false,
             error: 'DjVu conversion canceled',
         });

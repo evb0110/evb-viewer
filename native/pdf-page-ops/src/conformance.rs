@@ -45,6 +45,8 @@ pub(crate) struct PdfConformanceFacts {
     pub(crate) is_tagged: bool,
     pub(crate) has_acro_form: bool,
     pub(crate) has_xfa: bool,
+    /// Catalog `/NeedsRendering`: an XFA notice hint, never a save restriction.
+    pub(crate) needs_rendering: Option<bool>,
     pub(crate) pdfa_level: Option<String>,
     pub(crate) pdfa_metadata_reason: PdfaMetadataReason,
 }
@@ -639,6 +641,20 @@ fn optional_dictionary<'a>(
         return Ok(None);
     };
     Ok(object.as_dict().ok())
+}
+
+/// Reads catalog `/NeedsRendering` without letting it fail the save-restriction
+/// facts: an absent key is `false`, a boolean (direct or behind references) is
+/// itself, and any other value, a dangling reference or a reference cycle is
+/// unknown.
+fn catalog_needs_rendering(document: &Document, catalog: &Dictionary) -> Option<bool> {
+    let Ok(value) = catalog.get(b"NeedsRendering") else {
+        return Some(false);
+    };
+    match resolve_reference_with_id(document, value) {
+        Ok(Some((_, Object::Boolean(needs_rendering)))) => Some(*needs_rendering),
+        _ => None,
+    }
 }
 
 fn is_xml_whitespace(ch: char) -> bool {
@@ -1412,6 +1428,7 @@ fn pdf_conformance_facts_with_reader<'d>(
             Some(value) => resolve_reference_with_id(document, value)?
                 .is_some_and(|(_, resolved)| !matches!(resolved, Object::Null)),
         },
+        needs_rendering: catalog_needs_rendering(document, catalog),
         pdfa_level,
         pdfa_metadata_reason,
     })
@@ -2062,5 +2079,110 @@ mod tests {
             cycle_error.contains("reference cycle") || cycle_error.contains("dereference limit"),
             "{cycle_error}"
         );
+    }
+    #[test]
+    fn needs_rendering_reads_booleans_and_never_fails_the_save_restriction_facts() {
+        let doc_with = |needs_rendering: Option<Object>| {
+            let mut document = Document::with_version("1.7");
+            let pages_id = document.new_object_id();
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            });
+            document.set_object(
+                pages_id,
+                dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![Object::Reference(page_id)],
+                    "Count" => 1,
+                },
+            );
+            let mut catalog = dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+                "AcroForm" => dictionary! {
+                    "Fields" => Vec::<Object>::new(),
+                    "XFA" => Object::string_literal("<xdp/>"),
+                },
+            };
+            if let Some(value) = needs_rendering {
+                catalog.set("NeedsRendering", value);
+            }
+            let catalog_id = document.add_object(catalog);
+            document.trailer.set("Root", catalog_id);
+            document
+        };
+        let needs_rendering = |document: &Document| {
+            let facts = pdf_conformance_facts_from_document(document).unwrap();
+            assert!(facts.has_xfa && facts.has_acro_form);
+            facts.needs_rendering
+        };
+        let indirect = |value: Object| {
+            let mut document = doc_with(None);
+            let target = document.add_object(value);
+            let middle = document.add_object(Object::Reference(target));
+            let root = document
+                .trailer
+                .get(b"Root")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            document
+                .get_dictionary_mut(root)
+                .unwrap()
+                .set("NeedsRendering", Object::Reference(middle));
+            document
+        };
+
+        assert_eq!(needs_rendering(&doc_with(None)), Some(false));
+        assert_eq!(
+            needs_rendering(&doc_with(Some(Object::Boolean(true)))),
+            Some(true)
+        );
+        assert_eq!(
+            needs_rendering(&doc_with(Some(Object::Boolean(false)))),
+            Some(false)
+        );
+        assert_eq!(
+            needs_rendering(&indirect(Object::Boolean(true))),
+            Some(true)
+        );
+        assert_eq!(
+            needs_rendering(&indirect(Object::Boolean(false))),
+            Some(false)
+        );
+
+        // Inconclusive values read as unknown instead of failing conformance.
+        for value in [
+            Object::Null,
+            Object::Integer(1),
+            Object::Name(b"true".to_vec()),
+            Object::string_literal("true"),
+            Object::Reference((999_999, 0)),
+        ] {
+            assert_eq!(needs_rendering(&doc_with(Some(value))), None);
+        }
+        assert_eq!(
+            needs_rendering(&indirect(Object::Name(b"true".to_vec()))),
+            None
+        );
+
+        let mut cycle_doc = doc_with(None);
+        let cycle_a = cycle_doc.new_object_id();
+        let cycle_b = cycle_doc.new_object_id();
+        cycle_doc.set_object(cycle_a, Object::Reference(cycle_b));
+        cycle_doc.set_object(cycle_b, Object::Reference(cycle_a));
+        let root = cycle_doc
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        cycle_doc
+            .get_dictionary_mut(root)
+            .unwrap()
+            .set("NeedsRendering", Object::Reference(cycle_a));
+        assert_eq!(needs_rendering(&cycle_doc), None);
     }
 }

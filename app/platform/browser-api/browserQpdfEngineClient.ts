@@ -1,13 +1,17 @@
 import {
+    BROWSER_QPDF_COMPACT_INTERLEAVE_COMMAND,
     BROWSER_QPDF_ENGINE_ERROR_CODES,
     BROWSER_QPDF_ENGINE_REVISION,
+    BROWSER_QPDF_FILE_RUN_RESULT_SCHEMA,
     BROWSER_QPDF_MAX_INPUT_BYTES,
     BROWSER_QPDF_OPTIMIZE_COMMAND,
     BROWSER_QPDF_RUN_RESULT_SCHEMA,
+    type IBrowserQpdfInterleaveRun,
     type IBrowserQpdfNormalizeResult,
     type IBrowserQpdfRunResult,
-    type TBrowserQpdfCommand,
     type TBrowserQpdfEngineRequest,
+    type TBrowserQpdfFixedRewriteCommand,
+    type TBrowserQpdfReadOnlyCommand,
 } from '@contracts/browserQpdfEngine';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
@@ -26,6 +30,7 @@ import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/wa
 export {BrowserQpdfEngineTimeoutError, BrowserQpdfEngineUnavailableError, isBrowserQpdfEngineUnavailableError};
 import {BrowserWorkerClient, BrowserWorkerRequestOwner, canUseBrowserWorker} from '@app/platform/browser-api/browserWorkerClient';
 import {settleBrowserWorkerResult, type ITypedPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
+import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
 import * as v from 'valibot';
@@ -45,6 +50,22 @@ export interface IBrowserQpdfRequestOptions {
     signal?: AbortSignal;
     /** Ends the engine when the command takes longer; defaults to desktop's rewrite bound. */
     timeoutMs?: number;
+}
+
+export interface IBrowserQpdfFileOutputOptions extends IBrowserQpdfRequestOptions {
+    /**
+     * The store path (`opfsFileHandle`) of a file this call owns exclusively, in a directory that exists. The
+     * engine writes the rewrite there by position instead of returning bytes, so neither input nor output is
+     * bounded by one contiguous buffer, and leaves it empty when qpdf fails, a stream exceeds wasm32 limits
+     * (`too-large`) or the store is full (`QuotaExceededError`). Canceling or a timeout ends the engine, which
+     * releases the file's handle; the file is then the caller's scratch to discard.
+     */
+    outputFile: string;
+}
+
+/** A rewrite into a store file: `output` is that file once qpdf exited 0 or 3, read from the store, not copied. */
+export interface IBrowserQpdfFileOutputResult extends Omit<IBrowserQpdfRunResult, 'output'> {
+    output: File | null;
 }
 
 function createEngineClient() {
@@ -72,9 +93,11 @@ function getOwner() {
     return owner;
 }
 
+const INPUT_KEYS = ['input', 'primaryInput', 'secondaryInput'] as const;
+
 function requestEngine<TSchema extends v.GenericSchema>(
     type: TRequestType,
-    payload: Record<string, unknown> & {input: Uint8Array | Blob},
+    payload: Record<string, unknown>,
     schema: TSchema,
     options: IBrowserQpdfRequestOptions,
 ): Promise<v.InferOutput<TSchema>> {
@@ -85,7 +108,18 @@ function requestEngine<TSchema extends v.GenericSchema>(
         return Promise.reject(new BrowserQpdfEngineUnavailableError('This browser cannot run the qpdf engine worker'));
     }
     // Bytes are transferred to the engine; a Blob is posted by reference and read there by range.
-    const input = payload.input instanceof Blob ? payload.input : toTransferableUint8Array(payload.input);
+    const message = {...payload};
+    const transfer: ArrayBuffer[] = [];
+    for (const key of INPUT_KEYS) {
+        const value = message[key];
+        if (value instanceof Uint8Array) {
+            const bytes = toTransferableUint8Array(value);
+            message[key] = bytes;
+            if (!transfer.includes(bytes.buffer)) {
+                transfer.push(bytes.buffer);
+            }
+        }
+    }
     const engines = getOwner();
     const requestId = engines.createRequestId();
     const createAbortError = () => (signal?.reason instanceof Error ? signal.reason : new DOMException('qpdf was canceled', 'AbortError'));
@@ -122,16 +156,47 @@ function requestEngine<TSchema extends v.GenericSchema>(
                         {
                             id: requestId,
                             type,
-                            payload: {
-                                ...payload,
-                                input,
-                            },
+                            payload: message,
                         },
-                        input instanceof Blob ? [] : [input.buffer],
+                        transfer,
                     );
                 }),
         )
         .finally(() => signal?.removeEventListener('abort', onAbort));
+}
+
+/** Runs a named command, returning bytes or, given `outputFile`, the written store file checked against `outputLength`. */
+function runEngineCommand(
+    payload: Record<string, unknown>,
+    options: IBrowserQpdfRequestOptions | IBrowserQpdfFileOutputOptions,
+): Promise<IBrowserQpdfRunResult | IBrowserQpdfFileOutputResult> {
+    const outputFile = 'outputFile' in options ? options.outputFile : undefined;
+    if (outputFile === undefined) {
+        return requestEngine('run', payload, BROWSER_QPDF_RUN_RESULT_SCHEMA, options);
+    }
+    return requestEngine('run', {...payload, outputFile}, BROWSER_QPDF_FILE_RUN_RESULT_SCHEMA, options).then(
+        async ({outputLength, ...diagnostics}) => {
+            options.signal?.throwIfAborted();
+            if (outputLength === null) {
+                return {...diagnostics, output: null};
+            }
+            const output = await (await opfsFileHandle(outputFile)).getFile();
+            options.signal?.throwIfAborted();
+            if (output.size !== outputLength) {
+                throw new SerializableError({
+                    code: BROWSER_QPDF_ENGINE_ERROR_CODES.failed,
+                    message: `The qpdf output file holds ${output.size} bytes, not the ${outputLength} the engine wrote`,
+                });
+            }
+            return {...diagnostics, output};
+        },
+        (error: unknown) => {
+            if (error instanceof SerializableError && error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.storageFull) {
+                throw new DOMException(error.message, 'QuotaExceededError');
+            }
+            throw error;
+        },
+    );
 }
 
 /**
@@ -139,20 +204,28 @@ function requestEngine<TSchema extends v.GenericSchema>(
  * The engine takes bytes over; a Blob, such as a store document's
  * `readableBlob`, stays the caller's and is read by range. The caller applies desktop's exit policy:
  * `isQpdfSuccessExitCode`, with warnings from `extractQpdfWarnings`.
- * Canceling or a timeout ends the engine mid-command.
+ * Canceling or a timeout ends the engine mid-command. A rewrite given `outputFile` writes there.
  */
 export function runBrowserQpdfCommand(
-    command: Exclude<TBrowserQpdfCommand, typeof BROWSER_QPDF_OPTIMIZE_COMMAND>,
+    command: TBrowserQpdfFixedRewriteCommand,
     input: Uint8Array | Blob,
-    options: IBrowserQpdfRequestOptions = {},
-): Promise<IBrowserQpdfRunResult> {
-    return requestEngine(
-        'run',
+    options: IBrowserQpdfFileOutputOptions,
+): Promise<IBrowserQpdfFileOutputResult>;
+export function runBrowserQpdfCommand(
+    command: TBrowserQpdfReadOnlyCommand | TBrowserQpdfFixedRewriteCommand,
+    input: Uint8Array | Blob,
+    options?: IBrowserQpdfRequestOptions,
+): Promise<IBrowserQpdfRunResult>;
+export function runBrowserQpdfCommand(
+    command: TBrowserQpdfReadOnlyCommand | TBrowserQpdfFixedRewriteCommand,
+    input: Uint8Array | Blob,
+    options: IBrowserQpdfRequestOptions | IBrowserQpdfFileOutputOptions = {},
+) {
+    return runEngineCommand(
         {
             command,
             input,
         },
-        BROWSER_QPDF_RUN_RESULT_SCHEMA,
         options,
     );
 }
@@ -164,10 +237,19 @@ export function runBrowserQpdfCommand(
 export function runBrowserQpdfOptimizeRewrite(
     input: Uint8Array | Blob,
     optimize: {compressStreams: boolean; linearize: boolean},
-    options: IBrowserQpdfRequestOptions = {},
-): Promise<IBrowserQpdfRunResult> {
-    return requestEngine(
-        'run',
+    options: IBrowserQpdfFileOutputOptions,
+): Promise<IBrowserQpdfFileOutputResult>;
+export function runBrowserQpdfOptimizeRewrite(
+    input: Uint8Array | Blob,
+    optimize: {compressStreams: boolean; linearize: boolean},
+    options?: IBrowserQpdfRequestOptions,
+): Promise<IBrowserQpdfRunResult>;
+export function runBrowserQpdfOptimizeRewrite(
+    input: Uint8Array | Blob,
+    optimize: {compressStreams: boolean; linearize: boolean},
+    options: IBrowserQpdfRequestOptions | IBrowserQpdfFileOutputOptions = {},
+) {
+    return runEngineCommand(
         {
             command: BROWSER_QPDF_OPTIMIZE_COMMAND,
             input,
@@ -176,7 +258,45 @@ export function runBrowserQpdfOptimizeRewrite(
                 linearize: optimize.linearize,
             },
         },
-        BROWSER_QPDF_RUN_RESULT_SCHEMA,
+        options,
+    );
+}
+
+/**
+ * Scan Cleanup's compact assembly, desktop's `qpdf <primary> --coalesce-contents --pages ... -- <output>`
+ * (`assembleWithCompactSourcePages`): `runs` name the output's pages in order, each a 1-based inclusive range
+ * of the preserved split (`primary`, which also gives the output its catalog and provenance stamp) or of the
+ * rasterized PDF (`secondary`). Coalescing leaves each page one content stream and keeps image data as is.
+ */
+export function runBrowserQpdfCompactInterleave(
+    primaryInput: Uint8Array | Blob,
+    secondaryInput: Uint8Array | Blob,
+    runs: readonly IBrowserQpdfInterleaveRun[],
+    options: IBrowserQpdfFileOutputOptions,
+): Promise<IBrowserQpdfFileOutputResult>;
+export function runBrowserQpdfCompactInterleave(
+    primaryInput: Uint8Array | Blob,
+    secondaryInput: Uint8Array | Blob,
+    runs: readonly IBrowserQpdfInterleaveRun[],
+    options?: IBrowserQpdfRequestOptions,
+): Promise<IBrowserQpdfRunResult>;
+export function runBrowserQpdfCompactInterleave(
+    primaryInput: Uint8Array | Blob,
+    secondaryInput: Uint8Array | Blob,
+    runs: readonly IBrowserQpdfInterleaveRun[],
+    options: IBrowserQpdfRequestOptions | IBrowserQpdfFileOutputOptions = {},
+) {
+    return runEngineCommand(
+        {
+            command: BROWSER_QPDF_COMPACT_INTERLEAVE_COMMAND,
+            primaryInput,
+            secondaryInput,
+            runs: runs.map(({source, firstPage, lastPage}) => ({
+                source,
+                firstPage,
+                lastPage,
+            })),
+        },
         options,
     );
 }

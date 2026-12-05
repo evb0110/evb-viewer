@@ -1,10 +1,12 @@
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {decode as decodePng} from 'fast-png';
 import type {IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {ocrPageLayerText, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
+import {encodePnm} from '@ocr-core/ppmRaster';
 import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {prepareOcrPageRaster} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
@@ -17,6 +19,39 @@ export interface IOcrProductionQualityCase {
     recognitionOptions: IOcrSearchablePdfOptions;
     tessdataDirectory: string;
     runEngine: (request: IOcrEngineRequest, signal: AbortSignal) => Promise<IOcrEngineResult>;
+}
+
+/**
+ * The corpus renders its pages as PNG; production OCR reads only the PNM
+ * Poppler writes, so a PNG page becomes the same pixels as RGB PPM here
+ * (expanding 1-channel grayscale so Scan Cleanup preprocessing also accepts it).
+ */
+async function writeQualityCasePnm(inputPath: string, outputDirectory: string) {
+    const bytes = await readFile(inputPath);
+    if (bytes[0] === 0x50) {
+        return inputPath;
+    }
+    const png = decodePng(bytes);
+    if (png.depth !== 8 || (png.channels !== 1 && png.channels !== 3)) {
+        throw new Error(`OCR quality page is an unsupported ${png.depth}-bit, ${png.channels}-channel PNG`);
+    }
+    let rgb: Uint8Array;
+    if (png.channels === 3) {
+        rgb = png.data as Uint8Array;
+    } else {
+        const gray = png.data as Uint8Array;
+        rgb = new Uint8Array(gray.length * 3);
+        for (let index = 0; index < gray.length; index += 1) {
+            const value = gray[index]!;
+            const offset = index * 3;
+            rgb[offset] = value;
+            rgb[offset + 1] = value;
+            rgb[offset + 2] = value;
+        }
+    }
+    const pnmPath = join(outputDirectory, 'quality-input.ppm');
+    await writeFile(pnmPath, encodePnm(png.width, png.height, 3, rgb));
+    return pnmPath;
 }
 
 /**
@@ -37,6 +72,7 @@ export async function runProductionOcrQualityCase(testCase: IOcrProductionQualit
             ? undefined
             : getOcrScanCleanupMode(testCase.recognitionOptions.preprocessingMode);
     await mkdir(testCase.outputDirectory, {recursive: true});
+    const renderedPath = await writeQualityCasePnm(testCase.inputPath, testCase.outputDirectory);
     let recognized: IOcrRecognizedPage | undefined;
     let raster: {width: number; height: number} | undefined;
     const result = await recognizeOcrPages({
@@ -53,7 +89,7 @@ export async function runProductionOcrQualityCase(testCase: IOcrProductionQualit
         signal,
         renderPage: async (pageNumber, dpi) => {
             const prepared = await prepareOcrPageRaster({
-                renderedPath: testCase.inputPath,
+                renderedPath,
                 pageNumber,
                 dpi,
                 cleanupMode,

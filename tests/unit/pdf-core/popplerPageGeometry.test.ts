@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import * as utifModule from 'utif';
+import UTIF from 'utif';
 import {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 import {
     normalizePdfPageRotation,
@@ -11,9 +11,7 @@ import {
     scalePdfSourceDpiForUserUnit,
     type IPdfPageBoxGeometry,
 } from '@pdf-core/popplerPageGeometry';
-import {readTiffResolutionDpi, rewriteTiffResolutionDpi, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
-
-const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
+import {readTiffResolutionDpi, rewriteTiffResolutionDpi} from '@pdf-core/tiffEncoding';
 
 function buildMinimalJfifJpeg(dpi: number) {
     return new Uint8Array([

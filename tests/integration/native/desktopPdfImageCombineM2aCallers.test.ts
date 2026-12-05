@@ -4,9 +4,8 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {PDFDocument} from 'pdf-lib';
-import * as utifModule from 'utif';
+import UTIF from 'utif';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {ITiffEncoderModule} from '@pdf-core/tiffEncoding';
 import {createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
 import {encodePbmP4, encodePpmP6} from '@djvu-core/djvuPnm';
 import {readTiffFrameDpi} from '@electron/image/imageDpi';
@@ -14,7 +13,6 @@ import {initializeHostResourceProfile} from '@electron/resources/hostResourcePro
 import {encode as encodePng} from 'fast-png';
 import {ensureHostWasmBuilt} from './ensureHostWasmFixture';
 
-const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
 const PROJECT_ROOT = resolve(process.cwd());
 const DJVU_WASM_DIR = join(PROJECT_ROOT, 'public/wasm');
 
@@ -161,7 +159,7 @@ const {estimateSizes} = await import('@electron/features/djvu/main/estimateSizes
 const {convertDjvuToPdfFile} = await import('@electron/features/djvu/main/ddjvuConversion');
 const {buildCompactDjvuAwarePdfFromDjvu} = await import('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu');
 const {exportDjvuAsMultiPageTiff} = await import('@electron/features/image-export/main/djvuImageExport');
-const {combinePagesIntoMultiPageTiffLocal} = await import('@electron/features/image-export/main/combinePagesIntoMultiPageTiffLocal');
+const {runPdfImageCombineHostTiffInWorker} = await import('@node-runtime/pdfImageCombineHostWasmRunner');
 const {getDjvuPageCount} = await import('@electron/features/djvu/main/metadata');
 
 function createPpmBytes(width: number, height: number, r: number, g: number, b: number): Uint8Array {
@@ -341,63 +339,50 @@ describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI 
         expect(new Set(observedDpis).size).toBeGreaterThanOrEqual(2);
     });
 
-    it('combinePagesIntoMultiPageTiffLocal uses host-I/O Wasm by default and falls back to UTIF when host Wasm is unavailable', async () => {
-        const readIfdNumber = (ifd: unknown, tag: string): number | undefined => {
+    it('host-I/O Wasm TIFF combine writes Deflate pages, labels only RGBA as unassociated alpha, and never unlinks a pre-existing stage', async () => {
+        const readIfdValues = (ifd: unknown, tag: string): number[] | undefined => {
             const value = (ifd as Record<string, unknown> | undefined)?.[tag];
-            return Array.isArray(value) && typeof value[0] === 'number' ? value[0] : undefined;
+            return Array.isArray(value) ? value.map(Number) : undefined;
         };
-        const page1 = join(workDir, 'local-tiff-1.tif');
-        const page2 = join(workDir, 'local-tiff-2.tif');
-        writeFileSync(page1, createSinglePageTiffBytes(16, 12, [200, 30, 40, 255]));
-        writeFileSync(page2, createSinglePageTiffBytes(12, 16, [20, 180, 90, 255]));
+        // A partially transparent saturated page: straight samples must survive unchanged.
+        const alphaPage = join(workDir, 'host-tiff-alpha.tif');
+        const rgbPage = join(workDir, 'host-tiff-rgb.ppm');
+        const grayPage = join(workDir, 'host-tiff-gray.pgm');
+        writeFileSync(alphaPage, createSinglePageTiffBytes(16, 12, [255, 0, 128, 128]));
+        writeFileSync(rgbPage, createPpmBytes(12, 16, 20, 180, 90));
+        writeFileSync(grayPage, Buffer.concat([Buffer.from('P5\n4 2\n255\n', 'ascii'), Buffer.alloc(8, 77)]));
 
-        // 1. Host-I/O Wasm path (Deflate compression t259 = 8).
-        const hostOut = join(workDir, 'local-host.tif');
-        await combinePagesIntoMultiPageTiffLocal([page1, page2], hostOut, {defaultDpi: 300});
+        const hostOut = join(workDir, 'host-combined.tif');
+        await runPdfImageCombineHostTiffInWorker({
+            wasmPath: hostWasmPath,
+            inputPaths: [alphaPage, rgbPage, grayPage],
+            outputPath: hostOut,
+            dpi: 300,
+        });
         const hostBytes = readFileSync(hostOut);
         const hostIfds = UTIF.decode(hostBytes);
-        expect(hostIfds).toHaveLength(2);
-        expect(readIfdNumber(hostIfds[0], 't259')).toBe(8);
+        expect(hostIfds).toHaveLength(3);
+        expect(hostIfds.map((ifd) => readIfdValues(ifd, 't259'))).toEqual([[8], [8], [8]]);
+        expect(hostIfds.map((ifd) => readIfdValues(ifd, 't277'))).toEqual([[4], [3], [1]]);
+        expect(hostIfds.map((ifd) => readIfdValues(ifd, 't338'))).toEqual([[2], undefined, undefined]);
         expect(readTiffFrameDpi(hostIfds[0] as unknown as Parameters<typeof readTiffFrameDpi>[0])).toBe(300);
+        UTIF.decodeImage(hostBytes, hostIfds[0]!);
+        expect(Array.from(UTIF.toRGBA8(hostIfds[0]!).slice(0, 4))).toEqual([255, 0, 128, 128]);
 
-        // 2. Host Wasm unusable -> UTIF fallback produces valid uncompressed (t259 = 1) 2-page TIFF.
-        const corruptWasm = join(workDir, 'invalid-host.wasm');
-        writeFileSync(corruptWasm, 'not-valid-wasm');
-        vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', corruptWasm);
-        const utifOut = join(workDir, 'local-utif-fallback.tif');
-        await combinePagesIntoMultiPageTiffLocal([page1, page2], utifOut, {defaultDpi: 150});
-        const utifBytes = readFileSync(utifOut);
-        const utifIfds = UTIF.decode(utifBytes);
-        expect(utifIfds).toHaveLength(2);
-        expect(readIfdNumber(utifIfds[0], 't259')).toBe(1);
-        expect(readIfdNumber(utifIfds[0], 't256')).toBe(16);
-        expect(readIfdNumber(utifIfds[1], 't256')).toBe(12);
-
-        // 3. S4 regression: pre-existing sentinel at tempPath fails cleanly with EEXIST and is NEVER unlinked
-        // on BOTH host-I/O Wasm and UTIF fallback paths.
+        // S4 regression: a pre-existing sentinel at the staged path fails cleanly with EEXIST and is never unlinked.
         const sentinelContent = Buffer.from('SENTINEL-DO-NOT-DELETE-TIFF-TEMP');
         const hostSentinelPath = join(workDir, 'existing-host-sentinel.tmp');
         writeFileSync(hostSentinelPath, sentinelContent);
-        vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', hostWasmPath);
         await expect(
-            combinePagesIntoMultiPageTiffLocal([page1, page2], join(workDir, 'host-eexist-out.tif'), {
-                tempPath: hostSentinelPath,
-                defaultDpi: 300,
+            runPdfImageCombineHostTiffInWorker({
+                wasmPath: hostWasmPath,
+                inputPaths: [alphaPage, rgbPage],
+                outputPath: join(workDir, 'host-eexist-out.tif'),
+                stagedOutputPath: hostSentinelPath,
+                dpi: 300,
             }),
         ).rejects.toThrow(/EEXIST/i);
         expect(existsSync(hostSentinelPath)).toBe(true);
         expect(readFileSync(hostSentinelPath).equals(sentinelContent)).toBe(true);
-
-        const utifSentinelPath = join(workDir, 'existing-utif-sentinel.tmp');
-        writeFileSync(utifSentinelPath, sentinelContent);
-        vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', join(workDir, 'missing-host.wasm'));
-        await expect(
-            combinePagesIntoMultiPageTiffLocal([page1, page2], join(workDir, 'utif-eexist-out.tif'), {
-                tempPath: utifSentinelPath,
-                defaultDpi: 150,
-            }),
-        ).rejects.toThrow(/EEXIST/i);
-        expect(existsSync(utifSentinelPath)).toBe(true);
-        expect(readFileSync(utifSentinelPath).equals(sentinelContent)).toBe(true);
     });
 });

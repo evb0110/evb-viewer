@@ -16,6 +16,7 @@ export interface IPdfConformanceFactsWire {
     isTagged: boolean;
     hasAcroForm: boolean;
     hasXfa: boolean;
+    needsRendering: boolean | null;
     pdfaLevel: string | null;
     pdfaMetadataReason: TPdfaMetadataReasonWire;
 }
