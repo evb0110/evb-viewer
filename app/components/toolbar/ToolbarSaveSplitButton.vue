@@ -25,7 +25,7 @@
                 <Icon
                     v-else
                     name="ph:circle-notch"
-                    class="save-split-icon animate-spin"
+                    class="save-split-icon animate-spin motion-reduce:animate-none"
                     aria-hidden="true"
                 />
             </button>
@@ -162,8 +162,6 @@ function getMenuShortcut(item: unknown) {
 </script>
 
 <style lang="scss">
-@use '@app/assets/css/toolbar-menu-shared';
-
 .save-split-menu {
     min-width: min(var(--app-toolbar-save-menu-min-width), var(--app-floating-panel-viewport-width));
 }
@@ -201,7 +199,7 @@ function getMenuShortcut(item: unknown) {
 
 .save-split-trigger {
     width: var(--app-toolbar-save-trigger-width);
-    padding-right: 0.0625rem;
+    padding-right: calc(var(--app-space-3xs) / 2);
     border-radius: 0 var(--app-toolbar-button-radius) var(--app-toolbar-button-radius) 0;
 }
 
@@ -241,15 +239,18 @@ function getMenuShortcut(item: unknown) {
 
 .save-split.is-open.is-primary-disabled .save-split-trigger {
     background: var(--app-toolbar-control-active-bg);
+}
+
+.save-split.is-open.is-primary-disabled .save-split-trigger:not(:focus-visible) {
     box-shadow: inset 0 0 0 1px var(--app-toolbar-control-active-border);
 }
 
 .save-split-primary:focus-visible,
 .save-split-trigger:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
-    outline: none;
     position: relative;
     z-index: var(--app-z-local-raised);
+
+    @include app.focus-ring-inset;
 }
 
 .save-split-primary:disabled,

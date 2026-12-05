@@ -1,14 +1,17 @@
 import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import path from 'node:path';
 import stylelint from 'stylelint';
 
 const CUSTOM_PROPERTY_RULE = 'evb/known-custom-properties';
 const IMPORTANT_POLICY_RULE = 'evb/important-policy';
 const STYLE_ASSET_RULE = 'evb/style-asset-conventions';
+const CHROME_VALUE_RULE = 'evb/chrome-values';
 const IMPORTANT_ALLOWANCE_WINDOW_LINES = 8;
 const STYLE_ASSET_FILE_PATTERN = /^_?[a-z0-9]+(?:-[a-z0-9]+)*\.(?:css|scss)$/u;
 const CUSTOM_PROPERTY_DECLARATION_PATTERN = /(?:^|[^A-Za-z0-9_-])['"]?(--[A-Za-z0-9_-]+)['"]?\s*:/gu;
 const VALIDATED_CUSTOM_PROPERTY_PATTERN = /^(?:--app-|--ui-|--radius-|--toolbar-control-height$)/u;
+// Nuxt UI's base stylesheet and runtime color plugin supply these tokens.
 const KNOWN_EXTERNAL_UI_TOKENS = new Set(
     `
 --ui-bg
@@ -17,7 +20,9 @@ const KNOWN_EXTERNAL_UI_TOKENS = new Set(
 --ui-bg-inverted
 --ui-bg-muted
 --ui-border
---ui-border-hover
+--ui-color-error-50
+--ui-color-error-400
+--ui-color-error-600
 --ui-color-neutral-50
 --ui-color-neutral-100
 --ui-color-neutral-200
@@ -29,17 +34,10 @@ const KNOWN_EXTERNAL_UI_TOKENS = new Set(
 --ui-color-neutral-800
 --ui-color-neutral-900
 --ui-color-neutral-950
---ui-color-primary-400
 --ui-color-primary-700
 --ui-error
---ui-error-50
---ui-error-400
---ui-error-600
 --ui-primary
---ui-primary-fg
 --ui-radius
---ui-shadow-lg
---ui-success
 --ui-text
 --ui-text-dimmed
 --ui-text-highlighted
@@ -189,20 +187,71 @@ const styleAssetConventionsRule = () => (root, result) => {
 };
 styleAssetConventionsRule.ruleName = STYLE_ASSET_RULE;
 
+// Reuse the value parser installed with Stylelint.
+const parseValue = createRequire(import.meta.resolve('stylelint'))('postcss-value-parser');
+const DIMENSION_PROPERTY_PATTERN =
+    /^(?:width|height|min-width|max-width|min-height|max-height|inline-size|block-size|min-inline-size|max-inline-size|min-block-size|max-block-size|padding(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|margin(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|gap|row-gap|column-gap|top|right|bottom|left|inset(?:-(?:inline|block)(?:-(?:start|end))?)?|border-radius)$/iu;
+const PAINT_SHORTHAND_PATTERN = /^(?:background|border(?:-(?:top|right|bottom|left|(?:inline|block)(?:-(?:start|end))?))?)$/iu;
+const RAW_DIMENSION_UNIT_PATTERN = /^(?:px|rem|em)$/iu;
+const RAW_HEX_COLOR_PATTERN = /^#(?:[a-f0-9]{8}|[a-f0-9]{6}|[a-f0-9]{4}|[a-f0-9]{3})$/iu;
+const RAW_COLOR_FUNCTION_PATTERN = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)$/iu;
+
+function hasRawDimension(nodes, isDirectValue = true) {
+    return nodes.some((node) => {
+        if (node.type === 'function') {
+            // Direct arguments to CSS math functions can express intrinsic geometry.
+            return hasRawDimension(node.nodes, node.value.toLowerCase() === 'var');
+        }
+        if (node.type !== 'word' || !isDirectValue) {
+            return false;
+        }
+        const dimension = parseValue.unit(node.value);
+        return dimension && RAW_DIMENSION_UNIT_PATTERN.test(dimension.unit) && Number(dimension.number) !== 0;
+    });
+}
+
+function hasRawShorthandColor(nodes) {
+    return nodes.some((node) => {
+        if (node.type === 'function') {
+            // Inspect fallbacks, while leaving image data, stops and color mixes to their owners.
+            return node.value.toLowerCase() === 'var' ? hasRawShorthandColor(node.nodes) : RAW_COLOR_FUNCTION_PATTERN.test(node.value);
+        }
+        return node.type === 'word' && RAW_HEX_COLOR_PATTERN.test(node.value);
+    });
+}
+
+const chromeValuesRule = () => (root, result) => {
+    root.walkDecls((declaration) => {
+        const {prop, value} = declaration;
+        const isDimension = DIMENSION_PROPERTY_PATTERN.test(prop);
+        if (!isDimension && !PAINT_SHORTHAND_PATTERN.test(prop)) {
+            return;
+        }
+        const {nodes} = parseValue(value);
+        if (isDimension ? hasRawDimension(nodes) : hasRawShorthandColor(nodes)) {
+            stylelint.utils.report({
+                message: `Use a token for the ${isDimension ? 'dimension' : 'color'} in ${prop}: ${value}.`,
+                node: declaration,
+                result,
+                ruleName: CHROME_VALUE_RULE,
+            });
+        }
+    });
+};
+chromeValuesRule.ruleName = CHROME_VALUE_RULE;
+
 export const stylelintCustomPlugins = [
     stylelint.createPlugin(CUSTOM_PROPERTY_RULE, knownCustomPropertiesRule),
     stylelint.createPlugin(IMPORTANT_POLICY_RULE, importantPolicyRule),
     stylelint.createPlugin(STYLE_ASSET_RULE, styleAssetConventionsRule),
+    stylelint.createPlugin(CHROME_VALUE_RULE, chromeValuesRule),
 ];
 
-const RAW_DIMENSION_VALUE_PATTERN = /^-?(?!0(?:\.0+)?(?:\D|$))\d*\.?\d+(?:px|rem|em)\b/u;
 const RAW_COLOR_VALUE_PATTERNS = [
     /(?:^|[\s,(])(?:#(?:[a-f0-9]{8}|[a-f0-9]{6}|[a-f0-9]{4}|[a-f0-9]{3})(?![\w-])|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\()/iu,
     /^(?!(?:inherit|initial|unset|revert(?:-layer)?|currentcolor|transparent)$)[a-z]+$/iu,
 ];
 const RAW_STYLE_VALUE_RULES = {
-    '/^(?:width|height|min-width|max-width|min-height|max-height|inline-size|block-size|min-inline-size|max-inline-size|min-block-size|max-block-size|padding(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|margin(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|gap|row-gap|column-gap|top|right|bottom|left|inset(?:-(?:inline|block)(?:-(?:start|end))?)?|border-radius)$/':
-        [RAW_DIMENSION_VALUE_PATTERN],
     'font-size': [/^\d*\.?\d+(?:px|rem|em)\b/u],
     'z-index': [/^-?\d+\b/u],
     '/^(?:color|background-color|border-color)$/': RAW_COLOR_VALUE_PATTERNS,
@@ -216,6 +265,7 @@ export default {
         [CUSTOM_PROPERTY_RULE]: true,
         [IMPORTANT_POLICY_RULE]: true,
         [STYLE_ASSET_RULE]: true,
+        [CHROME_VALUE_RULE]: true,
         'declaration-property-value-disallowed-list': RAW_STYLE_VALUE_RULES,
         // Disallow SCSS parent selector concatenation (&- and &_)
         // Vue scoped styles eliminate the need for BEM - use flat class names
@@ -240,12 +290,14 @@ export default {
             files: ['landing/app/**/*.{css,scss,vue}'],
             rules: {
                 [CUSTOM_PROPERTY_RULE]: null,
+                [CHROME_VALUE_RULE]: null,
                 'declaration-property-value-disallowed-list': null,
             },
         },
         {
             files: ['app/assets/css/main.css'],
             rules: {
+                [CHROME_VALUE_RULE]: null,
                 'declaration-property-value-disallowed-list': null,
             },
         },

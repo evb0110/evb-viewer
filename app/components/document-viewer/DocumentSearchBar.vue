@@ -8,9 +8,9 @@
             :aria-label="t('documentSourceSidebar.searchPlaceholder')"
             :placeholder="t('search.placeholder')"
             autofocus
-            @cleared="onQueryCleared"
-            @keydown.enter.exact.prevent="onSearch"
-            @keydown.shift.enter.exact.prevent="onPrevious"
+            @cleared="emit('search')"
+            @keydown.enter.exact.prevent="emit('search')"
+            @keydown.shift.enter.exact.prevent="emit('previous')"
         >
             <template #actions>
                 <AppTooltip
@@ -25,7 +25,7 @@
                         class="min-w-auto px-1"
                         :disabled="totalMatches === 0"
                         :aria-label="t('search.previousMatchLabel')"
-                        @click="onPrevious"
+                        @click="emit('previous')"
                     />
                 </AppTooltip>
                 <AppTooltip
@@ -40,7 +40,7 @@
                         class="min-w-auto px-1"
                         :disabled="totalMatches === 0"
                         :aria-label="t('search.nextMatchLabel')"
-                        @click="onNext"
+                        @click="emit('next')"
                     />
                 </AppTooltip>
             </template>
@@ -54,7 +54,6 @@
                     color="neutral"
                     size="xs"
                     class="search-toggle"
-                    :class="{'is-active': options.matchCase}"
                     :aria-pressed="options.matchCase"
                     :aria-label="t('search.caseSensitive')"
                     @click="toggleOption('matchCase')"
@@ -65,7 +64,6 @@
                     color="neutral"
                     size="xs"
                     class="search-toggle"
-                    :class="{'is-active': options.wholeWord}"
                     :aria-pressed="options.wholeWord"
                     :aria-label="t('search.wholeWord')"
                     @click="toggleOption('wholeWord')"
@@ -76,7 +74,6 @@
                     color="neutral"
                     size="xs"
                     class="search-toggle"
-                    :class="{'is-active': options.useRegex}"
                     :aria-pressed="options.useRegex"
                     :aria-label="t('search.regex')"
                     @click="toggleOption('useRegex')"
@@ -146,25 +143,9 @@ function focus() {
     inputRef.value?.focus();
 }
 
-function onQueryCleared() {
-    emit('search');
-}
-
-function onSearch() {
-    emit('search');
-}
-
 function onSearchButton() {
     emit('search');
     focus();
-}
-
-function onNext() {
-    emit('next');
-}
-
-function onPrevious() {
-    emit('previous');
 }
 
 function toggleOption(key: keyof IProps['options']) {
@@ -178,8 +159,10 @@ function toggleOption(key: keyof IProps['options']) {
 defineExpose<IDocumentSearchBarExpose>({focus});
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .search-toggle-group {
+    --search-toggle-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
+
     display: inline-flex;
     align-items: stretch;
     height: var(--app-control-height-xs);
@@ -188,22 +171,26 @@ defineExpose<IDocumentSearchBarExpose>({focus});
     overflow: hidden;
 }
 
-.search-toggle {
-    min-width: auto;
-    border-radius: 0;
-    padding-inline: var(--app-sidebar-row-padding-inline);
+.search-toggle,
+.search-run-button {
     font-size: var(--app-sidebar-caption-font-size);
     font-weight: 600;
 }
 
+.search-toggle {
+    min-width: auto;
+    border-radius: 0;
+    padding-inline: var(--app-sidebar-row-padding-inline);
+}
+
 .search-toggle:first-child {
-    border-start-start-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
-    border-end-start-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
+    border-start-start-radius: var(--search-toggle-radius);
+    border-end-start-radius: var(--search-toggle-radius);
 }
 
 .search-toggle:last-child {
-    border-start-end-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
-    border-end-end-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
+    border-start-end-radius: var(--search-toggle-radius);
+    border-end-end-radius: var(--search-toggle-radius);
 }
 
 .search-toggle:focus {
@@ -213,18 +200,12 @@ defineExpose<IDocumentSearchBarExpose>({focus});
 .search-toggle:focus-visible {
     position: relative;
     z-index: var(--app-z-local-raised);
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
-}
 
-@media (forced-colors: active) {
-    .search-toggle:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
+    @include app.focus-ring-inset;
 }
 
 .search-toggle + .search-toggle {
-    border-left: 1px solid var(--ui-border);
+    border-inline-start: var(--app-hairline-height) solid var(--ui-border);
 }
 
 .search-toggle:hover {
@@ -234,18 +215,27 @@ defineExpose<IDocumentSearchBarExpose>({focus});
 
 /* Grouped toggles press in like other grouped choices (`.app-choice`); the
    focus ring replaces the selected ring while it shows. */
-.search-toggle.is-active {
+.search-toggle[aria-pressed='true'] {
     background: var(--app-choice-selected-bg);
     color: var(--ui-text-highlighted);
 }
 
-.search-toggle.is-active:not(:focus-visible) {
+.search-toggle[aria-pressed='true']:not(:focus-visible) {
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-choice-selected-border);
 }
 
 .search-run-button {
     height: var(--app-control-height-xs);
-    font-size: var(--app-sidebar-caption-font-size);
-    font-weight: 600;
+}
+
+.search-run-button:focus-visible,
+.document-search-bar :deep(input:focus-visible) {
+    @include app.focus-ring-forced-colors;
+}
+
+@media (forced-colors: active) {
+    .search-toggle[aria-pressed='true'] {
+        text-decoration: underline;
+    }
 }
 </style>

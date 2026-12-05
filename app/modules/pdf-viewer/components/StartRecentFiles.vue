@@ -269,7 +269,6 @@
     <UModal
         :open="clearHistoryDialogOpen"
         :title="t('emptyState.clearHistoryConfirmTitle')"
-        :ui="{footer: 'justify-end gap-2'}"
         @update:open="clearHistoryDialogOpen = $event"
     >
         <template #description>
@@ -579,13 +578,13 @@ function confirmClearRecent() {
     align-items: center;
     justify-content: center;
     border-radius: var(--app-radius-2xl);
-    background: var(--ui-error-50);
-    color: var(--ui-error-600);
+    background: var(--ui-color-error-50);
+    color: var(--ui-color-error-600);
 }
 
 .dark .clear-history-confirm-icon {
     background: color-mix(in oklab, var(--ui-error) 18%, transparent);
-    color: var(--ui-error-400);
+    color: var(--ui-color-error-400);
 }
 
 .start-recent {

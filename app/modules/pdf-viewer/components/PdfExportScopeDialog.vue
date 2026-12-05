@@ -2,7 +2,6 @@
     <UModal
         v-model:open="open"
         :title="dialogTitle"
-        :ui="{footer: 'justify-end gap-2'}"
     >
         <template #description>
             <span class="sr-only">

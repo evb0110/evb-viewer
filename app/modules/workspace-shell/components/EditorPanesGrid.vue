@@ -336,4 +336,11 @@ onUnmounted(clearResizeListeners);
     height: var(--app-editor-sash-size);
     cursor: row-resize;
 }
+
+@media (forced-colors: active) {
+    .editor-sash:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
 </style>

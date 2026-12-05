@@ -4,11 +4,15 @@ import {createWindowSecurity} from '@electron/window/createWindowSecurity';
 import type * as WindowRegistry from '@electron/window/registry';
 import type * as StartupPhases from '@electron/window/rendererReady';
 import type {TRendererStartupPhase} from '@contracts/windowTabsPlatformFeature';
+import {UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
 import {createTestEventSender} from '@tests/helpers/electronEventEmitterHarness';
 
 const mocks = vi.hoisted(() => ({
     automation: {hideWindow: true, noFocus: true},
     loadURL: vi.fn(async (_url: string) => {}),
+    additionalArguments: [] as string[],
+    executeJavaScript: vi.fn(async (_script: string) => {}),
+    loadSettings: vi.fn(async () => ({theme: 'dark', uiScale: 'large'})),
     openExternal: vi.fn(async () => {}),
     setupContentSecurityPolicy: vi.fn(),
     showMessageBox: vi.fn<() => Promise<{response: number}>>(),
@@ -21,6 +25,8 @@ vi.mock('electron', () => ({
     },
     dialog: {showMessageBox: mocks.showMessageBox},
     ipcMain: new EventEmitter(),
+    nativeTheme: {shouldUseDarkColors: false},
+    screen: {getDisplayMatching: vi.fn(() => ({scaleFactor: 1}))},
     shell: {openExternal: mocks.openExternal},
 }));
 vi.mock('@electron/config', () => ({
@@ -33,9 +39,15 @@ vi.mock('@electron/config', () => ({
 }));
 vi.mock('@electron/features/diagnostics/public', () => ({captureMainFailure: vi.fn()}));
 vi.mock('@electron/security/csp', () => ({setupContentSecurityPolicy: mocks.setupContentSecurityPolicy}));
+vi.mock('@electron/settings', () => ({loadSettings: mocks.loadSettings}));
 vi.mock('@electron/te', () => ({te: (key: string) => key}));
 vi.mock('@electron/utils/createLogger', () => ({createLogger: createLoggerMock}));
-vi.mock('@electron/window/createWindowStartupOptions', () => ({createWindowStartupOptions: () => ({})}));
+vi.mock('@electron/window/createWindowStartupOptions', () => ({
+    createWindowStartupOptions: () => ({
+        additionalArguments: mocks.additionalArguments,
+        bounds: {x: 0, y: 0, width: 1200, height: 800},
+    }),
+}));
 vi.mock('@electron/window/windowCloseHandshake', () => ({attachNativeWindowCloseHandshake: vi.fn()}));
 
 function createWindowMock() {
@@ -60,6 +72,7 @@ function createLoggerMock() {
 class StartupBrowserWindow extends EventEmitter {
     readonly id = 1;
     readonly webContents = Object.assign(createTestEventSender(this.id), {
+        executeJavaScript: mocks.executeJavaScript,
         focus() {},
         setWindowOpenHandler() {},
     });
@@ -137,6 +150,9 @@ describe('main window startup phases', () => {
         mocks.automation.hideWindow = true;
         mocks.automation.noFocus = true;
         mocks.loadURL.mockReset();
+        mocks.additionalArguments = [];
+        mocks.executeJavaScript.mockClear();
+        mocks.loadSettings.mockClear();
         mocks.setupContentSecurityPolicy.mockReset();
         mocks.showMessageBox.mockReset();
     });
@@ -144,6 +160,26 @@ describe('main window startup phases', () => {
     afterEach(() => {
         getRegisteredMainWindow()?.destroy();
         vi.useRealTimers();
+    });
+
+    it('paints the Electron placeholder with the cached dark and Large preferences', async () => {
+        const encodedPreference = Buffer.from(JSON.stringify('large')).toString('base64url');
+        mocks.additionalArguments = [`${UI_SCALE_PREFERENCE_ARGUMENT_PREFIX}${encodedPreference}`];
+        const {createAppWindow} = await import('@electron/window');
+
+        await createAppWindow();
+
+        expect(mocks.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('color-scheme: dark;'));
+        expect(mocks.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('font-size: 20px;'));
+    });
+
+    it('falls back to the system palette without loading settings on a cache miss', async () => {
+        const {createAppWindow} = await import('@electron/window');
+
+        await createAppWindow();
+
+        expect(mocks.loadSettings).not.toHaveBeenCalled();
+        expect(mocks.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('color-scheme: light dark;'));
     });
 
     it('keeps startup pending when a main-frame load is aborted', async () => {

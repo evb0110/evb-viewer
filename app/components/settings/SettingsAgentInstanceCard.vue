@@ -107,18 +107,11 @@
                         </button>
                         <template #content>
                             <div class="accent-popover">
-                                <div class="accent-swatches">
-                                    <button
-                                        v-for="swatch in accentSwatches"
-                                        :key="swatch"
-                                        type="button"
-                                        class="accent-swatch"
-                                        :class="{'is-selected': card.instance.accentColor === swatch}"
-                                        :style="{backgroundColor: swatch}"
-                                        :aria-label="swatch"
-                                        @click="selectAccentColor(swatch)"
-                                    />
-                                </div>
+                                <SettingsAgentAccentSwatches
+                                    class="accent-swatches"
+                                    :selected-color="card.instance.accentColor"
+                                    @select="selectAccentColor"
+                                />
                                 <UInput
                                     v-model="accentHexDraft"
                                     placeholder="#2563eb"
@@ -532,6 +525,7 @@ import type {TSettingsAssistantStatusTone} from '@app/modules/workspace-shell/pu
 import {AssistantProviderIcon} from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
 import {modelPickerKey, useAssistantModelFavorites} from '@app/modules/agent-panel/public/providerPresentation';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
+import SettingsAgentAccentSwatches from './SettingsAgentAccentSwatches.vue';
 
 export interface IEditableAssistantEnvironmentEntry {
     uiId: string;
@@ -620,7 +614,6 @@ const DRIVER_COPY = {
 
 const driverCopy = computed(() => DRIVER_COPY[props.card.instance.driver]);
 
-const accentSwatches = ['#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#475569'] as const;
 const accentPopoverOpen = ref(false);
 const accentHexDraft = ref('');
 const displayNameDraft = ref('');
@@ -1116,24 +1109,11 @@ function removeCustomModel(slug: string) {
     width: var(--app-assistant-accent-popover-width);
 }
 
-.accent-swatches {
+.accent-popover > .accent-swatches {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--app-space-3xl);
     justify-items: center;
-}
-
-.accent-swatch {
-    width: var(--app-space-15xl);
-    height: var(--app-space-15xl);
-    border: 2px solid transparent;
-    border-radius: var(--app-radius-full);
-    cursor: pointer;
-}
-
-.accent-swatch.is-selected {
-    outline: 2px solid var(--ui-text);
-    outline-offset: 2px;
 }
 
 .environment-list {

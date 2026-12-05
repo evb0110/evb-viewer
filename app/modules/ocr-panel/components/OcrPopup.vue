@@ -33,7 +33,7 @@
                 :aria-label="triggerTooltip"
                 :aria-pressed="isOpen || progress.isRunning"
                 type="button"
-                :ui="{leadingIcon: progress.isRunning ? 'size-5 animate-spin' : 'size-5'}"
+                :ui="{leadingIcon: progress.isRunning ? 'size-5 animate-spin motion-reduce:animate-none' : 'size-5'}"
             />
         </AppTooltip>
         <span
@@ -81,6 +81,7 @@
                                         size="xs"
                                         class="copy-logs"
                                         :loading="isCopyingLogs"
+                                        :ui="{leadingIcon: 'motion-reduce:animate-none'}"
                                         :aria-label="t('ocr.copyLogs')"
                                         @click="handleCopyLogs"
                                     />
@@ -346,7 +347,7 @@
                                                 >
                                                     <UIcon
                                                         :name="getLanguageModelStateIcon(item.modelState)"
-                                                        class="size-3"
+                                                        class="size-3 motion-reduce:animate-none"
                                                         :class="{'animate-spin': item.modelState === 'downloading'}"
                                                         aria-hidden="true"
                                                     />
@@ -428,6 +429,7 @@
                                 size="xs"
                                 class="copy-logs"
                                 :loading="isCopyingLogs"
+                                :ui="{leadingIcon: 'motion-reduce:animate-none'}"
                                 :aria-label="t('ocr.copyLogs')"
                                 @click="handleCopyLogs"
                             />
@@ -470,6 +472,7 @@
                     icon="i-ph-file-text"
                     :label="t('ocr.exportDocx')"
                     :loading="isExporting"
+                    :ui="{leadingIcon: 'motion-reduce:animate-none'}"
                     :disabled="isExporting || !workingCopyPath"
                     @click="handleExportDocx"
                 />

@@ -806,7 +806,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     width: var(--app-sidebar-action-size);
     height: var(--app-sidebar-action-size);
     border: none;
-    border-radius: 0.25rem;
+    border-radius: var(--app-radius-xs);
     background: transparent;
     color: var(--ui-text-muted);
     font-size: var(--app-sidebar-caption-font-size);
@@ -862,7 +862,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 .note-item-shape-stroke {
     flex: 0 0 2rem;
     height: clamp(0.12rem, var(--note-item-shape-stroke-width), 0.5rem);
-    border-radius: 0.25rem;
+    border-radius: var(--app-radius-xs);
     background: var(--note-item-shape-color);
     opacity: var(--note-item-shape-opacity);
 }
@@ -894,7 +894,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 .note-item-color-chip--solid {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
-    border-radius: 0.18rem;
+    border-radius: var(--app-radius-xs);
     background: var(--note-item-chip-color);
     box-shadow: inset 0 0 0 1px var(--ui-border);
 }
@@ -905,7 +905,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 
 .note-item-text-mark--highlight {
     background: color-mix(in srgb, var(--note-item-marker-color) 45%, transparent);
-    border-radius: 0.15rem;
+    border-radius: var(--app-radius-xs);
     padding: 0 var(--app-space-2xs);
     box-decoration-break: clone;
 }
@@ -987,7 +987,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 .note-match {
     background: var(--app-pdf-search-result-highlight-bg);
     color: inherit;
-    border-radius: 0.2rem;
+    border-radius: var(--app-radius-xs);
     padding: 0;
 }
 
@@ -997,7 +997,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     gap: var(--app-sidebar-row-gap);
     padding: var(--app-sidebar-row-padding-block) var(--app-space-xs);
     border: 1px solid color-mix(in oklab, var(--ui-warning) 45%, var(--ui-border) 55%);
-    border-radius: 0.45rem;
+    border-radius: var(--app-radius-xl);
     background: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-warning) 12%);
     color: var(--ui-text-toned);
     font-size: var(--app-sidebar-caption-font-size);
@@ -1035,7 +1035,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     display: block;
     height: var(--app-annotation-preview-height);
     border: 1px solid var(--ui-border);
-    border-radius: 0.45rem;
+    border-radius: var(--app-radius-xl);
     background: color-mix(in srgb, var(--ui-bg-muted) 70%, transparent);
 }
 </style>

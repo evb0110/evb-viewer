@@ -58,15 +58,19 @@ const badgeStyle = computed(() => {
 }
 
 .assistant-provider-badge {
+    --provider-badge-right: -0.4em;
+    --provider-badge-bottom: -0.35em;
+    --provider-badge-padding: 0 0.15em;
+
     position: absolute;
-    right: -0.4em;
-    bottom: -0.35em;
+    right: var(--provider-badge-right);
+    bottom: var(--provider-badge-bottom);
     display: flex;
     min-width: var(--app-assistant-provider-badge-size);
     height: var(--app-assistant-provider-badge-size);
     align-items: center;
     justify-content: center;
-    padding: 0 0.15em;
+    padding: var(--provider-badge-padding);
     border: 1px solid var(--ui-border);
     border-radius: var(--app-radius-full);
     background: var(--ui-bg);

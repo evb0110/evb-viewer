@@ -70,7 +70,7 @@
         >
             <UIcon
                 name="i-ph-circle-notch"
-                class="optimize-preview-spinner animate-spin"
+                class="optimize-preview-spinner animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
             />
             <span>{{ t('optimizePdf.preview.loading') }}</span>

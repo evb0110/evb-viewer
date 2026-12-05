@@ -33,7 +33,7 @@
                         <UIcon
                             v-if="inspection.status === 'loading'"
                             name="i-ph-circle-notch"
-                            class="optimize-summary-icon animate-spin"
+                            class="optimize-summary-icon animate-spin motion-reduce:animate-none"
                             aria-hidden="true"
                         />
                         {{ compositionSummary }}
@@ -429,6 +429,7 @@
                     :label="t('optimizePdf.saveCopyAction')"
                     :loading="isSaving"
                     :disabled="isSaving"
+                    :ui="{leadingIcon: 'motion-reduce:animate-none'}"
                     data-testid="optimize-pdf-save-copy"
                     @click="handleSaveCopy"
                 />
@@ -461,7 +462,7 @@
                     <span class="inline-flex items-center justify-center gap-2">
                         <UIcon
                             :name="isRunning ? 'i-ph-circle-notch' : 'i-ph-gauge'"
-                            :class="['size-4 shrink-0', isRunning ? 'animate-spin' : '']"
+                            :class="['size-4 shrink-0', {'animate-spin motion-reduce:animate-none': isRunning}]"
                             aria-hidden="true"
                         />
                         <span>{{ t('optimizePdf.optimizeAction') }}</span>
@@ -589,7 +590,6 @@ const radioGroupUi = {
 } as const;
 const modalUi = computed(() => ({
     content: candidate && inspectSampleOpen.value ? 'sm:max-w-3xl' : 'sm:max-w-xl',
-    footer: 'justify-end gap-2',
 }));
 
 // Custom settings match no card, so none is selected.

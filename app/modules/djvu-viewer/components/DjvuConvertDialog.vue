@@ -2,7 +2,6 @@
     <UModal
         v-model:open="open"
         :title="t('djvu.convertDialog.title')"
-        :ui="{footer: 'justify-end gap-2'}"
     >
         <template #description>
             <span class="sr-only">
@@ -157,6 +156,7 @@
                 color="primary"
                 :loading="infoLoading"
                 :disabled="infoLoading"
+                :ui="{leadingIcon: 'motion-reduce:animate-none'}"
                 @click="handleConvert"
             />
         </template>

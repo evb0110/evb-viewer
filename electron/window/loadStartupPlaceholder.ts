@@ -1,25 +1,52 @@
 import type {BrowserWindow} from 'electron';
+import {escape} from 'es-toolkit/string';
 import type {ILogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 
-function buildStartupPlaceholderHtml(title: string) {
+interface IStartupAppearance {
+    theme?: 'light' | 'dark' | 'system';
+    uiScale?: number;
+}
+
+// The main.css window surface resolves to white or Nuxt UI's zinc-900.
+export const STARTUP_WINDOW_BACKGROUNDS = {light: '#ffffff', dark: '#18181b'} as const;
+
+export function buildStartupPlaceholderHtml(title: string, {theme, uiScale = 1}: IStartupAppearance = {}) {
+    const colorScheme = theme === 'light' || theme === 'dark' ? theme : 'light dark';
+    const scale = Number.isFinite(uiScale) ? Math.max(0.85, Math.min(uiScale, 1.25)) : 1;
+
     return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>${title}</title>
+<title>${escape(title)}</title>
 <style>
+html {
+  color-scheme: ${colorScheme};
+  font-size: ${16 * scale}px;
+}
 html,
 body {
   width: 100%;
   height: 100%;
   margin: 0;
-  background: #fff;
-  color: #475569;
+  background: ${STARTUP_WINDOW_BACKGROUNDS[theme === 'dark' ? 'dark' : 'light']};
+  color: ${theme === 'dark' ? '#d4d4d8' : '#52525b'};
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   line-height: 1;
 }
-body {
+${
+    colorScheme === 'light dark'
+        ? `@media (prefers-color-scheme: dark) {
+  html,
+  body {
+    background: ${STARTUP_WINDOW_BACKGROUNDS.dark};
+    color: #d4d4d8;
+  }
+}
+`
+        : ''
+}body {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -28,46 +55,30 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  width: 128px;
-  height: 43px;
-  min-height: 43px;
-  font-size: 13px;
-  line-height: 13px;
+  gap: 0.625rem;
+  font-size: 0.8125rem;
 }
 .spinner {
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
+  box-sizing: border-box;
+  width: 1.25rem;
+  height: 1.25rem;
   border-radius: 999px;
-  background: conic-gradient(
-    from 0deg,
-    rgba(0, 0, 0, 0.12) 0deg,
-    rgba(0, 0, 0, 0.12) 260deg,
-    rgba(0, 0, 0, 0.5) 360deg
-  );
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
-  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
+  border: 0.1875rem solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
   animation: spin 1s linear infinite;
-  will-change: transform;
-  transform: translateZ(0);
 }
 @keyframes spin {
-  from { transform: translateZ(0) rotate(0deg); }
-  to { transform: translateZ(0) rotate(360deg); }
+  to { transform: rotate(360deg); }
 }
-.text {
-  height: 13px;
-  margin: 0;
-  font-weight: 400;
-  letter-spacing: 0.2px;
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
 }
 </style>
 </head>
 <body>
 <main class="loader" role="status" aria-live="polite">
   <div class="spinner" aria-hidden="true"></div>
-  <div class="text">Loading...</div>
+  <div>Loading…</div>
 </main>
 </body>
 </html>`;
@@ -75,7 +86,7 @@ body {
 
 export async function loadStartupPlaceholder(
     window: BrowserWindow,
-    options: {
+    options: IStartupAppearance & {
         title: string;
         logger: Pick<ILogger, 'warn'>;
     },
@@ -88,7 +99,7 @@ export async function loadStartupPlaceholder(
 
         await window.webContents.executeJavaScript(`
             document.open();
-            document.write(${JSON.stringify(buildStartupPlaceholderHtml(options.title))});
+            document.write(${JSON.stringify(buildStartupPlaceholderHtml(options.title, options))});
             document.close();
         `);
     } catch (error) {

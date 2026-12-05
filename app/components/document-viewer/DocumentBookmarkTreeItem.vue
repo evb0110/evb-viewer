@@ -264,10 +264,9 @@ function handleDrop(event: DragEvent) {
     cursor: pointer;
     border: 1px solid transparent;
     transition:
-        background-color 0.15s,
-        border-color 0.15s,
-        color 0.15s,
-        outline-color 0.15s;
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard),
+        color var(--app-transition-standard);
     user-select: none;
     outline: none;
 }
@@ -277,7 +276,8 @@ function handleDrop(event: DragEvent) {
 }
 
 .document-bookmark-item__row:focus-visible {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-primary) 35%, transparent 65%);
+    outline: 2px solid var(--app-toolbar-focus-ring);
+    outline-offset: -4px;
 }
 
 .document-bookmark-item__row.is-active {
@@ -287,21 +287,36 @@ function handleDrop(event: DragEvent) {
 }
 
 .document-bookmark-item__row.is-selected {
-    border-color: color-mix(in srgb, var(--ui-primary) 24%, var(--ui-border) 76%);
-    background: color-mix(in srgb, var(--ui-primary) 10%, var(--app-sidebar-bg) 90%);
-    outline: 1px solid color-mix(in srgb, var(--ui-primary) 28%, transparent 72%);
-    outline-offset: -1px;
+    border-color: var(--app-choice-selected-border);
+    background: var(--app-choice-selected-bg);
 }
 
 .document-bookmark-item__row.is-active.is-selected {
-    border-color: color-mix(in srgb, var(--ui-primary) 36%, var(--app-control-active-border) 64%);
-    background: color-mix(in srgb, var(--ui-primary) 12%, var(--app-sidebar-bg) 88%);
-    outline-color: color-mix(in srgb, var(--ui-primary) 42%, transparent 58%);
+    background: var(--app-control-active-bg);
 }
 
 .document-bookmark-item__row.is-editing {
     border-color: var(--app-control-active-border);
     background: var(--app-control-active-bg);
+}
+
+@media (forced-colors: active) {
+    .document-bookmark-item__row.is-active,
+    .document-bookmark-item__row.is-selected {
+        border-color: currentcolor;
+    }
+
+    .document-bookmark-item__row.is-selected {
+        border-style: dashed;
+    }
+
+    .document-bookmark-item__row.is-active.is-selected {
+        border-inline-start-style: solid;
+    }
+
+    .document-bookmark-item__row:focus-visible {
+        outline-color: Highlight;
+    }
 }
 
 .document-bookmark-item__row.is-dragging {
@@ -415,7 +430,7 @@ function handleDrop(event: DragEvent) {
     justify-content: center;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.15s;
+    transition: opacity var(--app-transition-standard);
 }
 
 .pdf-bookmark-item-actions-trigger:hover {

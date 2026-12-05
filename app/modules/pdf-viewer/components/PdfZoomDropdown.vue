@@ -151,7 +151,7 @@
                                 <span class="zoom-toggle-icon-badge">
                                     <UIcon
                                         name="i-ph-book-open"
-                                        class="size-4"
+                                        class="zoom-toggle-icon"
                                     />
                                     <span class="zoom-badge">1</span>
                                 </span>
@@ -376,7 +376,7 @@ function selectCustomZoomInput(event: FocusEvent) {
     width: 100%;
     min-width: 100%;
     max-width: 100%;
-    height: var(--toolbar-control-height, 2.25rem);
+    height: var(--toolbar-control-height, var(--app-toolbar-control-size));
     background: transparent;
     border: 1px solid transparent;
     border-radius: var(--pdf-toolbar-zoom-display-radius, 0);
@@ -387,7 +387,7 @@ function selectCustomZoomInput(event: FocusEvent) {
 }
 
 .zoom-controls-display:disabled {
-    opacity: 0.5;
+    opacity: var(--app-toolbar-control-disabled-opacity);
 }
 
 .zoom-controls-display:focus {
@@ -395,7 +395,7 @@ function selectCustomZoomInput(event: FocusEvent) {
 }
 
 .zoom-controls-display:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+    @include app.focus-ring-inset;
 }
 
 .zoom-controls-display:hover:not(:disabled) {
@@ -418,7 +418,7 @@ function selectCustomZoomInput(event: FocusEvent) {
 }
 
 .zoom-dropdown {
-    padding: 0.375rem;
+    padding: var(--app-space-lg);
     width: max-content;
     min-width: min(var(--app-pdf-zoom-menu-width), var(--app-overlay-viewport-width));
     max-width: var(--app-overlay-viewport-width);
@@ -428,13 +428,13 @@ function selectCustomZoomInput(event: FocusEvent) {
 .zoom-divider {
     height: var(--app-zoom-menu-separator-height);
     background-color: var(--app-toolbar-separator);
-    margin: 0.375rem 0;
+    margin: var(--app-space-lg) 0;
 }
 
 .zoom-chip-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.125rem;
+    gap: var(--app-space-3xs);
 }
 
 .zoom-chip,
@@ -443,9 +443,9 @@ function selectCustomZoomInput(event: FocusEvent) {
     align-items: center;
     justify-content: center;
     min-height: var(--app-zoom-control-min-height);
-    padding: 0 0.375rem;
+    padding: 0 var(--app-space-lg);
     border: 1px solid transparent;
-    border-radius: 0.375rem;
+    border-radius: var(--app-radius-md);
     background: transparent;
     color: var(--app-toolbar-control-inactive-fg);
     font-size: var(--app-text-size-body-sm);
@@ -464,22 +464,21 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-chip.is-active,
 .zoom-toggle-btn.is-active {
-    background-color: var(--app-toolbar-control-active-bg);
-    border-color: var(--app-toolbar-control-active-border);
-    color: var(--app-toolbar-control-hover-fg);
-    font-weight: 600;
+    background-color: var(--app-control-active-bg);
+    border-color: var(--app-control-active-border);
+    color: var(--ui-text);
+    font-weight: var(--app-font-weight-semibold);
 }
 
 .zoom-chip.is-active:hover,
 .zoom-toggle-btn.is-active:hover {
-    background-color: var(--app-toolbar-control-active-hover-bg);
-    border-color: var(--app-toolbar-control-active-hover-border);
+    background-color: var(--app-control-active-hover-bg);
+    border-color: var(--app-control-active-hover-border);
 }
 
 .zoom-chip:focus-visible,
 .zoom-toggle-btn:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+    @include app.focus-ring-inset;
 }
 
 .zoom-chip-custom {
@@ -498,7 +497,8 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-chip-custom:focus-within {
     border-color: var(--app-toolbar-focus-ring);
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+
+    @include app.focus-ring-inset;
 }
 
 .zoom-chip-custom-input {
@@ -511,13 +511,13 @@ function selectCustomZoomInput(event: FocusEvent) {
     font-size: var(--app-text-size-body-sm);
     font-variant-numeric: tabular-nums;
     color: var(--ui-text);
-    padding: 0 0.875rem 0 0;
+    padding: 0 calc(var(--app-space-9xl) + var(--app-space-3xs)) 0 0;
     outline: none;
 }
 
 .zoom-chip-custom-suffix {
     position: absolute;
-    right: 0.375rem;
+    right: var(--app-space-lg);
     top: 50%;
     transform: translateY(-50%);
     font-size: var(--app-text-size-micro);
@@ -528,7 +528,7 @@ function selectCustomZoomInput(event: FocusEvent) {
 .zoom-toggle-group {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
-    gap: 0.125rem;
+    gap: var(--app-space-3xs);
 }
 
 .zoom-toggle-group--fit {
@@ -549,9 +549,9 @@ function selectCustomZoomInput(event: FocusEvent) {
 }
 
 .zoom-toggle-btn {
-    gap: 0.375rem;
+    gap: var(--app-space-lg);
     min-width: 0;
-    padding: 0.25rem 0.5rem;
+    padding: var(--app-space-sm) var(--app-space-3xl);
 }
 
 .zoom-toggle-icon {
@@ -576,21 +576,21 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-badge {
     position: absolute;
-    top: -0.125rem;
-    right: -0.3125rem;
+    top: calc(-1 * var(--app-space-3xs));
+    right: calc(var(--app-space-6xl) / -2);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 0.75rem;
-    height: 0.75rem;
-    padding: 0 0.125rem;
+    min-width: var(--app-space-9xl);
+    height: var(--app-space-9xl);
+    padding: 0 var(--app-space-3xs);
     border-radius: var(--app-radius-full);
     border: 1px solid var(--ui-border);
     background: var(--ui-bg);
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-tiny);
     line-height: 1;
-    font-weight: 700;
+    font-weight: var(--app-font-weight-bold);
 }
 
 .zoom-toggle-btn.is-active .zoom-badge {
@@ -603,31 +603,7 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-controls-skeleton {
     width: var(--app-control-height-md);
-    max-width: 100%;
-    height: var(--app-space-lg);
-    border-radius: var(--app-radius-xs);
-    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
-    animation: zoom-controls-skeleton-pulse 1.4s ease-in-out infinite;
-}
 
-@keyframes zoom-controls-skeleton-pulse {
-    0%,
-    100% {
-        opacity: 0.55;
-    }
-
-    50% {
-        opacity: 1;
-    }
-}
-
-html.app-low-graphics .zoom-controls-skeleton {
-    animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .zoom-controls-skeleton {
-        animation: none;
-    }
+    @include app.toolbar-skeleton-pulse;
 }
 </style>

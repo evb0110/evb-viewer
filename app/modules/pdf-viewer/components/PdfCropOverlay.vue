@@ -113,6 +113,12 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
     animation: crop-hint-enter 180ms ease-out;
 }
 
+@media (prefers-reduced-motion: reduce) {
+    .crop-hint {
+        animation: none;
+    }
+}
+
 @keyframes crop-hint-enter {
     from {
         opacity: 0;

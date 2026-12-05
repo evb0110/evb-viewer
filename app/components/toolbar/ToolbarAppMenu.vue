@@ -43,7 +43,7 @@
                 <UIcon
                     v-if="isPreparingCurrentPagePrint"
                     name="i-ph-circle-notch"
-                    class="app-menu-icon toolbar-menu-icon animate-spin"
+                    class="app-menu-icon toolbar-menu-icon animate-spin motion-reduce:animate-none"
                 />
                 <PrintCurrentPageIcon
                     v-else
@@ -925,8 +925,6 @@ function getMenuShortcut(item: unknown) {
 </script>
 
 <style lang="scss">
-@use '@app/assets/css/toolbar-menu-shared';
-
 .app-menu {
     z-index: var(--app-z-menu);
     min-width: min(var(--app-toolbar-app-menu-min-width), var(--app-floating-panel-viewport-width));
@@ -951,7 +949,7 @@ function getMenuShortcut(item: unknown) {
     display: inline-flex;
     align-items: center;
     gap: var(--app-toolbar-group-gap);
-    height: var(--toolbar-control-height, 2.25rem);
+    height: var(--toolbar-control-height, var(--app-toolbar-control-size));
 }
 
 .app-menu-trigger {
@@ -960,7 +958,7 @@ function getMenuShortcut(item: unknown) {
     gap: var(--app-space-sm);
     min-width: 0;
     max-width: min(var(--app-toolbar-app-menu-trigger-max-width), var(--app-toolbar-app-menu-trigger-max-viewport-width));
-    height: var(--toolbar-control-height, 2.25rem);
+    height: var(--toolbar-control-height, var(--app-toolbar-control-size));
     padding: 0 var(--app-space-3xl) 0 var(--app-toolbar-control-padding-x);
     border: 1px solid transparent;
     border-radius: var(--app-toolbar-button-radius);
@@ -1002,8 +1000,7 @@ function getMenuShortcut(item: unknown) {
 }
 
 .app-menu-trigger:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
-    outline: none;
+    @include app.focus-ring-inset;
 }
 
 .app-menu-trigger-chevron {

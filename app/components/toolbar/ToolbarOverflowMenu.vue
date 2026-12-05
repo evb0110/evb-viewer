@@ -27,7 +27,7 @@
                     <UIcon
                         v-if="isPreparingCurrentPagePrint"
                         name="i-ph-circle-notch"
-                        class="overflow-menu-icon toolbar-menu-icon animate-spin"
+                        class="overflow-menu-icon toolbar-menu-icon animate-spin motion-reduce:animate-none"
                     />
                     <PrintCurrentPageIcon
                         v-else
@@ -793,8 +793,6 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 </script>
 
 <style lang="scss">
-@use '@app/assets/css/toolbar-menu-shared';
-
 .overflow-menu {
     min-width: min(var(--app-toolbar-overflow-menu-min-width), var(--app-floating-panel-viewport-width));
 }
@@ -823,6 +821,12 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     animation: overflow-menu-running-pulse 1.4s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+    .overflow-menu-running-dot {
+        animation: none;
+    }
+}
+
 @keyframes overflow-menu-running-pulse {
     50% {
         opacity: 0.45;
@@ -840,8 +844,8 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 
 <style lang="scss" scoped>
 .toolbar-icon-button {
-    width: var(--toolbar-control-height, 2.25rem);
-    height: var(--toolbar-control-height, 2.25rem);
+    width: var(--toolbar-control-height, var(--app-toolbar-control-size));
+    height: var(--toolbar-control-height, var(--app-toolbar-control-size));
     border: 1px solid transparent;
     border-radius: var(--app-toolbar-button-radius);
     color: var(--app-toolbar-control-inactive-fg);

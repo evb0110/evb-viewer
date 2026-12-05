@@ -83,6 +83,17 @@ function activate() {
     box-shadow: inset 0 0 0 2px var(--app-document-search-result-focus-ring);
 }
 
+@media (forced-colors: active) {
+    .document-search-result.is-active {
+        border-color: currentcolor;
+    }
+
+    .document-search-result:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -4px;
+    }
+}
+
 .document-search-result-meta {
     display: flex;
     align-items: center;
@@ -112,7 +123,7 @@ function activate() {
 
 .document-search-result-highlight {
     padding: 0;
-    border-radius: 0.2rem;
+    border-radius: var(--app-radius-xs);
     background: var(--app-document-search-result-highlight-bg);
     color: var(--ui-text);
     font-weight: 700;

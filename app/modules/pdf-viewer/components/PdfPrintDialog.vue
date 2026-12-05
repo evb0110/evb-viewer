@@ -98,7 +98,7 @@
                 <span class="inline-flex items-center justify-center gap-2">
                     <UIcon
                         :name="isPreparing ? 'i-ph-circle-notch' : 'i-ph-printer'"
-                        :class="['size-4 shrink-0', isPreparing ? 'animate-spin' : '']"
+                        :class="['size-4 shrink-0', {'animate-spin motion-reduce:animate-none': isPreparing}]"
                         aria-hidden="true"
                     />
                     <span>{{ t('print.action') }}</span>
@@ -159,7 +159,6 @@ const summaryId = useId();
 // layout column ~327px, enough for every locale's option names on one line.
 const dialogUi = {
     content: 'max-w-xl',
-    footer: 'justify-end gap-2',
 } as const;
 
 // `min-w-0` lets the button shrink to its column and `text-start` overrides the

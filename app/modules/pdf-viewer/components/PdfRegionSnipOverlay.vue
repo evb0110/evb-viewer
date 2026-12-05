@@ -262,6 +262,19 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
     animation: snip-hint-enter 180ms ease-out;
 }
 
+@media (prefers-reduced-motion: reduce) {
+    .snip-flash {
+        background: transparent;
+        box-shadow: none;
+    }
+
+    .snip-flash,
+    .snip-badge,
+    .snip-hint {
+        animation: none;
+    }
+}
+
 @keyframes snip-flash {
     0% {
         opacity: 1;

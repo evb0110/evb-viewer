@@ -122,7 +122,7 @@
     box-sizing: border-box;
     border-radius: inherit;
     background: var(--app-pdf-page-bg);
-    color: var(--ui-error-600);
+    color: var(--ui-color-error-600);
     text-align: center;
 }
 
@@ -430,8 +430,10 @@
 }
 
 .pdfViewer .pdf-annotation-editor-text-box {
+    --pdf-annotation-text-padding: 0.15em 0.3em;
+
     overflow: hidden;
-    padding: 0.15em 0.3em;
+    padding: var(--pdf-annotation-text-padding);
     border: 0;
     outline: 1px solid transparent;
     font-family: 'EVB Annotation Scripts', 'EVB Annotation Sans', sans-serif;
@@ -476,7 +478,6 @@
     outline-color: var(--app-toolbar-focus-ring);
 }
 
-.pdfViewer .pdf-annotation-editor-note.is-selected,
 .pdfViewer .pdf-annotation-editor-stamp.is-selected {
     border-color: var(--app-toolbar-focus-ring);
 }
@@ -500,27 +501,27 @@
     @include transition-properties($ease-standard, background-color, border-color, transform, opacity);
 }
 
-.pdfViewer .pdf-annotation-editor-note:hover {
+.pdfViewer .pdf-annotation-editor-note:hover,
+.pdfViewer .pdf-annotation-editor-note.is-selected {
     background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--ui-bg) 70%);
     border-color: color-mix(in srgb, var(--annotation-note-color) 75%, var(--ui-border) 25%);
+    opacity: 0.92;
+}
+
+.pdfViewer .pdf-annotation-editor-note:hover {
     transform: translate(-50%, calc(-50% - 1px));
     opacity: 0.95;
 }
 
-.pdfViewer .pdf-annotation-editor-note.is-selected {
-    border-color: color-mix(in srgb, var(--annotation-note-color) 75%, var(--ui-border) 25%);
-    background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--ui-bg) 70%);
-    opacity: 0.92;
-}
-
-.pdfViewer .pdf-annotation-editor-note:focus-visible {
+.pdfViewer .pdf-annotation-editor-note:focus-visible,
+.pdfViewer .pdf-annotation-move-handle:focus-visible {
     outline: 2px solid var(--ui-primary);
     outline-offset: 2px;
 }
 
 .pdfViewer .pdf-annotation-editor-note svg {
-    width: 0.625rem;
-    height: 0.625rem;
+    width: var(--app-space-6xl);
+    height: var(--app-space-6xl);
     flex-shrink: 0;
 }
 
@@ -531,7 +532,7 @@
     min-height: var(--app-pdf-annotation-handle-size);
     padding: 0;
     border: 1px solid currentColor;
-    border-radius: 0.2rem;
+    border-radius: var(--app-radius-xs);
     background: color-mix(in srgb, currentColor 12%, transparent);
     cursor: pointer;
 }
@@ -573,15 +574,10 @@
     touch-action: none;
 }
 
-.pdfViewer .pdf-annotation-move-handle:focus-visible {
-    outline: 2px solid var(--ui-primary);
-    outline-offset: 2px;
-}
-
 .pdfViewer .pdf-annotation-selection-handle {
     position: absolute;
-    width: 0.625rem;
-    height: 0.625rem;
+    width: var(--app-space-6xl);
+    height: var(--app-space-6xl);
     border: 1px solid var(--app-toolbar-focus-ring);
     border-radius: var(--app-pdf-annotation-handle-radius);
     background: var(--ui-bg);

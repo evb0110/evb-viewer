@@ -2,7 +2,6 @@
     <UModal
         :open="open"
         :title="t('assistant.addProvider')"
-        :ui="{footer: 'justify-end'}"
         @update:open="emit('update:open', $event)"
     >
         <template #description>
@@ -45,19 +44,10 @@
                 <div class="add-provider-section">
                     <UFormField :label="t('assistant.displayName')">
                         <div class="display-name-row">
-                            <div class="swatch-row">
-                                <button
-                                    v-for="swatch in accentSwatches"
-                                    :key="swatch"
-                                    type="button"
-                                    class="accent-swatch"
-                                    :class="{'is-selected': accentColor === swatch}"
-                                    :style="{backgroundColor: swatch}"
-                                    :aria-label="t('assistant.accentColor')"
-                                    :aria-pressed="accentColor === swatch"
-                                    @click="accentColor = accentColor === swatch ? '' : swatch"
-                                />
-                            </div>
+                            <SettingsAgentAccentSwatches
+                                :selected-color="accentColor"
+                                @select="accentColor = accentColor === $event ? '' : $event"
+                            />
                             <UInput
                                 v-model="displayName"
                                 :placeholder="driverLabel"
@@ -174,6 +164,7 @@ import {
 } from '@contracts/assistant';
 import {AssistantProviderIcon} from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
+import SettingsAgentAccentSwatches from './SettingsAgentAccentSwatches.vue';
 
 const props = defineProps<{
     open: boolean;
@@ -226,8 +217,6 @@ const DRIVER_COPY = {
         launchArgsHint: 'assistant.codexLaunchArgsHint' | 'assistant.claudeLaunchArgsHint' | 'assistant.piLaunchArgsHint';
     }
 >;
-
-const accentSwatches = ['#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#475569'] as const;
 
 const driver = ref<TAssistantDriver>('codex');
 const displayName = ref('');
@@ -403,25 +392,6 @@ function submit() {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xl);
-}
-
-.swatch-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--app-space-sm);
-}
-
-.accent-swatch {
-    width: var(--app-space-14xl);
-    height: var(--app-space-14xl);
-    border: 2px solid transparent;
-    border-radius: var(--app-radius-full);
-    cursor: pointer;
-}
-
-.accent-swatch.is-selected {
-    outline: 2px solid var(--ui-text);
-    outline-offset: 2px;
 }
 
 .font-mono {

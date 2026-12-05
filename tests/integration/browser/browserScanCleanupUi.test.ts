@@ -1433,8 +1433,13 @@ describe('browser Scan Cleanup workspace', () => {
                     }
                     // Chromium treats a document Playwright served as public and
                     // refuses its connection to the loopback dev server's HMR socket.
+                    // Closing the output tab can also abort an in-flight PDF.js blob XHR.
                     const viteSocket = /WebSocket connection to 'ws:|\[vite\] failed to connect|Failed to send error to Vite server/u;
-                    expect(isolated ? problems : problems.filter((problem) => !viteSocket.test(problem))).toEqual([]);
+                    const closedTabBlobAbort =
+                        /requestfailed: net::ERR_FILE_NOT_FOUND xhr blob:|error: Failed to load resource: net::ERR_FILE_NOT_FOUND/u;
+                    expect(
+                        problems.filter((problem) => !closedTabBlobAbort.test(problem) && (isolated || !viteSocket.test(problem))),
+                    ).toEqual([]);
                     return {
                         engineSha256: stamp.buildIds.nativeBinarySha256s.scanCleanup,
                         images: output.pages.map((outputPage) => outputPage.images.map((image) => image.streamSha256)),

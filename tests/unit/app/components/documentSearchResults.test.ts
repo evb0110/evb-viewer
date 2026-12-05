@@ -18,6 +18,7 @@ const Stub = defineComponent({setup: () => () => h('i')});
 interface ISearchResultsHarnessState {
     results: IDocumentSearchMatch[];
     coverage?: ISearchIndexCoverage;
+    isSearching?: boolean;
     currentResultIndex: number;
     currentResultNavigationId: number;
 }
@@ -58,6 +59,7 @@ async function mountResults(state: ISearchResultsHarnessState, clientHeight: num
                     currentResultIndex: state.currentResultIndex,
                     currentResultNavigationId: state.currentResultNavigationId,
                     searchQuery: 'lezgian',
+                    isSearching: state.isSearching,
                     searchProgress: state.coverage
                         ? {
                               processed: state.coverage.pagesScanned,
@@ -104,6 +106,30 @@ function groupButton(host: HTMLElement, pageNumber: number) {
 }
 
 describe('DocumentSearchResults', () => {
+    it('announces search activity separately from the decorative spinner', async () => {
+        const state = reactive<ISearchResultsHarnessState>({
+            results: [],
+            isSearching: false,
+            currentResultIndex: -1,
+            currentResultNavigationId: 0,
+        });
+        const {host} = await mountResults(state, 120);
+        const status = host.querySelector('[role="status"]');
+        expect(status?.textContent?.trim()).toBe('');
+
+        state.isSearching = true;
+        await nextTick();
+        expect(status?.textContent).toContain('searchResults.searching');
+        const spinner = host.querySelector('.document-search-results-spinner.document-search-results-header-spinner');
+        expect(spinner?.classList.contains('animate-spin')).toBe(true);
+        expect(spinner?.getAttribute('aria-hidden')).toBe('true');
+
+        state.isSearching = false;
+        await nextTick();
+        expect(status?.textContent?.trim()).toBe('');
+        expect(host.querySelector('.animate-spin')).toBeNull();
+    });
+
     it('distinguishes incomplete zero matches and keeps a coverage notice beside matches', async () => {
         const coverage = {
             pageCount: 3,

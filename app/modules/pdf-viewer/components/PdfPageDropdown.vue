@@ -317,14 +317,14 @@ onClickOutside(
         var(--page-separator-width-ch)
         var(--page-total-width-ch);
     align-items: center;
-    padding: 0 0.5rem;
+    padding: 0 var(--app-space-3xl);
     width: min(
         var(--page-display-width-ch),
         var(--app-toolbar-app-menu-trigger-max-width),
         var(--app-toolbar-app-menu-trigger-max-viewport-width)
     );
     min-width: 0;
-    height: var(--toolbar-control-height, 2.25rem);
+    height: var(--toolbar-control-height, var(--app-toolbar-control-size));
     font-family: var(--app-font-mono);
     background: transparent;
     border: 1px solid transparent;
@@ -336,7 +336,7 @@ onClickOutside(
 }
 
 .page-controls-display:disabled {
-    opacity: 0.5;
+    opacity: var(--app-toolbar-control-disabled-opacity);
 }
 
 .page-controls-display.is-loading {
@@ -348,40 +348,17 @@ onClickOutside(
 
 .page-controls-skeleton {
     width: var(--app-control-height-lg);
-    max-width: 100%;
-    height: var(--app-space-lg);
-    border-radius: var(--app-radius-xs);
-    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
-    animation: page-controls-skeleton-pulse 1.4s ease-in-out infinite;
-}
 
-@keyframes page-controls-skeleton-pulse {
-    0%,
-    100% {
-        opacity: 0.55;
-    }
-
-    50% {
-        opacity: 1;
-    }
-}
-
-html.app-low-graphics .page-controls-skeleton {
-    animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .page-controls-skeleton {
-        animation: none;
-    }
+    @include app.toolbar-skeleton-pulse;
 }
 
 .page-controls-display:focus {
     outline: none;
 }
 
-.page-controls-display:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+.page-controls-display:focus-visible,
+.page-controls-display:has(.page-controls-inline-input:focus-visible) {
+    @include app.focus-ring-inset;
 }
 
 .page-controls-display:not(.is-editing):hover:not(:disabled) {

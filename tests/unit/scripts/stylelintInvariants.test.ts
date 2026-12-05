@@ -33,25 +33,77 @@ describe('Stylelint invariants', () => {
         ).resolves.toMatchObject([{rule: 'evb/known-custom-properties'}]);
     });
 
-    it('rejects raw layout dimensions, font sizes, and z-indexes through Stylelint', async () => {
+    const codeFilename = 'app/components/fixture.css';
+
+    it.each(['--ui-shadow-lg', '--ui-border-hover', '--ui-color-primary-400', '--ui-error-50', '--ui-error-400', '--ui-error-600'])(
+        'rejects undefined Nuxt UI token %s',
+        async (token) => {
+            await expect(
+                lintStyle('evb/known-custom-properties', `.fixture { color: var(${token}); }`, codeFilename),
+            ).resolves.toMatchObject([{rule: 'evb/known-custom-properties'}]);
+        },
+    );
+
+    it('recognizes the Nuxt UI error palette and the app foreground override', async () => {
+        await expect(
+            lintStyle(
+                'evb/known-custom-properties',
+                '.fixture { color: var(--ui-primary-fg); border-color: var(--ui-color-error-400) var(--ui-color-error-600); background: var(--ui-color-error-50); }',
+                codeFilename,
+            ),
+        ).resolves.toHaveLength(0);
+    });
+
+    it.each([
+        'width: 12px',
+        'padding: 0.375rem',
+        'padding: 0 0.5rem',
+        'margin: 0 12px',
+        'inset-inline: auto -0.4em',
+        'border-radius: var(--app-radius-xs) / .375rem',
+        'height: var(--toolbar-control-height, 2.25rem)',
+        'min-width: calc(var(--app-toolbar-control-size, 2.25rem) * 2)',
+        'background: #fff',
+        'background: url("icon.svg#arrow") center / contain no-repeat rgb(255 255 255)',
+        'background: var(--app-window-bg, #fff)',
+        'border: 1px solid rgba(0, 0, 0, .2)',
+        'border-inline-end: 1px solid hsl(120 10% 20%)',
+    ])('requires a token for %s', async (declaration) => {
+        await expect(lintStyle('evb/chrome-values', `.fixture { ${declaration}; }`, codeFilename)).resolves.toMatchObject([
+            {rule: 'evb/chrome-values'},
+        ]);
+    });
+
+    it('allows zero, tokens, hairline borders, image data and intrinsic geometry', async () => {
+        const valid = `.fixture {
+            padding: 0 0px .0em -0.0rem;
+            margin: auto var(--app-space-3xl);
+            height: var(--toolbar-control-height, var(--app-toolbar-control-size));
+            width: min(100%, 32rem);
+            min-height: var(--app-content-height, 0px);
+            background: url("icon.svg#abc") center / contain no-repeat;
+            background: linear-gradient(#000, #fff);
+            border: 1px solid color-mix(in oklab, var(--ui-border), transparent);
+            border-block-start: 1px solid currentcolor;
+            mask: linear-gradient(#000, transparent);
+        }`;
+        await expect(lintStyle('evb/chrome-values', valid, codeFilename)).resolves.toHaveLength(0);
+    });
+
+    it('rejects raw font sizes and z-indexes through Stylelint', async () => {
         await expect(
             lintStyle(
                 'declaration-property-value-disallowed-list',
-                '.fixture { width: var(--app-width); font-size: var(--app-font-size); z-index: var(--app-z); }',
-                'app/components/fixture.css',
+                '.fixture { font-size: var(--app-font-size); z-index: var(--app-z); }',
+                codeFilename,
             ),
         ).resolves.toHaveLength(0);
         await expect(
-            lintStyle(
-                'declaration-property-value-disallowed-list',
-                '.fixture { width: 12px; font-size: 1rem; z-index: 2; }',
-                'app/components/fixture.css',
-            ),
-        ).resolves.toHaveLength(3);
+            lintStyle('declaration-property-value-disallowed-list', '.fixture { font-size: 1rem; z-index: 2; }', codeFilename),
+        ).resolves.toHaveLength(2);
     });
 
     it('requires tokens for literal foreground, background, and border colors', async () => {
-        const codeFilename = 'app/components/fixture.css';
         const rawColors = `.fixture {
             color: red;
             background-color: #fff;
@@ -74,7 +126,11 @@ describe('Stylelint invariants', () => {
         expect(valid.results.flatMap((result) => result.warnings)).toEqual([]);
 
         const tokenSheet = await stylelint.lint({
-            code: ':root { color: #ffffff; }',
+            code: `:root {
+                color: #ffffff;
+                background: #ffffff;
+                padding: 0.375rem;
+            }`,
             codeFilename: 'app/assets/css/main.css',
             config: stylelintConfig,
         });

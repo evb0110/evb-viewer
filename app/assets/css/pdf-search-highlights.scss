@@ -19,7 +19,7 @@
 }
 
 .pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.end {
-    border-radius: 0 2px 2px 0;
+    border-radius: 0 var(--app-pdf-search-highlight-radius) var(--app-pdf-search-highlight-radius) 0;
 }
 
 .pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.middle {

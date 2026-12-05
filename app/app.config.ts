@@ -49,7 +49,10 @@ export default defineAppConfig({
             warning: 'i-ph-warning',
         },
         modal: {
-            slots: {body: 'app-scrollbar'},
+            slots: {
+                body: 'app-scrollbar',
+                footer: 'justify-end gap-2',
+            },
             variants: {
                 scrollable: {
                     false: {

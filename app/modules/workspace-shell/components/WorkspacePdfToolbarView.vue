@@ -420,6 +420,12 @@ function handleOpenOcr() {
     pointer-events: none;
 }
 
+@media (prefers-reduced-motion: reduce) {
+    .scan-cleanup-running-dot {
+        animation: none;
+    }
+}
+
 @keyframes scan-cleanup-pulse {
     50% {
         opacity: 0.45;

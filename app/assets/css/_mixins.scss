@@ -3,3 +3,46 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+@mixin focus-ring-forced-colors($offset: -2px) {
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: $offset;
+    }
+}
+
+@mixin focus-ring-inset {
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @include focus-ring-forced-colors;
+}
+
+@mixin toolbar-skeleton-pulse {
+    max-width: 100%;
+    height: var(--app-space-lg);
+    border-radius: var(--app-radius-xs);
+    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
+    animation: toolbar-skeleton-pulse var(--app-animation-duration-skeleton) ease-in-out infinite;
+
+    @at-root {
+        @keyframes toolbar-skeleton-pulse {
+            0%,
+            100% {
+                opacity: 0.55;
+            }
+
+            50% {
+                opacity: 1;
+            }
+        }
+    }
+
+    html.app-low-graphics & {
+        animation: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        animation: none;
+    }
+}

@@ -1,5 +1,0 @@
-// Shared toolbar-menu rules are emitted once globally via `toolbar-menu.scss`
-// (registered in `nuxt.config.ts`) so component style blocks do not duplicate
-// them inline in `<head>`. Keep this zero-output partial until all component
-// `@use '@app/assets/css/toolbar-menu-shared'` imports are removed.
-@use './transitions' as *;

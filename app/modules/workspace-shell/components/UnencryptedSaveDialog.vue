@@ -2,7 +2,7 @@
     <UModal
         :open="open"
         :title="t('errors.save.unencryptedTitle')"
-        :ui="{content: 'unencrypted-save-dialog', footer: 'justify-end gap-2'}"
+        :ui="{content: 'unencrypted-save-dialog'}"
         @update:open="handleOpenUpdate"
     >
         <template #description>
