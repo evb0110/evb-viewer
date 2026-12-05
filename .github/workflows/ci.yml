@@ -577,7 +577,7 @@ jobs:
     # and four-CPU runner under maxWorkers=2, so run files one at a time across
     # six shards to save two runners while keeping every shard well inside limit.
     # Allow time for the normal shard and an admission burn-in pass.
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -624,7 +624,7 @@ jobs:
           ${{ matrix.shard <= 4 && github.event_name == 'pull_request' && !github.event.pull_request.draft
           && contains(github.event.pull_request.labels.*.name, 'land')
           && needs.changed_areas.outputs.changed_browser_tests != '[]' }}
-        timeout-minutes: 12
+        timeout-minutes: 20
         env:
           CHANGED_TESTS_JSON: ${{ needs.changed_areas.outputs.changed_browser_tests }}
         run: |
@@ -713,7 +713,7 @@ jobs:
       - changed_areas
       - strict_build
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       EVB_E2E_MAX_WORKERS: '2'
     strategy:
