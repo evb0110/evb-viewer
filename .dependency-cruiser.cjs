@@ -89,7 +89,16 @@ for (const [source, allowed] of [
     ['packages/scan-cleanup', ['scan-cleanup', 'contracts']],
     ['packages/chrome-extension', ['chrome-extension', 'contracts']],
     ['packages/document-store', ['document-store']],
-    ['packages/node-runtime', ['node-runtime', 'contracts', 'pdf-core/qpdfCommands.ts']],
+    [
+        'packages/node-runtime',
+        [
+            'node-runtime',
+            'contracts',
+            'pdf-core/qpdfCommands.ts',
+            'pdf-core/qpdfPositionalFileSystem.ts',
+            'wasm-runtime/wasmJobTelemetry.ts',
+        ],
+    ],
 ]) {
     addZone(
         source,
@@ -321,7 +330,8 @@ boundaryRules.push(
             pathNot:
                 '^(?:packages/wasm-runtime/|app/platform/browser/nativeWasmTool\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
         },
-        to: {path: '^packages/wasm-runtime/'},
+        // Every WASM host owner keeps its own local job telemetry.
+        to: {path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$'},
     },
 );
 module.exports = {

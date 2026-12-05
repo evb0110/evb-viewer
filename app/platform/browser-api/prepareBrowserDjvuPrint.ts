@@ -43,9 +43,12 @@ export async function prepareBrowserDjvuPrint(
     const cancellation = new AbortController();
     printCancellations.set(jobId, cancellation);
     const {signal} = cancellation;
-    const convertedPath = await createPrintDocument(`${baseName}-print.pdf`);
+    // Every ref this print owns until it is published; creation is inside, so a rejection still unregisters cancellation.
+    let convertedPath: TDocumentRef | null = null;
     let printablePath: TDocumentRef | null = null;
+    let published = false;
     try {
+        convertedPath = await createPrintDocument(`${baseName}-print.pdf`);
         // Canceled while its output was being created: no conversion starts.
         signal.throwIfAborted();
         const converted = await runBrowserDjvuConversion(
@@ -83,6 +86,7 @@ export async function prepareBrowserDjvuPrint(
             printablePath = laidOut.ref;
         }
         signal.throwIfAborted();
+        published = true;
         return {
             success: true,
             jobId,
@@ -100,9 +104,10 @@ export async function prepareBrowserDjvuPrint(
         };
     } finally {
         printCancellations.delete(jobId);
-        // A canceled print publishes nothing; otherwise only the laid-out copy outlives preparation.
+        // The conversion sink promotes its output to durable, so every owned ref but the published one is removed here:
+        // a failed or canceled print publishes nothing, and a laid-out print outlives only as its laid-out copy.
         for (const path of new Set([convertedPath, printablePath])) {
-            if (path && (signal.aborted || path !== printablePath)) {
+            if (path && !(published && path === printablePath)) {
                 await browserDocumentStore.remove(path).catch(() => undefined);
             }
         }

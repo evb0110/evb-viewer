@@ -1,27 +1,20 @@
 /**
  * Viewer behavior checks use observations of the rendered document.
  * Internal state can be compared against those observations.
- *
- * Each id names the contract statement it checks. `S0-viewer-settled` is the
- * contract's Settled definition: a viewer that does not settle within the
- * bound has failed, and checking is not skipped.
  */
-export type TViewerInvariantId =
-    | 'A1-annotation-normalized-drift'
-    | 'A1-annotation-page-containment'
-    | 'A2-note-window-follows-anchor'
-    | 'A2-note-window-over-chrome'
-    | 'C2-renderer-diagnostics-clean'
-    | 'L1-fit-mode-scroll-range'
-    | 'R1-toolbar-page-visible'
-    | 'S0-viewer-settled';
+import type {TViewerInvariantId, TViewerUnresolvedId} from '@contracts/diagnostics/viewerBugReport';
 
 /**
- * An observation the contract has not decided yet. It is reported so a reader
- * of a bug bundle can see it, and it is never a violation: an undecided rule
- * cannot establish a defect.
+ * Each id names the contract statement it checks. `S0-viewer-settled` is the
+ * contract's Settled definition: a viewer that does not settle within the
+ * bound has failed, and checking is not skipped. The bug report export
+ * allowlists exactly these ids, so the list lives with that contract.
+ *
+ * An unresolved id is an observation the contract has not decided yet. It is
+ * reported so a reader of a bug bundle can see it, and it is never a
+ * violation: an undecided rule cannot establish a defect.
  */
-export type TViewerUnresolvedId = 'A2-anchor-offscreen';
+export type {TViewerInvariantId, TViewerUnresolvedId};
 
 export type TViewerViewMode = 'facing' | 'facing-first-single' | 'single';
 export type TViewerZoomMode = 'custom' | 'fit-height' | 'fit-width';

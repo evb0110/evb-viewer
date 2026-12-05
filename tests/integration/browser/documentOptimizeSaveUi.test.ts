@@ -18,6 +18,12 @@ import type {IPdfOptimizeCandidateResult, IPdfOptimizeOptions, IPdfOptimizeResul
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {PDF_OPTIMIZE_PRESET_SETTINGS, resolvePdfOptimizeSettings} from '@pdf-core/pdfOptimization';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import {
+    observeOptimizeDraft,
+    readOptimizeDraftPixels,
+    readOptimizeDraftProbe,
+    releaseFirstOptimizeDraftEncode,
+} from '@tests/helpers/observeOptimizeDraft';
 import {chromium, type BrowserContext, type Page} from 'playwright';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
@@ -364,6 +370,55 @@ describe('browser document lifecycle UI', () => {
             await dialog.getByTestId('optimize-pdf-custom-toggle').click();
             await dialog.getByTestId('optimize-pdf-dpi-original').click();
             await expect.poll(() => dialog.getByTestId('optimize-pdf-custom-badge').isVisible()).toBe(true);
+            stage = 'previewing JPEG quality on the last saved revision';
+            await page.evaluate(observeOptimizeDraft);
+            const slider = dialog.getByTestId('optimize-pdf-quality');
+            const thumb = slider.getByRole('slider');
+            const track = slider.locator('[data-slot="track"]');
+            await thumb.scrollIntoViewIfNeeded();
+            const start = (await thumb.boundingBox())!;
+            const bounds = (await track.boundingBox())!;
+            const y = start.y + start.height / 2;
+            await page.mouse.move(start.x + start.width / 2, y);
+            await page.mouse.down();
+            await page.mouse.move(bounds.x + bounds.width * 0.3, y, {steps: 5});
+            await page.mouse.up();
+            await expect.poll(async () => (await page.evaluate(readOptimizeDraftProbe)).qualities.length).toBe(1);
+            await thumb.press('ArrowRight');
+            const finalQuality = Number(await thumb.getAttribute('aria-valuenow'));
+            const draft = dialog.getByTestId('optimize-pdf-draft');
+            const after = draft.getByTestId('optimize-pdf-preview-after');
+            expect(await draft.innerText()).toContain('Draft preview · page 1');
+            expect(await draft.innerText()).toContain('JPEG quality sample');
+            expect(await draft.innerText()).toContain('Last saved revision');
+            expect(await draft.getByTestId('optimize-pdf-preview-page').count()).toBe(0);
+            expect(await after.count()).toBe(0);
+            expect(await dialog.getByTestId('optimize-pdf-save-copy').count()).toBe(0);
+            await page.evaluate(releaseFirstOptimizeDraftEncode);
+            await after.waitFor();
+            const firstPixels = await page.evaluate(readOptimizeDraftPixels);
+            const firstDraft = await page.evaluate(readOptimizeDraftProbe);
+            expect(firstDraft.qualities).toHaveLength(2);
+            expect(firstDraft.qualities[0]).not.toBe(finalQuality);
+            expect(firstDraft.qualities[1]).toBe(finalQuality);
+            expect(firstDraft.afterUrls).toHaveLength(1);
+            expect(firstDraft.samples).toBe(1);
+
+            // Return to the preset quality so the existing full-Optimize proof uses its original settings.
+            const defaultQuality = PDF_OPTIMIZE_PRESET_SETTINGS.highQuality.jpegQuality;
+            for (let quality = finalQuality; quality < defaultQuality; quality += 1) {
+                await thumb.press('ArrowRight');
+            }
+            await expect.poll(() => thumb.getAttribute('aria-valuenow')).toBe(String(defaultQuality));
+            await after.waitFor();
+            expect(await page.evaluate(readOptimizeDraftPixels)).not.toEqual(firstPixels);
+            expect((await page.evaluate(readOptimizeDraftProbe)).samples).toBe(1);
+            expect(Buffer.from(await readOriginal())).toEqual(original);
+            expect(await dialog.getByTestId('optimize-pdf-dirty-note').isVisible()).toBe(true);
+            expect((await readLog()).pickerCalls).toEqual([]);
+            expect((await readLog()).prepares).toEqual([]);
+
+            stage = 'optimizing (Keep original)';
             await dialog.getByTestId('optimize-pdf-submit').click();
             await dialog.getByTestId('optimize-pdf-ready').waitFor({timeout: 120_000});
             let log = await readLog();

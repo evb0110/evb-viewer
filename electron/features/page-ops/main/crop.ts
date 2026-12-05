@@ -1,17 +1,15 @@
-import {rm, stat, writeFile} from 'fs/promises';
-import {join} from 'path';
+import {stat} from 'fs/promises';
 import type {ICropMargins, IPageGeometry} from '@contracts/shared';
 import {normalizeCropMargins} from '@contracts/shared';
-import {decodePageGeometry} from '@contracts/decodePageGeometry';
+import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
+import {requirePageIndex} from '@contracts/pageNumbers';
 import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
 import {getErrorMessage} from '@electron/utils/error';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {mainJobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
 import {PdfPageOpsCapabilityError, type TPdfPageOpsCapabilityErrorCode} from '@contracts/pageOpsErrors';
 
 const PAGE_GEOMETRY_NATIVE_TIMEOUT_MS = 2 * 60 * 1000;
@@ -83,7 +81,7 @@ function createNativePageGeometryFailure(error: unknown) {
 async function appendPageCropMutations(
     operation: 'crop' | 'remove-crop',
     pdfPath: string,
-    mutations: Record<string, unknown>,
+    mutations: TDesktopPageOpsMutations,
     options: {
         signal?: AbortSignal;
         brokerRun?: IJobBrokerRunContext;
@@ -99,25 +97,17 @@ async function appendPageCropMutations(
         );
     }
 
-    const tempDir = await createManagedScratchTempDir('pdf-page-ops-', getAppTempDir());
-    const mutationsPath = join(tempDir, 'mutations.json');
     try {
-        await writeFile(mutationsPath, JSON.stringify(mutations), 'utf8');
-        await runNativeToolCommand(
+        await runDesktopPageOpsWasm(
             binaryPath,
-            [
-                'save-mutations',
-                '--input',
-                pdfPath,
-                '--output',
-                pdfPath,
-                '--mutations-file',
-                mutationsPath,
-                '--modified-at',
-                createNativeModifiedAt(),
-                '--append',
-                '--append-in-place',
-            ],
+            {
+                kind: 'saveMutations',
+                inputPath: pdfPath,
+                outputPath: pdfPath,
+                mutations,
+                modifiedAt: createNativeModifiedAt(),
+                mode: 'in-place',
+            },
             {
                 timeoutMs: PAGE_GEOMETRY_NATIVE_TIMEOUT_MS,
                 commandLabel: `evb-pdf-page-ops(${operation})`,
@@ -144,11 +134,6 @@ async function appendPageCropMutations(
                 cause: error,
             },
         );
-    } finally {
-        await rm(tempDir, {
-            recursive: true,
-            force: true,
-        }).catch(() => undefined);
     }
 }
 
@@ -166,7 +151,7 @@ export async function cropPages(
             workingCopyPath,
             {
                 pageCrops: pages.map((page) => ({
-                    pageIndex: page - 1,
+                    pageIndex: requirePageIndex(page - 1),
                     top: normalizedMargins.top,
                     bottom: normalizedMargins.bottom,
                     left: normalizedMargins.left,
@@ -188,7 +173,7 @@ export async function removeCropFromPages(workingCopyPath: string, pages: number
             'remove-crop',
             workingCopyPath,
             {
-                pageCropRemovals: pages.map((page) => page - 1),
+                pageCropRemovals: pages.map((page) => requirePageIndex(page - 1)),
             },
             {
                 ...(signal ? {signal} : {}),
@@ -215,20 +200,17 @@ export async function getPageGeometry(
     }
 
     try {
-        const args = ['page-geometry', '--input', workingCopyPath, '--page', String(pageNumber)];
-        const {stdout} = await runNativeToolCommand(binaryPath, args, {
-            timeoutMs: PAGE_GEOMETRY_NATIVE_TIMEOUT_MS,
-            maxStdoutBytes: PAGE_GEOMETRY_MAX_OUTPUT_BYTES,
-            maxStderrBytes: PAGE_GEOMETRY_MAX_OUTPUT_BYTES,
-            rejectOnStdoutTruncation: true,
-            commandLabel: 'evb-pdf-page-ops(page-geometry)',
-            ...(signal ? {signal} : {}),
-        });
+        const result = await runDesktopPageOpsWasm(
+            binaryPath,
+            {kind: 'pageGeometry', inputPath: workingCopyPath, pageNumber},
+            {
+                timeoutMs: PAGE_GEOMETRY_NATIVE_TIMEOUT_MS,
+                maxResponseBytes: PAGE_GEOMETRY_MAX_OUTPUT_BYTES,
+                commandLabel: 'evb-pdf-page-ops(page-geometry)',
+                ...(signal ? {signal} : {}),
+            },
+        );
         throwIfAborted(signal);
-        const result = decodePageGeometry(JSON.parse(stdout));
-        if (!result) {
-            throw new Error('Native page geometry returned an invalid result');
-        }
         return result;
     } catch (error) {
         if (isAbortError(error) || signal?.aborted) {

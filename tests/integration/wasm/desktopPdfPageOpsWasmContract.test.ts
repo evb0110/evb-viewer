@@ -1,12 +1,13 @@
-import {access, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {access, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
+import {requirePageIndex} from '@contracts/pageNumbers';
 import {afterAll, afterEach, describe, expect, it} from 'vitest';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {createMultiPagePdf, runQpdf, TIMEOUT_MS} from '../pdfPageOpsWasmFixture';
 import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
 
@@ -48,31 +49,23 @@ describe('desktop PageOps WASM contract', () => {
             await createMultiPagePdf(pdfB, 2);
 
             // delete-pages with output aliasing input
-            const pagesFile = join(tempRoot, 'delete.txt');
-            await writeFile(pagesFile, '2\n', 'utf8');
-            await runNativeToolCommand(wasmPath, ['delete-pages', '--input', pdfA, '--output', pdfA, '--pages-file', pagesFile]);
+            await runDesktopPageOpsWasm(wasmPath, {kind: 'deletePages', inputPath: pdfA, outputPath: pdfA, pages: [2]});
             expect((await PDFDocument.load(await readFile(pdfA))).getPageCount()).toBe(2);
             await runQpdf({command: 'check', inputPath: pdfA});
 
             // merge-pages
             const merged = join(tempRoot, 'merged.pdf');
-            await runNativeToolCommand(wasmPath, ['merge-pages', '--input', pdfA, '--source', pdfB, '--output', merged]);
+            await runDesktopPageOpsWasm(wasmPath, {kind: 'mergePages', inputPath: pdfA, sourcePaths: [pdfB], outputPath: merged});
             expect((await PDFDocument.load(await readFile(merged))).getPageCount()).toBe(4);
 
             // page-geometry
-            const geomRes = await runNativeToolCommand(wasmPath, ['page-geometry', '--input', merged, '--page', '2']);
-            const geom = JSON.parse(geomRes.stdout) as {
-                mediaBox: {
-                    width: number;
-                    height: number;
-                };
-            };
+            const geom = await runDesktopPageOpsWasm(wasmPath, {kind: 'pageGeometry', inputPath: merged, pageNumber: 2});
             expect(geom.mediaBox.width).toBe(400);
             expect(geom.mediaBox.height).toBe(600);
 
             // page-sizes --metadata-only
             const sizesPath = join(tempRoot, 'sizes.jsonl');
-            await runNativeToolCommand(wasmPath, ['page-sizes', '--input', merged, '--output', sizesPath, '--metadata-only']);
+            await runDesktopPageOpsWasm(wasmPath, {kind: 'pageSizes', inputPath: merged, outputPath: sizesPath, metadataOnly: true});
             const sizeLines = (await readFile(sizesPath, 'utf8'))
                 .trim()
                 .split('\n')
@@ -84,14 +77,14 @@ describe('desktop PageOps WASM contract', () => {
             });
 
             // read-document-catalog & pdf-conformance & append-admission
-            const catalogRes = await runNativeToolCommand(wasmPath, ['read-document-catalog', '--input', merged]);
-            expect(JSON.parse(catalogRes.stdout)).toMatchObject({
+            const catalogRes = await runDesktopPageOpsWasm(wasmPath, {kind: 'readCatalog', inputPath: merged});
+            expect(catalogRes).toMatchObject({
                 bookmarks: [],
                 pageLabels: [],
             });
 
-            const confRes = await runNativeToolCommand(wasmPath, ['pdf-conformance', '--input', merged]);
-            expect(JSON.parse(confRes.stdout)).toEqual({
+            const confRes = await runDesktopPageOpsWasm(wasmPath, {kind: 'conformance', inputPath: merged});
+            expect(confRes).toEqual({
                 isSigned: false,
                 isEncrypted: false,
                 isTagged: false,
@@ -102,38 +95,35 @@ describe('desktop PageOps WASM contract', () => {
                 pdfaMetadataReason: 'absent',
             });
 
-            const admRes = await runNativeToolCommand(wasmPath, ['append-admission', '--input', merged]);
-            expect(JSON.parse(admRes.stdout)).toEqual({
+            const admRes = await runDesktopPageOpsWasm(wasmPath, {kind: 'appendAdmission', inputPath: merged});
+            expect(admRes).toEqual({
                 verdict: 'appendable',
                 reason: null,
             });
 
             // parse-annotations & annotation-index & embedded-shape-index
             const parseOut = join(tempRoot, 'annots.jsonl');
-            await runNativeToolCommand(wasmPath, [
-                'parse-annotations',
-                '--input',
-                merged,
-                '--output',
-                parseOut,
-                '--modified-at',
-                'D:20260101000000Z',
-            ]);
+            await runDesktopPageOpsWasm(wasmPath, {
+                kind: 'parseAnnotations',
+                inputPath: merged,
+                outputPath: parseOut,
+                modifiedAt: 'D:20260101000000Z',
+            });
             expect(JSON.parse((await readFile(parseOut, 'utf8')).split('\n')[0]!)).toMatchObject({pageCount: 4});
 
             const indexOut = join(tempRoot, 'index.jsonl');
-            await runNativeToolCommand(wasmPath, ['annotation-index', '--input', merged, '--output', indexOut]);
+            await runDesktopPageOpsWasm(wasmPath, {kind: 'annotationNameIndex', inputPath: merged, outputPath: indexOut});
             expect(JSON.parse((await readFile(indexOut, 'utf8')).split('\n')[0]!)).toMatchObject({pageCount: 4});
 
             const shapesOut = join(tempRoot, 'shapes.jsonl');
-            await runNativeToolCommand(wasmPath, ['embedded-shape-index', '--input', merged, '--output', shapesOut]);
+            await runDesktopPageOpsWasm(wasmPath, {kind: 'embeddedShapeIndex', inputPath: merged, outputPath: shapesOut});
             expect(JSON.parse((await readFile(shapesOut, 'utf8')).split('\n')[0]!)).toMatchObject({pageCount: 4});
 
             // decrypt plain -> outcome 'opened', no output PDF created
             const plainDecrypted = join(tempRoot, 'plain-decrypted.pdf');
-            await runNativeToolCommand(wasmPath, ['decrypt', '--input', merged, '--output', plainDecrypted]);
+            const plain = await runDesktopPageOpsWasm(wasmPath, {kind: 'decrypt', inputPath: merged, outputPath: plainDecrypted});
             await expect(access(plainDecrypted)).rejects.toMatchObject({code: 'ENOENT'});
-            expect(JSON.parse(await readFile(`${plainDecrypted}.decrypt.json`, 'utf8'))).toMatchObject({
+            expect(plain).toMatchObject({
                 outcome: 'opened',
                 wasEncrypted: false,
             });
@@ -148,69 +138,72 @@ describe('desktop PageOps WASM contract', () => {
                 inputPath: merged,
                 outputPath: encryptedPath,
             });
-            const passwordFile = join(tempRoot, 'pw.txt');
-            await writeFile(passwordFile, 'secret123\n', 'utf8');
             const decryptedOut = join(tempRoot, 'decrypted.pdf');
-            await runNativeToolCommand(wasmPath, [
-                'decrypt',
-                '--input',
-                encryptedPath,
-                '--output',
-                decryptedOut,
-                '--password-file',
-                passwordFile,
-            ]);
-            expect(JSON.parse(await readFile(`${decryptedOut}.decrypt.json`, 'utf8'))).toMatchObject({
+            const encryptedBytes = await readFile(encryptedPath);
+            await expect(
+                runDesktopPageOpsWasm(wasmPath, {
+                    kind: 'decrypt',
+                    inputPath: encryptedPath,
+                    outputPath: decryptedOut,
+                    passwordBytes: new TextEncoder().encode('wrong'),
+                }),
+            ).rejects.toMatchObject({code: 'needs-password'});
+            await expect(access(decryptedOut)).rejects.toMatchObject({code: 'ENOENT'});
+            const rewritten = await runDesktopPageOpsWasm(wasmPath, {
+                kind: 'decrypt',
+                inputPath: encryptedPath,
+                outputPath: decryptedOut,
+                passwordBytes: new TextEncoder().encode('secret123'),
+            });
+            await expect(readFile(encryptedPath)).resolves.toEqual(encryptedBytes);
+            expect(rewritten).toMatchObject({
                 outcome: 'rewritten',
                 wasEncrypted: true,
             });
             expect((await PDFDocument.load(await readFile(decryptedOut))).getPageCount()).toBe(4);
+            const oracle = join(tempRoot, 'native-qpdf-decrypted.pdf');
+            execFileSync('qpdf', ['--password=secret123', '--decrypt', encryptedPath, oracle]);
+            execFileSync('qpdf', ['--check', decryptedOut]);
+            expect(execFileSync('pdftotext', [decryptedOut, '-'])).toEqual(execFileSync('pdftotext', [oracle, '-']));
+            const sizesOf = async (path: string) => (await PDFDocument.load(await readFile(path))).getPages().map((page) => page.getSize());
+            await expect(sizesOf(decryptedOut)).resolves.toEqual(await sizesOf(oracle));
 
             // print-layout: single+auto on clean PDF writes no output and emits an empty JSON report;
             // facing writes 2 spread sheets and emits a valid JSON report
             const autoOut = join(tempRoot, 'print-auto.pdf');
-            const autoRes = await runNativeToolCommand(wasmPath, [
-                'print-layout',
-                '--input',
-                merged,
-                '--output',
-                autoOut,
-                '--view-mode',
-                'single',
-                '--orientation',
-                'auto',
-            ]);
+            const autoRes = await runDesktopPageOpsWasm(wasmPath, {
+                kind: 'printLayout',
+                inputPath: merged,
+                outputPath: autoOut,
+                viewMode: 'single',
+                orientation: 'auto',
+            });
+            expect(autoRes.written).toBe(false);
             await expect(access(autoOut)).rejects.toMatchObject({code: 'ENOENT'});
-            expect(JSON.parse(autoRes.stdout)).toEqual({
+            expect(autoRes.report).toEqual({
                 omittedAnnotationCount: 0,
                 warnings: [],
             });
 
             const facingOut = join(tempRoot, 'print-facing.pdf');
-            const facingRes = await runNativeToolCommand(wasmPath, [
-                'print-layout',
-                '--input',
-                merged,
-                '--output',
-                facingOut,
-                '--view-mode',
-                'facing',
-                '--orientation',
-                'landscape',
-            ]);
+            const facingRes = await runDesktopPageOpsWasm(wasmPath, {
+                kind: 'printLayout',
+                inputPath: merged,
+                outputPath: facingOut,
+                viewMode: 'facing',
+                orientation: 'landscape',
+            });
+            expect(facingRes.written).toBe(true);
             expect((await PDFDocument.load(await readFile(facingOut))).getPageCount()).toBe(2);
-            expect(JSON.parse(facingRes.stdout)).toEqual({
+            expect(facingRes.report).toEqual({
                 omittedAnnotationCount: 0,
                 warnings: [],
             });
 
             // text-box-appearance
-            const tbaReq = join(tempRoot, 'tba-req.json');
-            const tbaPdf = join(tempRoot, 'tba.pdf');
-            const tbaMeta = join(tempRoot, 'tba-meta.json');
-            await writeFile(
-                tbaReq,
-                JSON.stringify({
+            const {pdfBytes, metadata} = await runDesktopPageOpsWasm(wasmPath, {
+                kind: 'textBoxAppearance',
+                request: {
                     page: {
                         view: [0, 0, 612, 792],
                         rotation: 0,
@@ -219,7 +212,7 @@ describe('desktop PageOps WASM contract', () => {
                     textBoxes: [
                         {
                             textBox: {
-                                pageIndex: 0,
+                                pageIndex: requirePageIndex(0),
                                 stableKey: 'wasm-tba-1',
                                 text: 'Hello WASM',
                                 rect: [60, 680, 260, 740],
@@ -229,23 +222,10 @@ describe('desktop PageOps WASM contract', () => {
                             },
                         },
                     ],
-                }),
-                'utf8',
-            );
-            await runNativeToolCommand(wasmPath, [
-                'text-box-appearance',
-                '--input',
-                tbaReq,
-                '--output',
-                tbaPdf,
-                '--metadata-file',
-                tbaMeta,
-            ]);
-            expect((await stat(tbaPdf)).size).toBeGreaterThan(0);
-            const meta = JSON.parse(await readFile(tbaMeta, 'utf8')) as {
-                textBoxes: unknown[];
-            };
-            expect(meta.textBoxes).toHaveLength(1);
+                },
+            });
+            expect((await PDFDocument.load(pdfBytes)).getPageCount()).toBe(1);
+            expect(metadata.textBoxes).toHaveLength(1);
         },
         TIMEOUT_MS,
     );

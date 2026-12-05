@@ -367,6 +367,12 @@ exports.default = async function afterPack(context) {
     pruneChromiumLocales(context);
     removeNativeBuildReceipts(context);
     moveMacNativeToolResources(context);
+    const {assertPackagedDesktopWasm, readDesktopWasmManifest} = await import('./desktopWasmManifest.mjs');
+    assertPackagedDesktopWasm(
+        path.join(resourcesDirForContext(context), 'app.asar'),
+        readDesktopWasmManifest(projectRoot),
+        await import('@electron/asar'),
+    );
     await bundleWindowsMsvcRuntime(context);
 
     if (context.electronPlatformName !== 'darwin') {

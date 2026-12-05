@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {decodeDjvuPageImageData} from '@app/platform/browser-api/browserDjvuRasterizer';
+import {decodeDjvuPageImageData, renderDjvuPage} from '@app/platform/browser-api/browserDjvuRasterizer';
 import {setDjvuWorkerPageSizes} from '@app/platform/browser-api/browserDjvuSource';
 import type {IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
 
@@ -45,6 +45,7 @@ function createFakeDjvuWorker(renderedBytes: Uint8Array, width: number, height: 
             format: 'rgba' as const,
             bytes: renderedBytes,
         })),
+        renderPageJpeg: vi.fn<IDjvuWorker['renderPageJpeg']>().mockResolvedValue(null),
     } as unknown as IDjvuWorker;
     setDjvuWorkerPageSizes(worker, [{width, height, dpi: 300}]);
     return worker;
@@ -101,5 +102,42 @@ describe('decodeDjvuPageImageData', () => {
         expect(imageData.data.buffer).toBeInstanceOf(ArrayBuffer);
         expect(imageData.data.buffer).not.toBe(shared);
         expect([...imageData.data]).toEqual([12, 34, 56, 255, 78, 90, 123, 255]);
+    });
+});
+
+describe('renderDjvuPage', () => {
+    it('uses the encoded worker response at the requested size and quality', async () => {
+        const worker = createFakeDjvuWorker(new Uint8Array(), 7, 5);
+        const bytes = Uint8Array.of(255, 216, 255);
+        vi.mocked(worker.renderPageJpeg).mockResolvedValueOnce({bytes, width: 4, height: 3});
+
+        await expect(renderDjvuPage(worker, 1, 301, 2, 0.8)).resolves.toEqual({bytes, width: 4, height: 3, dpi: 151});
+        expect(worker.renderPageJpeg).toHaveBeenCalledWith(1, 4, 3, 0.8);
+        expect(worker.renderPage).not.toHaveBeenCalled();
+    });
+
+    it('encodes the original RGBA response when worker canvas is unavailable', async () => {
+        const worker = createFakeDjvuWorker(Uint8Array.of(16, 32, 64, 255), 1, 1);
+        const bytes = Uint8Array.of(255, 216, 255);
+        const putImageData = vi.fn();
+        const convertToBlob = vi.fn(async () => new Blob([bytes], {type: 'image/jpeg'}));
+        vi.stubGlobal('ImageData', StrictImageData);
+        vi.stubGlobal(
+            'OffscreenCanvas',
+            class {
+                constructor(
+                    public width: number,
+                    public height: number,
+                ) {}
+                getContext() {
+                    return {putImageData};
+                }
+                convertToBlob = convertToBlob;
+            },
+        );
+
+        await expect(renderDjvuPage(worker, 1, 300, 1, 0.8)).resolves.toEqual({bytes, width: 1, height: 1, dpi: 300});
+        expect(putImageData).toHaveBeenCalledWith(expect.objectContaining({data: Uint8ClampedArray.of(16, 32, 64, 255)}), 0, 0);
+        expect(convertToBlob).toHaveBeenCalledWith({type: 'image/jpeg', quality: 0.8});
     });
 });

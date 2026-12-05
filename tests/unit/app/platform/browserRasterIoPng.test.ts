@@ -1,8 +1,10 @@
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {inflateSync} from 'node:zlib';
 import {beforeEach, describe, expect, it} from 'vitest';
 import {decode as decodePng, encode as encodePng} from 'fast-png';
+import {resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
 import {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE} from '@contracts/precompiledWasmModule';
 import {
     BROWSER_RASTER_IO_WASM_PATH,
@@ -49,6 +51,10 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
 
     it('ignores precompiled modules for other paths', () => {
         expect(registerReadyBrowserRasterIoWasmModule('/wasm/evb-scan-cleanup.wasm', rasterIoWasmModule)).toBe(false);
+        expect(registerReadyBrowserRasterIoWasmModule(`https://elsewhere.test${BROWSER_RASTER_IO_WASM_PATH}`, rasterIoWasmModule)).toBe(
+            false,
+        );
+        expect(registerReadyBrowserRasterIoWasmModule(`${BROWSER_RASTER_IO_WASM_PATH}?old=1`, rasterIoWasmModule)).toBe(false);
         expect(isBrowserRasterIoWasmReady()).toBe(false);
     });
 
@@ -60,7 +66,7 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
             rgb[i] = (i * 41 + 17) & 0xff;
         }
 
-        expect(registerReadyBrowserRasterIoWasmModule(`https://viewer.test${BROWSER_RASTER_IO_WASM_PATH}`, rasterIoWasmModule)).toBe(true);
+        expect(registerReadyBrowserRasterIoWasmModule(resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH), rasterIoWasmModule)).toBe(true);
         expect(isBrowserRasterIoWasmReady()).toBe(true);
 
         const wasmPng = tryEncodeRgbPngFastWithReadyWasm(width, height, rgb);
@@ -159,9 +165,9 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
             messageListener!({
                 data: {
                     type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
-                    path: `https://viewer.test${BROWSER_RASTER_IO_WASM_PATH}`,
+                    path: resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH),
                     module: rasterIoWasmModule,
-                    digest: null,
+                    digest: createHash('sha256').update(rasterIoWasmBytes).digest('hex'),
                 },
             } as MessageEvent<unknown>);
 

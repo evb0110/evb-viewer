@@ -12,6 +12,7 @@ coverage/
 /release/
 # Browser and desktop-host WASM builds; scripts/ensure-wasm-artifacts.mjs builds them from native/.
 /public/wasm/
+/app/platform/browser/browserWasmAssets.generated.json
 /resources/wasm/
 
 # Third-party runtime archives are fetched into these roots during install or

@@ -1,8 +1,9 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import {build} from 'esbuild';
 import {PDFDocument} from 'pdf-lib';
@@ -210,8 +211,8 @@ beforeAll(async () => {
         '/entry.js': {path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript'},
         '/browserPdfCombine.worker.ts': {path: join(temporaryDirectory, 'combine-worker.js'), type: 'text/javascript'},
         '/opfsStore.worker.ts': {path: join(temporaryDirectory, 'store-worker.js'), type: 'text/javascript'},
-        '/wasm/evb-pdf-image-combine-host.wasm': {path: HOST_WASM, type: 'application/wasm'},
-        '/wasm/evb-pdf-image-combine.wasm': {path: ZERO_IMPORT_WASM, type: 'application/wasm'},
+        [browserWasmPath('evb-pdf-image-combine-host.wasm')]: {path: HOST_WASM, type: 'application/wasm'},
+        [browserWasmPath('evb-pdf-image-combine.wasm')]: {path: ZERO_IMPORT_WASM, type: 'application/wasm'},
     };
     server = createServer((request, response) => {
         const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/';
@@ -229,7 +230,7 @@ beforeAll(async () => {
             return;
         }
         const file = files[pathname];
-        if (!file || (pathname === '/wasm/evb-pdf-image-combine-host.wasm' && !serveHostEngine)) {
+        if (!file || (pathname === browserWasmPath('evb-pdf-image-combine-host.wasm') && !serveHostEngine)) {
             if (pathname === '/' || pathname === '/isolated') {
                 const {['cross-origin-embedder-policy']: embedderPolicy, ...shared} = isolation;
                 response.writeHead(200, {
@@ -580,7 +581,8 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
 
     it('reacquires and removes quarantined production scratch on an MV3 extension origin', async () => {
         const extension = join(temporaryDirectory, 'mv3');
-        await mkdir(join(extension, 'wasm'), {recursive: true});
+        const wasm = join(extension, browserWasmPath('evb-pdf-image-combine-host.wasm'));
+        await mkdir(dirname(wasm), {recursive: true});
         await mkdir(join(extension, 'fixtures'));
         await Promise.all([
             writeFile(
@@ -600,7 +602,7 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
             copyFile(join(temporaryDirectory, 'entry.js'), join(extension, 'entry.js')),
             copyFile(join(temporaryDirectory, 'combine-worker.js'), join(extension, 'browserPdfCombine.worker.js')),
             copyFile(join(temporaryDirectory, 'store-worker.js'), join(extension, 'opfsStore.worker.js')),
-            copyFile(HOST_WASM, join(extension, 'wasm', 'evb-pdf-image-combine-host.wasm')),
+            copyFile(HOST_WASM, wasm),
         ]);
         const context = await chromium.launchPersistentContext(await mkdtemp(join(temporaryDirectory, 'mv3-profile-')), {
             channel: 'chromium',

@@ -9,12 +9,8 @@ import {promisify} from 'node:util';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFOperator, PDFOperatorNames, PDFRawStream} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
-import {
-    createPdfPageOpsWasmRunner,
-    executeDesktopPageOpsCommand,
-    loadPdfPageOpsWasmModule,
-    resolvePdfPageOpsWasmPath,
-} from '@node-runtime/pdfPageOpsWasmRunner';
+import {createPdfPageOpsWasmRunner, loadPdfPageOpsWasmModule, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsLegacyArgv';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
 import {detectSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';

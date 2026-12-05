@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
     presentFailureToast: vi.fn(),
     printPdfPath: vi.fn(),
     printPdfData: vi.fn(),
+    statFile: vi.fn(),
+    readFile: vi.fn(),
+    readFileRange: vi.fn(),
     cancelPdfPrint: vi.fn(async () => ({canceled: true})),
     onNativePrintDialogOpened: vi.fn(() => () => undefined),
     layoutReportListener: null as ((event: IPdfPrintLayoutReportEvent) => void) | null,
@@ -46,6 +49,11 @@ vi.mock('@app/utils/platformDocuments', () => ({
         },
     }),
     isNativePrintCapabilityUnavailable: () => false,
+    getDocumentFilesCapability: () => ({
+        statFile: mocks.statFile,
+        readFile: mocks.readFile,
+        readFileRange: mocks.readFileRange,
+    }),
 }));
 
 vi.mock('@app/modules/pdf-viewer/public', () => ({
@@ -360,6 +368,8 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         });
         return {
             framePrints,
+            document: browserWindow.document,
+            afterPrint: () => browserWindow.dispatchEvent(new browserWindow.Event('afterprint')),
             async close() {
                 await browserWindow.happyDOM.close();
                 vi.unstubAllGlobals();
@@ -529,6 +539,250 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         } finally {
             scope.stop();
             await browser.close();
+        }
+    });
+
+    const singleAuto = {viewMode: 'single', orientation: 'auto'} as const;
+
+    function driverPrintHarness(preparePrintSource: NonNullable<Parameters<typeof useWorkspacePrint>[0]['preparePrintSource']>) {
+        const scope = effectScope();
+        const printApi = scope.run(() =>
+            useWorkspacePrint({
+                totalPages: ref(3),
+                sourcePdf: ref(null),
+                workingCopyPath: ref(requireDocumentRef('browser://documents/book.djvu')),
+                fileName: ref('book.djvu'),
+                hasPendingUnsavedChanges: ref(false),
+                getPrintableSourceData: async () => null,
+                preparePrintSource,
+            }),
+        )!;
+        return {printApi, stop: () => scope.stop()};
+    }
+
+    function printLease(name = 'browser://documents/book-print.pdf') {
+        return {
+            status: 'printable-pdf',
+            documentRef: requireDocumentRef(name),
+            release: vi.fn(async (): Promise<void> => undefined),
+        } as const;
+    }
+
+    it.each(['driver lease', 'Blob open', 'active slice', 'revision check'] as const)(
+        'releases the browser print lease only after the %s settles on cancel',
+        async (stage) => {
+            const browser = stubBrowserPrintWindow();
+            const lease = printLease();
+            const entered = Promise.withResolvers<void>();
+            const resume = Promise.withResolvers<void>();
+            const events: string[] = [];
+            const barrier = async () => {
+                entered.resolve();
+                await resume.promise;
+                events.push('settled');
+            };
+            lease.release.mockImplementationOnce(async () => {
+                events.push('released');
+            });
+            const blob = new Blob(['print source']);
+            const slice = blob.slice(0, 5);
+            vi.spyOn(slice, 'arrayBuffer').mockImplementationOnce(async () => {
+                await barrier();
+                return new ArrayBuffer(5);
+            });
+            vi.spyOn(blob, 'slice').mockReturnValueOnce(slice);
+            const assertCurrent = vi.fn(stage === 'revision check' ? barrier : async () => undefined);
+            if (stage !== 'driver lease') {
+                mocks.openBrowserPrintableRevision.mockImplementationOnce(async () => {
+                    if (stage === 'Blob open') {
+                        await barrier();
+                    }
+                    return {blob, assertCurrent};
+                });
+            }
+            if (stage === 'active slice' || stage === 'revision check') {
+                mocks.renderPdfPagesForBrowserPrint.mockImplementationOnce(async (_document, source: Blob) => {
+                    if (stage === 'active slice') {
+                        await source.slice(0, 5).arrayBuffer();
+                    }
+                    events.push('render ended');
+                });
+            }
+            const {printApi, stop} = driverPrintHarness(async () => {
+                if (stage === 'driver lease') {
+                    await barrier();
+                }
+                return lease;
+            });
+            const pending = printApi.handlePrintDialogSubmit(singleAuto);
+            try {
+                // Race against submission to give a direct error if it skipped the requested barrier.
+                await Promise.race([
+                    entered.promise,
+                    pending.then(() => {
+                        throw new Error(`Print completed before reaching the ${stage} barrier`);
+                    }),
+                ]);
+                if (stage === 'revision check') {
+                    expect(events).toEqual(['render ended']);
+                }
+                printApi.handlePrintDialogOpenChange(false);
+                expect(lease.release).not.toHaveBeenCalled();
+                expect(browser.framePrints).toHaveLength(0);
+                resume.resolve();
+                await pending;
+                expect(lease.release).toHaveBeenCalledTimes(1);
+                expect(events.at(-1)).toBe('released');
+                expect(events).toContain('settled');
+                expect(browser.framePrints).toHaveLength(0);
+                expect(browser.document.querySelector('iframe')).toBeNull();
+                expect(mocks.presentFailureToast).not.toHaveBeenCalled();
+            } finally {
+                resume.resolve();
+                await pending;
+                stop();
+                await browser.close();
+            }
+        },
+    );
+
+    it.each(['open', 'range'] as const)('releases the browser print lease and reports a failed %s', async (stage) => {
+        const browser = stubBrowserPrintWindow();
+        const lease = printLease();
+        const failure = new Error(`Print ${stage} failed`);
+        const {printApi, stop} = driverPrintHarness(async () => lease);
+        try {
+            if (stage === 'open') {
+                mocks.openBrowserPrintableRevision.mockRejectedValueOnce(failure);
+            } else {
+                const blob = new Blob(['print source']);
+                const range = blob.slice(0, 5);
+                vi.spyOn(range, 'arrayBuffer').mockRejectedValueOnce(failure);
+                vi.spyOn(blob, 'slice').mockReturnValueOnce(range);
+                mocks.openBrowserPrintableRevision.mockResolvedValueOnce({blob, assertCurrent: vi.fn()});
+                mocks.renderPdfPagesForBrowserPrint.mockImplementationOnce(async (_document, source: Blob) => {
+                    await source.slice(0, 5).arrayBuffer();
+                });
+            }
+            await printApi.handlePrintDialogSubmit(singleAuto);
+            expect(lease.release).toHaveBeenCalledTimes(1);
+            expect(browser.framePrints).toHaveLength(0);
+            expect(browser.document.querySelector('iframe')).toBeNull();
+            expect(mocks.presentFailureToast).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({description: `print.failedWithReason:{"reason":"${failure.message}"}`}),
+            );
+        } finally {
+            stop();
+            await browser.close();
+        }
+    });
+
+    it('keeps the replacement lease and its frame while the canceled print finishes', async () => {
+        const browser = stubBrowserPrintWindow();
+        const first = printLease();
+        const replacement = printLease('browser://documents/replacement-print.pdf');
+        const firstRender = Promise.withResolvers<void>();
+        const finishFirst = Promise.withResolvers<void>();
+        const replacementRender = Promise.withResolvers<void>();
+        const finishReplacement = Promise.withResolvers<void>();
+        const prepare = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(replacement);
+        const {printApi, stop} = driverPrintHarness(prepare);
+        mocks.openBrowserPrintableRevision.mockImplementation(async () => ({
+            blob: new Blob(['pdf']),
+            assertCurrent: async () => undefined,
+        }));
+        mocks.renderPdfPagesForBrowserPrint
+            .mockImplementationOnce(async () => {
+                firstRender.resolve();
+                await finishFirst.promise;
+            })
+            .mockImplementationOnce(async () => {
+                replacementRender.resolve();
+                await finishReplacement.promise;
+            });
+        const oldPrint = printApi.handlePrintDialogSubmit(singleAuto);
+        let newPrint: Promise<void> | undefined;
+        try {
+            await firstRender.promise;
+            const oldFrame = browser.document.querySelector('iframe');
+            expect(oldFrame).not.toBeNull();
+            printApi.handlePrintDialogOpenChange(false);
+            newPrint = printApi.handlePrintDialogSubmit(singleAuto);
+            await replacementRender.promise;
+            const newFrame = browser.document.querySelector('iframe');
+            expect(newFrame).not.toBeNull();
+            expect(newFrame).not.toBe(oldFrame);
+
+            finishFirst.resolve();
+            await oldPrint;
+            expect(first.release).toHaveBeenCalledTimes(1);
+            expect(replacement.release).not.toHaveBeenCalled();
+            expect(mocks.openBrowserPrintableRevision).toHaveBeenLastCalledWith(replacement.documentRef);
+            expect(browser.document.querySelector('iframe')).toBe(newFrame);
+            expect(browser.framePrints).toHaveLength(0);
+
+            finishReplacement.resolve();
+            await newPrint;
+            expect(replacement.release).toHaveBeenCalledTimes(1);
+            expect(browser.framePrints).toHaveLength(1);
+            expect(browser.document.querySelector('iframe')).toBe(newFrame);
+            browser.afterPrint();
+            expect(browser.document.querySelector('iframe')).toBeNull();
+        } finally {
+            finishFirst.resolve();
+            finishReplacement.resolve();
+            await Promise.all([oldPrint, newPrint]);
+            stop();
+            await browser.close();
+            mocks.openBrowserPrintableRevision.mockReset();
+        }
+    });
+
+    it.each([16_777_216, 16_777_217])('bounds a non-browser print lease at %i bytes', async (size) => {
+        const lease = printLease('/tmp/prepared-djvu-print.pdf');
+        const {printApi, stop} = driverPrintHarness(async () => lease);
+        mocks.statFile.mockResolvedValueOnce({size});
+        mocks.readFile.mockImplementation(() => {
+            throw new Error('Unexpected full read');
+        });
+        mocks.readFileRange.mockImplementation(async (_ref, offset: number, length: number) => {
+            if (size > 16_777_216) {
+                throw new Error('Unexpected range read');
+            }
+            return new Uint8Array(length).fill(offset / 4_194_304 + 1);
+        });
+        mocks.printPdfData.mockResolvedValueOnce({success: true});
+        try {
+            await printApi.handlePrintDialogSubmit(singleAuto);
+            expect(lease.release).toHaveBeenCalledTimes(1);
+            expect(mocks.statFile).toHaveBeenCalledExactlyOnceWith(lease.documentRef);
+            expect(mocks.readFile).not.toHaveBeenCalled();
+            expect(mocks.openBrowserPrintableRevision).not.toHaveBeenCalled();
+            expect(mocks.renderPdfPagesForBrowserPrint).not.toHaveBeenCalled();
+            if (size === 16_777_216) {
+                expect(mocks.printPdfData).toHaveBeenCalledTimes(1);
+                const [bytes, name] = mocks.printPdfData.mock.calls[0]!;
+                expect(name).toBe('book.djvu');
+                expect(bytes).toBeInstanceOf(Uint8Array);
+                expect(bytes.byteLength).toBe(size);
+                expect([bytes[0], bytes[4_194_304], bytes[8_388_608], bytes.at(-1)]).toEqual([1, 2, 3, 4]);
+                expect(mocks.presentFailureToast).not.toHaveBeenCalled();
+            } else {
+                expect(mocks.readFileRange).not.toHaveBeenCalled();
+                expect(mocks.printPdfData).not.toHaveBeenCalled();
+                expect(mocks.presentFailureToast).toHaveBeenCalledExactlyOnceWith(
+                    expect.objectContaining({
+                        description:
+                            'print.failedWithReason:{"reason":"The prepared print PDF exceeds the 16777216 byte direct print limit"}',
+                    }),
+                );
+            }
+        } finally {
+            mocks.statFile.mockReset();
+            mocks.readFile.mockReset();
+            mocks.readFileRange.mockReset();
+            mocks.printPdfData.mockReset();
+            stop();
         }
     });
 });

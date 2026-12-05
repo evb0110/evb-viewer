@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {execFile} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, stat} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
@@ -49,9 +50,12 @@ beforeAll(async () => {
         ...Object.fromEntries(
             Object.entries(SERVED).map(([url, name]) => [url, {path: join(temporaryDirectory, name), type: 'text/javascript'}]),
         ),
-        '/wasm/evb-pdf-page-ops.wasm': {path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'), type: 'application/wasm'},
-        '/wasm/evb-qpdf.wasm': {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.wasm'), type: 'application/wasm'},
-        '/wasm/evb-qpdf.mjs': {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.mjs'), type: 'text/javascript'},
+        [browserWasmPath('evb-pdf-page-ops.wasm')]: {
+            path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
+            type: 'application/wasm',
+        },
+        [browserWasmPath('evb-qpdf.wasm')]: {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.wasm'), type: 'application/wasm'},
+        [browserWasmPath('evb-qpdf.mjs')]: {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.mjs'), type: 'text/javascript'},
     };
     server = createServer((request, response) => {
         const file = files[(request.url ?? '').split('?')[0]!];

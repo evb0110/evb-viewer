@@ -162,11 +162,13 @@ const combineImageFilesPayloadSchema = v.object({
 const requestSchema = v.variant('type', [
     v.object({
         id: requestIdSchema,
+        requireEngineIdentity: v.optional(v.boolean()),
         type: v.literal('combinePdfs'),
         payload: combinePayloadSchema,
     }),
     v.object({
         id: requestIdSchema,
+        requireEngineIdentity: v.optional(v.boolean()),
         type: v.literal('combineImageFiles'),
         payload: combineImageFilesPayloadSchema,
     }),

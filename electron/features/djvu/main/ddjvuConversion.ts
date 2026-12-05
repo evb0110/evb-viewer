@@ -525,10 +525,7 @@ export async function convertDjvuToPdfFile(
                     }
                     const [firstChunk, ...restChunks] = chunkPaths;
                     await runPageStructureCommand(
-                        'merge-pages',
-                        firstChunk!,
-                        outputPath,
-                        {sources: restChunks},
+                        {kind: 'mergePages', inputPath: firstChunk!, outputPath, sourcePaths: restChunks},
                         {
                             signal: effectiveSignal,
                             cancelGroup: `${jobId}-merge`,

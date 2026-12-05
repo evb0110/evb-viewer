@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import {BrowserWasmIdentityError, createWasmIdentityObserver, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {encode as encodePng} from 'fast-png';
 import {
     getBrowserScanCleanupWorkerRequestId,
@@ -13,7 +14,6 @@ import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBro
 import {
     analyzeBrowserScanCleanupPage,
     planBrowserScanCleanupAnalysis,
-    readBrowserScanCleanupEngineDigest,
     reduceBrowserScanCleanupInkPrior,
     renderBrowserScanCleanupPage,
     renderBrowserScanCleanupPreview,
@@ -90,6 +90,7 @@ async function encodeRgbPngWithCanvas(width: number, height: number, rgb: Uint8A
 
 async function handle(
     request: TBrowserScanCleanupWorkerRequest,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<IBrowserScanCleanupWorkerResultMap[TBrowserScanCleanupWorkerRequest['type']]> {
     const emitProgress = (progress: IScanCleanupWasmSubPageProgress) => {
         self.postMessage({
@@ -134,17 +135,17 @@ async function handle(
             };
         }
         case 'render-preview':
-            return renderBrowserScanCleanupPreview(request.payload, emitProgress);
+            return renderBrowserScanCleanupPreview(request.payload, emitProgress, observeIdentity);
         case 'render-page':
-            return renderBrowserScanCleanupPage(request.payload, emitProgress);
+            return renderBrowserScanCleanupPage(request.payload, emitProgress, observeIdentity);
         case 'analyze-page':
-            return analyzeBrowserScanCleanupPage(request.payload, emitProgress);
+            return analyzeBrowserScanCleanupPage(request.payload, emitProgress, observeIdentity);
         case 'plan-analysis':
-            return planBrowserScanCleanupAnalysis(request.payload);
+            return planBrowserScanCleanupAnalysis(request.payload, observeIdentity);
         case 'sample-ink':
-            return sampleBrowserScanCleanupInk(request.payload);
+            return sampleBrowserScanCleanupInk(request.payload, observeIdentity);
         case 'reduce-ink-prior':
-            return reduceBrowserScanCleanupInkPrior(request.payload);
+            return reduceBrowserScanCleanupInkPrior(request.payload, observeIdentity);
     }
 }
 
@@ -166,7 +167,7 @@ function transferablesOf(value: unknown, found = new Set<ArrayBuffer>()): Set<Ar
     return found;
 }
 
-self.addEventListener('message', (event: MessageEvent<unknown>) => {
+self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     const precompiled = parsePrecompiledWasmModuleMessage(event.data);
     if (precompiled !== null) {
         handlePrecompiledWasmModuleMessage(event.data);
@@ -188,44 +189,38 @@ self.addEventListener('message', (event: MessageEvent<unknown>) => {
         }
         return;
     }
-    void handle(request).then(
-        async (data) => {
-            // A success names the engine module that produced it.
-            const engineSha256 = await readBrowserScanCleanupEngineDigest()?.catch(() => null);
+    try {
+        const identity = createWasmIdentityObserver(
+            request.requireEngineIdentity === true && request.type !== 'encode-png' && request.type !== 'assemble-raster',
+        );
+        const data = await handle(request, identity.observe);
+        const engineSha256 = identity.finish(data);
+        self.postMessage({id: request.id, type: request.type, ok: true, data, ...(engineSha256 ? {engineSha256} : {})}, [
+            ...transferablesOf(data),
+        ]);
+    } catch (error) {
+        if (error instanceof NativeWasmThreadStartError) {
+            // Nothing ran: the page gets its request back to run on today's engine.
             self.postMessage(
                 {
                     id: request.id,
-                    type: request.type,
-                    ok: true,
-                    data,
-                    ...(typeof engineSha256 === 'string' ? {engineSha256} : {}),
-                },
-                [...transferablesOf(data)],
-            );
-        },
-        (error: unknown) => {
-            if (error instanceof NativeWasmThreadStartError) {
-                // Nothing ran: the page gets its request back to run on today's engine.
-                self.postMessage(
-                    {
-                        id: request.id,
-                        ok: false,
-                        error: error.message,
-                        errorEnvelope: {
-                            code: SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE,
-                            message: error.message,
-                            details: {payload: request.payload},
-                        },
+                    ok: false,
+                    error: error.message,
+                    errorEnvelope: {
+                        code: SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE,
+                        message: error.message,
+                        details: {payload: request.payload},
                     },
-                    [...transferablesOf(request.payload)],
-                );
-                return;
-            }
-            self.postMessage({
-                id: request.id,
-                ok: false,
-                error: getErrorMessage(error),
-            });
-        },
-    );
+                },
+                [...transferablesOf(request.payload)],
+            );
+            return;
+        }
+        self.postMessage({
+            id: request.id,
+            ok: false,
+            error: getErrorMessage(error),
+            ...(error instanceof BrowserWasmIdentityError ? {errorEnvelope: error.errorEnvelope} : {}),
+        });
+    }
 });

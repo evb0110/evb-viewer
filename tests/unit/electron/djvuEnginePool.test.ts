@@ -1,10 +1,13 @@
-import {EventEmitter} from 'node:events';
+import {createHash} from 'node:crypto';
+import {EventEmitter, once} from 'node:events';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {readDesktopWasmPins} from '../../../scripts/desktopWasmManifest.mjs';
 import esbuild from 'esbuild';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
 
 interface IFakeWorkerControl {
@@ -16,8 +19,11 @@ interface IFakeWorkerControl {
     startup: {engineDir: string; wasmModule?: WebAssembly.Module};
     emitExit: (code?: number) => void;
     emitError: (error: Error) => void;
-    replyOk: (id: number, result: unknown, heapBytes?: number) => void;
+    replyOk: (id: number, result: unknown, heapBytes?: number, memory?: IWasmLinearMemorySample) => void;
 }
+
+const EMPTY_WASM = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+const EMPTY_WASM_SHA256 = createHash('sha256').update(EMPTY_WASM).digest('hex');
 
 const workerControls = vi.hoisted(() => ({
     spawned: [] as IFakeWorkerControl[],
@@ -65,8 +71,8 @@ class FakeWorker extends EventEmitter {
             emitError: (error: Error) => {
                 this.emit('error', error);
             },
-            replyOk: (id: number, result: unknown, heapBytes = 1024) => {
-                this.emit('message', {id, ok: true, heapBytes, result});
+            replyOk: (id: number, result: unknown, heapBytes = 1024, memory?: IWasmLinearMemorySample) => {
+                this.emit('message', {id, ok: true, heapBytes, result, memory});
             },
         };
         this.control = control;
@@ -143,9 +149,11 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         workerControls.spawned.length = 0;
         workerControls.readOverride = null;
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
     });
 
     it('shares cold startup, rechecks cancellation and falls back after a clone failure', async () => {
+        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {djvu: EMPTY_WASM_SHA256});
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
         workerControls.hostProfile = {...workerControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3};
@@ -162,7 +170,7 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         controller.abort();
         await expect(canceled).rejects.toMatchObject({name: 'AbortError'});
         expect(workerControls.spawned).toHaveLength(0);
-        read.resolve(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+        read.resolve(EMPTY_WASM);
         await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(2));
         expect(compileSpy).toHaveBeenCalledTimes(1);
         expect(workerControls.spawned[0]!.startup.wasmModule).toBeInstanceOf(WebAssembly.Module);
@@ -185,6 +193,7 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
     });
 
     it('times out a stalled cold startup without canceling the shared compile', async () => {
+        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {djvu: EMPTY_WASM_SHA256});
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
         const read = Promise.withResolvers<Buffer>();
@@ -195,7 +204,7 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         const other = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/other.djvu'}, {timeoutMs: 2000});
         await expect(timed).rejects.toThrow('DjVuLibre engine timed out');
         expect(workerControls.spawned).toHaveLength(0);
-        read.resolve(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+        read.resolve(EMPTY_WASM);
         await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(1));
         expect(readSpy).toHaveBeenCalledTimes(1);
         const worker = workerControls.spawned[0]!;
@@ -204,7 +213,8 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
     });
 
     it('does not settle callers on abort or worker error until worker termination completes', async () => {
-        workerControls.readOverride = async () => Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {djvu: EMPTY_WASM_SHA256});
+        workerControls.readOverride = async () => EMPTY_WASM;
         const {runDjvuEngine} = await import('@electron/features/djvu/main/djvuEnginePool');
         const controller = new AbortController();
         const proofs: Array<Promise<boolean>> = [];
@@ -582,7 +592,7 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         expect(resolveDjvuEnginePoolSize({tier: 'high', logicalCpus: 12, totalRamBytes: 32 * GIB})).toBe(4);
     });
 
-    it('retires a worker whose reply reports heapBytes above 256 MiB, awaits its exit event, and spawns a fresh worker next', async () => {
+    it('retires a worker whose retained sample exceeds 256 MiB despite a small legacy heapBytes, awaits its exit event, and spawns a fresh worker next', async () => {
         workerControls.autoExitOnTerminate = false;
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
@@ -610,7 +620,12 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         );
 
         // Reply reports linear heap > 256 MiB (e.g., 478.4 MiB measured for 10,000x8,001).
-        firstWorker.replyOk(firstPosted.id, {width: 10_000, height: 8_001, present: true}, 478 * 1024 * 1024);
+        firstWorker.replyOk(firstPosted.id, {width: 10_000, height: 8_001, present: true}, 1024, {
+            scope: 'djvu',
+            generation: 1,
+            peakLinearBytes: 478 * 1024 * 1024,
+            retainedLinearBytes: 478 * 1024 * 1024,
+        });
         await Promise.resolve();
         await Promise.resolve();
         expect(firstWorker.terminateCalled).toBe(true);
@@ -628,8 +643,14 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(2));
         const secondWorker = workerControls.spawned[1]!;
         const secondPosted = secondWorker.posted[0] as {id: number};
-        secondWorker.replyOk(secondPosted.id, false, 16 * 1024 * 1024);
+        secondWorker.replyOk(secondPosted.id, false, 300 * 1024 * 1024, {
+            scope: 'djvu',
+            generation: 1,
+            peakLinearBytes: 300 * 1024 * 1024,
+            retainedLinearBytes: 16 * 1024 * 1024,
+        });
         await expect(secondRequest).resolves.toBe(false);
+        expect(secondWorker.terminateCalled).toBe(false);
     });
 
     it('sizes K7 render leaf charges from cached page info and serializes pages above 512 MiB on a multi-worker pool', async () => {
@@ -732,6 +753,7 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
             platform: 'node',
             format: 'esm',
             tsconfig: resolve('tsconfig.base.json'),
+            define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
             outfile: workerBundlePath,
         });
     });
@@ -739,6 +761,33 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
     afterAll(async () => {
         if (harnessDir) {
             await rm(harnessDir, {recursive: true, force: true});
+        }
+    });
+
+    it('reports retained DjVu memory from the real Desktop worker on success and failure', async () => {
+        const {Worker} = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+        const worker = new Worker(workerBundlePath, {workerData: {engineDir: resolve('public/wasm')}});
+        try {
+            const request = async (id: number, djvuPath: string) => {
+                const reply = once(worker, 'message');
+                worker.postMessage({id, type: 'hasText', djvuPath});
+                const [message] = await reply;
+                return message;
+            };
+            const success = await request(1, resolve('tests/fixtures/djvu/sources/photo-art.djvu'));
+            expect(success).toMatchObject({id: 1, ok: true, memory: {scope: 'djvu', generation: 1}});
+            const retained = success.memory.retainedLinearBytes;
+            expect(retained).toBeGreaterThan(0);
+            expect(retained % 65_536).toBe(0);
+            expect(success.memory.peakLinearBytes).toBeGreaterThanOrEqual(retained);
+            const failure = await request(2, join(harnessDir, 'missing.djvu'));
+            expect(failure).toMatchObject({
+                id: 2,
+                ok: false,
+                memory: {scope: 'djvu', generation: 1, retainedLinearBytes: retained, peakLinearBytes: retained},
+            });
+        } finally {
+            await worker.terminate();
         }
     });
 

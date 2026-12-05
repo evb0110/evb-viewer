@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
@@ -41,7 +42,7 @@ beforeAll(async () => {
     wasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
     const pageOpsWorkerBytes = await readFile(pageOpsWorkerBundlePath);
     server = createServer((_request, response) => {
-        if (_request.url === '/wasm/evb-pdf-page-ops.wasm') {
+        if (_request.url === browserWasmPath('evb-pdf-page-ops.wasm')) {
             response.writeHead(200, {'content-type': 'application/wasm'});
             response.end(wasmBytes);
             return;

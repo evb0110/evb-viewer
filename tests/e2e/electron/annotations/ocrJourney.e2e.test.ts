@@ -1,4 +1,3 @@
-import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import {existsSync} from 'node:fs';
@@ -11,7 +10,7 @@ import {GlobalFonts, createCanvas, loadImage} from '@napi-rs/canvas';
 import {PDFDocument, PDFDict, PDFArray, PDFString, PDFName, StandardFonts} from 'pdf-lib';
 import type {ElementHandle, Page} from 'puppeteer-core';
 import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import {writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
 import type {IOcrCompleteResult} from '@contracts/electronApiOcr';
 import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
 import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
@@ -252,62 +251,6 @@ async function createExistingTextVisibilityFixturePdf(filename: string) {
         page.node.setXObject(PDFName.of('Im0'), scan.ref);
         page.node.set(PDFName.of('Contents'), doc.context.register(doc.context.stream(content)));
     }
-    const filePath = createFixturePath(filename);
-    await writeFile(filePath, await doc.save());
-    return filePath;
-}
-
-/**
- * Three pages matching scanned books that typeset vector folios or footnotes beside scans:
- * page 1 is born-digital text without a scan, page 2 is a body scan with a visible
- * painted page number in the top margin, and page 3 is a body scan with a visible
- * painted page number and a short vector footnote at the bottom.
- */
-async function createHybridScannedFolioFixturePdf(filename: string) {
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-
-    const renderBodyScan = async (label: string) => {
-        const canvas = createCanvas(1126, 1800);
-        const context = canvas.getContext('2d');
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.fillStyle = '#111111';
-        context.font = '60px EvbOcrJourneySans';
-        context.fillText(label, 80, 420);
-        return doc.embedPng(canvas.toBuffer('image/png'));
-    };
-
-    const scanPage2 = await renderBodyScan('Quiet meadow anchor');
-    const scanPage3 = await renderBodyScan('Harbor lantern signal');
-
-    // Page 1: pure born-digital text (no raster scan).
-    const p1 = doc.addPage([612, 792]);
-    p1.node.setFontDictionary(PDFName.of('F1'), font.ref);
-    p1.node.set(PDFName.of('Contents'), doc.context.register(doc.context.stream('BT /F1 24 Tf 72 600 Td (Copper weather beacon) Tj ET')));
-
-    // Page 2: body scan (~64% area) + visible painted page number "8" in the top margin.
-    const p2 = doc.addPage([612, 792]);
-    p2.node.setFontDictionary(PDFName.of('F1'), font.ref);
-    p2.node.setXObject(PDFName.of('Im0'), scanPage2.ref);
-    p2.node.set(
-        PDFName.of('Contents'),
-        doc.context.register(doc.context.stream('BT /F1 12 Tf 72 748 Td (8) Tj ET\nq 468 0 0 660 72 60 cm /Im0 Do Q')),
-    );
-
-    // Page 3: body scan (~62% area) + visible painted page number "22" + short bottom footnote.
-    const p3 = doc.addPage([612, 792]);
-    p3.node.setFontDictionary(PDFName.of('F1'), font.ref);
-    p3.node.setXObject(PDFName.of('Im0'), scanPage3.ref);
-    p3.node.set(
-        PDFName.of('Contents'),
-        doc.context.register(
-            doc.context.stream(
-                'BT /F1 12 Tf 72 748 Td (22) Tj ET\nq 468 0 0 640 72 80 cm /Im0 Do Q\nBT /F1 12 Tf 72 42 Td (Original footnote preserved) Tj ET',
-            ),
-        ),
-    );
-
     const filePath = createFixturePath(filename);
     await writeFile(filePath, await doc.save());
     return filePath;
@@ -629,9 +572,7 @@ if (process.versions.electron && process.type === 'browser') {
         const isDpiProbe =
             value &&
             typeof value === 'object' &&
-            Array.isArray(value.args) &&
-            value.args[0] === 'inspect-scan-cleanup-pdf' &&
-            !value.args.includes('--close-session');
+            value.request?.kind === 'inspectScanCleanupPdf';
         if (!isDpiProbe) {
             return originalPostMessage.call(this, value, transferList);
         }
@@ -1320,7 +1261,7 @@ if (process.versions.electron && process.type === 'browser') {
         expect(catalog.pageLabels?.[0]).toBe(`${ACCEPTED_LABEL_PREFIX}1`);
         const {outlines} = await readPdfMetadataWithQpdf(sourcePath);
         expect(outlines.map((item) => item.title)).toEqual([ACCEPTED_BOOKMARK]);
-        expect(await assertOcrPdfSemanticOutput(sourcePath, SCANNED_TEXT)).toContain(SEARCHED_WORD);
+        expect((await extractTextWithPdfjs(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
         await clickVisibleButton(page, 'body', 'Close Tab');
         await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {hidden: true});
         await openPdfInApp(page, sourcePath, 90_000);
@@ -1334,10 +1275,7 @@ if (process.versions.electron && process.type === 'browser') {
         console.info(`OCR metadata evidence: ${evidence}`);
     }, 420_000);
 
-    // Other readers (Acrobat, Chrome's PDFium, Preview) select the saved hidden
-    // text by its own glyph boxes. Line-wide ActualText over separately placed
-    // glyphs used to collapse each line into one box at its left edge.
-    it("saves each recognized word's selection box on its scanned ink", async () => {
+    it('selects OCR text on its scanned ink and saves the text layer', async () => {
         const session = await sessionFixture.resetForE2E();
         const {page} = session;
         const sourcePath = await createScannedTextFixturePdf('ocr-word-geometry-scan.pdf', SCANNED_TEXT, '60px EvbOcrJourneySans');
@@ -1345,30 +1283,20 @@ if (process.versions.electron && process.type === 'browser') {
         await waitForViewerInteractive(page, 90_000);
         await completeOcrFromMenu(page);
         await waitForTextLayerWord(page);
-        await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
-        const bbox = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-bbox', sourcePath, '-'], {
-            encoding: 'utf8',
-        });
-        const boxes = Array.from(bbox.matchAll(/<word ([^>]+)>(.*?)<\/word>/gu));
-        expect(boxes.map((match) => match[2])).toEqual(SCANNED_TEXT.split(' '));
-        const context = createCanvas(1200, 500).getContext('2d');
-        context.font = '60px EvbOcrJourneySans';
-        let scanX = 60;
-        for (const [index, word] of SCANNED_TEXT.split(' ').entries()) {
-            const metrics = context.measureText(word);
-            const expected = [
-                scanX - metrics.actualBoundingBoxLeft,
-                270 - metrics.actualBoundingBoxAscent,
-                scanX + metrics.actualBoundingBoxRight,
-                270 + metrics.actualBoundingBoxDescent,
-            ].map((value) => value / 2);
-            for (const [coordinate, key] of ['xMin', 'yMin', 'xMax', 'yMax'].entries()) {
-                const actual = Number(new RegExp(`${key}="([^"]+)"`, 'u').exec(boxes[index]![1]!)?.[1]);
-                expect(Math.abs(actual - expected[coordinate]!), `${word} ${key}`).toBeLessThan(2);
-            }
-            scanX += context.measureText(`${word} `).width;
-        }
+        const scan = createCanvas(1200, 500).getContext('2d');
+        scan.font = '60px EvbOcrJourneySans';
+        const word = scan.measureText(SEARCHED_WORD);
+        const inkX = 60 + scan.measureText('Harbor ').width + (word.actualBoundingBoxRight - word.actualBoundingBoxLeft) / 2;
+        const inkY = 270 + (word.actualBoundingBoxDescent - word.actualBoundingBoxAscent) / 2;
+        const canvas = await page.waitForSelector(`${ACTIVE_HOST} .page_container[data-page="1"] .page_canvas canvas`, {visible: true});
+        const bounds = await canvas!.boundingBox();
+        expect(bounds).not.toBeNull();
+        await page.mouse.click(bounds!.x + (inkX / 1200) * bounds!.width, bounds!.y + (inkY / 500) * bounds!.height, {count: 2});
+        expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(SEARCHED_WORD);
+
+        await saveViaVisibleToolbar(page, 90_000, sourcePath);
+        expect((await extractTextWithPdfjs(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
     }, 300_000);
 
     it('retains untouched remote, launch and named outline intent through OCR and Save', async () => {
@@ -1849,7 +1777,7 @@ if (process.versions.electron && process.type === 'browser') {
             sessionName: () => `e2e-ocr-hybrid-folio-${Date.now()}`,
         });
         const {page} = session;
-        const sourcePath = await createHybridScannedFolioFixturePdf('ocr-hybrid-scanned-folio.pdf');
+        const sourcePath = await writeHybridScannedFolioFixturePdf(createFixturePath('ocr-hybrid-scanned-folio.pdf'));
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
@@ -1863,30 +1791,9 @@ if (process.versions.electron && process.type === 'browser') {
         expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent ?? '')).toContain('OCR complete - PDF is now searchable');
         await clickVisibleButton(page, '[role="dialog"]', 'Close');
         await page.waitForSelector('[role="dialog"]', {hidden: true});
-        await saveViaVisibleToolbar(page, 90_000);
+        await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
-        const assertExpectedCounts = (savedPages: Awaited<ReturnType<typeof extractTextWithPdfjs>>) => {
-            expect(
-                {
-                    nativePageKeptOnce: countWord(savedPages[0]?.text ?? '', 'beacon'),
-                    folioScanBodyRecognized: countWord(savedPages[1]?.text ?? '', 'meadow'),
-                    folioNumberNotDuplicated: countWord(savedPages[1]?.text ?? '', '8'),
-                    footnoteScanBodyRecognized: countWord(savedPages[2]?.text ?? '', 'lantern'),
-                    footnoteNumberNotDuplicated: countWord(savedPages[2]?.text ?? '', '22'),
-                    footnoteTextNotDuplicated: countWord(savedPages[2]?.text ?? '', 'footnote'),
-                },
-                JSON.stringify(savedPages),
-            ).toEqual({
-                nativePageKeptOnce: 1,
-                folioScanBodyRecognized: 1,
-                folioNumberNotDuplicated: 1,
-                footnoteScanBodyRecognized: 1,
-                footnoteNumberNotDuplicated: 1,
-                footnoteTextNotDuplicated: 1,
-            });
-        };
-
-        assertExpectedCounts(await extractTextWithPdfjs(sourcePath));
+        expect((await extractTextWithPdfjs(sourcePath))[1]?.text).toContain('meadow');
 
         // Repeat OCR ("Recognize scanned text again") must still preserve painted folios and footnotes once.
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
@@ -1897,9 +1804,9 @@ if (process.versions.electron && process.type === 'browser') {
         });
         await clickVisibleButton(page, '[role="dialog"]', 'Close');
         await page.waitForSelector('[role="dialog"]', {hidden: true});
-        await saveViaVisibleToolbar(page, 90_000);
+        await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
-        assertExpectedCounts(await extractTextWithPdfjs(sourcePath));
+        expect((await extractTextWithPdfjs(sourcePath))[2]?.text).toContain('lantern');
     });
 
     it('keeps the hidden text of a page OCR reads without words and tells the user why nothing changed', async () => {

@@ -13,6 +13,7 @@ export class SparseSyncAccessHandle {
     public quota = Number.POSITIVE_INFINITY;
     public shortWrites = false;
     public failFlush = false;
+    public failClose = false;
     public failWrite: Error | null = null;
 
     private assertOpen() {
@@ -78,6 +79,10 @@ export class SparseSyncAccessHandle {
     }
 
     public close() {
+        if (this.failClose) {
+            this.failClose = false;
+            throw new Error('OPFS close failed');
+        }
         this.closed = true;
     }
 

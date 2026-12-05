@@ -509,6 +509,7 @@ export interface IRenderOcrPagesWithPdfRasterHostInput {
     maxScratchBytes?: number;
     /** Optional raster-host opener override for plain-Node unit harnesses. */
     openRasterJob?: typeof openPdfRasterJob;
+    onUnprovenTermination: (error: unknown) => void;
     log: TWorkerLog;
     signal: AbortSignal;
 }
@@ -759,6 +760,12 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
                 hostJob = null;
             }
             // K1: Unproven renderer termination takes precedence; never continue or delete scratch.
+            const terminationFailure = closeError ?? hostError;
+            if (getUnprovenNativeTerminationDetail(terminationFailure) !== undefined) {
+                // Abort the job's queued runs before this window releases its FIFO turn.
+                input.onUnprovenTermination(terminationFailure);
+                throw terminationFailure;
+            }
             if (closeError !== undefined) {
                 throw closeError;
             }

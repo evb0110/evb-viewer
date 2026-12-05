@@ -8,6 +8,7 @@ import {optimizePdfToFile} from '@electron/features/documents/main/pdfOptimizati
 import {PDF_RASTER_HOST_ORIGIN} from '@electron/pdf/pdfRasterHost';
 import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
+import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
 import {isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime} from '@electron/utils/processIdentity';
 
 interface IOptimizeCaseInput {
@@ -178,7 +179,7 @@ async function runHarness() {
             pdftoppmInvocations: activeCasePdftoppmInvocations,
             exclusiveFromSiblingViewer: exclusive,
             allRasterRenderersExited: allExited,
-            brokerActiveAfter: mainJobBroker.getSnapshot().active,
+            brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             progressPhases: phases,
         };
     };
@@ -260,7 +261,7 @@ async function runHarness() {
                 rasterWindowsCreated: activeCaseWindows.length,
                 pdftoppmInvocations: activeCasePdftoppmInvocations,
                 allRasterRenderersExited: cancelAllExited,
-                brokerActiveAfter: mainJobBroker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             };
         }
 
@@ -272,7 +273,7 @@ async function runHarness() {
                     siblingPid,
                     cases: caseResults,
                     ...(cancelResult ? {cancelResult} : {}),
-                    finalBrokerActive: mainJobBroker.getSnapshot().active,
+                    finalBrokerActive: countWorkingJobLeases(mainJobBroker.getSnapshot()),
                 },
                 null,
                 2,

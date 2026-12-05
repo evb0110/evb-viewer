@@ -1,3 +1,5 @@
+import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -83,6 +85,7 @@ describe('qpdf store-file output mount', () => {
         expect(fs.llseek(stream, 0, SEEK_END)).toBe(9);
         const far = 5 * GiB + 3;
         expect(fs.llseek(stream, far, SEEK_SET)).toBe(far);
+        expect(fs.stat('/store/output.pdf').size).toBe(9);
         expect(fs.write(stream, latin1('tail'), 0, 4)).toBe(4);
         expect(fs.stat('/store/output.pdf').size).toBe(far + 4);
         expect(handle.size).toBe(far + 4);
@@ -104,6 +107,7 @@ describe('qpdf store-file output mount', () => {
         expect(ops.llseek(stream, 2n ** 32n, SEEK_END)).toBe(far + 4 + 2 ** 32);
         expect(errnoOf(() => fs.llseek(stream, -1, SEEK_SET))).toBe(28);
         expect(errnoOf(() => ops.llseek(stream, 2n ** 60n, SEEK_SET))).toBe(28);
+        expect(errnoOf(() => ops.llseek(stream, 0n, 3))).toBe(28);
 
         fs.ftruncate(stream.fd, 6);
         expect(handle.size).toBe(6);
@@ -128,10 +132,21 @@ describe('qpdf store-file output mount', () => {
         async ({shortWrites, message}) => {
             const fs = await createQpdfFileSystem();
             const handle = Object.assign(new SparseSyncAccessHandle(), {quota: 8, shortWrites});
-            const output = mountQpdfFileOutput(fs, handle, '/store', 'output.pdf');
+            const telemetry = new WasmJobCollector();
+            const output = mountQpdfFileOutput(fs, handle, '/store', 'output.pdf', telemetry);
             const stream = fs.open('/store/output.pdf', 'w');
 
             expect(errnoOf(() => fs.write(stream, new Uint8Array(16).fill(1), 0, 16))).toBe(51);
+            const bytes = shortWrites ? 8 : 0;
+            expect(telemetry.summary().io).toMatchObject({
+                hostWriteCalls: 1,
+                hostWriteBytes: bytes,
+                physicalWriteCalls: 1,
+                physicalWriteBytes: bytes,
+            });
+            expect(fs.stat('/store/output.pdf').size).toBe(0);
+            expect(fs.llseek(stream, 0, SEEK_END)).toBe(0);
+            expect(handle.size).toBe(shortWrites ? 8 : 0);
             const storageError = output.storageError() as DOMException;
             expect(storageError.name).toBe('QuotaExceededError');
             expect(storageError.message).toContain(message);
@@ -258,18 +273,24 @@ async function readMarkedPages(bytes: Uint8Array) {
     };
 }
 
+interface ITestQpdfModule {
+    FS: IEmscriptenFs;
+    callMain(args: string[]): number;
+}
+
 type TTestQpdfFactory = (options: {
     instantiateWasm: (
         imports: WebAssembly.Imports,
         receive: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void,
     ) => object;
-}) => Promise<unknown>;
+}) => Promise<ITestQpdfModule>;
 
 interface IPostedReply {
     id: number;
     ok: boolean;
     data: {exitCode: number; stdout: string; stderr: string; output?: Uint8Array | null; outputLength?: number | null};
     error: string;
+    memory?: import('@contracts/wasmLinearMemory').IWasmLinearMemorySample;
     errorEnvelope?: {code: string; message: string};
 }
 
@@ -278,12 +299,12 @@ interface IPostedReply {
 describe('browser qpdf engine worker', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
-        vi.doUnmock('https://viewer.test/wasm/evb-qpdf.mjs');
+        vi.doUnmock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`);
     });
 
     async function startEngine(wrapFactory?: (factory: TTestQpdfFactory) => TTestQpdfFactory) {
         vi.resetModules();
-        vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', async () => {
+        vi.doMock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`, async () => {
             const {default: factory} = (await import(/* @vite-ignore */ qpdfMjsUrl)) as {default: TTestQpdfFactory};
             return {default: wrapFactory?.(factory) ?? factory};
         });
@@ -383,6 +404,8 @@ describe('browser qpdf engine worker', () => {
         });
         expect(fromBytes.ok).toBe(true);
         expect(fromBytes.data.exitCode).toBe(0);
+        expect(fromBytes.memory).toMatchObject({scope: 'qpdf', generation: 1, retainedLinearBytes: 0});
+        expect(fromBytes.memory?.peakLinearBytes).toBeGreaterThan(0);
         expect(await readMarkedPages(fromBytes.data.output!)).toEqual({catalogMarker: 'preserved split', pages: interleavedPages});
 
         // Blob inputs mounted side by side, written to a store file.
@@ -394,6 +417,8 @@ describe('browser qpdf engine worker', () => {
             outputFile: 'scratch/compact.pdf',
         });
         expect(fromBlobs.ok).toBe(true);
+        expect(fromBlobs.memory).toMatchObject({scope: 'qpdf', generation: 2, retainedLinearBytes: 0});
+        expect(fromBlobs.memory?.peakLinearBytes).toBeGreaterThan(0);
         expect(fromBlobs.data).toMatchObject({exitCode: 0, outputLength: expect.any(Number)});
         expect(fromBlobs.data).not.toHaveProperty('output');
         const file = files.get('compact.pdf')!;
@@ -416,6 +441,8 @@ describe('browser qpdf engine worker', () => {
         });
         expect(reply.ok).toBe(true);
         expect(reply.data.exitCode).toBe(2);
+        expect(reply.memory).toMatchObject({scope: 'qpdf', generation: 1, retainedLinearBytes: 0});
+        expect(reply.memory?.peakLinearBytes).toBeGreaterThan(0);
         expect(reply.data.outputLength).toBeNull();
         expect(reply.data.stderr).toContain('/work/secondary.pdf');
         expect(files.get('compact.pdf')).toMatchObject({locked: false, handle: {size: 0, closed: true}});
@@ -451,6 +478,100 @@ describe('browser qpdf engine worker', () => {
         expect((await PDFDocument.load(file.handle.content())).getPageCount()).toBe(1);
     });
 
+    it('keeps 32 independent 64 KiB read-through blocks per Blob with exact cross-block and far-offset bytes', async () => {
+        const blockSize = 64 * 1024;
+        const far = 2 * GiB + blockSize;
+        const denseBytes = new Uint8Array(33 * blockSize);
+        denseBytes.set([10, 20, 30], blockSize - 1);
+        const dense = new SyncReadableBlob(denseBytes);
+        const sparse = new SparseBlob(far + blockSize, [{at: far + 19, bytes: Uint8Array.of(42)}]);
+        const denseSlices = vi.spyOn(dense, 'slice');
+        const sparseSlices = vi.spyOn(sparse, 'slice');
+
+        const {run} = await startEngine((factory) => async (options) => {
+            const engine = await factory(options);
+            return {
+                ...engine,
+                callMain() {
+                    const {FS: fs} = engine;
+                    const primary = fs.open('/work/input.pdf', 'r');
+                    const secondary = fs.open('/work/secondary.pdf', 'r');
+                    const crossBlock = new Uint8Array(3);
+                    expect(fs.read(primary, crossBlock, 0, 3, blockSize - 1)).toBe(3);
+                    expect([...crossBlock]).toEqual([10, 20, 30]);
+
+                    // Touch every dense block from 0 through 31, then independently fill the sparse cache.
+                    const one = new Uint8Array(1);
+                    for (let index = 2; index < 32; index += 1) {
+                        expect(fs.read(primary, one, 0, 1, index * blockSize)).toBe(1);
+                    }
+                    for (let index = 0; index < 31; index += 1) {
+                        expect(fs.read(secondary, one, 0, 1, index * blockSize)).toBe(1);
+                    }
+                    expect(fs.read(secondary, one, 0, 1, far + 19)).toBe(1);
+                    expect([...one]).toEqual([42]);
+                    expect(fs.read(primary, one, 0, 1, blockSize - 1)).toBe(1);
+                    expect([...one]).toEqual([10]);
+                    expect(denseSlices).toHaveBeenCalledTimes(32);
+                    expect(sparseSlices).toHaveBeenCalledTimes(32);
+
+                    // Access to block 0 refreshed it, so filling block 32 evicts block 1.
+                    expect(fs.read(primary, one, 0, 1, 32 * blockSize)).toBe(1);
+                    expect(fs.read(primary, one, 0, 1, blockSize - 1)).toBe(1);
+                    expect(fs.read(primary, one, 0, 1, blockSize)).toBe(1);
+                    expect([...one]).toEqual([20]);
+                    expect(fs.read(secondary, one, 0, 1, far + 19)).toBe(1);
+                    expect([...one]).toEqual([42]);
+                    expect(denseSlices).toHaveBeenCalledTimes(34);
+                    expect(denseSlices).toHaveBeenLastCalledWith(blockSize, 2 * blockSize);
+                    expect(sparseSlices).toHaveBeenCalledTimes(32);
+                    expect(sparseSlices).toHaveBeenLastCalledWith(far, far + blockSize);
+                    expect([...denseSlices.mock.calls, ...sparseSlices.mock.calls].every(([from, to]) => to! - from! === blockSize)).toBe(
+                        true,
+                    );
+                    fs.close(primary);
+                    fs.close(secondary);
+                    // These are range-source probes rather than PDFs. The real qpdf commands are tested separately.
+                    return 2;
+                },
+            };
+        });
+        const reply = await run({
+            command: 'compact-interleave',
+            primaryInput: dense,
+            secondaryInput: sparse,
+            runs: interleaveRuns,
+            outputFile: 'scratch/cache-probe.pdf',
+        });
+        expect(reply, reply.error).toMatchObject({ok: true, data: {exitCode: 2}});
+    });
+
+    it('delivers a failed cache fill as guest EIO and can read the Blob on the next request', async () => {
+        const input = new SyncReadableBlob(await createMarkedPdf('P', 2));
+        const slice = vi.spyOn(input, 'slice').mockImplementationOnce(() => {
+            throw new DOMException('Blob became unreadable', 'NotReadableError');
+        });
+        let guestErrno: number | undefined;
+        const {run} = await startEngine((factory) => async (options) => {
+            const engine = await factory(options);
+            return {
+                ...engine,
+                callMain(args) {
+                    if (slice.mock.calls.length === 0) {
+                        const stream = engine.FS.open('/work/input.pdf', 'r');
+                        guestErrno = errnoOf(() => engine.FS.read(stream, new Uint8Array(1), 0, 1));
+                        engine.FS.close(stream);
+                        return 2;
+                    }
+                    return engine.callMain(args);
+                },
+            };
+        });
+        expect(await run({command: 'page-count', input})).toMatchObject({ok: true, data: {exitCode: 2}});
+        expect(guestErrno).toBe(29);
+        expect(await run({command: 'page-count', input})).toMatchObject({ok: true, data: {exitCode: 0, stdout: '2\n'}});
+    });
+
     it('fails a single stream past 2 GiB closed with too-large and leaves no partial output', async () => {
         const sparse = createSparsePdf(0, 2_254_857_830);
         const {run, files} = await startEngine();
@@ -481,6 +602,37 @@ describe('browser qpdf engine worker', () => {
         expect(reply.errorEnvelope?.code).toBe('qpdf-storage-full');
         expect(reply.error).toContain('storage is full');
         expect(files.get('full.pdf')).toMatchObject({locked: false, handle: {size: 0, closed: true}});
+    });
+
+    it.each(['flush', 'close'])('refuses publication after an OPFS %s failure and reuses the released stage', async (operation) => {
+        const input = new SyncReadableBlob(await createMarkedPdf('P', 1));
+        const {run, files} = await startEngine();
+        const outputFile = 'scratch/output.pdf';
+        await run({command: 'rewrite', input, outputFile: 'scratch/destination.pdf'});
+        const destination = files.get('destination.pdf')!.handle.content();
+        expect(destination.byteLength).toBeGreaterThan(0);
+        await run({command: 'rewrite', input, outputFile});
+        const stage = files.get('output.pdf')!;
+        if (operation === 'flush') {
+            stage.handle.failFlush = true;
+        } else {
+            stage.handle.failClose = true;
+        }
+
+        const reply = await run({command: 'rewrite', input, outputFile});
+        expect(reply).toMatchObject({
+            ok: false,
+            errorEnvelope: {code: operation === 'flush' ? 'qpdf-storage-full' : 'qpdf-engine-failed'},
+        });
+        expect(reply.data).toBeUndefined();
+        expect(stage).toMatchObject({locked: false, handle: {size: 0, closed: true}});
+        expect(files.get('destination.pdf')!.handle.content()).toEqual(destination);
+
+        stage.handle.failFlush = false;
+        const retry = await run({command: 'rewrite', input, outputFile});
+        expect(retry).toMatchObject({ok: true, data: {exitCode: 0, outputLength: stage.handle.size}});
+        expect(stage.locked).toBe(false);
+        expect((await PDFDocument.load(stage.handle.content())).getPageCount()).toBe(1);
     });
 
     it('fails when another context holds the store file, leaving it to its owner', async () => {
@@ -530,6 +682,39 @@ describe('browser qpdf engine worker', () => {
             const client = await import('@app/platform/browser-api/browserQpdfEngineClient');
             return {...engine, client, workers};
         }
+
+        it('records qpdf binding, range reads and OPFS writes on the owner ring', async () => {
+            const source = await createMarkedPdf('P', 2, {split: true});
+            const {client} = await startClient();
+            const {wasmJobTelemetryRing} = await import('@wasm-runtime/wasmJobTelemetry');
+            wasmJobTelemetryRing.clear();
+
+            const result = await client.runBrowserQpdfCommand('rewrite', new SyncReadableBlob(source), {
+                outputFile: 'scratch/telemetry.pdf',
+            });
+            expect(result.exitCode).toBe(0);
+            expect(result).not.toHaveProperty('telemetry');
+            const [record] = wasmJobTelemetryRing.snapshot();
+            expect(wasmJobTelemetryRing.snapshot()).toHaveLength(1);
+            expect(record).toMatchObject({
+                engine: 'qpdf',
+                host: 'browser',
+                outcome: 'ok',
+                trap: null,
+                phases: {
+                    queueMs: expect.any(Number),
+                    compileReadyMs: expect.any(Number),
+                    instantiateMs: expect.any(Number),
+                    executeMs: expect.any(Number),
+                    releaseMs: expect.any(Number),
+                },
+            });
+            expect(record?.io?.hostReadCalls).toBeGreaterThan(0);
+            expect(record?.io?.physicalReadBytes).toBeGreaterThan(0);
+            expect(record?.io?.hostWriteCalls).toBeGreaterThan(0);
+            expect(record?.io?.physicalWriteBytes).toBeGreaterThanOrEqual(result.output!.size);
+            expect(JSON.stringify(record)).not.toContain('telemetry.pdf');
+        });
 
         it('returns the interleaved store file as a File, or bytes without outputFile', async () => {
             const primary = await createMarkedPdf('P', 2, {split: true, catalogMarker: 'preserved split'});

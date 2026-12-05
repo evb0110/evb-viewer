@@ -1,3 +1,4 @@
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile} from 'node:fs/promises';
@@ -49,6 +50,7 @@ function createTestBroker(memoryBytes = 1024 * MIB) {
 }
 
 afterEach(async () => {
+    shutdownPdfPageOpsWorkers();
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()!;
         await rm(dir, {recursive: true, force: true});
@@ -109,7 +111,8 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             expect(disposed).toEqual({removed: true, terminationProven: true});
             expect(existsSync(view.stageDir)).toBe(false);
         }
-        expect(broker.getSnapshot().active).toBe(0);
+        const {used, parked} = broker.getSnapshot();
+        expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
 
         // Signed PDF input remains byte-identical after remove-crop derived view.
         const signedBytesBefore = await readFile(SIGNED_CROP_FIXTURE_PATH);
@@ -226,16 +229,16 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                     pages: [1],
                     scratchRoot,
                     broker,
-                    runCommand: async (command, args, opts) => {
-                        if (args[0] === 'remove-crop') {
-                            const outPath = args[args.indexOf('--output') + 1]!;
+                    runPageOps: async (wasmPath, request, opts) => {
+                        if (request.kind === 'removeCrop' && 'outputPath' in request) {
+                            const outPath = request.outputPath;
                             observedStageDir = join(outPath, '..');
                             expect(observedStageDir.startsWith(scratchRoot)).toBe(true);
                             await aliasCase.createAlias(outPath);
                             opts?.onTerminationProof?.(Promise.resolve(true));
-                            return {exitCode: 0, stdout: '', stderr: ''};
+                            return {written: true} as never;
                         }
-                        return runNativeToolCommand(command, args, opts);
+                        return runDesktopPageOpsWasm(wasmPath, request, opts);
                     },
                 }),
                 aliasCase.name,
@@ -266,7 +269,7 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         const scratchRoot = join(root, 'scratch');
         await mkdir(scratchRoot, {recursive: true});
 
-        // Case A: Cancel mid-write with PROVEN worker termination -> stage deleted, broker active returns to 0.
+        // Case A: Cancel mid-write with PROVEN worker termination -> stage deleted, working broker charge released.
         {
             const broker = createTestBroker();
             const controller = new AbortController();
@@ -278,21 +281,21 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                 scratchRoot,
                 broker,
                 signal: controller.signal,
-                runCommand: async (command, args, opts) => {
-                    if (args[0] === 'remove-crop') {
-                        const outIdx = args.indexOf('--output');
-                        observedStageDir = join(args[outIdx + 1]!, '..');
+                runPageOps: async (wasmPath, request, opts) => {
+                    if (request.kind === 'removeCrop' && 'outputPath' in request) {
+                        observedStageDir = join(request.outputPath, '..');
                         opts?.onTerminationProof?.(Promise.resolve(true));
                         controller.abort(new DOMException('Cancel mid-write proven', 'AbortError'));
                         throw new DOMException('Cancel mid-write proven', 'AbortError');
                     }
-                    return runNativeToolCommand(command, args, opts);
+                    return runDesktopPageOpsWasm(wasmPath, request, opts);
                 },
             });
             await expect(promise).rejects.toMatchObject({name: 'AbortError'});
             expect(observedStageDir).toBeTruthy();
             expect(existsSync(observedStageDir)).toBe(false);
-            expect(broker.getSnapshot().active).toBe(0);
+            const {used, parked} = broker.getSnapshot();
+            expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
         }
 
         // Case B: Cancel mid-write with UNPROVEN worker termination -> stage retained, broker lease retained, marked TERMINATION_UNPROVEN!
@@ -309,15 +312,14 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                     scratchRoot,
                     broker,
                     signal: controller.signal,
-                    runCommand: async (command, args, opts) => {
-                        if (args[0] === 'remove-crop') {
-                            const outIdx = args.indexOf('--output');
-                            observedStageDir = join(args[outIdx + 1]!, '..');
+                    runPageOps: async (wasmPath, request, opts) => {
+                        if (request.kind === 'removeCrop' && 'outputPath' in request) {
+                            observedStageDir = join(request.outputPath, '..');
                             opts?.onTerminationProof?.(Promise.resolve(false));
                             controller.abort(new DOMException('Cancel mid-write unproven', 'AbortError'));
                             throw new DOMException('Cancel mid-write unproven', 'AbortError');
                         }
-                        return runNativeToolCommand(command, args, opts);
+                        return runDesktopPageOpsWasm(wasmPath, request, opts);
                     },
                 });
             } catch (error) {
@@ -429,7 +431,8 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             await view.dispose();
         }
         expect(existsSync(view.stageDir)).toBe(false);
-        expect(broker.getSnapshot().active).toBe(0);
+        const {used, parked} = broker.getSnapshot();
+        expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
     });
 
     it('rejects an AES-256 R6 PDF that requires a non-empty password', async () => {
@@ -454,7 +457,8 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                 broker,
             }),
         ).rejects.toMatchObject({code: 'needs-password'});
-        expect(broker.getSnapshot().active).toBe(0);
+        const {used, parked} = broker.getSnapshot();
+        expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
     });
 
     it('rejects a 536,871,129-byte encrypted PDF as too-large', async () => {
@@ -504,9 +508,9 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                         sourcePath: sparse127Path,
                         scratchRoot,
                         brokerRun,
-                        runCommand: async (command, args, opts) => {
+                        runPageOps: async (wasmPath, request, opts) => {
                             pageOpsCalls += 1;
-                            return runNativeToolCommand(command, args, opts);
+                            return runDesktopPageOpsWasm(wasmPath, request, opts);
                         },
                     }),
                 ).rejects.toMatchObject({code: 'MEMORY_BUDGET_EXCEEDED'});

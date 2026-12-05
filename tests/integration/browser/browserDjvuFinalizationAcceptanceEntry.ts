@@ -7,7 +7,7 @@ import {browserDurableDjvuJobs} from '@app/platform/browser-api/browserDurableDj
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import type {IDjvuConvertResult, IDjvuOpenResult} from '@contracts/electronApiDjvu';
 import {requireJobId, requireRequestId} from '@contracts/shared';
-import {withBrowserDjvuWorker} from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import {runBrowserDjvuConversion, withBrowserDjvuWorker} from '@app/platform/browser-api/browserDjvuConversionPipeline';
 import {getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import {buildBrowserDjvuCompactPage} from '@app/platform/browser-api/buildBrowserDjvuCompactPage';
 import {normalizeDjvuPdfSubsample, resolveDjvuCompactFidelityPreset} from '@contracts/djvuConversionPolicy';
@@ -298,6 +298,44 @@ async function stageDjvuFixture(fixturePath: string) {
         },
     );
 }
+
+async function installDirectDjvuJpegAcceptance() {
+    const source = await stageDjvuFixture('/fixtures/mixed-dpi.djvu');
+    const output = await browserDocumentStore.createStoredDocument('direct-jpeg.pdf', new Uint8Array(), {
+        mimeType: 'application/pdf',
+        kind: 'working',
+        retention: 'transient',
+        saveKind: 'pdf',
+    });
+    document.body.innerHTML = '<button>Export direct PDF</button>';
+    document.querySelector('button')!.addEventListener('click', (event) => {
+        if (!event.isTrusted) {
+            throw new Error('Direct export requires trusted input');
+        }
+        void (async () => {
+            try {
+                const result = await runBrowserDjvuConversion(
+                    source,
+                    output,
+                    {pdfStrategy: 'direct', preserveBookmarks: false, subsample: 2},
+                    [2, 1],
+                );
+                if (!result.success || !result.pdfPath) {
+                    throw new Error(result.error ?? 'Direct DjVu export did not produce a PDF');
+                }
+                const bytes = await browserDocumentStore.read(result.pdfPath);
+                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', {pdf: encodeBase64(bytes)});
+            } catch (error) {
+                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', {error: String(error)});
+            } finally {
+                await browserDocumentStore.remove(output);
+                await browserDocumentStore.remove(source);
+            }
+        })();
+    });
+}
+
+Reflect.set(globalThis, '__evbInstallDirectDjvuJpegAcceptance', installDirectDjvuJpegAcceptance);
 
 async function stagePdfFixture(pageCount = 1) {
     const document = await PDFDocument.create();

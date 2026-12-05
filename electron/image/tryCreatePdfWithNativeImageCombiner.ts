@@ -1,3 +1,4 @@
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createManagedScratchTempDir, removeManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
 import {open, readFile, rm} from 'fs/promises';
@@ -401,7 +402,7 @@ export async function tryBuildOptimizedPdfWithNativeImageCombiner(
         }
         return await readValidatedNativePdfOutput(outputPath);
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+        if (isWasmIntegrityError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             retainScratch = true;
             if (latestProof) {
                 void (latestProof as Promise<boolean>).then((proven) => {
@@ -601,7 +602,7 @@ async function runHostWasmPdfCombine(
         return true;
     } catch (cause) {
         const error = cause instanceof Error ? cause : new Error(String(cause));
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+        if (isWasmIntegrityError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
         if (options.signal?.aborted) {

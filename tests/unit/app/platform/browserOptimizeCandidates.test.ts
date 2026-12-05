@@ -2,6 +2,7 @@ import {decode as decodePng, encode as encodePng} from 'fast-png';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {SerializableError} from '@contracts/serializableError';
 import type {IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createRequestId} from '@contracts/shared';
 import {PDF_OPTIMIZE_PREVIEW_MAX_BYTES, PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION} from '@contracts/electronApiDocuments';
@@ -40,6 +41,9 @@ const state = vi.hoisted(() => ({
     pickCanceled: false,
     validations: [] as Blob[],
     valid: true,
+    holdPreview: null as null | ((signal: AbortSignal) => Promise<void>),
+    cleanedPages: 0,
+    destroyedDocuments: 0,
     renders: [] as Array<{scale: number; annotationMode: number; width?: number; height?: number}>,
     /** Bytes the canvas encoder returns for a preview of this size; a real PNG when null. */
     previewPngBytes: null as null | ((width: number, height: number) => number),
@@ -210,10 +214,16 @@ vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
 vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
     loadBrowserPdfjsDocument: async () => ({
         numPages: 2,
-        loadingTask: {destroy: async () => undefined},
+        loadingTask: {
+            destroy: async () => {
+                state.destroyedDocuments += 1;
+            },
+        },
         getPage: async () => ({
             getViewport: ({scale}: {scale: number}) => ({width: 612 * scale, height: 792 * scale, scale}),
-            cleanup: () => undefined,
+            cleanup: () => {
+                state.cleanedPages += 1;
+            },
         }),
     }),
 }));
@@ -236,7 +246,7 @@ vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
     streamBrowserPdfRasterTiles: async (
         _page: unknown,
         viewport: {scale: number},
-        _signal: AbortSignal,
+        signal: AbortSignal,
         options: {
             annotationMode: number;
             region: {width: number; height: number};
@@ -245,6 +255,8 @@ vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
     ) => {
         const {width, height} = options.region;
         state.renders.push({scale: viewport.scale, annotationMode: options.annotationMode, width, height});
+        await state.holdPreview?.(signal);
+        signal.throwIfAborted();
         const canvas = {
             width,
             height,
@@ -278,6 +290,9 @@ describe('browser Optimize PDF candidates', () => {
     beforeEach(() => {
         vi.resetModules();
         state.revision = 'rev-1';
+        state.holdPreview = null;
+        state.cleanedPages = 0;
+        state.destroyedDocuments = 0;
         state.source = new Uint8Array(1000).fill(7);
         state.sourceBlob = null;
         state.compacted = new Uint8Array(400).fill(3);
@@ -418,6 +433,50 @@ describe('browser Optimize PDF candidates', () => {
         release.resolve();
         await expect(first).resolves.toMatchObject({outcome: 'saved'});
         expect(state.published).toHaveLength(1);
+    });
+
+    it('captures one bounded source page and rejects a stale revision without staging, rewriting, or picking', async () => {
+        const {browserOptimizeMethods: methods} = await import('@app/platform/browser-api/browserOptimizeMethods');
+        const {AnnotationMode} = await import('@app/services/pdfjs/runtimeLib');
+        const request = createRequestId('draft');
+        const revision = requireDocumentRevisionToken(state.revision);
+
+        const sample = await methods.capturePdfOptimizeDraftSample(WORKING, 2, request, revision);
+        expect(sample).toMatchObject({pageNumber: 2, height: 768, width: 593});
+        expect(decodePng(sample!.png)).toMatchObject({height: 768, width: 593});
+        expect(state.renders).toEqual([expect.objectContaining({height: 768, annotationMode: AnnotationMode.DISABLE})]);
+        expect(state.cleanedPages).toBe(1);
+        expect(state.destroyedDocuments).toBe(1);
+
+        state.revision = 'rev-2';
+        await expect(methods.capturePdfOptimizeDraftSample(WORKING, 2, request, revision)).rejects.toThrow('stale revision');
+        expect(state.renders).toHaveLength(1);
+        expect(state.stored.size).toBe(0);
+        expect(state.qpdf).toEqual([]);
+        expect(state.pickCalls).toBe(0);
+    });
+
+    it('cancels only the matching source capture and disposes the raster page and loading task', async () => {
+        const {browserOptimizeMethods: methods} = await import('@app/platform/browser-api/browserOptimizeMethods');
+        const request = createRequestId('draft');
+        const revision = requireDocumentRevisionToken(state.revision);
+        const entered = Promise.withResolvers<AbortSignal>();
+        const release = Promise.withResolvers<void>();
+        state.holdPreview = (signal) => {
+            entered.resolve(signal);
+            return release.promise;
+        };
+
+        const capture = methods.capturePdfOptimizeDraftSample(WORKING, 1, request, revision);
+        const signal = await entered.promise;
+        await expect(methods.cancelPdfOptimize(request)).resolves.toEqual({canceled: false});
+        expect(signal.aborted).toBe(false);
+        await expect(methods.cancelPdfOptimizeDraftSample(request)).resolves.toEqual({canceled: true});
+        expect(signal.aborted).toBe(true);
+        release.resolve();
+        await expect(capture).resolves.toBeNull();
+        expect(state.cleanedPages).toBe(1);
+        expect(state.destroyedDocuments).toBe(1);
     });
 
     it('renders a capped preview pair of one page without annotations, and null for a page or candidate that is gone', async () => {

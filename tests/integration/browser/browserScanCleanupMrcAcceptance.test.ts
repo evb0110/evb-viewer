@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
@@ -66,7 +67,7 @@ beforeAll(async () => {
         ),
         ...Object.fromEntries(
             WASM.map((name) => [
-                `/wasm/${name}.wasm`,
+                browserWasmPath(`${name}.wasm`),
                 {path: resolve(process.cwd(), `public/wasm/${name}.wasm`), type: 'application/wasm'},
             ]),
         ),

@@ -1,4 +1,4 @@
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {decode as decodePng} from 'fast-png';
 import {escapeRegExp} from 'es-toolkit/string';
 import type * as TDdjvuConversionModule from '@electron/features/djvu/main/ddjvuConversion';
@@ -45,22 +45,29 @@ const mocks = vi.hoisted(() => {
     };
 });
 
-vi.mock('fs/promises', () => ({
-    mkdir: vi.fn(),
-    writeFile: vi.fn(),
-    lstat: vi.fn(async () => ({
-        isDirectory: () => true,
-        isSymbolicLink: () => false,
-    })),
-    mkdtemp: mocks.mkdtemp,
-    open: mocks.open,
-    readFile: (path: string, ...args: unknown[]) =>
-        path.endsWith('.evb-scratch-record')
-            ? Promise.reject(Object.assign(new Error('no scratch record'), {code: 'ENOENT'}))
-            : Reflect.apply(mocks.readFile, undefined, [path, ...args]),
-    rm: mocks.rm,
-    stat: mocks.stat,
-}));
+vi.mock('fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    const isEnginePath = (path: unknown) => typeof path === 'string' && basename(path) === 'evb-djvulibre.wasm';
+    return {
+        mkdir: vi.fn(),
+        writeFile: vi.fn(),
+        lstat: vi.fn(async () => ({
+            isDirectory: () => true,
+            isSymbolicLink: () => false,
+        })),
+        mkdtemp: mocks.mkdtemp,
+        open: mocks.open,
+        readFile: (path: string, ...args: unknown[]) =>
+            isEnginePath(path)
+                ? Reflect.apply(actual.readFile, undefined, [path, ...args])
+                : path.endsWith('.evb-scratch-record')
+                  ? Promise.reject(Object.assign(new Error('no scratch record'), {code: 'ENOENT'}))
+                  : Reflect.apply(mocks.readFile, undefined, [path, ...args]),
+        rm: mocks.rm,
+        stat: (path: string, ...args: unknown[]) =>
+            Reflect.apply(isEnginePath(path) ? actual.stat : mocks.stat, undefined, [path, ...args]),
+    };
+});
 vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
 vi.mock('@electron/features/djvu/main/ddjvuConversion', async (importOriginal) => ({
     ...(await importOriginal<typeof TDdjvuConversionModule>()),

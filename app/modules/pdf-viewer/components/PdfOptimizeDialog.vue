@@ -348,6 +348,13 @@
                                     />
                                 </div>
 
+                                <PdfOptimizePreviewCompare
+                                    v-if="draft && !isRunning && !isSaving"
+                                    :draft="draft"
+                                    :draft-uses-saved-revision="hasUnsavedChanges"
+                                    data-testid="optimize-pdf-draft"
+                                />
+
                                 <div class="optimize-field">
                                     <span class="optimize-field-label">{{ t('optimizePdf.custom.advanced') }}</span>
                                     <UCheckbox
@@ -475,6 +482,7 @@
 
 <script setup lang="ts">
 import AppProgressBar from '@app/components/AppProgressBar.vue';
+import type {IPdfOptimizeDraft, TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
 import PdfOptimizePreviewCompare from '@app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
 import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
 import {formatBytes} from '@app/utils/formatters';
@@ -495,6 +503,7 @@ import {
     PDF_OPTIMIZE_PRESET_SETTINGS,
     PDF_OPTIMIZE_QUALITY_BOUNDS,
     recommendPdfOptimizePreset,
+    resolvePdfOptimizeSettings,
 } from '@pdf-core/pdfOptimization';
 import {isEqual, range} from 'es-toolkit';
 
@@ -527,32 +536,46 @@ interface IChoiceGroup {
 
 const open = defineModel<boolean>('open', {required: true});
 
-const {fileName, hasUnsavedChanges, inspection, isRunning, isCancelling, isSaving, progress, notice, candidate, readySizes, loadPreview} =
-    defineProps<{
-        fileName: string | null;
-        hasUnsavedChanges: boolean;
-        inspection: {
-            status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
-            data: IPdfOptimizeInspection | null;
-            ineligibleReason: 'signed' | 'encrypted' | 'pdfa' | 'xfa' | null;
-        };
-        isRunning: boolean;
-        isCancelling: boolean;
-        isSaving: boolean;
-        progress: IPdfOptimizeProgress | null;
-        /** Why the last run made no copy, and what may work instead. */
-        notice: IOptimizeDialogNotice | null;
-        /** A ready optimized copy, waiting to be saved. */
-        candidate: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> | null;
-        readySizes: {
-            original: string;
-            optimized: string;
-            percent: string;
-        } | null;
-        loadPreview: (pageNumber: number) => Promise<IPdfOptimizePreviewPair | null>;
-    }>();
+const {
+    fileName,
+    hasUnsavedChanges,
+    inspection,
+    isRunning,
+    isCancelling,
+    isSaving,
+    progress,
+    notice,
+    candidate,
+    readySizes,
+    loadPreview,
+    draft,
+} = defineProps<{
+    fileName: string | null;
+    hasUnsavedChanges: boolean;
+    inspection: {
+        status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
+        data: IPdfOptimizeInspection | null;
+        ineligibleReason: 'signed' | 'encrypted' | 'pdfa' | 'xfa' | null;
+    };
+    isRunning: boolean;
+    isCancelling: boolean;
+    isSaving: boolean;
+    progress: IPdfOptimizeProgress | null;
+    /** Why the last run made no copy, and what may work instead. */
+    notice: IOptimizeDialogNotice | null;
+    /** A ready optimized copy, waiting to be saved. */
+    candidate: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> | null;
+    readySizes: {
+        original: string;
+        optimized: string;
+        percent: string;
+    } | null;
+    draft?: IPdfOptimizeDraft | null;
+    loadPreview: (pageNumber: number) => Promise<IPdfOptimizePreviewPair | null>;
+}>();
 
 const emit = defineEmits<{
+    draftOptions: [options: TPdfOptimizeDraftOptions | null];
     submit: [payload: IPdfOptimizeOptions];
     cancel: [];
     adjust: [];
@@ -573,6 +596,7 @@ const DEFAULT_CUSTOM_DPI = 300;
 /** The sample-page picker lists at most this many pages. */
 const MAX_PREVIEW_PAGES = 500;
 
+const draftRequested = ref(false);
 const preset = ref<TPdfOptimizePreset>('lossless');
 const settings = ref<IPdfOptimizeSettings>({...PDF_OPTIMIZE_PRESET_SETTINGS.lossless});
 const userSelectedPreset = ref(false);
@@ -698,6 +722,7 @@ function updateSetting<TKey extends keyof IPdfOptimizeSettings>(key: TKey, value
 function updateQuality(value: number | undefined) {
     if (typeof value === 'number' && Number.isFinite(value)) {
         updateSetting('jpegQuality', value);
+        draftRequested.value = true;
     }
 }
 
@@ -838,6 +863,36 @@ const currentOptions = computed<IPdfOptimizeOptions>(() =>
               settings: {...settings.value},
           }
         : {preset: preset.value},
+);
+
+const draftSettings = computed(() => resolvePdfOptimizeSettings(currentOptions.value));
+const canDraft = computed(
+    () =>
+        open.value &&
+        customOpen.value &&
+        inspection.status === 'ready' &&
+        !isRunning &&
+        !isSaving &&
+        !candidate &&
+        !isQualityDisabled.value,
+);
+
+watch(
+    [
+        () => canDraft.value && draftRequested.value,
+        () => draftSettings.value.jpegQuality,
+        () => draftSettings.value.colorMode,
+        () => draftSettings.value.maxDpi,
+        () => draftSettings.value.imageScale,
+    ],
+    ([enabled, jpegQuality, colorMode, maxDpi, imageScale], [wasEnabled]) => {
+        if (enabled) {
+            emit('draftOptions', {jpegQuality, colorMode, maxDpi, imageScale});
+        } else if (wasEnabled) {
+            draftRequested.value = false;
+            emit('draftOptions', null);
+        }
+    },
 );
 
 // A notice about other settings than the current ones would explain the wrong run.
@@ -1081,6 +1136,7 @@ function handleSubmit() {
     if (isRunning || isIneligible.value) {
         return;
     }
+    draftRequested.value = false;
     emit('submit', currentOptions.value);
 }
 

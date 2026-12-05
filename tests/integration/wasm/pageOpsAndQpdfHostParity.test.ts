@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {closeSync} from 'node:fs';
@@ -22,7 +23,7 @@ import {
     U32_BYTES,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {BROWSER_QPDF_ENGINE_REVISION, type IBrowserQpdfFileRunResult, type IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
+import {type IBrowserQpdfFileRunResult, type IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
 import {createDjvuLibreEngine} from '@djvu-core/djvuLibreEngine';
 import type {IDjvuRenderedPage, TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreTypes';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type TQpdfEmscriptenFactory} from '@node-runtime/qpdfWasmRunner';
@@ -35,8 +36,8 @@ import {BROWSER_WASM_ORIGIN, installBrowserWasmHostShim, SyncBlob} from './brows
 const PAGE_OPS_WASM = 'evb-pdf-page-ops.wasm';
 const QPDF_WASM = 'evb-qpdf.wasm';
 const DJVU_WASM = 'evb-djvulibre.wasm';
-const QPDF_GLUE_URL = `${BROWSER_WASM_ORIGIN}/wasm/evb-qpdf.mjs`;
-const DJVU_GLUE_URL = `${BROWSER_WASM_ORIGIN}/wasm/evb-djvulibre.mjs`;
+const QPDF_GLUE_URL = `${BROWSER_WASM_ORIGIN}${browserWasmPath('evb-qpdf.mjs')}`;
+const DJVU_GLUE_URL = `${BROWSER_WASM_ORIGIN}${browserWasmPath('evb-djvulibre.mjs')}`;
 const STARTUP_FAILURES = ['instantiate rejection', 'receive throw'] as const;
 const encode = new TextEncoder();
 const decode = new TextDecoder();
@@ -325,7 +326,7 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         if (host === 'browser-shim') {
             vi.doMock(QPDF_GLUE_URL, () => ({default: qpdfFactory}));
             vi.doMock(DJVU_GLUE_URL, () => ({default: djvuFactory}));
-            browser = installBrowserWasmHostShim(() => root, [PAGE_OPS_WASM, QPDF_WASM, DJVU_WASM]);
+            browser = installBrowserWasmHostShim(() => root, ([PAGE_OPS_WASM, QPDF_WASM, DJVU_WASM] as const).map(browserWasmPath));
             browserQpdf = await browser.worker<TBrowserQpdfReply>(() => import('@app/platform/browser-api/browserQpdfEngine.worker'));
         }
     });
@@ -385,8 +386,8 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         expect(readCatalog(catalog.response)).toEqual({bookmarks: [], pageLabels: []});
         expect(await runQpdf('digest', input, {command: 'page-count'})).toMatchObject({exitCode: 0, stdout: '1\n'});
         if (host === 'browser-shim') {
-            expect(await browserPageOps.readPdfPageOpsWasmDigest()).toBe(pageOpsDigest);
-            const url = `${BROWSER_WASM_ORIGIN}/wasm/${QPDF_WASM}?revision=${BROWSER_QPDF_ENGINE_REVISION}`;
+            expect(await (await browserPageOps.loadPdfPageOpsWasm()).digest).toBe(pageOpsDigest);
+            const url = `${BROWSER_WASM_ORIGIN}${browserWasmPath(QPDF_WASM)}`;
             expect(await readLoadedWasmDigest(url)).toBe(qpdfDigest);
         }
     });

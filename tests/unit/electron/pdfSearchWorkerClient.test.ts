@@ -1,3 +1,4 @@
+import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import {EventEmitter} from 'node:events';
 import type * as TFsModule from 'node:fs';
 import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -117,6 +118,67 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
         vi.useRealTimers();
     });
 
+    it('ignores stale terminal telemetry and exposes only current Search data', async () => {
+        wasmJobTelemetryRing.clear();
+        mockState.onPost = (worker, {id}) => {
+            worker.emit('message', {
+                id: id - 1,
+                ok: false,
+                error: 'stale',
+                telemetry: {phases: {executeMs: 999}, trapped: true, trap: {functionIndex: 1, moduleOffset: 2}},
+            });
+            worker.emit('message', {
+                id,
+                ok: true,
+                data: {stale: true},
+                scope: 'search',
+                generation: 1,
+                peakLinearBytes: 65536,
+                retainedLinearBytes: 65536,
+                telemetry: {phases: {executeMs: 1.25}, trap: null, payload: 'private'},
+            });
+        };
+
+        await expect(runPdfSearchWorkerCommand(makeStatCommand('/tmp/pw02b-private.idx'))).resolves.toEqual({stale: true});
+        expect(wasmJobTelemetryRing.snapshot()).toMatchObject([
+            {
+                engine: 'search',
+                host: 'desktop',
+                outcome: 'ok',
+                phases: {executeMs: 1.25, queueMs: expect.any(Number), releaseMs: expect.any(Number)},
+                trap: null,
+            },
+        ]);
+        expect(JSON.stringify(wasmJobTelemetryRing.snapshot())).not.toContain('private');
+    });
+
+    it('records cancellation before admission without starting a worker or running phases', async () => {
+        wasmJobTelemetryRing.clear();
+        const controller = new AbortController();
+        controller.abort();
+        await expect(runPdfSearchWorkerCommand(makeStatCommand('/tmp/canceled.idx'), controller.signal)).rejects.toMatchObject({
+            name: 'AbortError',
+        });
+        expect(mockState.workers).toHaveLength(0);
+        expect(wasmJobTelemetryRing.snapshot()).toMatchObject([
+            {
+                engine: 'search',
+                host: 'desktop',
+                outcome: 'canceled',
+                phases: {
+                    queueMs: expect.any(Number),
+                    compileReadyMs: null,
+                    downloadMs: null,
+                    instantiateMs: null,
+                    executeMs: null,
+                    releaseMs: null,
+                },
+                io: null,
+                trap: null,
+            },
+        ]);
+    });
+
     it('caps six concurrent cold-start requests at two workers while WASM compilation is pending', async () => {
         const wasmGate = Promise.withResolvers<WebAssembly.Module>();
         mockState.loadWasmImpl = () => wasmGate.promise;
@@ -139,6 +201,7 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
     });
 
     it('releases reserved startup slots when WASM compilation fails or a cold request aborts', async () => {
+        wasmJobTelemetryRing.clear();
         const firstGate = Promise.withResolvers<WebAssembly.Module>();
         const secondGate = Promise.withResolvers<WebAssembly.Module>();
         let loadCalls = 0;
@@ -168,6 +231,18 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
 
         await expect(first).rejects.toThrow('wasm compile failed');
         await expect(second).rejects.toBe(abortError);
+        expect(wasmJobTelemetryRing.snapshot()).toContainEqual(
+            expect.objectContaining({
+                outcome: 'startup-error',
+                phases: expect.objectContaining({
+                    compileReadyMs: expect.any(Number),
+                    executeMs: null,
+                    instantiateMs: null,
+                    releaseMs: null,
+                }),
+                io: null,
+            }),
+        );
         await expect(Promise.all([third, fourth])).resolves.toEqual([{echo: '/tmp/queued-1.idx'}, {echo: '/tmp/queued-2.idx'}]);
         expect(mockState.workers.length).toBeLessThanOrEqual(2);
         expect(mockState.peakLiveWorkers).toBeLessThanOrEqual(2);

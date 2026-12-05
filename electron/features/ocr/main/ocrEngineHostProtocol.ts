@@ -80,6 +80,7 @@ const laneReplySchema = v.union([
         id: laneSchema,
         ok: v.literal(false),
         error: messageTextSchema,
+        errorCode: v.optional(v.literal('wasm-integrity')),
         wasmMemoryBytes: v.optional(nonNegativeBytesSchema),
     }),
 ]);

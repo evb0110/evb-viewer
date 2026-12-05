@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {
     compileWasmModuleOnce,
     exceedsWasmMemoryHighWater,
@@ -11,7 +12,7 @@ import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import {getErrorMessage} from '@app/utils/error';
 
-export const BROWSER_RASTER_IO_WASM_PATH = '/wasm/evb-raster-io.wasm';
+export const BROWSER_RASTER_IO_WASM_PATH = browserWasmPath('evb-raster-io.wasm');
 
 const RASTER_IO_WASM_DESCRIPTOR = {
     path: BROWSER_RASTER_IO_WASM_PATH,
@@ -30,18 +31,6 @@ const RASTER_IO_OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE = 2;
 let readyModule: WebAssembly.Module | null = null;
 let loadedTool: INativeWasmTool | null = null;
 let pendingLoad: Promise<INativeWasmTool> | null = null;
-
-function isMatchingRasterIoPath(path: string) {
-    if (path === BROWSER_RASTER_IO_WASM_PATH) {
-        return true;
-    }
-    try {
-        const resolved = resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH);
-        return path === resolved || new URL(path, resolved).pathname.endsWith(BROWSER_RASTER_IO_WASM_PATH);
-    } catch {
-        return path.endsWith(BROWSER_RASTER_IO_WASM_PATH);
-    }
-}
 
 function isWasmRuntimeError(error: unknown): boolean {
     return (
@@ -134,7 +123,7 @@ function runDirectRequest(tool: INativeWasmTool, op: number, width: number, heig
  * waiting on a fetch or compile.
  */
 export function registerReadyBrowserRasterIoWasmModule(path: string, module: WebAssembly.Module): boolean {
-    if (!isMatchingRasterIoPath(path)) {
+    if (resolveWasmUrl(path) !== resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH)) {
         return false;
     }
     readyModule = module;
@@ -234,7 +223,7 @@ export function encodeTiffRgbaStripDeflateWithWasm(
 }
 
 /** Starts compiling `evb-raster-io.wasm` in the background; resolves to the compiled module or `null` on failure. */
-export function compileBrowserRasterIoWasmOnce(): Promise<{module: WebAssembly.Module; digest: string | null} | null> {
+export function compileBrowserRasterIoWasmOnce(): Promise<{module: WebAssembly.Module; digest: string} | null> {
     if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
         return Promise.resolve(null);
     }

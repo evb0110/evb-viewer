@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import {appendFileSync, readFileSync, statSync} from 'node:fs';
+import {appendFileSync, globSync, readFileSync, statSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -25,16 +25,21 @@ export const ALL_GATED_JOBS = Object.freeze([
 
 const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JOBS]);
 
-// The renderer cannot reach the native PDF writer or the Windows atomic
-// replacement path, so `app/**` skips those two jobs; every other product
-// path still selects them.
+// Renderer-only changes keep the desktop and browser gates.
 const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration']);
 
 const PRODUCT_JOBS = Object.freeze([...APP_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
 
 const STRICT_BUILD_CONSUMERS = Object.freeze(['electron_e2e', 'native_pdf_integration', 'scan_cleanup_oracles']);
 
-const WASM_CONSUMERS = Object.freeze(['unit', 'strict_build', 'browser_integration', 'native_pdf_integration', 'scan_cleanup_oracles']);
+const WASM_CONSUMERS = Object.freeze([
+    'unit',
+    'strict_build',
+    'browser_integration',
+    'native_pdf_integration',
+    'windows_atomic_pdf_replacement',
+    'scan_cleanup_oracles',
+]);
 
 const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md', '.husky/**']);
 
@@ -52,7 +57,7 @@ const LANDING_PATTERNS = Object.freeze([
 const APP_PATTERNS = Object.freeze(['app/**']);
 
 // Nothing outside the extension imports it; its sources are bundled only by
-// scripts/build-browser-extension.mjs, which stays unclassified (fail-open).
+// scripts/build-browser-extension.mjs, which selects the full gate set.
 const CHROME_EXTENSION_PATTERNS = Object.freeze(['packages/chrome-extension/**']);
 
 const PRODUCT_PATTERNS = Object.freeze([
@@ -109,8 +114,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/check-web-deploy-source.*',
     'scripts/check-build-artifacts-hygiene.mjs',
     'scripts/check-dev-environment.mjs',
-    'scripts/check-electron-builder-asar-unpack.mjs',
-    'scripts/check-electron-install.mjs',
     'scripts/check-publication-policy.mjs',
     'scripts/lib/added-checks.mjs',
     'scripts/lib/fix-chain.mjs',
@@ -118,7 +121,7 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/lib/sha256-file.mjs',
 ]);
 
-const SCOPED_SCRIPT_BUILD_PATTERNS = Object.freeze([
+const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',
@@ -128,9 +131,11 @@ const SCOPED_SCRIPT_BUILD_PATTERNS = Object.freeze([
     'scripts/sync-pdfjs-viewer-css.mjs',
     'scripts/verify-pdfjs-provenance.mjs',
     'scripts/upload-sentry-sourcemaps.mjs',
+    'scripts/check-electron-builder-asar-unpack.mjs',
+    'scripts/check-electron-install.mjs',
 ]);
 
-const SCOPED_SCRIPT_BUILD_SMOKE_LANE = 'e2e-smoke';
+const WASM_ARTIFACT_PATTERNS = Object.freeze(['public/wasm/**', 'resources/wasm/**']);
 
 const SCOPED_SCRIPT_BROWSER_PATTERNS = Object.freeze(['scripts/run-browser-integration.mjs']);
 
@@ -155,12 +160,9 @@ const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/*
 
 const SHARED_WASM_TEST_FIXTURES = Object.freeze(['tests/integration/stagedWasmFixture.ts', 'tests/integration/pdfPageOpsWasmFixture.ts']);
 
-const SCOPED_WASM_TEST_PATTERNS = Object.freeze(['tests/integration/wasm/**', ...SHARED_WASM_TEST_FIXTURES]);
-
-const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**', ...SHARED_WASM_TEST_FIXTURES]);
-
 const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
-    ...SCOPED_WASM_TEST_PATTERNS,
+    'tests/integration/wasm/**',
+    ...SHARED_WASM_TEST_FIXTURES,
     'native/**',
     '.cargo/**',
     'rust-toolchain.toml',
@@ -174,6 +176,7 @@ const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'packages/djvu-core/**',
     'packages/contracts/**',
     'packages/pdf-core/qpdfCommands.ts',
+    'packages/pdf-core/qpdfPositionalFileSystem.ts',
     'electron/native-tools/**',
     'electron/image/**',
     'electron/pdf/**',
@@ -182,8 +185,7 @@ const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'electron/features/image-export/**',
     'app/platform/browser/**/*Wasm*.ts',
     'app/platform/browser-api/**/*Wasm*.ts',
-    'public/wasm/**',
-    'resources/wasm/**',
+    ...WASM_ARTIFACT_PATTERNS,
     'tests/fixtures/djvu/**',
     'tests/fixtures/electron/latin-ligatures/missale-1835-urbanus.jpg',
     'tests/setup.ts',
@@ -191,175 +193,39 @@ const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
 
 const ALL_UNIT_PROJECTS = Object.freeze(['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy', 'integration-wasm']);
 
-const LOCAL_PRELAND_LINUX_HOST_PATTERNS = Object.freeze([
-    'app/assets/css/**',
-    'app/components/toolbar/**',
-    'app/modules/pdf-viewer/**',
-    'app/modules/document-viewer/**',
-    'app/modules/workspace-shell/components/**',
-    'electron/**',
-    'native/**',
-    'nuxt.config.ts',
-    'scripts/electron-run/**',
-    'scripts/test-electron-e2e-headless.sh',
-    'scripts/run-browser-integration.mjs',
+// These test bodies cover PDF contents and independent readers. The Windows
+// gate runs its own publication, process and filesystem witnesses.
+const REVIEWED_NATIVE_PDF_TESTS = new Set([
+    'tests/integration/native/nativeBookmarkContinuation.test.ts',
+    'tests/integration/native/ocrTextLayerReaders.test.ts',
 ]);
 
-/** @type {readonly {patterns: readonly string[], browserSpecs?: readonly string[], electronLanes?: readonly string[]}[]} */
-const LOCAL_PRELAND_AREA_RULES = Object.freeze([
-    {
-        patterns: [
-            'app/assets/css/**',
-            'app/components/toolbar/ToolbarOverflowMenu.vue',
-            'app/modules/workspace-shell/components/**',
-            'app/app.vue',
-            'nuxt.config.ts',
-        ],
-        browserSpecs: [
-            'tests/integration/browser/responsiveWorkspaceUi.test.ts',
-            'tests/integration/browser/workspaceMenuCommandsUi.test.ts',
-            'tests/integration/browser/documentStartupUi.test.ts',
-            'tests/integration/browser/documentReadingViewUi.test.ts',
-        ],
-        electronLanes: ['e2e-viewer'],
-    },
-    {
-        patterns: ['app/components/toolbar/ToolbarAppMenu.vue', 'app/modules/workspace-shell/menu/**'],
-        browserSpecs: ['tests/integration/browser/workspaceMenuCommandsUi.test.ts', 'tests/integration/browser/documentStartupUi.test.ts'],
-        electronLanes: ['e2e-smoke'],
-    },
-    {
-        patterns: ['app/modules/pdf-viewer/**', 'app/modules/document-viewer/**'],
-        browserSpecs: [
-            'tests/integration/browser/documentReadingViewUi.test.ts',
-            'tests/integration/browser/responsiveWorkspaceUi.test.ts',
-            'tests/integration/browser/viewerInvariants.test.ts',
-        ],
-        electronLanes: ['e2e-viewer'],
-    },
-    {
-        patterns: [
-            '**/*optimize*',
-            '**/*Optimize*',
-            '**/*optimization*',
-            '**/*Optimization*',
-            '**/*save*',
-            '**/*Save*',
-            '**/*workingCopy*',
-            '**/*WorkingCopy*',
-            '**/*pageOps*',
-            '**/*PageOps*',
-            'packages/document-store/**',
-        ],
-        browserSpecs: [
-            'tests/integration/browser/documentOptimizeSaveUi.test.ts',
-            'tests/integration/browser/browserDocumentSaveUi.test.ts',
-            'tests/integration/browser/documentPhysicalSourceSaveUi.test.ts',
-        ],
-        electronLanes: ['e2e-save'],
-    },
-    {
-        patterns: ['**/*recovery*', '**/*Recovery*', '**/*draft*', '**/*Draft*', '**/*lease*', '**/*Lease*'],
-        browserSpecs: [
-            'tests/integration/browser/documentRecoveryUi.test.ts',
-            'tests/integration/browser/browserDocumentCrashRecoveryUi.test.ts',
-        ],
-        electronLanes: ['e2e-save'],
-    },
-    {
-        patterns: [
-            'electron/features/documents/**',
-            'electron/bootstrap/externalOpen.ts',
-            'app/modules/workspace-shell/composables/**',
-            'app/modules/workspace-shell/document-session/**',
-            '**/*recent*',
-            '**/*Recent*',
-            '**/*bookmark*',
-            '**/*Bookmark*',
-            '**/*Tabs*',
-        ],
-        browserSpecs: ['tests/integration/browser/browserRecentFilesUi.test.ts', 'tests/integration/browser/documentStartupUi.test.ts'],
-        electronLanes: ['e2e-documents'],
-    },
-    {
-        patterns: ['electron/features/djvu/**', '**/*djvu*', '**/*Djvu*'],
-        browserSpecs: ['tests/integration/browser/browserDjvuConversionUi.test.ts'],
-        electronLanes: ['e2e-documents'],
-    },
-    {
-        patterns: [
-            '**/*annotation*',
-            '**/*Annotation*',
-            '**/*stamp*',
-            '**/*Stamp*',
-            '**/*highlight*',
-            '**/*Highlight*',
-            'electron/features/ocr/**',
-            '**/*ocr*',
-            '**/*Ocr*',
-        ],
-        browserSpecs: [
-            'tests/integration/browser/documentAnnotationsUi.test.ts',
-            'tests/integration/browser/documentAnnotationSaveUi.test.ts',
-            'tests/integration/browser/documentOcrProgressUi.test.ts',
-        ],
-        electronLanes: ['e2e-annotations'],
-    },
-    {
-        patterns: ['**/*drawing*', '**/*Drawing*', '**/*shape*', '**/*Shape*', '**/*ink*', '**/*Ink*'],
-        electronLanes: ['e2e-drawing'],
-    },
-    {
-        patterns: [
-            'app/modules/scan-cleanup/**',
-            'packages/scan-cleanup/**',
-            'electron/features/scan-cleanup/**',
-            '**/*scan-cleanup*',
-            '**/*scanCleanup*',
-            '**/*ScanCleanup*',
-            '**/*assistant*',
-            '**/*Assistant*',
-        ],
-        browserSpecs: ['tests/integration/browser/browserScanCleanupUi.test.ts'],
-        electronLanes: ['e2e-scan-cleanup'],
-    },
-    {
-        patterns: ['**/*search*', '**/*Search*'],
-        browserSpecs: [
-            'tests/integration/browser/documentSearchBoxesUi.test.ts',
-            'tests/integration/browser/documentSearchHighlightsUi.test.ts',
-        ],
-    },
-    {
-        patterns: ['**/*print*', '**/*Print*'],
-        browserSpecs: ['tests/integration/browser/documentPrintUi.test.ts'],
-        electronLanes: ['e2e-viewer'],
-    },
-    {
-        patterns: ['**/*settings*', '**/*Settings*'],
-        browserSpecs: ['tests/integration/browser/documentSettingsUi.test.ts'],
-    },
-    {
-        patterns: ['scripts/run-browser-integration.mjs', 'tests/integration/browser/browserIntegrationChromium.ts'],
-        browserSpecs: ['tests/integration/browser/documentStartupUi.test.ts'],
-    },
-    {
-        patterns: [
-            'electron/bootstrap/**',
-            'electron/main.ts',
-            'electron/preload*',
-            'packages/contracts/**',
-            'scripts/build-electron.mjs',
-            'scripts/run-build-strict.mjs',
-        ],
-        electronLanes: ['e2e-smoke'],
-    },
+// PdfOptimizeDialog is the only production importer. The comparison controls
+// are exercised by documentOptimizeSaveUi and save/optimizePdfDialog.
+const PRESENTATION_LEAVES = new Map([
+    [
+        'app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue',
+        {
+            browserSpecs: ['tests/integration/browser/documentOptimizeSaveUi.test.ts'],
+            electronLanes: ['e2e-save'],
+        },
+    ],
 ]);
+
+const BROWSER_SPECS_PATTERN = 'tests/integration/browser/**/*.test.ts';
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+function listBrowserSpecs() {
+    return globSync(BROWSER_SPECS_PATTERN, {cwd: REPO_ROOT})
+        .map(normalizePath)
+        .filter((file) => file !== LANDING_BROWSER_ENTRY_TEST && statSync(path.resolve(REPO_ROOT, file), {throwIfNoEntry: false})?.isFile())
+        .sort();
+}
 
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
-/** @typedef {IChangedRealAppTests & {lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {IChangedRealAppTests & {browser_specs: string[], lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
-/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, recommend_linux_host: boolean, commands: string[]}} ILocalPrelandPlan */
+/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -399,6 +265,9 @@ function matchesAny(file, patterns) {
 
 /** @param {string} file @returns {boolean} */
 function isDocsPath(file) {
+    if (matchesAny(file, WASM_ARTIFACT_PATTERNS)) {
+        return false;
+    }
     if (matchesAny(file, DOCS_PATTERNS)) {
         return true;
     }
@@ -412,8 +281,9 @@ function addJobs(selected, jobs) {
     }
 }
 
-/** @param {Set<string>} selected @returns {string[]} */
-function finalizeSelectedJobs(selected) {
+/** @param {Set<string>} jobs @returns {string[]} */
+function finalizeSelectedJobs(jobs) {
+    const selected = new Set(jobs);
     if (STRICT_BUILD_CONSUMERS.some((job) => selected.has(job))) {
         selected.add('strict_build');
     }
@@ -421,6 +291,71 @@ function finalizeSelectedJobs(selected) {
         selected.add('build_wasm');
     }
     return CANONICAL_JOB_ORDER.filter((job) => selected.has(job));
+}
+
+/** @param {unknown} values @param {readonly string[]} allowed */
+function isUniqueSubset(values, allowed) {
+    return Array.isArray(values) && new Set(values).size === values.length && values.every((value) => allowed.includes(value));
+}
+
+/**
+ * @param {Set<string>} jobs
+ * @param {unknown} lanes
+ * @param {unknown} browserSpecs
+ * @param {NonNullable<IClassifyOptions['lanes']>} availableLanes
+ */
+function validateRequiredMatrices(jobs, lanes, browserSpecs, availableLanes) {
+    for (const {job, values, allowed} of [
+        {job: 'electron_e2e', values: lanes, allowed: availableLanes.map(({name}) => name)},
+        {job: 'browser_integration', values: browserSpecs, allowed: listBrowserSpecs()},
+    ]) {
+        if (!Array.isArray(values) || !isUniqueSubset(values, allowed) || Boolean(values.length) !== jobs.has(job)) {
+            throw new Error(`Invalid ${job} selection matrix`);
+        }
+    }
+}
+
+/**
+ * @param {Record<string, {result?: string, outputs?: Record<string, string>}>} needs
+ * @param {string} event
+ */
+function requireWorkflowGates(needs, event) {
+    if (needs.changed_areas?.result !== 'success') {
+        throw new Error(`changed_areas: ${needs.changed_areas?.result ?? 'missing'}`);
+    }
+    const outputs = needs.changed_areas.outputs ?? {};
+    const selected = JSON.parse(outputs.selected ?? 'null');
+    const verifiedTree = JSON.parse(outputs.verified_tree ?? 'null');
+    if (!isUniqueSubset(selected, CANONICAL_JOB_ORDER) || typeof verifiedTree !== 'boolean') {
+        throw new Error('Invalid changed-area job selection');
+    }
+    /** @type {Set<string>} */
+    const jobs = new Set(selected);
+    const publicationRequired = event === 'push' || event === 'pull_request';
+    if (
+        jobs.has('publication_policy') !== publicationRequired ||
+        !jobs.has('build_wasm') ||
+        finalizeSelectedJobs(jobs).length !== jobs.size ||
+        (verifiedTree ? event !== 'push' || jobs.size !== 2 : !jobs.has('lint') || !jobs.has('unit')) ||
+        (event === 'workflow_dispatch' && jobs.size !== ALL_GATED_JOBS.length)
+    ) {
+        throw new Error('Incomplete changed-area job selection');
+    }
+
+    validateRequiredMatrices(
+        jobs,
+        JSON.parse(outputs.lanes ?? 'null'),
+        JSON.parse(outputs.browser_specs ?? 'null'),
+        listRequiredElectronE2ELanes(),
+    );
+
+    const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
+        const result = needs[job]?.result ?? 'missing';
+        return result === 'success' || (result === 'skipped' && !jobs.has(job)) ? [] : [`${job}: ${result}`];
+    });
+    if (rejected.length > 0) {
+        throw new Error(`Required CI gates did not pass:\n${rejected.join('\n')}`);
+    }
 }
 
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
@@ -431,6 +366,7 @@ export function classifyChangedFiles(files, options = {}) {
     if (event === 'pull_request' && options.fastGateOnly === true) {
         return {
             ...changedTests,
+            browser_specs: [],
             lanes: [],
             selected: finalizeSelectedJobs(new Set(['publication_policy', 'lint', 'unit', 'build_wasm'])),
             verifiedTree: false,
@@ -444,6 +380,7 @@ export function classifyChangedFiles(files, options = {}) {
     if (event === 'workflow_dispatch') {
         return {
             ...changedTests,
+            browser_specs: listBrowserSpecs(),
             lanes: allLaneNames,
             selected: [...ALL_GATED_JOBS],
             verifiedTree: false,
@@ -457,6 +394,7 @@ export function classifyChangedFiles(files, options = {}) {
         }
         return {
             ...changedTests,
+            browser_specs: [],
             lanes: [],
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
@@ -470,6 +408,7 @@ export function classifyChangedFiles(files, options = {}) {
         }
         return {
             ...changedTests,
+            browser_specs: listBrowserSpecs(),
             lanes: allLaneNames,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
@@ -481,9 +420,10 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     const normalizedFiles = files.map(normalizePath).filter(Boolean);
+    const testsOnly = normalizedFiles.every((file) => isDocsPath(file) || (file.startsWith('tests/') && file.endsWith('.test.ts')));
+    const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
     // The job classifier keeps deletions. Burn-in runs surviving tests with added or changed code.
     if (event === 'pull_request') {
-        const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
         const hasBurnInChanges = options.hasBurnInChanges ?? (() => true);
         for (const file of [...new Set(normalizedFiles)].sort()) {
             if (file.endsWith('.e2e.test.ts') && !file.startsWith('tests/e2e/electron/nightly/')) {
@@ -510,6 +450,15 @@ export function classifyChangedFiles(files, options = {}) {
     }
     /** @type {Set<string>} */
     const selectedLanes = new Set();
+    /** @type {Set<string>} */
+    const selectedBrowserSpecs = new Set();
+    let allBrowserSpecsRequired = false;
+    const selectAllRealAppTests = () => {
+        allBrowserSpecsRequired = true;
+        for (const lane of allLaneNames) {
+            selectedLanes.add(lane);
+        }
+    };
 
     for (const file of normalizedFiles) {
         if (isDocsPath(file)) {
@@ -529,31 +478,43 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
+        const presentation = PRESENTATION_LEAVES.get(file);
+        if (presentation) {
+            if (
+                presentation.electronLanes.some((lane) => !allLaneNames.includes(lane)) ||
+                presentation.browserSpecs.some((spec) => !fileExists(spec))
+            ) {
+                return selectAll();
+            }
+            addJobs(selected, APP_JOBS);
+            for (const lane of presentation.electronLanes) {
+                selectedLanes.add(lane);
+            }
+            for (const spec of presentation.browserSpecs) {
+                selectedBrowserSpecs.add(spec);
+            }
+            continue;
+        }
+
         if (matchesAny(file, APP_PATTERNS)) {
             addJobs(selected, APP_JOBS);
-            for (const laneName of allLaneNames) {
-                selectedLanes.add(laneName);
-            }
+            selectAllRealAppTests();
             matched = true;
         }
 
-        if (matchesAny(file, PRODUCT_PATTERNS)) {
+        if (matchesAny(file, [...PRODUCT_PATTERNS, ...BUILD_AND_PACKAGING_PATTERNS])) {
             addJobs(selected, PRODUCT_JOBS);
-            for (const laneName of allLaneNames) {
-                selectedLanes.add(laneName);
-            }
+            selectAllRealAppTests();
             matched = true;
         }
 
         if (matchesAny(file, NATIVE_PATTERNS)) {
             addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
-            for (const laneName of allLaneNames) {
-                selectedLanes.add(laneName);
-            }
+            selectAllRealAppTests();
             matched = true;
         }
 
-        if (matchesAny(file, SCAN_CLEANUP_PATTERNS)) {
+        if (matchesAny(file, [...SCAN_CLEANUP_PATTERNS, ...WASM_ARTIFACT_PATTERNS])) {
             selected.add('scan_cleanup_oracles');
             matched = true;
         }
@@ -562,33 +523,23 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesAny(file, SCOPED_SCRIPT_BUILD_PATTERNS)) {
-            if (!allLaneNames.includes(SCOPED_SCRIPT_BUILD_SMOKE_LANE)) {
-                return selectAll();
-            }
-            addJobs(selected, ['strict_build', 'electron_e2e']);
-            selectedLanes.add(SCOPED_SCRIPT_BUILD_SMOKE_LANE);
-            matched = true;
-        }
-
         if (matchesAny(file, SCOPED_SCRIPT_BROWSER_PATTERNS)) {
             addJobs(selected, ['browser_integration', 'landing']);
+            allBrowserSpecsRequired = true;
             matched = true;
         }
 
         if (matchesAny(file, SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS)) {
             addJobs(selected, ['strict_build', 'electron_e2e', 'browser_integration', 'landing']);
-            for (const laneName of allLaneNames) {
-                selectedLanes.add(laneName);
-            }
+            selectAllRealAppTests();
             matched = true;
         }
 
-        if (matchesAny(file, SCOPED_UNIT_AND_NIGHTLY_PATTERNS)) {
+        if (file.endsWith('.test.ts') && matchesAny(file, SCOPED_UNIT_AND_NIGHTLY_PATTERNS)) {
             matched = true;
         }
 
-        if (matchesAny(file, SCOPED_WASM_TEST_PATTERNS)) {
+        if (matchesChangedAreaPattern(file, 'tests/integration/wasm/**/*.test.ts')) {
             // The baseline unit job runs integration-wasm and pulls build_wasm in its dependency closure.
             matched = true;
         }
@@ -599,12 +550,20 @@ export function classifyChangedFiles(files, options = {}) {
         }
 
         if (file !== LANDING_BROWSER_ENTRY_TEST && matchesAny(file, SCOPED_BROWSER_TEST_PATTERNS)) {
-            addJobs(selected, ['build_wasm', 'browser_integration']);
+            selected.add('browser_integration');
+            if (matchesChangedAreaPattern(file, BROWSER_SPECS_PATTERN) && fileExists(file)) {
+                selectedBrowserSpecs.add(file);
+            } else {
+                allBrowserSpecsRequired = true;
+            }
             matched = true;
         }
 
-        if (matchesAny(file, SCOPED_NATIVE_TEST_PATTERNS)) {
-            addJobs(selected, ['build_wasm', 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
+        if (matchesChangedAreaPattern(file, 'tests/integration/native/**/*.test.ts')) {
+            selected.add('native_pdf_integration');
+            if (!testsOnly || !REVIEWED_NATIVE_PDF_TESTS.has(file)) {
+                selected.add('windows_atomic_pdf_replacement');
+            }
             matched = true;
         }
 
@@ -622,6 +581,7 @@ export function classifyChangedFiles(files, options = {}) {
 
     return {
         ...changedTests,
+        browser_specs: allBrowserSpecsRequired ? listBrowserSpecs() : [...selectedBrowserSpecs].sort(),
         lanes: [...selectedLanes].sort(),
         selected: finalizeSelectedJobs(selected),
         verifiedTree: false,
@@ -630,161 +590,103 @@ export function classifyChangedFiles(files, options = {}) {
 
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {ILocalPrelandPlan} */
 export function selectLocalPrelandChecks(files, options = {}) {
-    const availableLanes = options.lanes ?? listRequiredElectronE2ELanes();
-    const availableLaneNames = new Set(availableLanes.map((lane) => lane.name));
-    const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
-    const ciSelection = classifyChangedFiles(files, {...options, event: 'pull_request', fastGateOnly: false});
+    const lanes = options.lanes ?? listRequiredElectronE2ELanes();
+    const ciSelection = classifyChangedFiles(files, {...options, lanes, event: 'pull_request', fastGateOnly: false, verifiedTree: false});
+    const jobs = new Set(ciSelection.selected);
+    const sortedBrowserSpecs = ciSelection.browser_specs;
+    const sortedElectronLanes = ciSelection.lanes;
+    const needsRust = jobs.has('rust');
+    const needsNativeIntegration = jobs.has('native_pdf_integration');
+    const needsScanCleanupOracles = jobs.has('scan_cleanup_oracles');
+    const needsDesktopBuild = jobs.has('strict_build');
+    const normalizedFiles = files?.map(normalizePath).filter((file) => Boolean(file) && !isDocsPath(file)) ?? [];
 
     /** @type {Set<string>} */
     const unitProjects = new Set();
-    /** @type {Set<string>} */
-    const browserSpecs = new Set();
-    /** @type {Set<string>} */
-    const electronLanes = new Set();
-    let recommendLinuxHost = false;
-
-    if (files === null) {
+    for (const file of normalizedFiles) {
+        if (matchesAny(file, ['packages/**', 'types/**', 'tests/unit/packages/**', 'tests/unit/core/**'])) {
+            unitProjects.add('unit-core');
+        }
+        if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**'])) {
+            unitProjects.add('unit-app');
+        }
+        if (
+            matchesAny(file, [
+                'electron/**',
+                'server/**',
+                'native/**',
+                'packages/node-runtime/**',
+                'packages/document-store/**',
+                'tests/unit/electron/**',
+            ])
+        ) {
+            unitProjects.add('unit-electron');
+        }
+        if (matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', 'tests/unit/scripts/**'])) {
+            unitProjects.add('unit-scripts');
+        }
+        if (
+            matchesAny(file, [
+                'packages/i18n*/**',
+                'scripts/check*',
+                'scripts/lib/**',
+                'oxlint*',
+                '.oxlintrc.json',
+                'stylelint*',
+                '.dependency-cruiser.cjs',
+                'package.json',
+                'tests/unit/policy/**',
+            ])
+        ) {
+            unitProjects.add('unit-policy');
+        }
+        if (matchesAny(file, WASM_INTEGRATION_INPUT_PATTERNS)) {
+            unitProjects.add('integration-wasm');
+        }
+    }
+    if (needsNativeIntegration || needsScanCleanupOracles || needsRust || jobs.has('windows_atomic_pdf_replacement')) {
+        unitProjects.add('integration-wasm');
+    }
+    if (ALL_GATED_JOBS.every((job) => jobs.has(job))) {
         for (const project of ALL_UNIT_PROJECTS) {
             unitProjects.add(project);
-        }
-        for (const laneName of ciSelection.lanes) {
-            electronLanes.add(laneName);
-        }
-        recommendLinuxHost = true;
-    } else {
-        const normalizedFiles = [...new Set(files.map(normalizePath).filter(Boolean))];
-        if (normalizedFiles.length > 20) {
-            recommendLinuxHost = true;
-        }
-        for (const file of normalizedFiles) {
-            if (isDocsPath(file)) {
-                continue;
-            }
-            if (matchesAny(file, ['packages/**', 'types/**', 'tests/unit/packages/**', 'tests/unit/core/**'])) {
-                unitProjects.add('unit-core');
-            }
-            if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**'])) {
-                unitProjects.add('unit-app');
-            }
-            if (
-                matchesAny(file, [
-                    'electron/**',
-                    'server/**',
-                    'native/**',
-                    'packages/node-runtime/**',
-                    'packages/document-store/**',
-                    'tests/unit/electron/**',
-                ])
-            ) {
-                unitProjects.add('unit-electron');
-            }
-            if (matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', 'tests/unit/scripts/**'])) {
-                unitProjects.add('unit-scripts');
-            }
-            if (
-                matchesAny(file, [
-                    'packages/i18n*/**',
-                    'scripts/check*',
-                    'scripts/lib/**',
-                    'oxlint*',
-                    '.oxlintrc.json',
-                    'stylelint*',
-                    '.dependency-cruiser.cjs',
-                    'package.json',
-                    'tests/unit/policy/**',
-                ])
-            ) {
-                unitProjects.add('unit-policy');
-            }
-            if (matchesAny(file, ['package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'vitest*.ts'])) {
-                for (const project of ALL_UNIT_PROJECTS) {
-                    unitProjects.add(project);
-                }
-            }
-            if (matchesAny(file, WASM_INTEGRATION_INPUT_PATTERNS)) {
-                unitProjects.add('integration-wasm');
-            }
-
-            if (file.startsWith('tests/integration/browser/') && file.endsWith('.test.ts') && file !== LANDING_BROWSER_ENTRY_TEST) {
-                if (fileExists(file)) {
-                    browserSpecs.add(file);
-                }
-            }
-            const directLane = availableLanes.find((lane) => matchesChangedAreaPattern(file, `${lane.directory}/**`));
-            if (directLane) {
-                electronLanes.add(directLane.name);
-            }
-
-            // Skip subsystem fan-out for direct test file edits (already added above),
-            // except shared browser integration helpers which should run a smoke browser spec.
-            if (file.startsWith('tests/') && file !== 'tests/integration/browser/browserIntegrationChromium.ts') {
-                continue;
-            }
-            if (matchesAny(file, LOCAL_PRELAND_LINUX_HOST_PATTERNS)) {
-                recommendLinuxHost = true;
-            }
-            for (const rule of LOCAL_PRELAND_AREA_RULES) {
-                if (!matchesAny(file, rule.patterns)) {
-                    continue;
-                }
-                for (const spec of rule.browserSpecs ?? []) {
-                    if (fileExists(spec)) {
-                        browserSpecs.add(spec);
-                    }
-                }
-                for (const laneName of rule.electronLanes ?? []) {
-                    if (availableLaneNames.has(laneName)) {
-                        electronLanes.add(laneName);
-                    }
-                }
-            }
-        }
-        if (normalizedFiles.length > 30 && ciSelection.selected.includes('electron_e2e') && availableLaneNames.has('e2e-smoke')) {
-            electronLanes.add('e2e-smoke');
-        }
-    }
-
-    if (ciSelection.selected.includes('electron_e2e') && electronLanes.size === 0) {
-        if (ciSelection.lanes.length > 0 && ciSelection.lanes.length <= 2) {
-            for (const laneName of ciSelection.lanes) {
-                electronLanes.add(laneName);
-            }
-        } else if (availableLaneNames.has('e2e-smoke')) {
-            electronLanes.add('e2e-smoke');
-        }
-    }
-
-    if (ciSelection.selected.includes('browser_integration') && browserSpecs.size === 0) {
-        const smokeBrowserSpec = 'tests/integration/browser/documentStartupUi.test.ts';
-        if (fileExists(smokeBrowserSpec)) {
-            browserSpecs.add(smokeBrowserSpec);
         }
     }
 
     const sortedUnitProjects = ALL_UNIT_PROJECTS.filter((project) => unitProjects.has(project));
-    const sortedBrowserSpecs = [...browserSpecs].sort();
-    const sortedElectronLanes = [...electronLanes].sort();
-    const normalizedForChecks = files === null ? null : files.map(normalizePath).filter((file) => Boolean(file) && !isDocsPath(file));
-    const needsRust = normalizedForChecks === null || normalizedForChecks.some((file) => matchesAny(file, NATIVE_PATTERNS));
-    const needsNativeIntegration =
-        normalizedForChecks === null ||
-        normalizedForChecks.some((file) => matchesAny(file, [...PRODUCT_PATTERNS, ...NATIVE_PATTERNS, ...SCOPED_NATIVE_TEST_PATTERNS]));
-    const needsScanCleanupOracles =
-        normalizedForChecks === null ||
-        normalizedForChecks.some((file) => matchesAny(file, [...NATIVE_PATTERNS, ...SCAN_CLEANUP_PATTERNS]));
     const needsWasm =
-        needsRust ||
-        needsNativeIntegration ||
-        needsScanCleanupOracles ||
-        sortedBrowserSpecs.length > 0 ||
-        sortedElectronLanes.length > 0 ||
+        needsDesktopBuild ||
+        jobs.has('browser_integration') ||
+        jobs.has('landing') ||
+        jobs.has('windows_atomic_pdf_replacement') ||
         sortedUnitProjects.some((project) => project !== 'unit-policy' && project !== 'unit-scripts');
-    const needsDesktopBuild = sortedElectronLanes.length > 0 || needsNativeIntegration || needsScanCleanupOracles;
-    const shouldRecommendLinuxHost = recommendLinuxHost && (sortedBrowserSpecs.length > 0 || sortedElectronLanes.length > 0 || needsRust);
+    const shouldRecommendLinuxHost = jobs.has('browser_integration') || jobs.has('electron_e2e') || needsDesktopBuild || needsRust;
+
+    /** @type {{host: string, gates: string[]}[]} */
+    const requiredHostGates = [];
+    if (jobs.has('windows_atomic_pdf_replacement')) {
+        requiredHostGates.push({host: 'windows', gates: ['windows_atomic_pdf_replacement']});
+    }
+    const allRequiredElectronLanes = jobs.has('electron_e2e') && sortedElectronLanes.length === lanes.length;
+    if (allRequiredElectronLanes) {
+        requiredHostGates.push({host: 'macos', gates: ['e2e-smoke', 'e2e-large-pdf', 'e2e-visible-window', 'e2e-exact-pdf']});
+    } else {
+        const macOsNightlyLanes = ['large-pdf', 'visible-window', 'exact-pdf'].filter((lane) =>
+            normalizedFiles.some((file) => file.startsWith(`tests/e2e/electron/nightly/${lane}/`)),
+        );
+        if (macOsNightlyLanes.length > 0) {
+            requiredHostGates.push({host: 'macos', gates: macOsNightlyLanes.map((lane) => `e2e-${lane}`)});
+        }
+    }
+    if (allRequiredElectronLanes || normalizedFiles.some((file) => file.startsWith('tests/e2e/electron/nightly/search/'))) {
+        requiredHostGates.push({host: 'linux', gates: ['e2e-search']});
+    }
+
+    validateRequiredMatrices(jobs, sortedElectronLanes, sortedBrowserSpecs, lanes);
 
     /** @type {string[]} */
     const commands = [];
-    if (sortedUnitProjects.length > 0 || sortedBrowserSpecs.length > 0 || sortedElectronLanes.length > 0 || needsRust) {
+    if (normalizedFiles.length > 0 || files === null) {
         commands.push('pnpm run lint && pnpm run typecheck');
     }
     if (sortedUnitProjects.length > 0) {
@@ -807,10 +709,15 @@ export function selectLocalPrelandChecks(files, options = {}) {
     if (needsScanCleanupOracles) {
         commands.push('pnpm run test:scan-cleanup:affected-oracles');
     }
-    if (sortedBrowserSpecs.length > 0) {
+    if (jobs.has('landing')) {
         commands.push(
-            `node scripts/ensure-wasm-artifacts.mjs --browser-only && node scripts/run-browser-integration.mjs ${sortedBrowserSpecs.join(' ')}`,
+            'pnpm --dir landing run typecheck && pnpm --dir landing run build',
+            `EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER=1 pnpm exec vitest run --project browser-integration ${LANDING_BROWSER_ENTRY_TEST}`,
         );
+    }
+    if (sortedBrowserSpecs.length > 0) {
+        const specArgs = sortedBrowserSpecs.map((spec) => `'${spec.replaceAll("'", "'\\''")}'`).join(' ');
+        commands.push(`node scripts/ensure-wasm-artifacts.mjs --browser-only && node scripts/run-browser-integration.mjs ${specArgs}`);
     }
     for (const laneName of sortedElectronLanes) {
         commands.push(`bash scripts/test-electron-e2e-headless.sh --no-build ${laneName}`);
@@ -825,6 +732,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         needs_desktop_build: needsDesktopBuild,
         needs_native_integration: needsNativeIntegration,
         needs_scan_cleanup_oracles: needsScanCleanupOracles,
+        required_host_gates: requiredHostGates,
         recommend_linux_host: shouldRecommendLinuxHost,
         commands,
     };
@@ -1075,7 +983,7 @@ export function getChangedFiles({base, head, includeWorktree = false}) {
         return [...new Set(files)];
     } catch {
         // A force-push or unresolvable push base leaves no honest diff to
-        // classify; returning null fails open and selects every job.
+        // classify. Null selects the full gate set.
         return null;
     }
 }
@@ -1142,7 +1050,9 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     });
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
+        `verified_tree=${JSON.stringify(selection.verifiedTree)}`,
         `lanes=${JSON.stringify(selection.lanes)}`,
+        `browser_specs=${JSON.stringify(selection.browser_specs)}`,
         `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
         `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,
     ];
@@ -1167,5 +1077,10 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
 const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
-    runChangedAreaClassifier();
+    if (process.argv.includes('--require-workflow-gates')) {
+        requireWorkflowGates(JSON.parse(process.env.NEEDS_JSON ?? '{}'), process.env.EVENT_NAME ?? '');
+        process.stdout.write('Every applicable gate passed.\n');
+    } else {
+        runChangedAreaClassifier();
+    }
 }

@@ -1,9 +1,7 @@
 import {BrowserWindow, dialog, type IpcMainInvokeEvent, type WebContents} from 'electron';
-import {readFile, stat, writeFile} from 'fs/promises';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {isReservedTempPath} from '@electron/utils/pathValidator';
 import {showOpenDocumentDialogForContext} from '@electron/features/documents/public/showOpenDocumentDialogForContext';
-import {basename, extname, join} from 'path';
+import {basename, extname} from 'path';
 import type {ICropMargins, TRequestId} from '@contracts/shared';
 import {parseDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
@@ -75,9 +73,7 @@ import {
     isMainOperationUserCanceled,
     registerMainOperation,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {normalizePdfNativeTextBoxAppearanceMetadata, PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfMutations';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import type {IWorkingCopyMutationOperation} from '@electron/file-access/workingCopyMutationQueue';
 import {runWithWorkingCopyMutationCommitSignal} from '@electron/file-access/workingCopyMutationCommitSignal';
 import {
@@ -1056,38 +1052,18 @@ export const pageOpsMainBindings = {
                 throw new Error('Native text appearance generation is unavailable');
             }
             operation.signal.throwIfAborted();
-            return await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (directory) => {
-                const input = join(directory, 'request.json');
-                const output = join(directory, 'appearance.pdf');
-                const metadata = join(directory, 'metadata.json');
-                await writeFile(input, JSON.stringify(request));
-                await runNativeToolCommand(
-                    binary,
-                    ['text-box-appearance', '--input', input, '--output', output, '--metadata-file', metadata],
-                    {
-                        signal: operation.signal,
-                        timeoutMs: 30_000,
-                        commandLabel: 'evb-pdf-page-ops(text-box-appearance)',
-                        maxStdoutBytes: 64 * 1024,
-                        maxStderrBytes: 512 * 1024,
-                        rejectOnStdoutTruncation: true,
-                    },
-                );
-                operation.signal.throwIfAborted();
-                const [pdfStat, metadataStat] = await Promise.all([stat(output), stat(metadata)]);
-                if (
-                    pdfStat.size <= 0 ||
-                    pdfStat.size > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes ||
-                    metadataStat.size > 1024 * 1024
-                ) {
-                    throw new RangeError('Native text appearance exceeds the output budget');
-                }
-                const [pdf, json] = await Promise.all([readFile(output), readFile(metadata, 'utf8')]);
-                return {
-                    ...normalizePdfNativeTextBoxAppearanceMetadata(JSON.parse(json)),
-                    data: new Uint8Array(pdf),
-                };
-            });
+            // The runner bounds the PDF and metadata and normalizes the metadata.
+            const {pdfBytes, metadata} = await runDesktopPageOpsWasm(
+                binary,
+                {kind: 'textBoxAppearance', request},
+                {
+                    signal: operation.signal,
+                    timeoutMs: 30_000,
+                    commandLabel: 'evb-pdf-page-ops(text-box-appearance)',
+                },
+            );
+            operation.signal.throwIfAborted();
+            return {...metadata, data: pdfBytes};
         } finally {
             operation.complete();
         }

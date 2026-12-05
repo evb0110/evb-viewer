@@ -12,7 +12,11 @@ import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker'
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {BrowserWorkerClient, BrowserWorkerRequestOwner} from '@app/platform/browser-api/browserWorkerClient';
 import {settleBrowserWorkerResult, type ITypedPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
-import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import {
+    BROWSER_OCR_ENGINE_WASM_PATH,
+    BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH,
+    BROWSER_SCAN_CLEANUP_WASM_PATH,
+} from '@app/platform/browser/browserToolWasmPaths';
 import {readScanCleanupEngineWorkerThreads} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {
     MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES,
@@ -217,6 +221,7 @@ function getRecognizeOwner() {
                 'The OCR engine stopped',
                 {
                     wasmHeapRecycleCap: resolveBrowserOcrWasmHeapRecycleBytes,
+                    preloadWasmPaths: () => [BROWSER_OCR_ENGINE_WASM_PATH],
                 },
             ),
         resolveBrowserOcrLanes().lanes,

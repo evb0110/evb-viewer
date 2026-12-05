@@ -1,3 +1,4 @@
+import {isCommandCancelGroupCanceled} from '@electron/native-tools/commandCancellationScope';
 import type * as TViMockOriginalModule2 from '@electron/file-access/workingCopyMutationCommitSignal';
 
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -6,8 +7,6 @@ const mocks = vi.hoisted(() => ({
     debug: vi.fn(),
     warn: vi.fn(),
     complete: vi.fn(),
-    cancelNativeCommandGroup: vi.fn(),
-    runNativeCommandLoaded: 0,
     nextOperationId: 0,
     registrations: [] as Array<Record<string, unknown>>,
     controllers: [] as AbortController[],
@@ -22,12 +21,6 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 vi.mock('@electron/file-access/normalizePathForLookup', () => ({normalizePathForLookup: (path: string) => path.trim().toLowerCase()}));
-vi.mock('@electron/native-tools/runNativeCommand', () => {
-    mocks.runNativeCommandLoaded += 1;
-    return {
-        cancelNativeCommandGroup: (...args: unknown[]) => mocks.cancelNativeCommandGroup(...args),
-    };
-});
 vi.mock('@electron/operation-lifecycle/mainOperationLifecycle', () => ({
     registerMainOperation: (registration: Record<string, unknown>) => {
         mocks.registrations.push(registration);
@@ -218,20 +211,25 @@ describe('workingCopyMutationQueue telemetry', () => {
         expect((failure as Error).stack).toContain('workingCopyMutationQueue.test.ts');
     });
 
-    it('loads runNativeCommand lazily only when a mutation is canceled', async () => {
+    it('cancels the mutation scope and aborts a child joining before the mutation settles', async () => {
         const {enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
-        expect(mocks.runNativeCommandLoaded).toBe(0);
-
-        await enqueueWorkingCopyMutation('/tmp/Book.pdf', async () => undefined);
-        expect(mocks.runNativeCommandLoaded).toBe(0);
-
-        const cancel = mocks.registrations[0]?.cancel as (() => void) | undefined;
-        expect(cancel).toBeTypeOf('function');
-        cancel?.();
-        await vi.waitFor(() => {
-            expect(mocks.runNativeCommandLoaded).toBe(1);
-            expect(mocks.cancelNativeCommandGroup).toHaveBeenCalledWith('working-copy-mutation:operation-1');
+        const pending = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<string>();
+        const mutation = enqueueWorkingCopyMutation('/tmp/Book.pdf', async (context) => {
+            started.resolve(context.cancelGroup);
+            await pending.promise;
         });
+        const group = await started.promise;
+        try {
+            const cancel = mocks.registrations[0]?.cancel as (() => void) | undefined;
+            expect(cancel).toBeTypeOf('function');
+            cancel?.();
+            expect(isCommandCancelGroupCanceled(group)).toBe(true);
+        } finally {
+            pending.resolve();
+        }
+        await mutation.catch(() => undefined);
+        expect(isCommandCancelGroupCanceled(group)).toBe(false);
     });
 
     it('does not extend a path drain with mutations admitted after it starts', async () => {

@@ -136,7 +136,7 @@ async function createPdfjsDocumentInitFromBrowserDocument(
 
     const tailStart = Math.max(initialLength, size - PDFJS_RANGE_CHUNK_SIZE);
     const tailLength = size - tailStart;
-    const [initialData, initialTailData] = await Promise.all([source.read(0, initialLength), source.read(tailStart, size)]);
+    const [initialData, initialTailData] = await settleBothReads(source.read(0, initialLength), source.read(tailStart, size));
     if (initialData.byteLength !== initialLength) {
         throw new Error(`Browser PDF source returned ${initialData.byteLength} bytes for initial ${initialLength} byte range`);
     }
@@ -165,6 +165,12 @@ async function createPdfjsDocumentInitFromBrowserDocument(
             this.aborted = true;
             this.preloadedTail = null;
         };
+
+        /** Aborts and waits for the range read in flight, so the caller can release the source after it. */
+        public async abortAndDrain() {
+            this.abort();
+            await this.rangeReadTail.catch(() => undefined);
+        }
 
         /**
          * Serves a range of any length as chunk-sized reads. Every delivery
@@ -221,6 +227,24 @@ async function createPdfjsDocumentInitFromBrowserDocument(
         ...(options.stopAtErrors === undefined ? {} : {stopAtErrors: options.stopAtErrors}),
     } satisfies TPdfjsDocumentInit;
     return init;
+}
+
+/**
+ * Both reads, settled: neither is left running when the other fails, so the source can be
+ * released once this returns. The first read to fail is the failure reported.
+ */
+async function settleBothReads(first: Promise<Uint8Array>, second: Promise<Uint8Array>) {
+    const failures: unknown[] = [];
+    const recordFailure = (error: unknown) => {
+        failures.push(error);
+    };
+    first.catch(recordFailure);
+    second.catch(recordFailure);
+    const [firstResult, secondResult] = await Promise.allSettled([first, second]);
+    if (firstResult.status === 'fulfilled' && secondResult.status === 'fulfilled') {
+        return [firstResult.value, secondResult.value] as const;
+    }
+    throw failures[0];
 }
 
 async function assertBrowserDocumentUnchanged(path: string, expectedSize: number, expectedContentSignature: string) {

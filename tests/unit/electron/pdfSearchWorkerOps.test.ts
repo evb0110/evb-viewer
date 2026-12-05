@@ -97,7 +97,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 const {createPdfSearchWorkerIndexCache, executePdfSearchWorkerCommand} = await import('@electron/features/search/pdfSearchWorkerOps');
 
-function createStubRunner(): ReturnType<typeof createPdfSearchWasmRunner> {
+function createStubRunner(): Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> {
     return {
         run: vi.fn(() => new Uint8Array(0)),
         dispose: vi.fn(),
@@ -231,7 +231,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
         await writeFile(indexPath, payload);
 
         let capturedRequest: Uint8Array | null = null;
-        const runner: ReturnType<typeof createPdfSearchWasmRunner> = {
+        const runner: Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> = {
             run: vi.fn((request: Uint8Array) => {
                 capturedRequest = request;
                 return Buffer.from(
@@ -292,7 +292,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
         fsHooks.scenarios.set(indexPath, scenario);
 
         let capturedRequest: Uint8Array | null = null;
-        const runner: ReturnType<typeof createPdfSearchWasmRunner> = {
+        const runner: Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> = {
             run: vi.fn((request: Uint8Array) => {
                 capturedRequest = request;
                 return Buffer.from(
@@ -359,7 +359,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
 
         const indexCache = createPdfSearchWorkerIndexCache({maxBytes: 128, idleTtlMs: 50});
         let runnerMemory = 1024;
-        const runner: ReturnType<typeof createPdfSearchWasmRunner> = {
+        const runner: Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> = {
             run: vi.fn(() =>
                 Buffer.from(
                     JSON.stringify({
@@ -459,7 +459,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
     it('suppresses a cache fill when eviction arrives while disk I/O is in flight', async () => {
         const indexPath = '/virtual/evict-during-io.evb-search-index';
         const indexCache = createPdfSearchWorkerIndexCache({maxBytes: 1024, idleTtlMs: 0});
-        const runner: ReturnType<typeof createPdfSearchWasmRunner> = {
+        const runner: Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> = {
             run: vi.fn(() => {
                 // Simulate an eviction control arriving after disk I/O started and before set().
                 indexCache.evict(indexPath);
@@ -504,7 +504,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
         await writeFile(indexPath, initialBytes);
 
         const seenPayloads: Buffer[] = [];
-        const runner: ReturnType<typeof createPdfSearchWasmRunner> = {
+        const runner: Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> = {
             run: vi.fn((request: Uint8Array) => {
                 const headerLen = new DataView(request.buffer, request.byteOffset, request.byteLength).getUint32(8, true);
                 seenPayloads.push(Buffer.from(request.subarray(12 + headerLen)));

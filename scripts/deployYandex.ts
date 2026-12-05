@@ -12,6 +12,7 @@ import {getWebDeployVendorDependencies} from './check-web-deploy-source.mjs';
 import {acquireProductionDeployLock, shouldCopyPrivateDeployPath} from './deployVercelPrivate.mjs';
 import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
 import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
+import {BROWSER_WASM_CONTENT_DIRECTORY, BROWSER_WASM_IMMUTABLE_CACHE, readStagedBrowserWasmCohorts} from './stage-browser-wasm.mjs';
 import {resolveViewerAppVersion} from './lib/release-version.mjs';
 
 interface IS3RequestOptions {
@@ -98,7 +99,8 @@ function storage(credentials: NodeJS.ProcessEnv) {
             signal: AbortSignal.timeout(120_000),
             redirect: 'error',
         });
-        if (!response.ok && !(response.status === 404 && ['GET', 'HEAD'].includes(method))) {
+        const createConflict = headers['if-none-match'] === '*' && [409, 412].includes(response.status);
+        if (!response.ok && !createConflict && !(response.status === 404 && ['GET', 'HEAD'].includes(method))) {
             await response.body?.cancel();
             throw new Error(`Yandex ${method} ${key}: HTTP ${response.status}`);
         }
@@ -167,12 +169,31 @@ function contentType(key: string) {
 const GZIP_EXTENSIONS = new Set(['.html', '.js', '.mjs', '.json', '.css', '.wasm', '.svg', '.xml', '.txt', '.ttf', '.otf']);
 const storedEncoding = (key: string) => (GZIP_EXTENSIONS.has(path.extname(key)) ? 'gzip' : null);
 
-// Build output the mirror does not take. No page here can load the threaded engine without the isolation headers.
-// The canonical OCR engine keys keep the bytes an earlier deploy left: browser tabs opened before this deploy read
-// that module and binary together from these mutable keys, while this build's pages load its revisioned pair.
-const UNPUBLISHED_KEYS = new Set(['wasm/evb-scan-cleanup-threads.wasm', 'wasm/evb-tesseract.mjs', 'wasm/evb-tesseract.wasm']);
+const enginePrefix = `${BROWSER_WASM_CONTENT_DIRECTORY}/`;
+const revalidate = 'no-cache, max-age=0, must-revalidate';
 
-export const isPublishedToMirror = (key: string) => !UNPUBLISHED_KEYS.has(key);
+export function mirrorWasmKeys(root: string) {
+    return new Set(
+        readStagedBrowserWasmCohorts(root)
+            .filter(({mirror}) => mirror)
+            .flatMap(({members}) => members.map(({key}) => key)),
+    );
+}
+
+export const isPublishedToMirror = (key: string, engineKeys: ReadonlySet<string>) => !key.startsWith('wasm/') || engineKeys.has(key);
+
+function isImmutableBuildKey(key: string) {
+    return key.startsWith(enginePrefix) || (key.startsWith('_nuxt/') && !key.startsWith('_nuxt/builds/'));
+}
+
+function mirrorObjectHeaders(key: string, immutable = isImmutableBuildKey(key)) {
+    const encoding = storedEncoding(key);
+    return {
+        'content-type': contentType(key),
+        'cache-control': immutable ? BROWSER_WASM_IMMUTABLE_CACHE : revalidate,
+        ...(encoding ? {'content-encoding': encoding} : {}),
+    };
+}
 
 /**
  * Assets the public host must serve byte-exact before the home page switches: every WebAssembly binary with the
@@ -180,10 +201,7 @@ export const isPublishedToMirror = (key: string) => !UNPUBLISHED_KEYS.has(key);
  * hashed bundles.
  */
 export function publicVerificationAssets<TAsset extends Pick<IAsset, 'key'>>(assets: readonly TAsset[]) {
-    return [
-        ...assets.filter((asset) => asset.key.endsWith('.wasm') || (asset.key.startsWith('wasm/') && asset.key.endsWith('.mjs'))),
-        ...assets.filter((asset) => asset.key.endsWith('.js') && asset.key.startsWith('_nuxt/')),
-    ];
+    return assets.filter(({key}) => isImmutableBuildKey(key) || key.endsWith('.wasm'));
 }
 
 /**
@@ -207,35 +225,175 @@ export async function publishBuild<TAsset extends Pick<IAsset, 'key'>>(
         throw new Error('Static output is missing index.html.');
     }
     const files = assets.filter((asset) => asset !== index);
-    await batches(files, upload);
+    await batches(
+        files.filter(({key}) => isImmutableBuildKey(key)),
+        upload,
+    );
+    await batches(
+        files.filter(({key}) => !isImmutableBuildKey(key)),
+        upload,
+    );
     await batches(publicVerificationAssets(files), verify);
     await publishIndex(index);
 }
 
-async function publicBytes(url: string) {
+async function publicResponse(url: string) {
     const response = await fetch(url, {
         signal: AbortSignal.timeout(120_000),
         cache: 'no-store',
         redirect: 'error',
     });
     if (!response.ok) {
+        await response.body?.cancel();
         throw new Error(`Mirror verification ${url}: HTTP ${response.status}`);
     }
-    return Buffer.from(await response.arrayBuffer());
+    return response;
+}
+
+async function publicBytes(url: string) {
+    return Buffer.from(await (await publicResponse(url)).arrayBuffer());
+}
+
+const assetDigest = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u));
+const receiptSchema = v.object({
+    index_sha256: assetDigest,
+    dependencies: v.array(v.object({key: v.string(), sha256: assetDigest})),
+});
+
+function indexSnapshotKey(sha256: string) {
+    return `mirror-cohorts/index/${sha256}.html`;
+}
+
+export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: string, url: string) {
+    const get = async (key: string) => {
+        const response = await s3('GET', `${bucket}/${key}`);
+        return response.status === 404 ? null : Buffer.from(await response.arrayBuffer());
+    };
+    const verifyBytes = async (response: Response, asset: Pick<IAsset, 'key' | 'sha256'>, immutable: boolean) => {
+        const bytes = Buffer.from(await response.arrayBuffer());
+        const required = mirrorObjectHeaders(asset.key, immutable);
+        if (
+            digest(bytes) !== asset.sha256 ||
+            response.headers.get('content-encoding') !== storedEncoding(asset.key) ||
+            Object.entries(required).some(([header, value]) => response.headers.get(header) !== value)
+        ) {
+            throw new Error(`Mirror object differs in decoded bytes or headers: ${asset.key}`);
+        }
+    };
+    const verify = async (asset: Pick<IAsset, 'key' | 'sha256'>) =>
+        verifyBytes(await publicResponse(`${url}/${asset.key === 'index.html' ? '' : asset.key}`), asset, isImmutableBuildKey(asset.key));
+
+    const put = async ({key, body, sha256}: IAsset, immutable = isImmutableBuildKey(key)) => {
+        const headers = mirrorObjectHeaders(key, immutable);
+        const objectKey = `${bucket}/${key}`;
+        if (immutable) {
+            const existing = await s3('GET', objectKey);
+            if (existing.ok) {
+                await verifyBytes(existing, {key, sha256}, true);
+                return;
+            }
+            await existing.body?.cancel();
+        }
+        const response = await s3('PUT', objectKey, {
+            body: storedEncoding(key) ? gzipSync(body, {level: 9}) : body,
+            headers: {
+                ...headers,
+                'x-amz-acl': 'public-read',
+                'x-amz-meta-sha256': sha256,
+                ...(immutable ? {'if-none-match': '*'} : {}),
+            },
+        });
+        await response.body?.cancel();
+        if (immutable && [409, 412].includes(response.status)) {
+            const occupied = await s3('GET', objectKey);
+            if (!occupied.ok) {
+                await occupied.body?.cancel();
+                throw new Error(`Immutable PUT conflicted and the object is missing: ${key}`);
+            }
+            await verifyBytes(occupied, {key, sha256}, true);
+        } else if (!response.ok) {
+            throw new Error(`Upload failed: ${key}`);
+        }
+    };
+
+    const switchIndex = async (index: IAsset, previous: Buffer<ArrayBuffer> | null) => {
+        try {
+            await put(index);
+            await verify(index);
+        } catch (error) {
+            try {
+                if (previous) {
+                    const prior = {key: 'index.html', body: previous, sha256: digest(previous)};
+                    await put(prior);
+                    await verify(prior);
+                } else {
+                    await (await s3('DELETE', `${bucket}/index.html`)).body?.cancel();
+                }
+            } catch (restoreError) {
+                throw new Error(
+                    `Index update failed: ${getCliErrorMessage(error)}. Restoration failed: ${getCliErrorMessage(restoreError)}.`,
+                    {cause: error},
+                );
+            }
+            throw error;
+        }
+    };
+
+    return {
+        get,
+        put,
+        verify,
+        publishIndex: async (index: IAsset, dependencies: readonly IAsset[], metadata: Record<string, unknown>) => {
+            const previous = await get('index.html');
+            const previousSha256 = previous ? digest(previous) : null;
+            if (previous && previousSha256) {
+                await put({key: indexSnapshotKey(previousSha256), body: previous, sha256: previousSha256}, true);
+            }
+            await put({...index, key: indexSnapshotKey(index.sha256)}, true);
+            const receipt = Buffer.from(
+                JSON.stringify({
+                    ...metadata,
+                    index_sha256: index.sha256,
+                    previous_index_sha256: previousSha256,
+                    dependencies: dependencies.map(({key, sha256}) => ({key, sha256})).sort((a, b) => a.key.localeCompare(b.key)),
+                }),
+            );
+            const receiptSha256 = digest(receipt);
+            await put({key: `mirror-cohorts/${receiptSha256}.json`, body: receipt, sha256: receiptSha256}, true);
+            await switchIndex(index, previous);
+            return receiptSha256;
+        },
+        rollback: async (receiptSha256: string) => {
+            const receipt = await get(`mirror-cohorts/${receiptSha256}.json`);
+            if (!receipt || digest(receipt) !== receiptSha256) {
+                throw new Error('Mirror rollback receipt is missing or corrupt.');
+            }
+            const {index_sha256: sha256, dependencies} = v.parse(receiptSchema, JSON.parse(receipt.toString()));
+            const body = await get(indexSnapshotKey(sha256));
+            if (!body || digest(body) !== sha256) {
+                throw new Error('Mirror rollback index is missing or corrupt.');
+            }
+            await batches(dependencies, verify);
+            await switchIndex({key: 'index.html', body, sha256}, await get('index.html'));
+        },
+    };
 }
 
 async function deploy() {
     const args = process.argv.slice(2);
     if (args.includes('--help')) {
         console.log(
-            'Usage: pnpm deploy:web:yandex:prod [--bucket=web-evb-viewer]\nCredentials: .env.yandex.local or YANDEX_S3_ACCESS_KEY_ID / YANDEX_S3_SECRET_KEY. Requires gh, pnpm and a successful CI run for HEAD.',
+            'Usage: pnpm deploy:web:yandex:prod [--bucket=web-evb-viewer] [--rollback=<receipt-sha256>]\nCredentials: .env.yandex.local or YANDEX_S3_ACCESS_KEY_ID / YANDEX_S3_SECRET_KEY. Requires gh, pnpm and a successful CI run for HEAD.',
         );
         return;
     }
-    if (args.some((arg) => !arg.startsWith('--bucket=')) || args.length > 1) {
+    const buckets = args.filter((arg) => arg.startsWith('--bucket='));
+    const rollbacks = args.filter((arg) => arg.startsWith('--rollback='));
+    if (args.length !== buckets.length + rollbacks.length || buckets.length > 1 || rollbacks.length > 1) {
         throw new Error('Unsupported arguments. Use --help.');
     }
-    const bucket = args[0]?.slice('--bucket='.length) ?? 'web-evb-viewer';
+    const bucket = buckets[0]?.slice('--bucket='.length) ?? 'web-evb-viewer';
+    const rollback = rollbacks[0] && v.parse(assetDigest, rollbacks[0].slice('--rollback='.length));
     if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u.test(bucket)) {
         throw new Error('Use a bucket name of 3–63 lowercase letters, digits and hyphens, with no dots.');
     }
@@ -251,15 +409,32 @@ async function deploy() {
         ...local,
         ...process.env,
     });
+    const url = `https://${bucket}.website.yandexcloud.net`;
+    const publisher = createMirrorPublisher(s3, bucket, url);
+    const releaseLock = await acquireProductionDeployLock({env: process.env, projectId: `yandex:${bucket}`});
+    async function readMirrorIdentity() {
+        const manifest = await publisher.get('mirror-manifest.json');
+        if (!manifest || v.parse(v.object({bucket: v.string()}), JSON.parse(manifest.toString())).bucket !== bucket) {
+            throw new Error('Existing bucket is not a Viewer mirror; refusing to change it.');
+        }
+        return manifest;
+    }
+    if (rollback) {
+        try {
+            await readMirrorIdentity();
+            await publisher.rollback(rollback);
+            console.log(`Yandex mirror restored from ${rollback}: ${url}/`);
+        } finally {
+            await releaseLock();
+        }
+        return;
+    }
     if (command('git', ['status', '--porcelain'])) {
+        await releaseLock();
         throw new Error('Commit or preserve working changes before deploying.');
     }
     const sha = command('git', ['rev-parse', 'HEAD']);
     const version = resolveViewerAppVersion(projectRoot);
-    const releaseLock = await acquireProductionDeployLock({
-        env: process.env,
-        projectId: `yandex:${bucket}`,
-    });
     const scratchParent = path.join(projectRoot, '.devkit');
     await mkdir(scratchParent, {recursive: true});
     const scratch = await mkdtemp(path.join(scratchParent, 'yandex-build-'));
@@ -363,7 +538,8 @@ async function deploy() {
             .split(';')
             .filter((directive) => !directive.trim().startsWith('frame-ancestors'))
             .join(';');
-        const metadata = `<meta http-equiv="Content-Security-Policy" content="${escape(csp)}"><meta name="referrer" content="${escape(referrer)}"><meta name="robots" content="noindex, nofollow">`;
+        const securityMetadata = `<meta http-equiv="Content-Security-Policy" content="${escape(csp)}"><meta name="referrer" content="${escape(referrer)}"><meta name="robots" content="noindex, nofollow">`;
+        const engineKeys = mirrorWasmKeys(source);
         const assets: IAsset[] = [];
         async function collect(directory: string, prefix = ''): Promise<void> {
             for (const entry of await readdir(directory, {withFileTypes: true})) {
@@ -371,14 +547,14 @@ async function deploy() {
                 const name = path.join(directory, entry.name);
                 if (entry.isDirectory()) {
                     await collect(name, `${key}/`);
-                } else if (entry.isFile() && isPublishedToMirror(key)) {
+                } else if (entry.isFile() && isPublishedToMirror(key, engineKeys)) {
                     let body = await readFile(name);
                     if (key.endsWith('.html')) {
                         const html = body.toString();
                         if (!html.includes('<head>')) {
                             throw new Error(`Cannot inject security metadata: ${key} has no <head> tag.`);
                         }
-                        body = Buffer.from(html.replace('<head>', () => `<head>${metadata}`));
+                        body = Buffer.from(html.replace('<head>', () => `<head>${securityMetadata}`));
                     }
                     assets.push({
                         key,
@@ -415,14 +591,7 @@ async function deploy() {
                 throw error;
             }
         } else {
-            const manifest = await s3('GET', `${bucket}/mirror-manifest.json`);
-            if (!manifest.ok) {
-                throw new Error('Existing bucket is not a Viewer mirror; refusing to change it.');
-            }
-            const identity = v.parse(v.object({bucket: v.string()}), await manifest.json());
-            if (identity.bucket !== bucket) {
-                throw new Error('Existing bucket is not a Viewer mirror; refusing to change it.');
-            }
+            await readMirrorIdentity();
         }
         const xml =
             '<WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IndexDocument><Suffix>index.html</Suffix></IndexDocument><RoutingRules><RoutingRule><Condition><KeyPrefixEquals>workspace</KeyPrefixEquals></Condition><Redirect><ReplaceKeyWith></ReplaceKeyWith><HttpRedirectCode>302</HttpRedirectCode><Protocol>https</Protocol></Redirect></RoutingRule></RoutingRules></WebsiteConfiguration>';
@@ -433,35 +602,6 @@ async function deploy() {
                 headers: {'content-type': 'application/xml'},
             })
         ).body?.cancel();
-        const put = async (key: string, body: Buffer<ArrayBuffer>, sha256: string, cache: string) => {
-            const encoding = storedEncoding(key);
-            const stored = encoding ? (gzipSync(body, {level: 9}) as Buffer<ArrayBuffer>) : body;
-            const current = await s3('HEAD', `${bucket}/${key}`);
-            if (
-                current.ok &&
-                current.headers.get('x-amz-meta-sha256') === sha256 &&
-                current.headers.get('content-encoding') === encoding &&
-                Number(current.headers.get('content-length')) === stored.length
-            ) {
-                return;
-            }
-            const response = await s3('PUT', `${bucket}/${key}`, {
-                body: stored,
-                headers: {
-                    'content-type': contentType(key),
-                    'x-amz-acl': 'public-read',
-                    'x-amz-meta-sha256': sha256,
-                    'cache-control': cache,
-                    ...(encoding ? {'content-encoding': encoding} : {}),
-                },
-            });
-            if (!response.ok) {
-                throw new Error(`Upload failed: ${key}`);
-            }
-            await response.body?.cancel();
-        };
-        const immutable = 'public, max-age=31536000, immutable';
-        const revalidate = 'no-cache, max-age=0, must-revalidate';
         await batches(modelData, async (model) => {
             const existing = await s3('HEAD', `${bucket}/${model.key}`);
             if (
@@ -475,57 +615,29 @@ async function deploy() {
             if (body.length !== model.bytes || digest(body) !== model.sha256) {
                 throw new Error(`OCR model integrity mismatch: ${model.key}`);
             }
-            await put(model.key, body, model.sha256, immutable);
+            await publisher.put({...model, body}, true);
         });
-        const url = `https://${bucket}.website.yandexcloud.net`;
+        const metadata = {
+            bucket,
+            url,
+            source_sha: sha,
+            version,
+            ci_run: Number(producer.runId),
+            assets: assets.length,
+            ocr_models: modelData.length,
+        };
         await publishBuild(assets, {
-            upload: (asset) =>
-                put(
-                    asset.key,
-                    asset.body,
-                    asset.sha256,
-                    asset.key.startsWith('_nuxt/') && !asset.key.startsWith('_nuxt/builds/') ? immutable : revalidate,
-                ),
-            verify: async (asset) => {
-                if (digest(await publicBytes(`${url}/${asset.key}`)) !== asset.sha256) {
-                    throw new Error(`Public asset mismatch: ${asset.key}`);
-                }
-            },
+            upload: (asset) => publisher.put(asset),
+            verify: publisher.verify,
             publishIndex: async (index) => {
-                const previous = await s3('GET', `${bucket}/index.html`);
-                const previousIndex = previous.ok ? Buffer.from(await previous.arrayBuffer()) : null;
+                const previousManifest = await readMirrorIdentity();
+                const body = Buffer.from(`${JSON.stringify({...metadata, published_at: new Date().toISOString()}, null, 2)}\n`);
+                await publisher.put({key: 'mirror-manifest.json', body, sha256: digest(body)});
                 try {
-                    await put(index.key, index.body, index.sha256, revalidate);
-                    if (digest(await publicBytes(`${url}/`)) !== index.sha256) {
-                        throw new Error('Published home page does not match the build.');
-                    }
-                    const manifest = Buffer.from(
-                        `${JSON.stringify(
-                            {
-                                bucket,
-                                url,
-                                source_sha: sha,
-                                version,
-                                ci_run: Number(producer.runId),
-                                assets: assets.length,
-                                ocr_models: modelData.length,
-                                published_at: new Date().toISOString(),
-                            },
-                            null,
-                            2,
-                        )}\n`,
-                    );
-                    await put('mirror-manifest.json', manifest, digest(manifest), revalidate);
+                    const receipt = await publisher.publishIndex(index, publicVerificationAssets(assets), metadata);
+                    console.log(`Yandex rollback receipt: ${receipt}`);
                 } catch (error) {
-                    try {
-                        if (previousIndex) {
-                            await put('index.html', previousIndex, digest(previousIndex), revalidate);
-                        } else {
-                            await (await s3('DELETE', `${bucket}/index.html`)).body?.cancel();
-                        }
-                    } catch (restoreError) {
-                        console.error(`Home page restoration failed: ${getCliErrorMessage(restoreError)}`);
-                    }
+                    await publisher.put({key: 'mirror-manifest.json', body: previousManifest, sha256: digest(previousManifest)});
                     throw error;
                 }
             },

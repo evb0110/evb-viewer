@@ -71,6 +71,7 @@ const state = vi.hoisted(() => ({
     workerRequests: [] as {type: string; payload: Record<string, unknown>}[],
     post: null as ((request: unknown) => Promise<unknown>) | null,
     convert: vi.fn(),
+    create: vi.fn(),
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => {
@@ -84,6 +85,7 @@ vi.mock('@app/platform/browserDocumentStore', () => {
     return {
         browserDocumentStore: {
             async createStoredDocument(fileName: string, data: Uint8Array) {
+                await state.create();
                 const ref = `browser://documents/${String(state.nextDocument++)}-${fileName}`;
                 state.documents.set(ref, data.slice());
                 return ref;
@@ -214,6 +216,7 @@ describe('browser composed print through host-file operation 40', () => {
         state.storeFiles.clear();
         state.workerRequests = [];
         state.convert.mockReset();
+        state.create.mockReset();
         await startPageOpsWorker();
     });
 
@@ -281,6 +284,33 @@ describe('browser composed print through host-file operation 40', () => {
         const printable = (result as {printablePdfPath: string}).printablePdfPath;
         expect(state.workerRequests).toHaveLength(0);
         expect(await sheetSizes(state.documents.get(printable)!)).toEqual([[300, 100]]);
+    });
+
+    it('unregisters print cancellation when creating the conversion output fails', async () => {
+        const {cancelBrowserDjvuPrint, prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        const failure = new Error('Cannot create print output');
+        state.create.mockRejectedValueOnce(failure);
+
+        await expect(prepareBrowserDjvuPrint(DJVU_REF, {viewMode: 'single', orientation: 'auto'} as never, JOB_ID)).rejects.toBe(failure);
+        expect(cancelBrowserDjvuPrint(JOB_ID)).toBe(false);
+        expect(state.convert).not.toHaveBeenCalled();
+        expect(state.documents.size).toBe(0);
+    });
+
+    it('removes a partially written conversion output that fails before publication', async () => {
+        const {cancelBrowserDjvuPrint, prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        state.convert.mockImplementationOnce(async (_source, output: string) => {
+            state.documents.set(output, new Uint8Array(10));
+            return {success: false, error: 'Conversion stopped'};
+        });
+
+        await expect(prepareBrowserDjvuPrint(DJVU_REF, {viewMode: 'single', orientation: 'auto'} as never, JOB_ID)).resolves.toEqual({
+            success: false,
+            jobId: JOB_ID,
+            error: 'Conversion stopped',
+        });
+        expect(cancelBrowserDjvuPrint(JOB_ID)).toBe(false);
+        expect(state.documents.size).toBe(0);
     });
 
     it('removes every print document when layout fails', async () => {

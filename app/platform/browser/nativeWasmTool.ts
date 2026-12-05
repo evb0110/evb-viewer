@@ -1,7 +1,8 @@
+import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {getErrorMessage} from '@app/utils/error';
 import {
     loadWasmWithDeadline,
-    readLoadedWasmDigest,
+    readWasmModuleDigest,
     resolveWasmUrl,
     wasmMemoryHighWaterBytes,
 } from '@app/platform/browser/loadWasmWithDeadline';
@@ -11,6 +12,7 @@ import {
     type INativeWasmThreadsDescriptor,
 } from '@app/platform/browser/nativeWasmThreadedTool';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {
     callNativeWasmTool,
     exceedsNativeWasmHighWater,
@@ -21,6 +23,7 @@ import {
     type INativeWasmToolAbi,
     type TNativeWasmCallResult,
 } from '@wasm-runtime/nativeWasmTool';
+import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 export {
     callNativeWasmTool,
@@ -49,6 +52,18 @@ export interface INativeWasmToolDescriptor extends INativeWasmToolAbi {
     threads?: INativeWasmThreadsDescriptor;
 }
 
+/** One request's view of a loader across its calls: the highest linear memory seen and its local telemetry. */
+export interface INativeWasmRequestObserver {
+    readonly telemetry: WasmJobCollector | null;
+    peakLinearBytes: number;
+}
+
+function observeCapacity(observer: INativeWasmRequestObserver | undefined, tool: INativeWasmTool) {
+    if (observer !== undefined) {
+        observer.peakLinearBytes = Math.max(observer.peakLinearBytes, tool.memory.buffer.byteLength);
+    }
+}
+
 function failure(code: INativeErrorEnvelope['code'], message: string): TNativeWasmCallResult {
     return {
         status: 'failed',
@@ -67,8 +82,9 @@ function failure(code: INativeErrorEnvelope['code'], message: string): TNativeWa
  * compiled once and kept, and each instance starts its own threads.
  */
 export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor) {
-    let pending: Promise<INativeWasmTool> | null = null;
-    let loaded: INativeWasmTool | null = null;
+    type TLoadedTool = INativeWasmTool & {digest: Promise<string> | undefined};
+    let pending: Promise<TLoadedTool> | null = null;
+    let loaded: TLoadedTool | null = null;
     const threaded =
         descriptor.threads === undefined
             ? null
@@ -77,38 +93,70 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
                   label: descriptor.label,
                   threads: descriptor.threads,
               });
-    const modulePath = descriptor.threads?.path ?? descriptor.path;
+    /** Instances this loader bound; zero until the first. */
+    let generation = 0;
 
-    async function instantiate(): Promise<INativeWasmTool> {
+    async function instantiate(telemetry: WasmJobCollector | null): Promise<TLoadedTool> {
         if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
             throw new Error('This browser cannot run WebAssembly');
         }
         if (threaded !== null) {
-            const instance = await threaded.instantiate();
+            telemetry?.begin('compileReadyMs');
+            let instance: Awaited<ReturnType<typeof threaded.instantiate>>;
+            try {
+                instance = await threaded.instantiate();
+            } finally {
+                telemetry?.end('compileReadyMs');
+            }
             const tool = readNativeWasmTool(instance.exports, descriptor);
             if (!tool) {
                 instance.dispose();
                 throw new Error(`The ${descriptor.label} does not match this version of the app`);
             }
+            generation += 1;
             return {
                 ...tool,
+                digest: instance.digest,
                 dispose: instance.dispose,
                 readFault: instance.readFault,
             };
         }
         let memory: WebAssembly.Memory | null = null;
-        const instantiated = await loadWasmWithDeadline(resolveWasmUrl(descriptor.path), descriptor.imports?.(() => memory!) ?? {});
+        const instantiated = await loadWasmWithDeadline(
+            resolveWasmUrl(descriptor.path),
+            descriptor.imports?.(() => memory!) ?? {},
+            undefined,
+            telemetry,
+        );
         const instance = 'instance' in instantiated ? instantiated.instance : instantiated;
         const tool = readNativeWasmTool(instance.exports, descriptor);
         if (!tool) {
             throw new Error(`The ${descriptor.label} does not match this version of the app`);
         }
         memory = tool.memory;
-        return tool;
+        generation += 1;
+        return {...tool, digest: 'module' in instantiated ? readWasmModuleDigest(instantiated.module) : undefined};
     }
 
-    function load() {
-        const current = (pending ??= instantiate());
+    /**
+     * The request that starts a load records its download and compile; one
+     * that waits on another's load records its own wait, and one that finds
+     * the tool ready records zero.
+     */
+    function load(observer?: INativeWasmRequestObserver, observeIdentity?: TObserveWasmIdentity) {
+        const telemetry = observer?.telemetry ?? null;
+        if (pending === null) {
+            pending = instantiate(telemetry);
+        } else if (telemetry !== null && !telemetry.has('compileReadyMs') && !telemetry.isOpen('compileReadyMs')) {
+            if (loaded === null) {
+                telemetry.begin('compileReadyMs');
+                const endWait = () => telemetry.end('compileReadyMs');
+                void pending.then(endWait, endWait);
+            } else {
+                telemetry.setIfUnset('compileReadyMs', 0);
+            }
+        }
+        const current = pending;
         // Registered before any caller awaits the load, so the instance is known as this thread's before its first call.
         current.then(
             (tool) => {
@@ -124,7 +172,12 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
                 }
             },
         );
-        return current;
+        return observeIdentity
+            ? current.then(async (tool) => {
+                  await observeIdentity(tool.digest);
+                  return tool;
+              })
+            : current;
     }
 
     /**
@@ -148,10 +201,17 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
         }
     }
 
-    /** Runs one request synchronously on an already-loaded `tool` instance. */
-    function callLoaded(tool: INativeWasmTool, request: Uint8Array, options?: ICallNativeWasmToolOptions): TNativeWasmCallResult {
+    /** Runs one request synchronously on an already-loaded `tool` instance; `observer` samples it before any discard. */
+    function callLoaded(
+        tool: INativeWasmTool,
+        request: Uint8Array,
+        options?: ICallNativeWasmToolOptions,
+        observer?: INativeWasmRequestObserver,
+    ): TNativeWasmCallResult {
+        observeCapacity(observer, tool);
         try {
             const result = callNativeWasmTool(tool, descriptor, request, options);
+            observeCapacity(observer, tool);
             // The call has ended; whoever still holds the instance finishes on it.
             // A threaded instance is kept past the high-water mark: its memory
             // is reserved in full when created, so a new one would only add a
@@ -163,7 +223,11 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
             }
             return result;
         } catch (error) {
+            observeCapacity(observer, tool);
             if (isWasmRuntimeError(error)) {
+                if (typeof WebAssembly.RuntimeError === 'function' && error instanceof WebAssembly.RuntimeError) {
+                    observer?.telemetry?.recordTrap(error);
+                }
                 // A trap leaves the instance's allocator and result slots unknown.
                 discard(tool);
                 const trapCode = descriptor.trapErrorCode ?? 'panic';
@@ -184,13 +248,18 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
     }
 
     /** Loads the tool if needed and runs one request through it. */
-    async function call(request: Uint8Array, options?: ICallNativeWasmToolOptions): Promise<TNativeWasmCallResult> {
+    async function call(
+        request: Uint8Array,
+        options?: ICallNativeWasmToolOptions,
+        observer?: INativeWasmRequestObserver,
+        observeIdentity?: TObserveWasmIdentity,
+    ): Promise<TNativeWasmCallResult> {
         let tool: INativeWasmTool;
         try {
-            tool = await load();
+            tool = await load(observer, observeIdentity);
         } catch (error) {
             // The page decides what runs instead of a threaded build that cannot start.
-            if (error instanceof NativeWasmThreadStartError) {
+            if (error instanceof NativeWasmThreadStartError || error instanceof BrowserWasmIdentityError) {
                 throw error;
             }
             return failure(
@@ -198,7 +267,7 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
                 `The ${descriptor.label} could not be loaded: ${getErrorMessage(error)}`,
             );
         }
-        let result = callLoaded(tool, request, options);
+        let result = callLoaded(tool, request, options, observer);
         if (result.status === 'failed' && result.error.code === 'panic' && tool.readFault) {
             const reason = await tool.readFault();
             if (reason !== null) {
@@ -214,7 +283,19 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
         discard,
         load,
         releaseIfAboveHighWater,
-        /** The SHA-256 of the module this thread compiled for the tool, once it has. */
-        readDigest: () => readLoadedWasmDigest(modulePath),
+        /** Starts one request's observation; its peak starts at the held instance's capacity. */
+        beginRequest(telemetry: WasmJobCollector | null = null): INativeWasmRequestObserver {
+            return {telemetry, peakLinearBytes: loaded?.memory.buffer.byteLength ?? 0};
+        },
+        /** The request's memory sample; retained is what the loader still holds after it. */
+        readMemorySample(observer: INativeWasmRequestObserver, scope: IWasmLinearMemorySample['scope']): IWasmLinearMemorySample {
+            const retainedLinearBytes = loaded?.memory.buffer.byteLength ?? 0;
+            return {
+                peakLinearBytes: Math.max(observer.peakLinearBytes, retainedLinearBytes),
+                retainedLinearBytes,
+                generation,
+                scope,
+            };
+        },
     };
 }

@@ -3,7 +3,7 @@ import {constants, copyFileSync, mkdtempSync, realpathSync, rmSync, writeFileSyn
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {Page} from 'puppeteer-core';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {clickAsUser, clickFoundAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
 import {resolveLargePdfFixtureAvailability, selectFixtureDescribe} from '@tests/e2e/electron/helpers/fixtures';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
@@ -248,11 +248,11 @@ function waitForSidebarNoteText(page: Page, text: string) {
 /** Drags an entity with the Select tool and waits until it has moved. */
 async function dragEntity(page: Page, id: string) {
     await clickAnnotationTool(page, 'Select');
+    const selector = `.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id="${id}"]`;
+    const {x, y} = await revealForPointer(page, selector);
     const readRect = () =>
-        page.evaluate((annotationId: string) => {
-            const rect = document
-                .querySelector(`.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id="${annotationId}"]`)
-                ?.getBoundingClientRect();
+        page.evaluate((target: string) => {
+            const rect = document.querySelector(target)?.getBoundingClientRect();
             return rect
                 ? {
                       left: rect.left,
@@ -261,14 +261,11 @@ async function dragEntity(page: Page, id: string) {
                       height: rect.height,
                   }
                 : null;
-        }, id);
+        }, selector);
     const before = await readRect();
     if (!before) {
         throw new Error(`Entity ${id} is not on screen to drag`);
     }
-    const x = before.left + before.width / 2;
-    const y = before.top + before.height / 2;
-    await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 48, y + 32, {steps: 8});
     await page.mouse.up();

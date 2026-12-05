@@ -74,11 +74,17 @@ describe('packaged PageOps raster capability', () => {
         expect(packaged.probe).toHaveBeenCalledExactlyOnceWith(wasmPath, await readPdfPageOpsWasmIdentity(wasmPath));
     });
 
-    it('probes a mismatched digest with its original identity and rejects replacement during the probe', async () => {
+    it('rejects a mismatched packaged digest before the worker probe', async () => {
         await writeFile(wasmPath, 'different bytes at the packaged default path');
+        await expect(verify()).rejects.toMatchObject({code: 'wasm-integrity', message: expect.stringContaining('SHA-256 mismatch')});
+        expect(packaged.probe).not.toHaveBeenCalled();
+    });
+
+    it('probes a configured override with its original identity and rejects replacement during the probe', async () => {
+        packaged.overridePath = wasmPath;
         const before = await readPdfPageOpsWasmIdentity(wasmPath);
         const replacement = join(packaged.root, 'replacement.wasm');
-        await writeFile(replacement, 'another version');
+        await writeFile(replacement, qualifiedBytes);
         packaged.probe.mockImplementationOnce(async () => {
             await rename(replacement, wasmPath);
             return true;

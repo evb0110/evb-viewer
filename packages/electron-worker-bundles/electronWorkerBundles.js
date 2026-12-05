@@ -1,5 +1,5 @@
 /**
- * @typedef {'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine' | 'scan-cleanup-engine' | 'scan-cleanup-engine-threads-controller' | 'scan-cleanup-engine-thread'} TWorkerBundleId
+ * @typedef {'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine' | 'scan-cleanup-engine' | 'scan-cleanup-engine-threads-controller' | 'scan-cleanup-engine-thread' | 'pdf-image-combine-staged-host' | 'pdf-image-combine-prepare'} TWorkerBundleId
  */
 
 /**
@@ -32,6 +32,20 @@ export const WORKER_BUNDLES = [
         id: 'pdf-page-ops',
         entryPoint: 'electron/native-tools/pdfPageOpsWorker.ts',
         fileName: 'pdf-page-ops-worker.js',
+        format: 'esm',
+        unpacked: true,
+    },
+    {
+        id: 'pdf-image-combine-staged-host',
+        entryPoint: 'packages/node-runtime/pdfImageCombineStagedHostWorker.ts',
+        fileName: 'pdf-image-combine-staged-host-worker.js',
+        format: 'esm',
+        unpacked: true,
+    },
+    {
+        id: 'pdf-image-combine-prepare',
+        entryPoint: 'packages/node-runtime/pdfImageCombinePrepareWorker.ts',
+        fileName: 'pdf-image-combine-prepare-worker.js',
         format: 'esm',
         unpacked: true,
     },

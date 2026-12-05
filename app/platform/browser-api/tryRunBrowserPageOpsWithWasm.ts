@@ -1,3 +1,4 @@
+import {type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {getErrorMessage} from '@app/utils/error';
 import {encodeOcrTextVisibilityTail} from '@contracts/pdfOcrTextVisibility';
 import {
@@ -771,10 +772,11 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     type: K,
     payload: IBrowserPageOpsWasmRequestMap[K],
     beforeRun?: () => Promise<void>,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure> {
     let tool: IPdfPageOpsWasmExports;
     try {
-        tool = await loadPdfPageOpsWasm();
+        tool = await loadPdfPageOpsWasm(observeIdentity);
     } catch (error) {
         return createWasmLoadFailure(error);
     }

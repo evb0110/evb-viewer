@@ -1,21 +1,28 @@
-import {mkdir, readdir, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {app, type BrowserWindow} from 'electron';
+import {buildQpdfRewriteReplayReceipt, REPLAY_RECEIPT_FILE_NAME, type TReplayReceipt} from '@contracts/diagnostics/replayReceipt';
+import {projectViewerBugReport, type ISafeViewerBugReport} from '@contracts/diagnostics/viewerBugReport';
 import type {IHostBugReportBundle, IHostBugReportWriteResult} from '@contracts/hostPlatformFeature';
+import {readDesktopQpdfEngineAdmission} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {isErrnoException} from '@contracts/runtimeGuards';
 import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
 import {runtimeConfig} from '@electron/runtimeConfig';
-import {hashFileSha256} from '@electron/utils/hashFileSha256';
+import {readQpdfArtifactDigests} from '@node-runtime/qpdfReplayReceipt';
+import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 
 const logger = createLogger('bug-report');
 const BUG_REPORT_ROOT_DIRECTORY = 'bug-reports';
-/** A screenshot per bundle, so an unbounded directory fills a disk quietly. */
+const REPORT_FILE_NAME = 'report.json';
 const BUG_REPORT_RETAINED_BUNDLES = 20;
-/** The directory name this writer produces: an ISO timestamp with safe colons. */
-const BUNDLE_DIRECTORY_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z$/u;
-/** Enough to match a corpus manifest's sha256 prefix without being the file. */
-const SOURCE_HASH_HEX_LENGTH = 16;
-const UNAVAILABLE = 'unavailable';
+/** A bundle this writer publishes: an ISO timestamp with safe colons, and a suffix when one already took that name. */
+const BUNDLE_DIRECTORY_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z(?:-\d{1,2})?$/u;
+/** Exports that land in the same millisecond each publish under their own name, up to this many. */
+const MAX_PUBLISH_ATTEMPTS = 16;
+const STAGE_PREFIX = '.stage-';
+const GIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/u;
+const PRIVATE_DIRECTORY_MODE = 0o700;
+const PRIVATE_FILE_MODE = 0o600;
 
 const REFUSED: IHostBugReportWriteResult = {
     directoryName: '',
@@ -23,28 +30,9 @@ const REFUSED: IHostBugReportWriteResult = {
     written: false,
 };
 
-/** A directory name a filesystem accepts on every supported platform. */
-function buildBundleDirectoryName(now: Date) {
-    return now.toISOString().replaceAll(':', '-');
-}
-
-/**
- * The document's identity as its bytes, not as its layout. A geometry
- * fingerprint changed when the same document scrolled to another page and
- * collided between documents of the same shape; a content hash matches the
- * private corpus manifest's sha256 prefix, which is what lets a reader find
- * the fixture a bundle came from. The path is used here and discarded.
- */
-async function hashDocumentSource(sourcePath: string) {
-    if (sourcePath.length === 0) {
-        return UNAVAILABLE;
-    }
-    try {
-        return (await hashFileSha256(sourcePath)).slice(0, SOURCE_HASH_HEX_LENGTH);
-    } catch {
-        // A web build, an unsaved document, or a path the status bar shortened.
-        return UNAVAILABLE;
-    }
+function buildBundleDirectoryName(now: Date, attempt: number) {
+    const base = now.toISOString().replaceAll(':', '-');
+    return attempt === 0 ? base : `${base}-${attempt + 1}`;
 }
 
 /**
@@ -53,32 +41,62 @@ async function hashDocumentSource(sourcePath: string) {
  */
 function describeBuild() {
     const gitSha = runtimeConfig.buildGitSha;
+    const valid = GIT_SHA_PATTERN.test(gitSha);
     return {
-        dirty: gitSha.length === 0,
-        gitSha: gitSha.length > 0 ? gitSha : null,
+        appVersion: app.getVersion(),
+        dirty: !valid,
+        gitSha: valid ? gitSha : null,
     };
 }
 
-/** Merges what only the main process knows into the renderer's report. */
-function completeReportJson(reportJson: string, sourceHash: string) {
-    try {
-        const report: unknown = JSON.parse(reportJson);
-        if (typeof report !== 'object' || report === null) {
-            return reportJson;
-        }
-        const record = report as Record<string, unknown>;
-        const document =
-            typeof record.document === 'object' && record.document !== null ? (record.document as Record<string, unknown>) : {};
-        record.build = describeBuild();
-        record.document = {
-            ...document,
-            sourceHash,
-        };
-        return JSON.stringify(record, null, 2);
-    } catch {
-        // A report this process cannot parse is still the renderer's evidence.
-        return reportJson;
+/**
+ * The replay receipt for the newest desktop qpdf refusal this process
+ * recorded, or null. It names the registered synthetic reproducer and the
+ * engine that was actually admitted, verified against the release pins; it
+ * carries nothing from the job itself.
+ */
+async function selectReplayReceipt(): Promise<TReplayReceipt | null> {
+    const refused = wasmJobTelemetryRing
+        .snapshot()
+        .some((record) => record.engine === 'qpdf' && record.host === 'desktop' && record.outcome === 'native-error');
+    const admission = readDesktopQpdfEngineAdmission();
+    if (!refused || admission === null) {
+        return null;
     }
+    const {wasmSha256, glueSha256} = await readQpdfArtifactDigests(admission.wasmPath);
+    return buildQpdfRewriteReplayReceipt({
+        wasmSha256,
+        glueSha256,
+        mode: admission.mode,
+        threads: admission.threads,
+    });
+}
+
+/** The errno code only: an fs error message carries the profile path. */
+function readErrorCode(error: unknown) {
+    return isErrnoException(error) && typeof error.code === 'string' ? error.code : 'unknown';
+}
+
+function isNameTaken(error: unknown) {
+    const code = readErrorCode(error);
+    // A non-empty directory already has the name; Windows answers EPERM or EACCES.
+    return code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM' || code === 'EACCES';
+}
+
+/** Renames the stage into place under the first free bundle name on the same root. */
+async function publishStage(root: string, stage: string, now: Date) {
+    for (let attempt = 0; attempt < MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+        const directoryName = buildBundleDirectoryName(now, attempt);
+        try {
+            await rename(stage, join(root, directoryName));
+            return directoryName;
+        } catch (error) {
+            if (!isNameTaken(error) || attempt === MAX_PUBLISH_ATTEMPTS - 1) {
+                throw error;
+            }
+        }
+    }
+    throw new Error('Bug report bundle has no free name');
 }
 
 /**
@@ -101,14 +119,39 @@ async function pruneOlderBundles(root: string) {
     }
 }
 
+async function writeStage(root: string, report: ISafeViewerBugReport, receipt: TReplayReceipt | null) {
+    const stage = await mkdtemp(join(root, STAGE_PREFIX));
+    try {
+        await writeFile(join(stage, REPORT_FILE_NAME), `${JSON.stringify(report, null, 2)}\n`, {
+            encoding: 'utf-8',
+            flag: 'wx',
+            mode: PRIVATE_FILE_MODE,
+        });
+        if (receipt !== null) {
+            await writeFile(join(stage, REPLAY_RECEIPT_FILE_NAME), `${JSON.stringify(receipt, null, 2)}\n`, {
+                encoding: 'utf-8',
+                flag: 'wx',
+                mode: PRIVATE_FILE_MODE,
+            });
+        }
+        return stage;
+    } catch (error) {
+        await rm(stage, {force: true, recursive: true});
+        throw error;
+    }
+}
+
 /**
- * Writes a development bug report next to the app profile: the renderer's own
- * JSON plus a screenshot of the window it was captured from.
+ * Writes a development bug report next to the app profile.
  *
- * The renderer supplies only the JSON body. The timestamp, the directory, and
- * the screenshot are chosen here so a renderer cannot pick a write location,
- * and a packaged build refuses the call outright because the feature exists
- * for development sessions.
+ * The renderer supplies only the report text. This process rebuilds it from
+ * a typed projection, so no renderer string, path or content reaches the
+ * disk, and refuses a malformed report before touching the filesystem. The
+ * timestamp and directory are chosen here, the bundle is staged privately and
+ * published by one rename, and no screenshot is taken: pixels can show
+ * everything the JSON boundary removes. A packaged build refuses the call
+ * outright because the feature exists for development sessions. Nothing here
+ * uses the network.
  */
 export async function writeHostBugReportBundle(
     window: BrowserWindow | null,
@@ -120,38 +163,28 @@ export async function writeHostBugReportBundle(
     if (!window || window.isDestroyed()) {
         return REFUSED;
     }
+    const report = projectViewerBugReport(bundle.reportJson, describeBuild());
+    if (report === null) {
+        logger.warn('Bug report refused: the renderer report is not a well-formed v2 report');
+        return REFUSED;
+    }
 
-    const directoryName = buildBundleDirectoryName(new Date());
+    const now = new Date();
     const root = join(app.getPath('userData'), BUG_REPORT_ROOT_DIRECTORY);
-    const directory = join(root, directoryName);
-    await mkdir(directory, {recursive: true});
-    const sourceHash = await hashDocumentSource(bundle.sourcePath);
-    await writeFile(join(directory, 'report.json'), completeReportJson(bundle.reportJson, sourceHash), 'utf-8');
-
-    let screenshotWritten = false;
+    let directoryName: string;
     try {
-        // An explicit content rect is required: an undefined rect captures an
-        // empty frame. `stayHidden` keeps an automation window from being
-        // revealed by the capture.
-        const bounds = window.getContentBounds();
-        const image = await window.webContents.capturePage(
-            {
-                height: bounds.height,
-                width: bounds.width,
-                x: 0,
-                y: 0,
-            },
-            {stayHidden: true},
-        );
-        if (image.isEmpty()) {
-            logger.warn('Bug report screenshot was empty; the window produced no frame');
-        } else {
-            await writeFile(join(directory, 'screenshot.png'), image.toPNG());
-            screenshotWritten = true;
+        const receipt = await selectReplayReceipt();
+        await mkdir(root, {mode: PRIVATE_DIRECTORY_MODE, recursive: true});
+        const stage = await writeStage(root, report, receipt);
+        try {
+            directoryName = await publishStage(root, stage, now);
+        } catch (error) {
+            await rm(stage, {force: true, recursive: true});
+            throw error;
         }
     } catch (error) {
-        // A missing screenshot must not lose the report that names the defect.
-        logger.warn('Bug report screenshot failed', {error: getErrorMessage(error)});
+        logger.warn('Bug report write failed', {code: readErrorCode(error)});
+        return REFUSED;
     }
 
     try {
@@ -159,13 +192,13 @@ export async function writeHostBugReportBundle(
     } catch (error) {
         // Retention is housekeeping. A bundle that is already on disk stays
         // reportable even when the old ones cannot be removed.
-        logger.warn('Bug report retention failed', {error: getErrorMessage(error)});
+        logger.warn('Bug report retention failed', {code: readErrorCode(error)});
     }
 
     logger.info('Wrote bug report bundle', {directoryName});
     return {
         directoryName,
-        screenshotWritten,
+        screenshotWritten: false,
         written: true,
     };
 }

@@ -197,7 +197,8 @@ async function prepareCorpus(/** @type {string} */ workDir) {
         stdin: {
             resolveDir: root,
             contents: `
-                export {createPdfPageOpsWasmRunner, executeDesktopPageOpsCommand} from './packages/node-runtime/pdfPageOpsWasmRunner.ts';
+                export {createPdfPageOpsWasmRunner} from './packages/node-runtime/pdfPageOpsWasmRunner.ts';
+                export {executeDesktopPageOpsCommand} from './packages/node-runtime/pdfPageOpsLegacyArgv.ts';
                 export {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from './electron/native-tools/pdfPageOpsWorkerClient.ts';
                 export {encodeScanCleanupWasmRenderPreviewRequest} from './packages/contracts/scan-cleanup/browserScanCleanupWasm.ts';
                 export {createOcrScanCleanupOptions} from './packages/contracts/scan-cleanup/ocrPreprocessing.ts';
@@ -391,14 +392,17 @@ async function pageOpsTrial({path, workDir, variant}) {
         process.off('worker', onWorker);
         shutdownPdfPageOpsWorkers();
     }
-    const runner = createPdfPageOpsWasmRunner(compile(path));
+    const runner = createPdfPageOpsWasmRunner(compile(path), {workerOwnsRetirement: true});
     try {
         const standalone = order.map((page, index) => {
             const pathOut = join(workDir, `runner-${index}.ppm`);
             const started = performance.now();
             runner.beginRequestMemorySample();
             executeDesktopPageOpsCommand(runner, args(page, pathOut));
-            const memory = runner.readRequestMemorySample();
+            const memory = runner.readWorkerMemoryDisposition();
+            if (memory.retireWorker) {
+                runner.dispose();
+            }
             const data = {
                 wallMs: performance.now() - started,
                 peakLinearBytes: memory.peakLinearBytes,

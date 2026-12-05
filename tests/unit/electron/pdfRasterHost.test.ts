@@ -3,7 +3,8 @@ import {existsSync} from 'node:fs';
 import {copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, win32} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
+import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
 import {
     assertExclusiveRendererPid,
@@ -2213,6 +2214,9 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             scratchRoot: fixtures.scratchRoot,
             broker,
         });
+        // Creating the view parks the PageOps worker's memory in this broker.
+        const parkedSnapshot = broker.getSnapshot();
+        expect(parkedSnapshot.parked.standaloneBytes).toBeGreaterThan(0);
 
         const jobA = await openPdfRasterJob({
             sourcePath: view.path,
@@ -2227,7 +2231,13 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 isRecordedProcessRunning: async () => false,
             },
         });
-        expect(broker.getSnapshot().active).toBe(1);
+        onTestFinished(async () => {
+            await jobA.close({keepStagedOutputs: false});
+            await view.dispose();
+            await shutdownPdfPageOpsWorkers();
+        });
+        const withLiveConsumer = broker.getSnapshot();
+        expect(withLiveConsumer.active).toBe(parkedSnapshot.active + 1);
         const windowsBeforeB = mockState.browserWindowCalls;
 
         // Start disposing while consumer A is still live.
@@ -2257,7 +2267,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         });
         expect(mockState.browserWindowCalls).toBe(windowsBeforeB);
         // Only consumer A's lease remains active; consumer B did not leak a lease!
-        expect(broker.getSnapshot().active).toBe(1);
+        expect(broker.getSnapshot()).toEqual(withLiveConsumer);
         expect(existsSync(view.stageDir)).toBe(true);
 
         // Also verify enclosing brokerRun settles its termination proof cleanly when rejected on disposal.
@@ -2289,7 +2299,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 });
             },
         );
-        expect(broker.getSnapshot().active).toBe(1);
+        expect(broker.getSnapshot()).toEqual(withLiveConsumer);
         expect(existsSync(view.stageDir)).toBe(true);
 
         // Closing consumer A lets dispose() complete and remove the stage cleanly.
@@ -2297,7 +2307,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         const disposed = await disposePromise;
         expect(disposed).toEqual({removed: true, terminationProven: true});
         expect(existsSync(view.stageDir)).toBe(false);
-        expect(broker.getSnapshot().active).toBe(0);
+        expect(broker.getSnapshot()).toEqual(parkedSnapshot);
     });
 
     it('S9: poisons PdfRasterFlightGate on unproven exclusive hold, rejects queued & subsequent acquires promptly, and recovers when late exit proves true', async () => {

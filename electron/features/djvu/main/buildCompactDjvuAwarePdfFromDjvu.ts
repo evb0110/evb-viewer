@@ -1,3 +1,4 @@
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {randomUUID} from 'node:crypto';
 import {createAbortError} from '@contracts/isAbortError';
 import {closeSync, createReadStream, openSync, writeSync} from 'node:fs';
@@ -1186,7 +1187,7 @@ async function readNativeNetpbmProbe(
             ...(onTerminationProof ? {onTerminationProof} : {}),
         });
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+        if (isWasmIntegrityError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
         if (options?.signal?.aborted || isAbortError(error) || (error instanceof PdfImageCombineHostNativeError && error.cancelled)) {

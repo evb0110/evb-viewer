@@ -1,6 +1,8 @@
 // The page engine as a host runs it: one WebAssembly instance per thread, and the files it lends the engine
 // through its host imports. The storage worker runs it on the store files it holds; browser-api runs it for
 // page-structure edits and reads, and adds the requests that carry their document in a buffer.
+import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {getErrorMessage} from '@app/utils/error';
 import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {
@@ -25,11 +27,17 @@ import {
 } from '@contracts/browserPageOpsWorker';
 import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
 import {SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
-import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
+import {
+    createNativeWasmToolLoader,
+    type ICallNativeWasmToolOptions,
+    type INativeWasmRequestObserver,
+    type INativeWasmTool,
+} from '@app/platform/browser/nativeWasmTool';
 import {fillCheckedWasmCryptoRandom} from '@contracts/getCheckedWasmMemoryView';
 import type {TNativeErrorCode} from '@contracts/nativeErrors';
 import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
 import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
+import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
 export type IPdfPageOpsWasmExports = INativeWasmTool;
@@ -40,7 +48,7 @@ const wasmIdentityBindingsSchema = v.array(
         pdfRef: v.string(),
     }),
 );
-export const PDF_PAGE_OPS_WASM_PATH = '/wasm/evb-pdf-page-ops.wasm';
+export const PDF_PAGE_OPS_WASM_PATH = browserWasmPath('evb-pdf-page-ops.wasm');
 
 export function createWasmFailure(code: TNativeErrorCode, message: string): IBrowserPageOpsWasmFailure {
     return {
@@ -72,6 +80,10 @@ export interface IPageStructureFiles {
 
 let openFiles: {files: IPageStructureFiles; copies: IPageStructureCopy[]; error: unknown} | null = null;
 
+/** The current request's engine observer. A page-ops worker runs one request at a time; elsewhere it stays unset. */
+let requestObserver: INativeWasmRequestObserver | undefined;
+const requestTelemetry = () => requestObserver?.telemetry ?? null;
+
 /** The engine's `evb_host` imports over `openFiles`. A host failure answers -1 and is kept for the caller. */
 export function createPageOpsHostImports(memory: () => WebAssembly.Memory) {
     const view = (p: number, len: number) => new Uint8Array(memory().buffer, p >>> 0, len >>> 0);
@@ -88,15 +100,38 @@ export function createPageOpsHostImports(memory: () => WebAssembly.Memory) {
             return -1;
         }
     };
+    /** Logical reads count once per admitted import; a range read only counts its bytes when it delivered them. */
+    const readRange = (source: number, at: number, len: number, run: (open: NonNullable<typeof openFiles>) => void) => {
+        const result = call(run);
+        if (result === 0) {
+            requestTelemetry()?.hostReadRange(source, at, len >>> 0);
+        } else {
+            requestTelemetry()?.hostRead(0);
+        }
+        return result;
+    };
+    const write = (len: number, run: (open: NonNullable<typeof openFiles>) => void) => {
+        const result = call(run);
+        requestTelemetry()?.hostWrite(result === 0 ? len >>> 0 : 0);
+        return result;
+    };
     return {
         evb_host: {
             evb_host_source_len: (s: number) => openFiles?.files.sources[s]?.size ?? -1,
             evb_host_source_read: (s: number, at: number, p: number, len: number) =>
-                call(({files}) => files.sources[s]!.read(view(p, len), at)),
-            evb_host_source_copy: (source: number, from: number, length: number, at: number) =>
-                call(({copies}) => copies.push({source, from, length, at})),
-            evb_host_sink_write: (at: number, p: number, len: number) => call(({files}) => files.sink.write(view(p, len), at)),
-            evb_host_sink_read: (at: number, p: number, len: number) => call(({files}) => files.sink.read(view(p, len), at)),
+                readRange(s, at, len, ({files}) => files.sources[s]!.read(view(p, len), at)),
+            // The copy runs later through `files.copy`; it is one logical read and write of its length.
+            evb_host_source_copy: (source: number, from: number, length: number, at: number) => {
+                const result = call(({copies}) => copies.push({source, from, length, at}));
+                const copied = result === 0 && length > 0 ? length : 0;
+                requestTelemetry()?.hostRead(copied);
+                requestTelemetry()?.hostWrite(copied);
+                return result;
+            },
+            evb_host_sink_write: (at: number, p: number, len: number) => write(len, ({files}) => files.sink.write(view(p, len), at)),
+            // The sink is its own descriptor, distinct from every source index.
+            evb_host_sink_read: (at: number, p: number, len: number) =>
+                readRange(-1, at, len, ({files}) => files.sink.read(view(p, len), at)),
             evb_host_random_fill: (p: number, len: number) => fillCheckedWasmCryptoRandom(memory, p, len),
         },
     };
@@ -125,11 +160,32 @@ export const discardPdfPageOpsWasm = pageOpsWasm.discard;
  * page-structure edit between its write and its verification, finishes on it; the next request loads a fresh one.
  */
 export const releasePdfPageOpsWasmAboveHighWater = pageOpsWasm.releaseIfAboveHighWater;
-export const loadPdfPageOpsWasm = pageOpsWasm.load;
-export const callPdfPageOpsWasm = pageOpsWasm.callLoaded;
-export const readPdfPageOpsWasmDigest = pageOpsWasm.readDigest;
+export const loadPdfPageOpsWasm = (observeIdentity?: TObserveWasmIdentity) => pageOpsWasm.load(requestObserver, observeIdentity);
+export const callPdfPageOpsWasm = (tool: INativeWasmTool, request: Uint8Array, options?: ICallNativeWasmToolOptions) =>
+    pageOpsWasm.callLoaded(tool, request, options, requestObserver);
+
+/** Routes the engine's compile, trap and host I/O into `telemetry` until `endPdfPageOpsRequestTelemetry`. */
+export function beginPdfPageOpsRequestTelemetry(telemetry: WasmJobCollector) {
+    requestObserver = pageOpsWasm.beginRequest(telemetry);
+}
+
+export function endPdfPageOpsRequestTelemetry() {
+    requestObserver = undefined;
+}
+
+/** Physical I/O under the engine's host files (Blob slices, store access handles) for the current request. */
+export function countPdfPageOpsPhysicalRead(bytes: number) {
+    requestTelemetry()?.physicalRead(bytes);
+}
+
+export function countPdfPageOpsPhysicalWrite(bytes: number) {
+    requestTelemetry()?.physicalWrite(bytes);
+}
 
 export function createWasmLoadFailure(error: unknown) {
+    if (error instanceof BrowserWasmIdentityError) {
+        throw error;
+    }
     return createWasmFailure(
         error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'io',
         `The browser page tool could not be loaded: ${getErrorMessage(error)}`,
@@ -209,7 +265,7 @@ export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest,
         offset = writeU32(view, offset, toWasmU32(page));
     }
     request.set(payload, offset);
-    const result = pageOpsWasm.callLoaded(tool, request, {
+    const result = callPdfPageOpsWasm(tool, request, {
         afterRun: () => {
             if (openFiles?.error !== undefined) {
                 throw openFiles.error;
@@ -246,10 +302,11 @@ function readWritten(output: Uint8Array | IBrowserPageOpsWasmFailure) {
 export async function runPageStructureEdit(
     edit: TPageStructureEdit,
     files: IPageStructureFiles,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<{pageCount: number; length: number} | IBrowserPageOpsWasmFailure> {
     let exports: IPdfPageOpsWasmExports;
     try {
-        exports = await loadPdfPageOpsWasm();
+        exports = await loadPdfPageOpsWasm(observeIdentity);
     } catch (error) {
         return createWasmLoadFailure(error);
     }
@@ -330,7 +387,8 @@ interface IBoundedBlockBacking {
  */
 function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
     const blocks = new Map<number, Uint8Array>();
-    const readBlock = (index: number) => {
+    /** `demandStart`/`demandEnd` bound what the read asked of this block; the rest of a fill is read-ahead. */
+    const readBlock = (index: number, demandStart: number, demandEnd: number) => {
         let bytes = blocks.get(index);
         if (bytes) {
             blocks.delete(index);
@@ -341,6 +399,7 @@ function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
             if (bytes.byteLength !== length) {
                 throw new Error('The document ended before its cross-reference said');
             }
+            requestTelemetry()?.readAhead(length - Math.max(0, Math.min(length, demandEnd) - demandStart));
             if (blocks.size >= SYNC_SOURCE_CACHED_BLOCKS) {
                 blocks.delete(blocks.keys().next().value!);
             }
@@ -365,8 +424,8 @@ function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
             let done = 0;
             while (done < length) {
                 const offset = at + done;
-                const block = readBlock(Math.floor(offset / SYNC_SOURCE_BLOCK_BYTES));
                 const from = offset % SYNC_SOURCE_BLOCK_BYTES;
+                const block = readBlock(Math.floor(offset / SYNC_SOURCE_BLOCK_BYTES), from, from + length - done);
                 const count = Math.min(length - done, block.byteLength - from);
                 if (count <= 0) {
                     throw new Error('The document ended before its cross-reference said');
@@ -387,7 +446,12 @@ const SYNC_SOURCE_DIRECT_SLICE_BYTES = 1024 * 1024;
  */
 export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
     const readRange = (at: number, length: number) => {
-        const raw = reader.readAsArrayBuffer(blob.slice(at, at + length));
+        let raw: ArrayBuffer | null = null;
+        try {
+            raw = reader.readAsArrayBuffer(blob.slice(at, at + length));
+        } finally {
+            countPdfPageOpsPhysicalRead(raw?.byteLength ?? 0);
+        }
         if (raw.byteLength !== length) {
             throw new Error('The document ended before its cross-reference said');
         }
@@ -588,10 +652,11 @@ export interface IInspectScanCleanupPdfFileRequest {
  */
 export async function inspectScanCleanupPdfFile(
     request: IInspectScanCleanupPdfFileRequest,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf']> {
     let exports: IPdfPageOpsWasmExports;
     try {
-        exports = await loadPdfPageOpsWasm();
+        exports = await loadPdfPageOpsWasm(observeIdentity);
     } catch (error) {
         return createWasmLoadFailure(error);
     }
@@ -714,10 +779,13 @@ const SINGLE_AUTO_PRINT_OPTIONS = new TextEncoder().encode('single auto');
  * over `source` by range, capturing only the appended incremental suffix without
  * copying or rewriting the base document.
  */
-export async function runPrintAppearances(source: Blob): Promise<IBrowserPageOpsWorkerResultMap['printAppearances']> {
+export async function runPrintAppearances(
+    source: Blob,
+    observeIdentity?: TObserveWasmIdentity,
+): Promise<IBrowserPageOpsWorkerResultMap['printAppearances']> {
     let exports: IPdfPageOpsWasmExports;
     try {
-        exports = await loadPdfPageOpsWasm();
+        exports = await loadPdfPageOpsWasm(observeIdentity);
     } catch (error) {
         return createWasmLoadFailure(error);
     }
@@ -823,6 +891,7 @@ export interface IAppendedRevisionFileRequest {
 export async function runAppendedRevisionFile(
     request: IAppendedRevisionFileRequest,
     sink: TPageStructureSink,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<{pageCount: number; length: number; report: unknown} | IBrowserPageOpsWasmFailure> {
     const {FileReaderSync} = globalThis as {FileReaderSync?: new () => ISyncBlobReader};
     if (!FileReaderSync) {
@@ -830,7 +899,7 @@ export async function runAppendedRevisionFile(
     }
     let exports: IPdfPageOpsWasmExports;
     try {
-        exports = await loadPdfPageOpsWasm();
+        exports = await loadPdfPageOpsWasm(observeIdentity);
     } catch (error) {
         return createWasmLoadFailure(error);
     }
@@ -904,6 +973,7 @@ export type TPrintLayoutFileRequest = Omit<IBrowserPageOpsWorkerRequestMap['prin
 export async function runPrintLayoutFile(
     request: TPrintLayoutFileRequest,
     sink: TPageStructureSink,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<{pageCount: number; length: number; report: v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_SCHEMA>} | IBrowserPageOpsWasmFailure> {
     if (request.pageNumbers.length === 0 && request.viewMode === 'single' && request.orientation === 'auto') {
         return createWasmFailure('invalid-request', 'Original-size printing of every page is the print appearance pass');
@@ -914,7 +984,7 @@ export async function runPrintLayoutFile(
     }
     let exports: IPdfPageOpsWasmExports;
     try {
-        exports = await loadPdfPageOpsWasm();
+        exports = await loadPdfPageOpsWasm(observeIdentity);
     } catch (error) {
         return createWasmLoadFailure(error);
     }
@@ -995,6 +1065,7 @@ export async function runScanCleanupPageOpsFile(
     sources: readonly Blob[],
     instructions: unknown,
     sink: TPageStructureSink,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<IScanCleanupPageOpsFileResult | IBrowserPageOpsWasmFailure> {
     const {FileReaderSync} = globalThis as {FileReaderSync?: new () => ISyncBlobReader};
     if (!FileReaderSync) {
@@ -1002,7 +1073,7 @@ export async function runScanCleanupPageOpsFile(
     }
     let exports: IPdfPageOpsWasmExports;
     try {
-        exports = await loadPdfPageOpsWasm();
+        exports = await loadPdfPageOpsWasm(observeIdentity);
     } catch (error) {
         return createWasmLoadFailure(error);
     }

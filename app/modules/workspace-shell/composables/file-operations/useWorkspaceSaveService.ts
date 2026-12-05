@@ -6,7 +6,7 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {isRecord} from '@contracts/runtimeGuards';
 import {findSerializableErrorEnvelope, SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
-import type {TRequestId} from '@contracts/shared';
+import {createRequestId, type TRequestId} from '@contracts/shared';
 import type {ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
 import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {isFailurePresentation} from '@app/composables/useFailureToast';
@@ -1138,6 +1138,35 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         }
     }
 
+    const optimizeDraftSource = computed(() => {
+        const sessionPath = deps.document.workingCopyPath.value;
+        const revisionToken = deps.document.revisionToken.value;
+        return sessionPath && revisionToken ? {sessionKey: deps.document.sessionKey.value, sessionPath, revisionToken} : null;
+    });
+
+    async function capturePdfOptimizeDraftSample(
+        source: NonNullable<typeof optimizeDraftSource.value>,
+        pageNumber: number,
+        signal: AbortSignal,
+    ) {
+        const {capturePdfOptimizeDraftSample: capture, cancelPdfOptimizeDraftSample: cancel} = getDocumentFilesCapability();
+        if (!capture || !cancel || signal.aborted) {
+            return null;
+        }
+        const requestId = createRequestId('pdf-optimize-draft');
+        const abortCapture = () => {
+            void cancel(requestId).catch((error: unknown) => {
+                BrowserLogger.warn('workspace', 'Failed to cancel an Optimize draft sample', {error});
+            });
+        };
+        signal.addEventListener('abort', abortCapture, {once: true});
+        try {
+            return await capture(source.sessionPath, pageNumber, requestId, source.revisionToken);
+        } finally {
+            signal.removeEventListener('abort', abortCapture);
+        }
+    }
+
     function renderOptimizedPdfPreviewPair(session: IOptimizedPdfCandidateSession, pageNumber: number) {
         const render = getDocumentFilesCapability().renderOptimizedPdfPreviewPair;
         if (!render || !isOptimizedPdfCandidateCurrent(session)) {
@@ -1248,6 +1277,8 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         handleOptimizePdfForInteraction: async (onCommitted?: TDocumentCommitReceipt) =>
             (!canSave.value || (await saveIfDirty())) && save({kind: 'optimize'}, onCommitted),
         optimizeCandidateEditGeneration: readonly(editGeneration),
+        optimizeDraftSource,
+        capturePdfOptimizeDraftSample,
         isOptimizedPdfCandidateCurrent,
         inspectPdfForOptimization,
         prepareOptimizedPdfCandidate,

@@ -2,7 +2,6 @@ import {getAppTempDir} from '@electron/utils/appTempDir';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {existsSync} from 'fs';
 import {stat} from 'fs/promises';
-import {randomUUID} from 'node:crypto';
 import {basename, join} from 'path';
 import {
     buildCombinedPdfOutputPath,
@@ -38,7 +37,8 @@ import {assertOpenInputPathCount, MAX_COMBINE_INPUT_PATHS} from '@electron/featu
 import {isScanCleanupGeneratedOutputPath, touchScanCleanupGeneratedOutput} from '@electron/features/scan-cleanup/public/generatedOutputs';
 import {findKeptOriginal} from '@electron/file-access/keptOriginalNotices';
 import {readExactPageGeometry, registerNativePdfSenderCleanup} from '@electron/features/documents/main/nativePdfMetadata';
-import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
+import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
+import {PAGE_OPS_WASM_RESOURCES} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 
@@ -50,7 +50,8 @@ interface IOpenInputPathsOptions {
     onCombineProgress?: (progress: ICreatePdfFromInputPathsProgress) => void;
     signal?: AbortSignal;
     forceCombine?: boolean;
-    password?: string;
+    /** The password's UTF-8 bytes; the IPC handler that made them zeros them after this open settles. */
+    passwordBytes?: Uint8Array;
     /** False when a session restore reopens a held tab: Recent Files keeps its last real open. */
     recordRecent?: boolean;
 }
@@ -95,7 +96,10 @@ function probeInputFileSize(filePath: string) {
 function createPdfNativeWriteResources(inputBytes: number): IJobResourceVector {
     return {
         cpuTokens: 1,
-        estimatedResidentBytes: Math.min(256 * 1024 * 1024, Math.max(32 * 1024 * 1024, Math.ceil(inputBytes / 2))),
+        estimatedResidentBytes: Math.min(
+            256 * 1024 * 1024,
+            Math.max(PAGE_OPS_WASM_RESOURCES.estimatedResidentBytes, Math.ceil(inputBytes / 2)),
+        ),
         nativeProcesses: 1,
         ioWeight: 4,
     };
@@ -183,14 +187,20 @@ async function openSinglePdfInputPath(
     // A canceled copy must finish before this owner disposes of it.
     let unclaimedPath: string | null = null;
     const geometry: {read?: Promise<Awaited<ReturnType<typeof readExactPageGeometry>> | null>} = {};
-    const geometryGroup = `pdf-open-geometry:${randomUUID()}`;
+    // The opening geometry read runs beside the open; once the open settles, it is canceled for good.
+    const geometryScope = openCommandCancellationScope({prefix: 'pdf-open-geometry'});
+    const geometryGroup = geometryScope.name;
     const settleOpeningGeometry = async () => {
-        cancelNativeCommandGroup(geometryGroup);
-        await geometry.read?.catch((error) => {
-            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                throw error;
-            }
-        });
+        geometryScope.cancel();
+        try {
+            await geometry.read?.catch((error) => {
+                if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                    throw error;
+                }
+            });
+        } finally {
+            geometryScope.close();
+        }
     };
     try {
         throwIfAborted(signal);
@@ -214,7 +224,7 @@ async function openSinglePdfInputPath(
         try {
             const trustedOriginalPath = requireOpenPath(originalPath, owner);
             const opened = await openFileAsDocument(trustedOriginalPath, ownerWebContentsId, {
-                password: options.password,
+                passwordBytes: options.passwordBytes,
                 signal,
                 admitRewrite: () => admitNative('pdf-open-rewrite', createPdfNativeWriteResources(inputBytes)),
             });

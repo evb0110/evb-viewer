@@ -267,6 +267,49 @@ describe('browser evb_host imports', () => {
         });
     });
 
+    it('shares eight read blocks across input handles and copies across block boundaries', async () => {
+        const block = 256 * 1024;
+        const source = new SparseBlob(9 * block, [{at: block - 1, bytes: Uint8Array.of(41, 42)}]);
+        const other = new SyncReadableBlob(Uint8Array.of(43));
+        const readAsArrayBuffer = vi.fn(reader.readAsArrayBuffer);
+        await runScripted({sources: [source, other, source], reader: {readAsArrayBuffer}}, (host, memory) => {
+            const first = host.evb_host_input_open(0);
+            expect(host.evb_host_input_read(first, block - 1, 1024, 2)).toBe(2);
+            expect([...new Uint8Array(memory.buffer, 1024, 2)]).toEqual([41, 42]);
+            expect(host.evb_host_input_close(first)).toBe(0);
+            const reopened = host.evb_host_input_open(2);
+            expect(host.evb_host_input_read(reopened, block - 1, 1024, 1)).toBe(1);
+            for (let index = 2; index < 8; index += 1) {
+                expect(host.evb_host_input_read(reopened, index * block, 1024, 1)).toBe(1);
+            }
+            expect(readAsArrayBuffer).toHaveBeenCalledTimes(8);
+
+            const second = host.evb_host_input_open(1);
+            expect(host.evb_host_input_read(second, 0, 1024, 2)).toBe(1);
+            expect(new Uint8Array(memory.buffer)[1024]).toBe(43);
+            expect(host.evb_host_input_read(reopened, block - 1, 1024, 1)).toBe(1);
+            expect(readAsArrayBuffer).toHaveBeenCalledTimes(9);
+            expect(host.evb_host_input_read(reopened, block, 1024, 1)).toBe(1);
+            expect(readAsArrayBuffer).toHaveBeenCalledTimes(10);
+            expect(readAsArrayBuffer.mock.calls.map(([slice]) => slice.size)).toEqual([...Array<number>(8).fill(block), 1, block]);
+            return {code: 0, output: new TextEncoder().encode('{}')};
+        });
+    });
+
+    it('reports a short host read as I/O and rereads the block on the next attempt', async () => {
+        const source = new SyncReadableBlob(Uint8Array.of(41, 42));
+        const readAsArrayBuffer = vi.fn(reader.readAsArrayBuffer).mockReturnValueOnce(new ArrayBuffer(1));
+        await runScripted({sources: [source], reader: {readAsArrayBuffer}}, (host, memory) => {
+            const handle = host.evb_host_input_open(0);
+            expect(host.evb_host_input_read(handle, 0, 1024, 2)).toBe(io);
+            expect(lastError(host, memory)).toBe('Input 1 ended at 1 bytes, not 2');
+            expect(host.evb_host_input_read(handle, 0, 1024, 2)).toBe(2);
+            expect([...new Uint8Array(memory.buffer, 1024, 2)]).toEqual([41, 42]);
+            return {code: 0, output: new TextEncoder().encode('{}')};
+        });
+        expect(readAsArrayBuffer).toHaveBeenCalledTimes(2);
+    });
+
     it('caps open inputs and input size as desktop does', async () => {
         const blob = new SyncReadableBlob(new Uint8Array(16));
         const seen: number[] = [];
@@ -468,7 +511,7 @@ async function startCombineWorker(options: TWorkerOptions = {}) {
     const run = async (type: string, payload: Record<string, unknown>) => {
         const id = nextId;
         nextId += 1;
-        await workerListener({data: {id, type, payload}} as MessageEvent<unknown>);
+        await workerListener({data: {id, type, payload, requireEngineIdentity: true}} as MessageEvent<unknown>);
         return {
             reply: posted.filter((message) => message.id === id && message.type !== 'progress').at(-1)!,
             progress: posted.filter((message) => message.id === id && message.type === 'progress'),

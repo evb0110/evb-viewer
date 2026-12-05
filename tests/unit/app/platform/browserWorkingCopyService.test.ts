@@ -179,14 +179,8 @@ describe('browser working-copy decryption', () => {
             outcome: 'decrypted',
             wasEncrypted: true,
         });
-        expect(wasmRun).toHaveBeenCalledWith(
-            'decrypt',
-            {
-                source: expect.any(Blob),
-                password: 'correct-password',
-            },
-            expect.any(Function),
-        );
+        expect(wasmRun).toHaveBeenCalledOnce();
+        expect(wasmRun.mock.calls[0]!.slice(0, 2)).toEqual(['decrypt', {source: expect.any(Blob), password: 'correct-password'}]);
         const passedBlob = (wasmRun.mock.calls[0]![1] as {source: Blob}).source;
         expect(new Uint8Array(await passedBlob.arrayBuffer())).toEqual(ENCRYPTED_PDF);
         await expect(browserDocumentStore.read(workingPath)).resolves.toEqual(DECRYPTED_PDF);

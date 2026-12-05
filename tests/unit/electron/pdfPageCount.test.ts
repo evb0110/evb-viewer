@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -49,8 +50,8 @@ describe('getPdfPageCount', () => {
             onTerminationProof: vi.fn(),
         };
         const onTerminationProof = vi.fn();
-        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_wasmPath: string, args: string[]) => {
-            const outputPath = args[args.indexOf('--output') + 1]!;
+        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_wasmPath: string, request: TDesktopPageOpsRequest<'pageSizes'>) => {
+            const {outputPath} = request;
             await writeFile(
                 outputPath,
                 `${JSON.stringify({
@@ -63,7 +64,7 @@ describe('getPdfPageCount', () => {
                     dominantImageAnalysis: 'unavailable',
                 })}\n{"chunkIndex":0}\n`,
             );
-            return {stdout: '', stderr: '', exitCode: 0};
+            return {written: true};
         });
 
         const {getPdfPageCount} = await import('@electron/pdf/pdfPageCount');
@@ -75,14 +76,12 @@ describe('getPdfPageCount', () => {
 
         expect(count).toBe(14);
         expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledOnce();
-        expect(mocks.runDesktopPageOpsWasm.mock.calls[0]?.[1]).toEqual([
-            'page-sizes',
-            '--input',
-            join(tempDir, 'sample.pdf'),
-            '--output',
-            expect.stringMatching(/page-sizes\.jsonl$/u),
-            '--metadata-only',
-        ]);
+        expect(mocks.runDesktopPageOpsWasm.mock.calls[0]?.[1]).toEqual({
+            kind: 'pageSizes',
+            inputPath: join(tempDir, 'sample.pdf'),
+            outputPath: expect.stringMatching(/page-sizes\.jsonl$/u),
+            metadataOnly: true,
+        });
         expect(mocks.runDesktopPageOpsWasm.mock.calls[0]?.[2]).toMatchObject({
             commandLabel: 'evb-pdf-page-ops(page-count)',
             cancelGroup: 'group-1',
@@ -118,8 +117,8 @@ describe('getPdfPageCount', () => {
         await expect(getPdfPageCount(join(tempDir, 'no-wasm.pdf'))).resolves.toBe(3);
         expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
 
-        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_wasmPath: string, args: string[]) => {
-            const outputPath = args[args.indexOf('--output') + 1]!;
+        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_wasmPath: string, request: TDesktopPageOpsRequest<'pageSizes'>) => {
+            const {outputPath} = request;
             await writeFile(
                 outputPath,
                 `${JSON.stringify({
@@ -132,14 +131,14 @@ describe('getPdfPageCount', () => {
                     dominantImageAnalysis: 'unavailable',
                 })}\n`,
             );
-            return {stdout: '', stderr: '', exitCode: 0};
+            return {written: true};
         });
         mocks.runDesktopQpdfWasm.mockResolvedValueOnce({stdout: '4\n', stderr: '', exitCode: 3});
         await expect(getPdfPageCount(join(tempDir, 'mismatch.pdf'))).resolves.toBe(4);
 
         // Unsupported schemaVersion must be rejected by the shared sidecar header decoder.
-        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_wasmPath: string, args: string[]) => {
-            const outputPath = args[args.indexOf('--output') + 1]!;
+        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_wasmPath: string, request: TDesktopPageOpsRequest<'pageSizes'>) => {
+            const {outputPath} = request;
             await writeFile(
                 outputPath,
                 `${JSON.stringify({
@@ -152,7 +151,7 @@ describe('getPdfPageCount', () => {
                     dominantImageAnalysis: 'unavailable',
                 })}\n`,
             );
-            return {stdout: '', stderr: '', exitCode: 0};
+            return {written: true};
         });
         mocks.runDesktopQpdfWasm.mockResolvedValueOnce({stdout: '9\n', stderr: '', exitCode: 0});
         await expect(getPdfPageCount(join(tempDir, 'unsupported-schema.pdf'))).resolves.toBe(9);

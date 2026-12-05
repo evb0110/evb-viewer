@@ -8,14 +8,20 @@ import type {
     IDocumentMutationRevisionOptions,
     IPdfOptimizeCandidateResult,
     IPdfOptimizeDiagnostics,
+    IPdfOptimizeDraftSample,
     IPdfOptimizeInspection,
     IPdfOptimizeOptions,
     IPdfOptimizePreviewPair,
     IPdfOptimizeResult,
     TPdfOptimizePreset,
 } from '@contracts/electronApiDocuments';
-import {PDF_OPTIMIZE_PREVIEW_MAX_BYTES, PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION} from '@contracts/electronApiDocuments';
+import {
+    PDF_OPTIMIZE_DRAFT_MAX_DIMENSION,
+    PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
+    PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
+} from '@contracts/electronApiDocuments';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IPdfValidationResult} from '@contracts/pdfConformance';
 import type {IPdfRasterBox, TPdfRasterQuarterRotation} from '@contracts/pdfRasterJob';
@@ -31,6 +37,7 @@ import {
     releasePinnedDocumentRevision,
     requireOpenDocument,
     runWithWorkingCopyReadBacking,
+    WorkingCopyMaterializationError,
 } from '@electron/file-access/documentStore';
 import {
     captureProtectedSignedOriginalIdentity,
@@ -42,7 +49,7 @@ import {assertDestinationWritable} from '@electron/file-access/documentPublicati
 import {addRecentFile} from '@electron/recentFiles';
 import {updateRecentFilesMenu} from '@electron/menu';
 import {te} from '@electron/te';
-import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
+import {openCommandCancellationScope, type ICommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
 import {openPdfRasterJob, PdfRasterHostError, type IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
 import {isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
@@ -110,7 +117,8 @@ interface IActiveOptimizeRun {
     senderId: number;
     documentRef: string | null;
     controller: AbortController;
-    cancelGroup: string;
+    /** Owns every PageOps, qpdf and native command of the run until they settle. */
+    cancellation: ICommandCancellationScope;
 }
 
 function isDocumentStillOpenWithRef(workingPath: string, senderId: number, expectedRef: string) {
@@ -122,6 +130,7 @@ function isDocumentStillOpenWithRef(workingPath: string, senderId: number, expec
 }
 
 const candidates = new Map<string, IStagedOptimizeCandidate>();
+const draftCaptures = new Map<string, {senderId: number; documentRef: string; controller: AbortController}>();
 const activeRuns = new Map<string, IActiveOptimizeRun>();
 
 function runKey(senderId: number, requestId: string) {
@@ -283,7 +292,7 @@ export async function prepareOptimizedPdfCandidate(
         senderId,
         documentRef: null,
         controller: new AbortController(),
-        cancelGroup: `pdf-optimize:${senderId}:${requestId}`,
+        cancellation: openCommandCancellationScope({name: `pdf-optimize:${senderId}:${requestId}`}),
     };
     activeRuns.set(key, run);
     const {signal} = run.controller;
@@ -304,7 +313,7 @@ export async function prepareOptimizedPdfCandidate(
                 optimizePdfCandidateFile(sourcePath, stagedPath, options, {
                     requestId,
                     signal,
-                    cancelGroup: run.cancelGroup,
+                    cancelGroup: run.cancellation.name,
                     onProgress: createOptimizeProgressReporter(context, requestId),
                 }),
             {ownerWebContentsId: senderId},
@@ -381,6 +390,8 @@ export async function prepareOptimizedPdfCandidate(
         if (activeRuns.get(key) === run) {
             activeRuns.delete(key);
         }
+        // Every command of the run settled with it; a canceled run stays canceled until here.
+        run.cancellation.close();
         if (!stored) {
             if (stagedDir !== null) {
                 await removeStagedDir(stagedDir);
@@ -399,7 +410,7 @@ export function cancelPdfOptimize(context: Pick<IDocumentsWebContentsContext, 's
         return Promise.resolve({canceled: false});
     }
     run.controller.abort();
-    cancelNativeCommandGroup(run.cancelGroup);
+    run.cancellation.cancel();
     return Promise.resolve({canceled: true});
 }
 
@@ -747,6 +758,70 @@ async function renderCandidatePreview(candidate: IStagedOptimizeCandidate, pageN
     }
 }
 
+/** Renders one pinned source page, releasing the pin only after the raster job closes. */
+export async function capturePdfOptimizeDraftSample(
+    {senderId}: Pick<IDocumentsWebContentsContext, 'senderId'>,
+    workingPath: string,
+    pageNumber: number,
+    requestId: TRequestId,
+    revisionToken: TDocumentRevisionToken,
+): Promise<IPdfOptimizeDraftSample | null> {
+    const path = requireWorkingPath(workingPath);
+    const {ref: documentRef} = requireOpenDocument(path, senderId);
+    const key = runKey(senderId, requestId);
+    if (draftCaptures.has(key)) {
+        return null;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    draftCaptures.set(key, {senderId, documentRef, controller});
+    try {
+        const pinnedRef = await pinOpenDocumentRevision(path, revisionToken, senderId);
+        const sample = await runWithWorkingCopyReadBacking(
+            pinnedRef,
+            (sourcePath) => {
+                signal.throwIfAborted();
+                return usingManagedScratchScope('pdfExport-scope-', getAppTempDir(), (scratchRoot) =>
+                    withPreviewRasterJob(sourcePath, scratchRoot, `pdf-optimize-draft:${key}`, signal, async (job) => {
+                        const geometry = await probePreviewGeometry(job, pageNumber, signal);
+                        if (geometry === null) {
+                            return null;
+                        }
+                        const dpi = resolvePreviewDpi(geometry, PDF_OPTIMIZE_DRAFT_MAX_DIMENSION);
+                        const raster = await renderPreviewRaster(job, pageNumber, geometry, dpi, signal);
+                        return {...raster, pageNumber, dpi};
+                    }),
+                );
+            },
+            {ownerWebContentsId: senderId},
+        ).finally(() => releasePin(pinnedRef, senderId));
+        signal.throwIfAborted();
+        await assertWorkingCopyRevisionCurrent(path, revisionToken, senderId);
+        return signal.aborted ||
+            !sample ||
+            Math.max(sample.width, sample.height) > PDF_OPTIMIZE_DRAFT_MAX_DIMENSION ||
+            sample.png.byteLength > PDF_OPTIMIZE_PREVIEW_MAX_BYTES
+            ? null
+            : sample;
+    } catch (error) {
+        if (signal.aborted || (error instanceof PdfRasterHostError && PREVIEW_SKIPPABLE_HOST_CODES.has(error.code))) {
+            return null;
+        }
+        if (error instanceof WorkingCopyMaterializationError && error.code === 'SOURCE_BACKING_CHANGED') {
+            throw createStaleRevisionError({expectedRevision: revisionToken, message: error.message});
+        }
+        throw error;
+    } finally {
+        draftCaptures.delete(key);
+    }
+}
+
+export function cancelPdfOptimizeDraftSample(context: Pick<IDocumentsWebContentsContext, 'senderId'>, requestId: TRequestId) {
+    const capture = draftCaptures.get(runKey(context.senderId, requestId));
+    capture?.controller.abort();
+    return {canceled: capture !== undefined};
+}
+
 /** Removes the window's candidates and aborts active Optimize runs for a document it closed. */
 export async function discardOptimizedPdfCandidatesForDocument(senderId: number, workingPath: string) {
     let documentRef: string;
@@ -755,10 +830,15 @@ export async function discardOptimizedPdfCandidatesForDocument(senderId: number,
     } catch {
         documentRef = workingPath;
     }
+    for (const capture of draftCaptures.values()) {
+        if (capture.senderId === senderId && capture.documentRef === documentRef) {
+            capture.controller.abort();
+        }
+    }
     for (const run of activeRuns.values()) {
         if (run.senderId === senderId && (run.documentRef === documentRef || run.documentRef === workingPath)) {
             run.controller.abort();
-            cancelNativeCommandGroup(run.cancelGroup);
+            run.cancellation.cancel();
         }
     }
     await Promise.all(
@@ -770,10 +850,15 @@ export async function discardOptimizedPdfCandidatesForDocument(senderId: number,
 
 /** Ends a window's Optimize runs and removes its candidates: it closed, crashed or navigated away. */
 export async function releaseOptimizePdfStateForSender(senderId: number) {
+    for (const capture of draftCaptures.values()) {
+        if (capture.senderId === senderId) {
+            capture.controller.abort();
+        }
+    }
     for (const run of activeRuns.values()) {
         if (run.senderId === senderId) {
             run.controller.abort();
-            cancelNativeCommandGroup(run.cancelGroup);
+            run.cancellation.cancel();
         }
     }
     await Promise.all([...candidates.values()].filter((candidate) => candidate.senderId === senderId).map(dropCandidate));

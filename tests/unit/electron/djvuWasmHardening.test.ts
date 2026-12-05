@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {Worker} from 'node:worker_threads';
 import esbuild from 'esbuild';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
+import {readDesktopWasmPins} from '../../../scripts/desktopWasmManifest.mjs';
 import type {TDjvuEngineWorkerReply, TDjvuEngineWorkerRequest} from '@electron/features/djvu/main/djvuEngineProtocol';
 import {createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
 import {encodePbmP4, encodePbmP4Header, encodePgmP5Header, encodePpmP6, encodePpmP6Header} from '@djvu-core/djvuPnm';
@@ -1041,6 +1042,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                 bundle: true,
                 platform: 'node',
                 format: 'esm',
+                define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
                 outfile: workerPath,
             });
         }, DJVU_TEST_TIMEOUT_MS);

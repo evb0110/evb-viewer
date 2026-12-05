@@ -1,3 +1,4 @@
+import {createWasmIdentityObserver} from '@app/platform/browser/wasmEngineIdentity';
 import type {
     IBrowserPageOpsWorkerRequest,
     IBrowserPageOpsWorkerRequestMap,
@@ -5,7 +6,7 @@ import type {
     TBrowserPageOpsWorkerRequest,
     TBrowserPageOpsWorkerRequestType,
 } from '@contracts/browserPageOpsWorker';
-import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS} from '@contracts/browserPageOpsWorker';
+import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
 import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
@@ -24,6 +25,8 @@ import {captureRendererFailure} from '@app/utils/failureReporter';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {tryRunBrowserPageOpsWithWasm, type THostFileWriterType} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import {isAbortError} from '@contracts/isAbortError';
+import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
 const BROWSER_PAGE_OPS_WORKER_IDLE_TTL_MS = 15_000;
@@ -290,12 +293,17 @@ function abortErrorFromSignal(signal: AbortSignal) {
     return signal.reason instanceof Error ? signal.reason : new Error('Browser page operation request was aborted');
 }
 
+/** Internal request options: the job that measures this request locally. */
+interface IPageOpsJobOptions extends IRunBrowserPageOpsWorkerRequestOptions {
+    job?: WasmJob;
+}
+
 async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOpsWorkerRequestType>(
     client: BrowserWorkerClient<IPendingBrowserWorkerRequest>,
     requestId: number,
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
-    options: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'onEngineIdentity'> & {
+    options: Pick<IPageOpsJobOptions, 'signal' | 'timeoutMs' | 'onEngineIdentity' | 'job'> & {
         preserveInputOwnership?: boolean;
     } = {},
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
@@ -303,11 +311,14 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
         id: requestId,
         type,
         payload,
+        ...(options.onEngineIdentity ? {requireEngineIdentity: true} : {}),
     } as IBrowserPageOpsWorkerRequest<K>;
 
     if (options.signal?.aborted) {
         throw abortErrorFromSignal(options.signal);
     }
+    const {job} = options;
+    job?.end('queueMs');
     const worker = client.getWorker();
 
     const deadlineMs = options.timeoutMs ?? getEngineDeadlineMs(payload, options.signal);
@@ -332,6 +343,7 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
             {
                 requestType: type,
                 onEngineIdentity: options.onEngineIdentity,
+                job,
                 resolveData: (value) => {
                     if (settled) {
                         return false;
@@ -346,12 +358,14 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
                 },
                 reject: (error) => rejectRequest(reportWorkerFailure(error)),
             },
-            () =>
-                reportWorkerFailure(
+            () => {
+                job?.markFailure('timeout');
+                return reportWorkerFailure(
                     new BrowserPageOpsWorkerUnavailableError(
                         `Browser page operation worker request timed out after ${String(deadlineMs)}ms`,
                     ),
-                ),
+                );
+            },
             deadlineMs,
         );
 
@@ -411,7 +425,7 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
     yieldAdmitted: () => Promise<void>,
-    requireWorker = false,
+    {requireWorker = false, onEngineIdentity}: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'requireWorker' | 'onEngineIdentity'>,
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
     if (type === 'textBoxAppearance') {
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
@@ -431,15 +445,25 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     }
     // Without a worker the engine runs on this thread as one long task, with
     // the same request ceiling as the worker.
-    const result = await tryRunBrowserPageOpsWithWasm(type as Exclude<K, THostFileWriterType>, payload as never, yieldAdmitted);
+    const identity = createWasmIdentityObserver(onEngineIdentity !== undefined);
+    const result = await tryRunBrowserPageOpsWithWasm(
+        type as Exclude<K, THostFileWriterType>,
+        payload as never,
+        yieldAdmitted,
+        identity.observe,
+    );
     await yieldAdmitted();
+    const digest = identity.finish(result);
+    if (digest !== undefined) {
+        onEngineIdentity?.(digest);
+    }
     return result as IBrowserPageOpsWorkerResultMap[K];
 }
 
 function closeScanCleanupSessionHolders(
     closeSessionKey: string,
     payload: IBrowserPageOpsWorkerRequestMap['inspectScanCleanupPdf'],
-    options: IRunBrowserPageOpsWorkerRequestOptions,
+    options: IPageOpsJobOptions,
 ): Promise<IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf']> {
     const {signal} = options;
     if (signal?.aborted) {
@@ -527,7 +551,7 @@ function closeScanCleanupSessionHolders(
 function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType>(
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
-    options: IRunBrowserPageOpsWorkerRequestOptions,
+    options: IPageOpsJobOptions,
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
     const {signal} = options;
     const inspectPayload =
@@ -563,7 +587,7 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                     if (!(error instanceof BrowserPageOpsWorkerUnavailableError)) {
                         throw error;
                     }
-                    return runBrowserPageOpsWithoutWorker(type, payload, yieldAdmitted, options.requireWorker);
+                    return runBrowserPageOpsWithoutWorker(type, payload, yieldAdmitted, options);
                 }
                 await yieldAdmitted();
             }
@@ -581,10 +605,25 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
     );
 }
 
-export async function runBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType>(
+export function runBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType>(
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
     options: IRunBrowserPageOpsWorkerRequestOptions = {},
+): Promise<IBrowserPageOpsWorkerResultMap[K]> {
+    const job = new WasmJob('page-ops', 'browser');
+    job.begin('queueMs');
+    const pending = runBrowserPageOpsJob(type, payload, {...options, job});
+    void pending.then(
+        (data) => job.finish(job.didTrap ? 'trap' : isBrowserPageOpsWasmFailure(data) ? 'native-error' : 'ok'),
+        (error: unknown) => job.finish(job.failureOutcome(options.signal?.aborted || isAbortError(error) ? 'canceled' : 'worker-exit')),
+    );
+    return pending;
+}
+
+async function runBrowserPageOpsJob<K extends TBrowserPageOpsWorkerRequestType>(
+    type: K,
+    payload: IBrowserPageOpsWorkerRequestMap[K],
+    options: IPageOpsJobOptions,
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
     const admissionPriority = options.admissionPriority ?? 'interactive';
     if (isCpuPageOperation(type)) {
@@ -593,7 +632,7 @@ export async function runBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWo
         }
         return runAdmittedPageOperation(
             options.signal,
-            (_client, _requestId, yieldAdmitted) => runBrowserPageOpsWithoutWorker(type, payload, yieldAdmitted, options.requireWorker),
+            (_client, _requestId, yieldAdmitted) => runBrowserPageOpsWithoutWorker(type, payload, yieldAdmitted, options),
             undefined,
             admissionPriority,
         );

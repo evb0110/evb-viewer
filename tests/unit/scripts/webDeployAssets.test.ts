@@ -5,6 +5,8 @@ import {pathToFileURL} from 'node:url';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {createServer} from 'node:http';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import {readStagedBrowserWasmCohorts} from '@scripts/stage-browser-wasm.mjs';
 import {BROWSER_QPDF_ENGINE_REVISION} from '@contracts/browserQpdfEngine';
 import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, TESSERACT_ENGINE_REVISION} from '@scripts/wasm-artifacts.mjs';
 
@@ -55,7 +57,10 @@ const {
 } = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/check-web-deploy-assets.mjs')).href)) as IWebDeployAssetsModule;
 
 let wasmFixtureRoot: string;
+const wasmMapPath = 'app/platform/browser/browserWasmAssets.generated.json';
+const wasmCohortKeys = readStagedBrowserWasmCohorts(process.cwd()).flatMap(({members}) => members.map(({key}) => key));
 const wasmFixturePaths = new Set([
+    ...wasmCohortKeys,
     ...REQUIRED_WEB_WASM_ASSETS.map(({relativePath}) => relativePath),
     ...PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths).map((relativePath) => relativePath.replace(/^public\//u, '')),
 ]);
@@ -80,6 +85,8 @@ afterAll(async () => {
 async function createTempProject() {
     const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-web-assets-'));
     const roots = ['public', 'nuxt-output/public', '.vercel/output/static'];
+    await mkdir(path.join(tempRoot, path.dirname(wasmMapPath)), {recursive: true});
+    await copyFile(wasmMapPath, path.join(tempRoot, wasmMapPath));
 
     for (const root of roots) {
         await mkdir(path.join(tempRoot, root, 'wasm'), {recursive: true});
@@ -90,7 +97,9 @@ async function createTempProject() {
         for (const root of roots) {
             // These fixtures only read or unlink WASM files. Separate directory
             // entries preserve deletion checks without rewriting 19 MiB per case.
-            await link(sourcePath, path.join(tempRoot, root, relativePath));
+            const target = path.join(tempRoot, root, relativePath);
+            await mkdir(path.dirname(target), {recursive: true});
+            await link(sourcePath, target);
         }
     }
 
@@ -269,7 +278,7 @@ describe('web deploy assets check', () => {
         expect(TESSERACT_ENGINE_REVISION).toBe(BROWSER_OCR_ENGINE_REVISION);
         const engine = PREBUILT_WASM_FILES.find((file) => file.publicRelativePath === 'public/wasm/evb-tesseract.wasm');
         expect(engine?.url.endsWith(`/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}.wasm`)).toBe(true);
-        // The browser worker loads these names.
+        // Canonical pins and legacy aliases are staging inputs.
         expect(engine?.revisionedPublicRelativePath).toBe(`public/wasm/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}.wasm`);
         expect(REQUIRED_WEB_DEPLOY_ASSETS.map((asset) => asset.relativePath)).toEqual(
             expect.arrayContaining([
@@ -292,6 +301,20 @@ describe('web deploy assets check', () => {
                 force: true,
                 recursive: true,
             });
+        }
+    });
+
+    it('rejects a mismatched hosted qpdf pair', async () => {
+        const tempRoot = await createTempProject();
+        try {
+            const glue = path.join(tempRoot, '.vercel/output/static', browserWasmPath('evb-qpdf.mjs'));
+            await rm(glue);
+            await copyFile(path.join(tempRoot, 'public', browserWasmPath('evb-djvulibre.mjs')), glue);
+            await expect(validateWebDeployAssets({projectRoot: tempRoot, outputRoots: ['.vercel/output/static']})).rejects.toThrow(
+                /differs from the browser WASM map|does not match its pinned size and SHA-256/u,
+            );
+        } finally {
+            await rm(tempRoot, {recursive: true, force: true});
         }
     });
 

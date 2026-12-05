@@ -85,7 +85,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       selected: ${{ steps.classify.outputs.selected }}
+      verified_tree: ${{ steps.classify.outputs.verified_tree }}
       lanes: ${{ steps.classify.outputs.lanes }}
+      browser_specs: ${{ steps.classify.outputs.browser_specs }}
       changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
       changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
 
@@ -589,7 +591,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: chromium-poppler
+          ubuntu-package-group: chromium-djvu-print
           chromium: 'true'
 
       - name: Download browser WASM builds
@@ -802,28 +804,18 @@ jobs:
     timeout-minutes: 5
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: Require every applicable gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          node <<'NODE'
-          const needs = JSON.parse(process.env.NEEDS_JSON);
-          if (needs.changed_areas?.result !== 'success') {
-            console.error(`Required CI gates did not pass:\nchanged_areas: ${needs.changed_areas?.result ?? 'missing'}`);
-            process.exit(1);
-          }
-          const selected = new Set(JSON.parse(needs.changed_areas.outputs.selected));
-          const rejected = [];
-
-          for (const [job, state] of Object.entries(needs)) {
-            if (state.result === 'success') continue;
-            if (state.result === 'skipped' && !selected.has(job)) continue;
-            rejected.push(`${job}: ${state.result}`);
-          }
-
-          if (rejected.length > 0) {
-            console.error(`Required CI gates did not pass:\n${rejected.join('\n')}`);
-            process.exit(1);
-          }
-          console.log('Every applicable gate passed.');
-          NODE
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/ci/classify-changed-areas.mjs --require-workflow-gates

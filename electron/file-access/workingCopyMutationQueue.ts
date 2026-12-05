@@ -1,7 +1,7 @@
+import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
 import {createAbortError} from '@contracts/isAbortError';
 import {parseLogLevel} from '@contracts/logRecord';
 import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
 import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
 import {registerMainOperation, type IMainOperationUserCancel} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {runWithWorkingCopyMutationCommitSignal} from '@electron/file-access/workingCopyMutationCommitSignal';
@@ -108,33 +108,21 @@ export function enqueueWorkingCopyMutation<T>(
     const previousTail = previousEntry?.tail ?? Promise.resolve();
     const activeEntryAtEnqueue = activeWorkingCopyMutations.get(queueKey);
     const enqueuedAt = performance.now();
-    let cancelGroup = '';
+    // The mutation's commands share one scope from enqueue until the mutation settles.
+    const cancellation = openCommandCancellationScope({prefix: 'working-copy-mutation'});
     const lifecycleOperation = registerMainOperation({
         kind: 'critical-write',
         ownerWebContentsId: options.ownerWebContentsId,
         workingCopyPath,
         userCancel: options.userCancel,
         cancel: () => {
-            if (cancelGroup) {
-                const groupToCancel = cancelGroup;
-                void import('@electron/native-tools/runNativeCommand')
-                    .then(({cancelNativeCommandGroup}) => {
-                        cancelNativeCommandGroup(groupToCancel);
-                    })
-                    .catch((error: unknown) => {
-                        log.warn('Failed to cancel native command group for working-copy mutation', {
-                            cancelGroup: groupToCancel,
-                            error: getErrorMessage(error),
-                        });
-                    });
-            }
+            cancellation.cancel();
         },
     });
-    cancelGroup = `working-copy-mutation:${lifecycleOperation.id}`;
     const mutationOperation: IWorkingCopyMutationOperation = {
         workingCopyPath,
         signal: lifecycleOperation.signal,
-        cancelGroup,
+        cancelGroup: cancellation.name,
         markCommitStarted: lifecycleOperation.markCommitStarted,
     };
     const isMutationAborted = () => mutationOperation.signal.aborted;
@@ -216,6 +204,7 @@ export function enqueueWorkingCopyMutation<T>(
             if (workingCopyMutationQueue.get(queueKey) === entry) {
                 workingCopyMutationQueue.delete(queueKey);
             }
+            cancellation.close();
             lifecycleOperation.complete();
         });
 

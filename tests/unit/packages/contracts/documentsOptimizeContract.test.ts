@@ -220,6 +220,23 @@ describe('optimize inspection, save, discard, cancel and preview', () => {
         expect(accepts(() => codec('discardOptimizedPdfCandidate').decodeArgs([42]))).toBe(false);
     });
 
+    it('requires a source revision and scopes cancellation to a draft request ID', () => {
+        const capture = codec('capturePdfOptimizeDraftSample');
+        const cancel = codec('cancelPdfOptimizeDraftSample');
+        const args = ['/tmp/fixture.pdf', 2, 'optimize-draft-1', 'revision-1'];
+        expect(capture.decodeArgs(args)).toEqual(args);
+        for (const invalid of [args.slice(0, 3), [args[0], 0, ...args.slice(2)], [...args.slice(0, 2), '', args[3]]]) {
+            expect(accepts(() => capture.decodeArgs(invalid))).toBe(false);
+        }
+        expect(cancel.decodeArgs([args[2]])).toEqual([args[2]]);
+        expect(accepts(() => cancel.decodeArgs([args[2], args[0]]))).toBe(false);
+
+        const sample = {pageNumber: 2, dpi: 96, width: 768, height: 512, png: new Uint8Array(8)};
+        expect(capture.decodeResult(sample)).toEqual(sample);
+        expect(accepts(() => capture.decodeResult({...sample, width: 769}))).toBe(false);
+        expect(accepts(() => capture.decodeResult({...sample, png: new Uint8Array(PDF_OPTIMIZE_PREVIEW_MAX_BYTES + 1)}))).toBe(false);
+    });
+
     it('bounds a preview pair by dimension and total bytes', () => {
         const decode = codec('renderOptimizedPdfPreviewPair').decodeResult;
         const pair = {

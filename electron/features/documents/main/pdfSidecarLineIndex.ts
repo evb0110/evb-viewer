@@ -3,7 +3,11 @@ import {lstat, mkdtemp, open, readdir, rm, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createAbortError} from '@contracts/isAbortError';
 import {getCurrentMainOperationCancellationSignal, registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
+import {
+    cancelCommandGroup,
+    openCommandCancellationScope,
+    type ICommandCancellationScope,
+} from '@electron/native-tools/commandCancellationScope';
 
 export interface IPdfSidecarLine {
     offset: number;
@@ -31,6 +35,8 @@ export interface IPdfSidecarSessionStateBase extends IPdfSidecarSessionLifecycle
     ownerId: number;
     abortController: AbortController;
     cancelGroup: string;
+    /** Owns the session's commands from its main operation's start until that operation settles. */
+    cancellation?: ICommandCancellationScope;
     index: IScannedPdfSidecar;
     canceled: boolean;
     released: boolean;
@@ -136,7 +142,11 @@ export function cancelPdfSidecarSession(
     if (!session.abortController.signal.aborted) {
         session.abortController.abort(abortReason);
     }
-    cancelNativeCommandGroup(session.cancelGroup);
+    if (session.cancellation === undefined) {
+        cancelCommandGroup(session.cancelGroup);
+    } else {
+        session.cancellation.cancel();
+    }
 }
 
 async function beginPdfSidecarMainOperation<TSession extends IPdfSidecarSessionStateBase>({
@@ -175,7 +185,8 @@ async function beginPdfSidecarMainOperation<TSession extends IPdfSidecarSessionS
         },
         () => cleanup(session),
     );
-    session.cancelGroup = cancelGroupForOperation(mainOperation.id);
+    session.cancellation = openCommandCancellationScope({name: cancelGroupForOperation(mainOperation.id)});
+    session.cancelGroup = session.cancellation.name;
     const unregisterSenderCleanup = registerSenderCleanup?.(cancel);
     if (unregisterSenderCleanup) {
         session.unregisterSenderCleanup = unregisterSenderCleanup;
@@ -292,6 +303,7 @@ export async function runPdfSidecarOperation<TSession extends IPdfSidecarSession
             session.canceled = session.canceled || session.abortController.signal.aborted;
             throw error;
         } finally {
+            session.cancellation?.close();
             await completePdfSidecarMainOperation(session, mainOperation, handleMainAbort, cleanup, beforeComplete);
         }
     })();

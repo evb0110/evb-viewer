@@ -1,3 +1,4 @@
+import {WasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import * as electron from 'electron';
@@ -629,7 +630,11 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                     if (message.ok) {
                         resolve(message.result);
                     } else {
-                        reject(new Error(message.error));
+                        reject(
+                            message.errorCode === 'wasm-integrity'
+                                ? new WasmIntegrityError('ocr', 'worker rejected the artifact')
+                                : new Error(message.error),
+                        );
                     }
                 });
             };

@@ -92,6 +92,8 @@ import {
 import {handleOptimizePdfAsCopy} from '@electron/features/documents/main/handleOptimizePdfAsCopy';
 import {
     cancelPdfOptimize,
+    cancelPdfOptimizeDraftSample,
+    capturePdfOptimizeDraftSample,
     discardOptimizedPdfCandidate,
     discardOptimizedPdfCandidatesForDocument,
     inspectPdfForOptimization,
@@ -466,6 +468,8 @@ export const documentsMainBindings = {
         ),
     discardOptimizedPdfCandidate: (context, candidateId) => discardOptimizedPdfCandidate(context, candidateId),
     cancelPdfOptimize: (context, requestId) => cancelPdfOptimize(context, requestId),
+    capturePdfOptimizeDraftSample,
+    cancelPdfOptimizeDraftSample: (context, requestId) => cancelPdfOptimizeDraftSample(context, requestId),
     renderOptimizedPdfPreviewPair: (context, workingPath, candidateId, pageNumber) =>
         renderOptimizedPdfPreviewPair(context, workingPath, candidateId, pageNumber),
     applyPdfNativeMutationsToWorkingCopy: (context, workingPath, mutations, modifiedAt, revisionOptions) =>

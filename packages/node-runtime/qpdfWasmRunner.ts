@@ -1,9 +1,19 @@
+import {loadVerifiedWasmModule} from './verifiedWasmLoader';
 import {closeSync, existsSync, fsyncSync, ftruncateSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
 import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 import {buildQpdfCommandArgs, type TQpdfCommand} from '@pdf-core/qpdfCommands';
+import {
+    mountQpdfPositionalFileSystem,
+    QPDF_FS_ERRNO,
+    QpdfFsHostError,
+    type IQpdfEmscriptenFs,
+    type IQpdfPositionalMount,
+    type IWasmRangeSource,
+    type IWasmSeekableStage,
+} from '@pdf-core/qpdfPositionalFileSystem';
 import {createTempSiblingPath, PdfPageOpsNativeError, type IPageOpsProcessResult} from '@node-runtime/pdfPageOpsWasmRunner';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -16,39 +26,14 @@ const DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
 const READ_BLOCK_BYTES = 256 * 1024;
 const MAX_CACHED_READ_BLOCKS = 8;
 
-const S_IFDIR = 0o040000;
-const S_IFREG = 0o100000;
-const ERRNO_EPERM = 63;
-const ERRNO_ENOENT = 44;
-const ERRNO_EINVAL = 28;
-const ERRNO_EIO = 29;
-
 const WASM_TOO_LARGE_ERROR_PATTERN =
     /\b(?:cannot enlarge memory|out of memory|abort\(oom\)|std::bad_alloc|bad_alloc|std::length_error|length_error|memory growth|unable to grow)\b/iu;
 const QPDF_STREAM_LIMIT_STDERR_PATTERN =
     /error decoding stream data for object \d+ \d+:\s*(?:std::)?(?:basic_string|bad_alloc|length_error|vector)\b/iu;
 
-interface IQpdfFsNode {
-    id: number;
-    mode: number;
-    node_ops: object;
-    stream_ops: object;
-}
-
-interface IQpdfFileStream {
-    path: string;
-    position: number;
-}
-
 interface IQpdfEmscriptenModule {
     callMain(args: string[]): number;
-    FS: {
-        mkdirTree(path: string): void;
-        createNode(parent: IQpdfFsNode | null, name: string, mode: number, rdev: number): IQpdfFsNode;
-        mount(type: {mount(): IQpdfFsNode}, options: object, mountpoint: string): void;
-        unmount(mountpoint: string): void;
-        ErrnoError: new (errno: number) => Error;
-    };
+    FS: IQpdfEmscriptenFs;
 }
 
 export type TQpdfEmscriptenFactory = (options: {
@@ -126,28 +111,15 @@ export function resolveDesktopQpdfMjsPath(wasmPath: string) {
     return join(dirname(wasmPath), QPDF_MJS_FILE_NAME);
 }
 
-const cachedModules = new Map<string, Promise<WebAssembly.Module>>();
 const cachedFactories = new Map<string, Promise<TQpdfEmscriptenFactory>>();
 
-export function loadQpdfWasmModule(wasmPath?: string): Promise<WebAssembly.Module> {
-    const resolvedPath = wasmPath ?? resolveDesktopQpdfWasmPath();
-    if (!resolvedPath) {
-        return Promise.reject(new PdfPageOpsNativeError('native-failure', `${QPDF_WASM_FILE_NAME} was not found`));
+export async function loadQpdfWasmModule(wasmPath?: string, expectedSha256?: string): Promise<WebAssembly.Module> {
+    const filePath = wasmPath ?? resolveDesktopQpdfWasmPath();
+    if (!filePath) {
+        throw new PdfPageOpsNativeError('native-failure', `${QPDF_WASM_FILE_NAME} was not found`);
     }
-    const existing = cachedModules.get(resolvedPath);
-    if (existing) {
-        return existing;
-    }
-    const pending = readFile(resolvedPath)
-        .then((bytes) => WebAssembly.compile(bytes))
-        .catch((error: unknown) => {
-            if (cachedModules.get(resolvedPath) === pending) {
-                cachedModules.delete(resolvedPath);
-            }
-            throw error;
-        });
-    cachedModules.set(resolvedPath, pending);
-    return pending;
+    const {module} = await loadVerifiedWasmModule({role: 'qpdf', filePath, expectedSha256});
+    return module;
 }
 
 export function loadQpdfModuleFactory(mjsPath: string): Promise<TQpdfEmscriptenFactory> {
@@ -172,7 +144,8 @@ export function loadQpdfModuleFactory(mjsPath: string): Promise<TQpdfEmscriptenF
     return pending;
 }
 
-const QPDF_VIRTUAL_OUTPUT_PATH = '/out/0.pdf';
+const QPDF_VIRTUAL_OUTPUT_NAME = '0.pdf';
+const QPDF_VIRTUAL_OUTPUT_PATH = `/out/${QPDF_VIRTUAL_OUTPUT_NAME}`;
 
 /** A relative host path resolves against the command's `cwd`, the same way for inputs and the output. */
 function resolveQpdfHostPath(rawPath: string, cwd?: string) {
@@ -218,10 +191,6 @@ export function buildDesktopQpdfInvocation(command: TQpdfCommand, cwd?: string):
     };
 }
 
-function toSafePosition(value: number | bigint) {
-    return typeof value === 'bigint' ? Number(value) : value;
-}
-
 const MAX_OPEN_INPUT_FDS = 64;
 
 interface IOpenedHostInput {
@@ -235,7 +204,37 @@ interface IOpenedHostInput {
     blocks: Map<number, Buffer>;
 }
 
-function mountHostInputs(fs: IQpdfEmscriptenModule['FS'], inputs: readonly IVirtualQpdfInput[]) {
+/** One positional `readSync` attempt, counted as physical I/O even when it throws. */
+function readSyncCounted(
+    fd: number,
+    target: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+    telemetry: WasmJobCollector | null,
+): number {
+    if (telemetry) {
+        telemetry.physicalReadCalls += 1;
+    }
+    const read = readSync(fd, target, offset, length, position);
+    if (telemetry) {
+        telemetry.physicalReadBytes += read;
+    }
+    return read;
+}
+
+/** The guest errno a host file failure maps to: a full disk stays `ENOSPC`, anything else is `EIO`. */
+function toQpdfFsHostError(error: unknown, operation: string) {
+    const full = (error as {code?: unknown} | null)?.code === 'ENOSPC';
+    return new QpdfFsHostError(full ? QPDF_FS_ERRNO.ENOSPC : QPDF_FS_ERRNO.EIO, `qpdf staged output ${operation} failed`, {cause: error});
+}
+
+/**
+ * Mounts each input read-only at `/in` through the shared positional mount. Each file keeps a lazily opened
+ * descriptor (at most `MAX_OPEN_INPUT_FDS` stay open, least recently used first to close) and a small block
+ * cache; a read of at least one block goes straight to the descriptor.
+ */
+function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInput[], telemetry: WasmJobCollector | null) {
     const opened: IOpenedHostInput[] = [];
     const liveFdOrder = new Set<IOpenedHostInput>();
 
@@ -272,7 +271,8 @@ function mountHostInputs(fs: IQpdfEmscriptenModule['FS'], inputs: readonly IVirt
         return fd;
     };
 
-    const createInputReadBlock = (entry: IOpenedHostInput, blockIndex: number) => {
+    /** Bytes a fill brings in outside the demanded `[demandStart, demandEnd)` of the block count as read-ahead. */
+    const createInputReadBlock = (entry: IOpenedHostInput, blockIndex: number, demandStart: number, demandEnd: number) => {
         let block = entry.blocks.get(blockIndex);
         if (block !== undefined) {
             entry.blocks.delete(blockIndex);
@@ -285,13 +285,14 @@ function mountHostInputs(fs: IQpdfEmscriptenModule['FS'], inputs: readonly IVirt
         block = Buffer.allocUnsafe(toRead);
         let offset = 0;
         while (offset < toRead) {
-            const read = readSync(fd, block, offset, toRead - offset, start + offset);
+            const read = readSyncCounted(fd, block, offset, toRead - offset, start + offset, telemetry);
             if (read <= 0) {
                 block = block.subarray(0, offset);
                 break;
             }
             offset += read;
         }
+        telemetry?.readAhead(block.byteLength - Math.max(0, Math.min(block.byteLength, demandEnd) - demandStart));
         if (entry.blocks.size >= MAX_CACHED_READ_BLOCKS) {
             const oldest = entry.blocks.keys().next().value;
             if (oldest !== undefined) {
@@ -300,6 +301,41 @@ function mountHostInputs(fs: IQpdfEmscriptenModule['FS'], inputs: readonly IVirt
         }
         entry.blocks.set(blockIndex, block);
         return block;
+    };
+
+    const createInputSource = (entry: IOpenedHostInput, sourceId: number): IWasmRangeSource => ({
+        length: entry.size,
+        readAt(view, at) {
+            let done = 0;
+            try {
+                if (view.byteLength >= READ_BLOCK_BYTES) {
+                    done = readSyncCounted(ensureEntryFd(entry), view, 0, view.byteLength, at, telemetry);
+                    return done;
+                }
+                while (done < view.byteLength) {
+                    const position = at + done;
+                    const blockIndex = Math.floor(position / READ_BLOCK_BYTES);
+                    const from = position - blockIndex * READ_BLOCK_BYTES;
+                    const block = createInputReadBlock(entry, blockIndex, from, from + view.byteLength - done);
+                    const count = Math.min(view.byteLength - done, block.byteLength - from);
+                    if (count <= 0) {
+                        break;
+                    }
+                    view.set(block.subarray(from, from + count), done);
+                    done += count;
+                }
+                return done;
+            } finally {
+                telemetry?.hostReadRange(sourceId, at, done);
+            }
+        },
+    });
+
+    const releaseInputs = () => {
+        for (const entry of opened) {
+            entry.blocks.clear();
+            closeEntryFd(entry);
+        }
     };
 
     for (const input of inputs) {
@@ -319,127 +355,19 @@ function mountHostInputs(fs: IQpdfEmscriptenModule['FS'], inputs: readonly IVirt
         });
     }
 
-    const refuse = (errno: number) => () => {
-        throw new fs.ErrnoError(errno);
-    };
-    const nodes = new Map<string, IQpdfFsNode>();
-    const entryByNode = new WeakMap<IQpdfFsNode, IOpenedHostInput>();
-
-    const nodeOps = {
-        getattr(node: IQpdfFsNode) {
-            const entry = entryByNode.get(node);
-            const size = entry ? entry.size : 4096;
-            const time = entry ? entry.mtimeMs : 0;
-            const date = new Date(time);
-            return {
-                dev: 1,
-                ino: node.id,
-                mode: node.mode,
-                nlink: 1,
-                uid: 0,
-                gid: 0,
-                rdev: 0,
-                size,
-                atime: date,
-                mtime: date,
-                ctime: date,
-                atimeMs: time,
-                mtimeMs: time,
-                ctimeMs: time,
-                blksize: 4096,
-                blocks: Math.ceil(size / 4096),
-            };
-        },
-        setattr: refuse(ERRNO_EPERM),
-        lookup(_parent: IQpdfFsNode, name: string) {
-            const node = nodes.get(name);
-            if (!node) {
-                throw new fs.ErrnoError(ERRNO_ENOENT);
-            }
-            return node;
-        },
-        mknod: refuse(ERRNO_EPERM),
-        rename: refuse(ERRNO_EPERM),
-        unlink: refuse(ERRNO_EPERM),
-        rmdir: refuse(ERRNO_EPERM),
-        symlink: refuse(ERRNO_EPERM),
-        readdir: () => ['.', '..', ...nodes.keys()],
-    };
-
-    const createStreamOps = (entry: IOpenedHostInput) => ({
-        read(_stream: IQpdfFileStream, buffer: Uint8Array, offset: number, length: number, rawPosition: number | bigint) {
-            const position = toSafePosition(rawPosition);
-            if (position < 0) {
-                throw new fs.ErrnoError(ERRNO_EINVAL);
-            }
-            if (position >= entry.size || length <= 0) {
-                return 0;
-            }
-            const remaining = Math.min(length, entry.size - position);
-            if (remaining >= READ_BLOCK_BYTES) {
-                try {
-                    const fd = ensureEntryFd(entry);
-                    return readSync(fd, buffer, offset, remaining, position);
-                } catch {
-                    throw new fs.ErrnoError(ERRNO_EIO);
-                }
-            }
-            let done = 0;
-            while (done < remaining) {
-                const at = position + done;
-                const blockIndex = Math.floor(at / READ_BLOCK_BYTES);
-                const block = createInputReadBlock(entry, blockIndex);
-                const from = at - blockIndex * READ_BLOCK_BYTES;
-                const count = Math.min(remaining - done, block.byteLength - from);
-                if (count <= 0) {
-                    break;
-                }
-                buffer.set(block.subarray(from, from + count), offset + done);
-                done += count;
-            }
-            return done;
-        },
-        write: refuse(ERRNO_EPERM),
-        llseek(stream: IQpdfFileStream, rawOffset: number | bigint, whence: number) {
-            const offset = toSafePosition(rawOffset);
-            const base = whence === 1 ? stream.position : whence === 2 ? entry.size : 0;
-            const nextPosition = base + offset;
-            if (nextPosition < 0) {
-                throw new fs.ErrnoError(ERRNO_EINVAL);
-            }
-            return nextPosition;
-        },
-    });
-
+    let mount: IQpdfPositionalMount | null = null;
     if (opened.length > 0) {
         try {
-            fs.mkdirTree('/in');
-            fs.mount(
-                {
-                    mount() {
-                        const root = Object.assign(fs.createNode(null, '/', S_IFDIR | 0o555, 0), {
-                            node_ops: nodeOps,
-                            stream_ops: {},
-                        });
-                        for (const entry of opened) {
-                            const fileNode = Object.assign(fs.createNode(root, entry.virtualName, S_IFREG | 0o444, 0), {
-                                node_ops: nodeOps,
-                                stream_ops: createStreamOps(entry),
-                            });
-                            entryByNode.set(fileNode, entry);
-                            nodes.set(entry.virtualName, fileNode);
-                        }
-                        return root;
-                    },
-                },
-                {},
-                '/in',
-            );
+            mount = mountQpdfPositionalFileSystem(fs, {
+                mountpoint: '/in',
+                entries: opened.map((entry, sourceId) => ({
+                    name: entry.virtualName,
+                    source: createInputSource(entry, sourceId),
+                    mtimeMs: entry.mtimeMs,
+                })),
+            });
         } catch (error) {
-            for (const entry of opened) {
-                entry.blocks.clear();
-                closeEntryFd(entry);
-            }
+            releaseInputs();
             throw error;
         }
     }
@@ -447,162 +375,72 @@ function mountHostInputs(fs: IQpdfEmscriptenModule['FS'], inputs: readonly IVirt
     return {
         entries: opened,
         close() {
-            if (opened.length > 0) {
-                try {
-                    fs.unmount('/in');
-                } catch {
-                    // Best-effort unmount before instance discard.
-                }
-            }
-            for (const entry of opened) {
-                entry.blocks.clear();
-                closeEntryFd(entry);
-            }
+            mount?.unmount();
+            releaseInputs();
         },
     };
 }
 
-function mountHostOutput(fs: IQpdfEmscriptenModule['FS'], stagedOutputPath: string) {
+/** The staged output's descriptor id for adjacent-overlap accounting, distinct from every input index. */
+const OUTPUT_SOURCE_ID = -1;
+
+/**
+ * Mounts the private staged output as the fixed slot `/out/0.pdf`. The stage is a fresh `w+` file; a short
+ * write continues until every byte is stored, and a write that makes no progress fails with `ENOSPC`. The
+ * mount owns the guest view, and this owner seals the stage (unmount, fsync, close) or discards it.
+ */
+function mountHostOutput(fs: IQpdfEmscriptenFs, stagedOutputPath: string, telemetry: WasmJobCollector | null) {
     const fd = openSync(stagedOutputPath, 'w+');
-    let size = 0;
     let closed = false;
-    const nodes = new Map<string, IQpdfFsNode>();
-    const refuse = (errno: number) => () => {
-        throw new fs.ErrnoError(errno);
-    };
 
-    const streamOps = {
-        read(_stream: IQpdfFileStream, buffer: Uint8Array, offset: number, length: number, rawPosition: number | bigint) {
-            const position = toSafePosition(rawPosition);
-            if (position < 0) {
-                throw new fs.ErrnoError(ERRNO_EINVAL);
-            }
-            if (position >= size || length <= 0) {
-                return 0;
-            }
+    const stage: IWasmSeekableStage = {
+        length: 0,
+        readAt(view, at) {
+            let read = 0;
             try {
-                return readSync(fd, buffer, offset, Math.min(length, size - position), position);
-            } catch {
-                throw new fs.ErrnoError(ERRNO_EIO);
+                read = readSyncCounted(fd, view, 0, view.byteLength, at, telemetry);
+                return read;
+            } finally {
+                telemetry?.hostReadRange(OUTPUT_SOURCE_ID, at, read);
             }
         },
-        write(_stream: IQpdfFileStream, buffer: Uint8Array, offset: number, length: number, rawPosition: number | bigint) {
-            const position = toSafePosition(rawPosition);
-            if (position < 0) {
-                throw new fs.ErrnoError(ERRNO_EINVAL);
-            }
-            if (length <= 0) {
-                return 0;
-            }
+        writeAt(view, at) {
+            let done = 0;
             try {
-                const written = writeSync(fd, buffer, offset, length, position);
-                if (position + written > size) {
-                    size = position + written;
+                while (done < view.byteLength) {
+                    let written: number;
+                    try {
+                        if (telemetry) {
+                            telemetry.physicalWriteCalls += 1;
+                        }
+                        written = writeSync(fd, view, done, view.byteLength - done, at + done);
+                    } catch (error) {
+                        throw toQpdfFsHostError(error, 'write');
+                    }
+                    if (written <= 0) {
+                        throw new QpdfFsHostError(QPDF_FS_ERRNO.ENOSPC, 'qpdf staged output write made no progress');
+                    }
+                    done += written;
+                    if (telemetry) {
+                        telemetry.physicalWriteBytes += written;
+                    }
                 }
-                return written;
-            } catch {
-                throw new fs.ErrnoError(ERRNO_EIO);
+            } finally {
+                telemetry?.hostWrite(done);
             }
         },
-        llseek(stream: IQpdfFileStream, rawOffset: number | bigint, whence: number) {
-            const offset = toSafePosition(rawOffset);
-            const base = whence === 1 ? stream.position : whence === 2 ? size : 0;
-            const nextPosition = base + offset;
-            if (nextPosition < 0) {
-                throw new fs.ErrnoError(ERRNO_EINVAL);
+        truncate(length) {
+            try {
+                ftruncateSync(fd, length);
+            } catch (error) {
+                throw toQpdfFsHostError(error, 'truncate');
             }
-            return nextPosition;
         },
     };
 
-    const nodeOps = {
-        getattr(node: IQpdfFsNode) {
-            const nodeSize = (node.mode & S_IFREG) !== 0 ? size : 4096;
-            const now = new Date();
-            return {
-                dev: 2,
-                ino: node.id,
-                mode: node.mode,
-                nlink: 1,
-                uid: 0,
-                gid: 0,
-                rdev: 0,
-                size: nodeSize,
-                atime: now,
-                mtime: now,
-                ctime: now,
-                atimeMs: now.getTime(),
-                mtimeMs: now.getTime(),
-                ctimeMs: now.getTime(),
-                blksize: 4096,
-                blocks: Math.ceil(nodeSize / 4096),
-            };
-        },
-        setattr(_node: IQpdfFsNode, attr: {size?: number}) {
-            if (typeof attr.size === 'number') {
-                if (attr.size < 0) {
-                    throw new fs.ErrnoError(ERRNO_EINVAL);
-                }
-                try {
-                    ftruncateSync(fd, attr.size);
-                    size = attr.size;
-                } catch {
-                    throw new fs.ErrnoError(ERRNO_EIO);
-                }
-            }
-        },
-        lookup(_parent: IQpdfFsNode, name: string) {
-            const node = nodes.get(name);
-            if (!node) {
-                throw new fs.ErrnoError(ERRNO_ENOENT);
-            }
-            return node;
-        },
-        mknod(parent: IQpdfFsNode, name: string, mode: number) {
-            if (name !== '0.pdf') {
-                throw new fs.ErrnoError(ERRNO_EPERM);
-            }
-            let node = nodes.get(name);
-            if (!node) {
-                node = Object.assign(fs.createNode(parent, name, mode, 0), {
-                    node_ops: nodeOps,
-                    stream_ops: streamOps,
-                });
-                nodes.set(name, node);
-            }
-            return node;
-        },
-        unlink(_parent: IQpdfFsNode, name: string) {
-            if (!nodes.delete(name)) {
-                throw new fs.ErrnoError(ERRNO_ENOENT);
-            }
-            try {
-                ftruncateSync(fd, 0);
-                size = 0;
-            } catch {
-                // Best-effort reset.
-            }
-        },
-        rename: refuse(ERRNO_EPERM),
-        rmdir: refuse(ERRNO_EPERM),
-        symlink: refuse(ERRNO_EPERM),
-        readdir: () => ['.', '..', ...nodes.keys()],
-    };
-
+    let mount: IQpdfPositionalMount;
     try {
-        fs.mkdirTree('/out');
-        fs.mount(
-            {
-                mount() {
-                    return Object.assign(fs.createNode(null, '/', S_IFDIR | 0o755, 0), {
-                        node_ops: nodeOps,
-                        stream_ops: {},
-                    });
-                },
-            },
-            {},
-            '/out',
-        );
+        mount = mountQpdfPositionalFileSystem(fs, {mountpoint: '/out', entries: [{name: QPDF_VIRTUAL_OUTPUT_NAME, stage}]});
     } catch (error) {
         closed = true;
         try {
@@ -614,17 +452,12 @@ function mountHostOutput(fs: IQpdfEmscriptenModule['FS'], stagedOutputPath: stri
     }
 
     return {
-        getSize: () => size,
         syncAndClose() {
             if (closed) {
                 return;
             }
             closed = true;
-            try {
-                fs.unmount('/out');
-            } catch {
-                // Best-effort unmount.
-            }
+            mount.unmount();
             try {
                 fsyncSync(fd);
             } finally {
@@ -636,11 +469,7 @@ function mountHostOutput(fs: IQpdfEmscriptenModule['FS'], stagedOutputPath: stri
                 return;
             }
             closed = true;
-            try {
-                fs.unmount('/out');
-            } catch {
-                // Best-effort unmount.
-            }
+            mount.unmount();
             try {
                 closeSync(fd);
             } catch {
@@ -823,6 +652,7 @@ export async function executeDesktopQpdfCommand(
     command: TQpdfCommand,
     options: IExecuteDesktopQpdfOptions = {},
     onMemorySample?: (sample: IWasmLinearMemorySample) => void,
+    telemetry: WasmJobCollector | null = null,
 ): Promise<IDesktopQpdfResult> {
     const label = options.commandLabel ?? 'qpdf';
     const allowedExitCodes = options.allowedExitCodes ?? [0];
@@ -856,7 +686,11 @@ export async function executeDesktopQpdfCommand(
                     factory({
                         instantiateWasm(imports, receive) {
                             void Promise.resolve()
-                                .then(() => WebAssembly.instantiate(wasmModule, imports))
+                                .then(() => {
+                                    telemetry?.begin('instantiateMs');
+                                    return WebAssembly.instantiate(wasmModule, imports);
+                                })
+                                .finally(() => telemetry?.end('instantiateMs'))
                                 .then((created) => {
                                     memory = findWasmMemory(created, imports);
                                     generation = ++qpdfInstanceGeneration;
@@ -903,7 +737,8 @@ export async function executeDesktopQpdfCommand(
         let outputCommitted = false;
         let result: IPageOpsProcessResult;
 
-        const inputMount = mountHostInputs(instance.FS, invocation.inputs);
+        telemetry?.observeIo();
+        const inputMount = mountHostInputs(instance.FS, invocation.inputs, telemetry);
         let outputMount: ReturnType<typeof mountHostOutput> | null = null;
         try {
             if (invocation.outputHostPath !== null) {
@@ -927,13 +762,16 @@ export async function executeDesktopQpdfCommand(
                 }
             }
             if (stagedOutputPath !== null) {
-                outputMount = mountHostOutput(instance.FS, stagedOutputPath);
+                outputMount = mountHostOutput(instance.FS, stagedOutputPath, telemetry);
             }
 
             let exitCode: number;
             try {
                 exitCode = instance.callMain(invocation.virtualArgs);
             } catch (error) {
+                if (error instanceof WebAssembly.RuntimeError) {
+                    telemetry?.recordTrap(error);
+                }
                 const stderr = stderrCapture.toString();
                 const tooLargeDetail = stderrCapture.getTooLargeDetail();
                 if (tooLargeDetail !== null || isWasmTooLargeFailure(error, stderr)) {

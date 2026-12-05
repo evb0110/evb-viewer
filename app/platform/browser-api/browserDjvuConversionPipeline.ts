@@ -731,7 +731,7 @@ export async function runBrowserDjvuConversion(
         }
 
         reportProgress('loading', 0);
-        const worker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal});
+        const worker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal, priority: 'batch'});
         attachDjvuJobWorker(jobId, worker);
         throwIfCanceled(abortController.signal);
         const pageSizes = await getDjvuWorkerPageSizes(worker);
@@ -806,7 +806,7 @@ export async function runBrowserDjvuConversion(
             reportProgress('bookmarks', 95);
         };
         const createRenderWorker = async () => {
-            const renderWorker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal});
+            const renderWorker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal, priority: 'batch'});
             attachDjvuJobWorker(jobId, renderWorker);
             return renderWorker;
         };

@@ -8,8 +8,8 @@ import {
 } from '@electron/features/documents/main/documentSaveUtilityProtocol';
 import {fingerprintFileBounded} from '@electron/features/documents/main/fingerprintFileBounded';
 import {validatePdfStructureFromPath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
-import {validateTargetedPdfObjects} from '@electron/features/documents/main/validateTargetedPdfObjects';
-import {runNativeToolCommand, type IRunNativeToolCommandOptions} from '@electron/native-tools/runNativeToolCommand';
+import {validateTargetedPdfObjects, type TRunQpdfValidationCommand} from '@electron/features/documents/main/validateTargetedPdfObjects';
+import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
@@ -106,15 +106,16 @@ export async function validateDocumentSaveStagingFile(
         throw new Error('Invalid document save validation request');
     }
     const operationSignal = createOperationSignal(options.signal, options.timeoutMs);
-    const runValidationCommand = (validationBinary: string, args: string[], commandOptions: IRunNativeToolCommandOptions = {}) => {
+    const runValidationCommand: TRunQpdfValidationCommand = (validationBinary, command, commandOptions = {}) => {
         if (options.signal?.aborted) {
             return Promise.reject(abortErrorFromSignal(options.signal));
         }
-        return runNativeToolCommand(validationBinary, args, {
+        return runDesktopQpdfWasm(command, {
             timeoutMs: 5 * 60_000,
             maxStdoutBytes: 4 * 1024 * 1024,
             maxStderrBytes: 4 * 1024 * 1024,
             ...commandOptions,
+            wasmPath: validationBinary,
             signal: operationSignal,
             ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
             ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
@@ -137,9 +138,13 @@ export async function validateDocumentSaveStagingFile(
     let strictStructuralValidated = false;
     if (!reuse.qpdfCheck && !reuse.nativeIncrementalCheck && request.validationBinary) {
         try {
-            const result = await runValidationCommand(request.validationBinary, ['--check', request.sourcePath], {
-                allowedExitCodes: [0, 3],
-            });
+            const result = await runValidationCommand(
+                request.validationBinary,
+                {command: 'check', inputPath: request.sourcePath},
+                {
+                    allowedExitCodes: [0, 3],
+                },
+            );
             if (result.exitCode !== 0 && result.exitCode !== 3) {
                 throw new Error(`qpdf exited with code ${result.exitCode}`);
             }

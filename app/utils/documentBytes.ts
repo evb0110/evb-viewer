@@ -84,7 +84,9 @@ export async function readDocumentBytesIfBelowLimit(
     maxBytes: number,
     options: Omit<IReadDocumentBytesOptions, 'maxBytes'> = {},
 ) {
+    options.signal?.throwIfAborted();
     const size = await resolveDocumentSize(path, options.knownSize);
+    options.signal?.throwIfAborted();
     if (size > maxBytes) {
         return null;
     }

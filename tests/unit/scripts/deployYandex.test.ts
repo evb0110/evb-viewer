@@ -1,9 +1,10 @@
 import {describe, expect, it} from 'vitest';
-import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
-import {isPublishedToMirror, publicVerificationAssets, publishBuild} from '../../../scripts/deployYandex';
+import {browserWasmCohorts} from '@scripts/stage-browser-wasm.mjs';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import {isPublishedToMirror, mirrorWasmKeys, publicVerificationAssets, publishBuild} from '../../../scripts/deployYandex';
 
-const ENGINE_MODULE = `wasm/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}.mjs`;
-const ENGINE_BINARY = `wasm/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}.wasm`;
+const ENGINE_MODULE = browserWasmPath('evb-tesseract.mjs').slice(1);
+const ENGINE_BINARY = browserWasmPath('evb-tesseract.wasm').slice(1);
 
 describe('Yandex mirror public verification', () => {
     it('checks each engine factory module with its WebAssembly binary and the hashed bundles before the home page switches', () => {
@@ -11,8 +12,8 @@ describe('Yandex mirror public verification', () => {
             'index.html',
             ENGINE_MODULE,
             ENGINE_BINARY,
-            'wasm/evb-djvulibre.mjs',
-            'wasm/evb-djvulibre.wasm',
+            browserWasmPath('evb-djvulibre.mjs').slice(1),
+            browserWasmPath('evb-djvulibre.wasm').slice(1),
             'pdfjs/web/viewer.mjs',
             '_nuxt/entry.abc123.js',
             '_nuxt/entry.abc123.css',
@@ -22,17 +23,37 @@ describe('Yandex mirror public verification', () => {
         const verified = publicVerificationAssets(keys.map((key) => ({key}))).map((asset) => asset.key);
 
         expect(new Set(verified)).toEqual(
-            new Set([ENGINE_MODULE, ENGINE_BINARY, 'wasm/evb-djvulibre.mjs', 'wasm/evb-djvulibre.wasm', '_nuxt/entry.abc123.js']),
+            new Set([
+                ENGINE_MODULE,
+                ENGINE_BINARY,
+                browserWasmPath('evb-djvulibre.mjs').slice(1),
+                browserWasmPath('evb-djvulibre.wasm').slice(1),
+                '_nuxt/entry.abc123.js',
+                '_nuxt/entry.abc123.css',
+            ]),
         );
     });
 
-    it('leaves the mutable OCR engine keys out of the mirror and publishes the file-backed image combiner', () => {
-        expect(isPublishedToMirror('wasm/evb-pdf-image-combine-host.wasm')).toBe(true);
-        expect(isPublishedToMirror('wasm/evb-pdf-image-combine.wasm')).toBe(true);
-        expect(isPublishedToMirror('wasm/evb-tesseract.mjs')).toBe(false);
-        expect(isPublishedToMirror('wasm/evb-tesseract.wasm')).toBe(false);
-        expect(isPublishedToMirror(ENGINE_MODULE)).toBe(true);
-        expect(isPublishedToMirror(ENGINE_BINARY)).toBe(true);
+    it('freezes all legacy engine paths and omits the threaded cohort', () => {
+        const engineKeys = mirrorWasmKeys(process.cwd());
+        expect(isPublishedToMirror(browserWasmPath('evb-pdf-image-combine-host.wasm').slice(1), engineKeys)).toBe(true);
+        expect(isPublishedToMirror(browserWasmPath('evb-scan-cleanup-threads.wasm').slice(1), engineKeys)).toBe(false);
+        expect(isPublishedToMirror('wasm/evb-qpdf.wasm', engineKeys)).toBe(false);
+        expect(isPublishedToMirror('wasm/evb-tesseract-5.5.3-r3.mjs', engineKeys)).toBe(false);
+        expect(isPublishedToMirror(ENGINE_MODULE, engineKeys)).toBe(true);
+        expect(isPublishedToMirror(ENGINE_BINARY, engineKeys)).toBe(true);
+    });
+
+    it('changes both qpdf paths when only its glue changes', () => {
+        const before = browserWasmCohorts(() => 'a'.repeat(64));
+        const after = browserWasmCohorts((source) => (source.endsWith('evb-qpdf.mjs') ? 'b' : 'a').repeat(64));
+        const original = before.find(({id}) => id === 'qpdf')!.members;
+        const updated = after.find(({id}) => id === 'qpdf')!.members;
+        for (const [index, member] of updated.entries()) {
+            expect(member.key).not.toBe(original[index]!.key);
+        }
+        expect(new Set(updated.map(({key}) => key.slice(0, key.lastIndexOf('/')))).size).toBe(1);
+        expect(after.find(({id}) => id === 'tesseract')).toEqual(before.find(({id}) => id === 'tesseract'));
     });
 
     it('publishes the home page only after the public host serves the revisioned engine pair', async () => {

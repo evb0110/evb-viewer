@@ -1,5 +1,7 @@
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {mkdtemp, rm, stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import {PDFDocument, PDFArray, PDFDict, PDFName, PDFRawStream, PDFRef, PDFString, PDFHexString} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
@@ -10,6 +12,15 @@ import {
     keepFileChooserInterceptionEnabled,
     readPersistedDocumentBytes,
 } from './documentLifecycleTestHelpers';
+
+import {
+    createLargePrintDjvu,
+    expectSwatch,
+    installDjvuPrintProbe,
+    printPages,
+    verifyTransientDjvuPrintPdf,
+    type IDjvuPrintProbe,
+} from './browserDjvuPrintTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     it('explains the missing components of an indirect DjVu index, then opens it with them', async () => {
@@ -403,7 +414,14 @@ describe('browser document lifecycle UI', () => {
                             image: canvas.toDataURL(),
                         };
                     });
-                    Reflect.set(window.top!, '__djvuPrint', sheets);
+                    const css = Array.from(document.querySelectorAll('style'), (style) => style.textContent).join('\n');
+                    Reflect.set(window.top!, '__djvuPrint', {
+                        sheets,
+                        sizes: Array.from(css.matchAll(/size:\s*([\d.]+)pt ([\d.]+)pt/gu), ([, width, height]) => [
+                            Number(width),
+                            Number(height),
+                        ]),
+                    });
                 };
             });
             await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
@@ -437,11 +455,7 @@ describe('browser document lifecycle UI', () => {
                 .click();
             await expect.poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__djvuPrint'))), {timeout: 60_000}).toBe(true);
             const sheets = await page.evaluate(
-                () =>
-                    Reflect.get(window, '__djvuPrint') as Array<{
-                        ink: number;
-                        image: string;
-                    }>,
+                () => (Reflect.get(window, '__djvuPrint') as {sheets: Array<{ink: number; image: string}>}).sheets,
             );
             for (const [index, sheet] of sheets.entries()) {
                 writeFileSync(resolve(evidenceDir, `printed-${index + 1}.png`), Buffer.from(sheet.image.split(',')[1]!, 'base64'));
@@ -449,7 +463,7 @@ describe('browser document lifecycle UI', () => {
             expect(sheets).toHaveLength(2);
             expect(sheets[0]!.ink).toBeGreaterThan(1_000);
 
-            // Facing pages lay both converted pages out on one sheet.
+            // Facing pages lay both converted pages out on one forced portrait sheet.
             await page.evaluate(() => Reflect.deleteProperty(window, '__djvuPrint'));
             await page
                 .getByRole('button', {
@@ -463,6 +477,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
+            await page.getByRole('button', {name: 'Portrait', exact: true}).click();
             await page
                 .getByRole('button', {
                     name: 'Print...',
@@ -470,7 +485,10 @@ describe('browser document lifecycle UI', () => {
                 })
                 .click();
             await expect.poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__djvuPrint'))), {timeout: 60_000}).toBe(true);
-            const facing = await page.evaluate(() => Reflect.get(window, '__djvuPrint') as Array<{ink: number; image: string}>);
+            const {sheets: facing, sizes} = await page.evaluate(
+                () => Reflect.get(window, '__djvuPrint') as {sheets: Array<{ink: number; image: string}>; sizes: number[][]},
+            );
+            expect(sizes).toEqual([[595.28, 841.89]]);
             for (const [index, sheet] of facing.entries()) {
                 writeFileSync(resolve(evidenceDir, `printed-facing-${index + 1}.png`), Buffer.from(sheet.image.split(',')[1]!, 'base64'));
             }
@@ -482,6 +500,160 @@ describe('browser document lifecycle UI', () => {
             await context.close();
         }
     }, 180_000);
+
+    it('prints nonadjacent DjVu pages from a large OPFS revision and drains a canceled range', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'djvu-print-'));
+        const context = await lifecycle.browser.newContext({viewport: {width: 1_280, height: 900}});
+        try {
+            const fixture = await createLargePrintDjvu(dir);
+            const page = await context.newPage();
+            const problems = collectConsoleProblems(page);
+            await installDjvuPrintProbe(page);
+            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await waitForOpenFileReady(page);
+            keepFileChooserInterceptionEnabled(page);
+            const chooser = page.waitForEvent('filechooser');
+            await page.getByRole('button', {name: 'Open File', exact: true}).first().click();
+            await (await chooser).setFiles(fixture);
+            await page.locator('[data-testid="document-page-source-image"]').first().waitFor({state: 'visible', timeout: 60_000});
+            await page.evaluate(async () => {
+                const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
+                if (!(await api.waitForActiveDocumentOpenSettled?.())) {
+                    throw new Error('Large DjVu open did not settle');
+                }
+            });
+            const directories = () => page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).directories());
+            const snapshotExists = () => page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).checkSnapshot());
+            const trace = () => page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).trace);
+            const inventory = await directories();
+            const dialog = page.getByRole('dialog');
+            const frame = page.locator('iframe[aria-hidden="true"][srcdoc]');
+            const submit = async () => {
+                await page.getByRole('button', {name: 'Print', exact: true}).click();
+                expect(await dialog.getByRole('button', {name: 'Single pages', exact: true}).getAttribute('aria-pressed')).toBe('true');
+                expect(await dialog.getByRole('button', {name: 'Auto', exact: true}).getAttribute('aria-pressed')).toBe('true');
+                await dialog.getByRole('radio', {name: 'Page range', exact: true}).click();
+                await dialog.getByRole('textbox').fill('1,3,5');
+                await page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).arm());
+                await dialog.getByRole('button', {name: 'Print...', exact: true}).click();
+                await page.waitForFunction(
+                    () => {
+                        const {trace} = Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe;
+                        return trace.held || trace.printCalls.length > 0 || document.querySelector('.app-toast-failure') !== null;
+                    },
+                    undefined,
+                    {timeout: 90_000},
+                );
+                const read = await trace();
+                expect(read.held, JSON.stringify({read, problems})).toBe(true);
+                expect(read.snapshot?.size).toBeGreaterThan(16_777_216);
+                expect(read.snapshot?.writeClosed).toBe(true);
+                expect(await snapshotExists()).toBe(true);
+                const id = read.snapshot!.path.split('/')[1]!;
+                expect(await directories()).toEqual([...inventory, id].sort());
+                expect(await frame.count()).toBe(1);
+                expect(read.createdUrls).toHaveLength(1);
+                expect(read.fullReads).toBe(0);
+            };
+            const resume = () => page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).resume());
+            const imageUrlReadable = (url: string) =>
+                page.evaluate(async (objectUrl) => {
+                    try {
+                        const response = await fetch(objectUrl, {headers: {Range: 'bytes=0-0'}});
+                        return response.ok && (await response.arrayBuffer()).byteLength === 1;
+                    } catch {
+                        return false;
+                    }
+                }, url);
+            const cdp = await context.newCDPSession(page);
+            await cdp.send('Performance.enable');
+            const heapUsed = async () =>
+                (await cdp.send('Performance.getMetrics')).metrics.find(({name}) => name === 'JSHeapUsedSize')!.value;
+            const idleHeapBytes = await heapUsed();
+            let peakHeapBytes = idleHeapBytes;
+            const sampling = new AbortController();
+            const sample = async () => {
+                while (!sampling.signal.aborted) {
+                    peakHeapBytes = Math.max(peakHeapBytes, await heapUsed());
+                    await new Promise<void>((resolveSample) => setTimeout(resolveSample, 100));
+                }
+            };
+            const sampled = sample();
+            try {
+                await submit();
+
+                // Save the physical OPFS File for external tools while the app still holds its revision lease.
+                const download = page.waitForEvent('download');
+                await page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).downloadSnapshot());
+                const pdf = join(dir, 'transient-print.pdf');
+                await (await download).saveAs(pdf);
+                await resume();
+                await expect.poll(async () => (await trace()).printCalls.length, {timeout: 90_000}).toBe(1);
+                const success = await trace();
+                expect((await stat(pdf)).size).toBe(success.snapshot?.size);
+                const sheets = success.printCalls[0]!;
+                const expected = [printPages[0], printPages[2], printPages[4]];
+                expect(sheets.map(({points}) => points)).toEqual(expected.map(({points}) => points));
+                for (const [index, sheet] of sheets.entries()) {
+                    expectSwatch(sheet.rgb, expected[index]!.rgb);
+                }
+                expect(success.workerStarted).toBe(1);
+                expect(success.workerTerminated).toBe(1);
+                expect(success.fullReads).toBe(0);
+                expect(Math.max(...success.reads)).toBeLessThanOrEqual(1_048_576);
+                await expect.poll(directories).toEqual(inventory);
+                expect(await snapshotExists()).toBe(false);
+                expect(await frame.count()).toBe(1);
+                await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+                await expect.poll(() => frame.count()).toBe(0);
+                sampling.abort();
+                await sampled;
+                const metrics = {
+                    opfsRevision: success.snapshot,
+                    sourceRanges: success.reads.length,
+                    maxSourceReadBytes: Math.max(...success.reads),
+                    fullSourceReads: success.fullReads,
+                    idleHeapBytes,
+                    peakHeapBytes,
+                    peakHeapDeltaBytes: peakHeapBytes - idleHeapBytes,
+                    encodedSheetBytes: success.urlBytes,
+                    decodedSheetRgbaBytes: sheets.reduce((total, {pixels}) => total + pixels * 4, 0),
+                };
+                console.info('PW-14e OPFS print metrics', JSON.stringify(metrics));
+
+                await verifyTransientDjvuPrintPdf(pdf, dir);
+
+                await submit();
+                const [imageUrl] = (await trace()).createdUrls;
+                expect(await imageUrlReadable(imageUrl!)).toBe(true);
+                await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
+                await expect.poll(() => frame.count()).toBe(0);
+                await expect.poll(async () => (await trace()).workerTerminated).toBe(1);
+                expect((await trace()).settled).toBe(false);
+                expect(await snapshotExists()).toBe(true);
+                await resume();
+                await expect.poll(directories).toEqual(inventory);
+                const canceled = await trace();
+                expect(canceled.settled).toBe(true);
+                expect(canceled.printCalls).toEqual([]);
+                expect(canceled.workerStarted).toBe(1);
+                expect(canceled.fullReads).toBe(0);
+                expect(Math.max(...canceled.reads)).toBeLessThanOrEqual(1_048_576);
+                expect(await snapshotExists()).toBe(false);
+                expect(await page.locator('.app-toast-failure').count()).toBe(0);
+                expect(problems).toEqual([]);
+                // A frame-owned URL must become unreadable when its frame is removed.
+                expect(await imageUrlReadable(imageUrl!)).toBe(false);
+            } finally {
+                sampling.abort();
+                await sampled;
+                await cdp.detach();
+            }
+        } finally {
+            await context.close();
+            await rm(dir, {recursive: true, force: true});
+        }
+    }, 240_000);
 
     it('renders a DjVu open, conversion, and generated PDF reopen in the viewer', async () => {
         try {

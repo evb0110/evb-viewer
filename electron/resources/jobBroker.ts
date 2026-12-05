@@ -69,6 +69,54 @@ export interface IJobBrokerRequest {
     resources: IJobResourceVector;
     perOwnerLimit?: number;
     signal?: AbortSignal;
+    /**
+     * A standalone parked charge of the lane this work reactivates. Static
+     * fit counts only growth above the carried bytes, and live memory is
+     * checked only for that growth. On grant the token is consumed and the
+     * lease charges at least the carried bytes. While queued the token stays
+     * charged with its lane; a lane that exits meanwhile releases it, and the
+     * request then admits as cold work.
+     */
+    resumeParked?: IJobBrokerParkedMemory;
+}
+
+/**
+ * Memory a warm execution lane keeps between operations, issued by the broker
+ * that admitted its last operation. It charges static memory only: no native
+ * process, CPU or I/O slot, and no pending live allocation. A token is either
+ * standalone or attached to an enclosing run's covered budget. The lane's
+ * owner releases it when the lane's worker has actually exited.
+ */
+export interface IJobBrokerParkedMemory {
+    /** Bytes this lane keeps resident, whether charged standalone or under a parent. */
+    readonly bytes: number;
+    /** Whether the token is still live (neither released, consumed by resume nor never parked). */
+    readonly live: boolean;
+    /** Whether the lane's charge rides on an enclosing run's covered budget. */
+    readonly attached: boolean;
+    /** Whether a queued resume holds this token; pressure eviction must leave it alone. */
+    readonly pinned: boolean;
+    /**
+     * Whether the lane retained more than its covered budget could carry. The
+     * excess stays charged until exit, and the owner retires the lane.
+     */
+    readonly overBudget: boolean;
+    /** Removes the charge once the lane's worker has exited. Idempotent. */
+    release: () => boolean;
+}
+
+export interface IJobBrokerLaneAttachmentRequest {
+    /** Stable identity of the execution lane; one attachment per lane per parent. */
+    laneId: string;
+    /**
+     * The part of the parent's reservation that covers its leaves' retained
+     * memory, such as a PageOps allowance. Attachments never sum above it.
+     */
+    coveredBudgetBytes: number;
+    /** Retained bytes the lane keeps after this leaf. */
+    bytes: number;
+    /** The lane's existing token, standalone or attached to another parent, to move under this parent. */
+    parked?: IJobBrokerParkedMemory;
 }
 
 export interface IJobBrokerLease {
@@ -224,10 +272,29 @@ interface IActiveJob extends IJobBrokerRequest {
     lease: IJobBrokerLease;
     grantedAt: number;
     pendingResidentBytes: number;
+    /** A requested parked charge that replaces this lease's working charge when it settles. */
+    stagedPark?: IParkedEntry | undefined;
+    /** Retained leaf allocations riding on this lease's covered budget, by lane identity. */
+    attachments?: Map<string, IParkedEntry> | undefined;
+}
+
+type TParkedState =
+    | {kind: 'staged'; lease: IActiveJob}
+    | {kind: 'standalone'; token: string}
+    | {kind: 'attached'; parent: IActiveJob; laneId: string; excessToken: string | null}
+    | {kind: 'released'};
+
+interface IParkedEntry {
+    handle: IJobBrokerParkedMemory;
+    bytes: number;
+    state: TParkedState;
+    /** Queued resume request ids holding this token. */
+    pinnedBy: Set<number>;
 }
 
 interface IQueuedJob {
     id: number;
+    preserveOnAbort: boolean;
     enqueuedAt: number;
     request: IJobBrokerRequest;
     resolve: (lease: IJobBrokerLease) => void;
@@ -308,6 +375,16 @@ function validateResourceVector(resources: IJobResourceVector) {
     }
 }
 
+function validateParkedBytes(bytes: number) {
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+        throw new TypeError('Parked memory bytes must be a non-negative safe integer');
+    }
+}
+
+function memoryOnlyResources(bytes: number): IJobResourceVector {
+    return {cpuTokens: 0, estimatedResidentBytes: bytes, nativeProcesses: 0, ioWeight: 0};
+}
+
 function createAbortError(signal: AbortSignal) {
     return signal.reason instanceof Error
         ? signal.reason
@@ -335,6 +412,10 @@ export class JobBroker {
     private lastObservedAvailableBytes: number | null = null;
     private memoryPressureTimer: ReturnType<typeof setTimeout> | null = null;
     private reclaimingMemory = false;
+    private dispatching = false;
+    private dispatchRequested = false;
+    // Live parked tokens this broker issued, by the exact handle object.
+    private readonly parkedEntries = new Map<IJobBrokerParkedMemory, IParkedEntry>();
     private usedResources: IJobResourceVector = {...ZERO_RESOURCES};
     private usedBulkResources: IJobResourceVector = {...ZERO_RESOURCES};
 
@@ -388,7 +469,20 @@ export class JobBroker {
     }
 
     acquire(request: IJobBrokerRequest): Promise<IJobBrokerLease> {
+        return this.enqueue(request, false);
+    }
+
+    private enqueue(request: IJobBrokerRequest, preserveOnAbort: boolean): Promise<IJobBrokerLease> {
         validateResourceVector(request.resources);
+        let resumeEntry: IParkedEntry | undefined;
+        if (request.resumeParked !== undefined) {
+            resumeEntry = this.parkedEntries.get(request.resumeParked);
+            if (resumeEntry === undefined || !resumeEntry.handle.live || (!preserveOnAbort && resumeEntry.handle.attached)) {
+                return Promise.reject(new TypeError(
+                    `Job ${request.kind} can only resume a standalone parked token this broker issued`,
+                ));
+            }
+        }
         if (request.admissionClass === 'interactive') {
             const exceedsInteractiveNonMemoryLimit =
                 request.resources.cpuTokens > this.maxInteractiveJobResources.cpuTokens
@@ -437,13 +531,20 @@ export class JobBroker {
                 this.dispatch();
             };
             request.signal?.addEventListener('abort', handleAbort, {once: true});
+            // A queued resume pins its token so pressure eviction leaves the
+            // lane alone; cancellation leaves the token charged with its lane.
+            resumeEntry?.pinnedBy.add(id);
             this.queue.push({
                 id,
                 enqueuedAt: this.now(),
                 request,
+                preserveOnAbort,
                 resolve,
                 reject,
-                removeAbortListener: () => request.signal?.removeEventListener('abort', handleAbort),
+                removeAbortListener: () => {
+                    resumeEntry?.pinnedBy.delete(id);
+                    request.signal?.removeEventListener('abort', handleAbort);
+                },
             });
             this.dispatch();
         });
@@ -453,7 +554,7 @@ export class JobBroker {
         request: IJobBrokerRequest,
         work: (context: IJobBrokerRunContext) => Promise<T>,
     ): Promise<T> {
-        const lease = await this.acquire(request);
+        const lease = await (request.resumeParked === undefined ? this.acquire(request) : this.enqueue(request, true));
         let pendingProofs = 0;
         let hasUnprovenProof = false;
         let workSettled = false;
@@ -505,6 +606,102 @@ export class JobBroker {
         };
     }
 
+    /**
+     * Stages the memory `lease`'s lane keeps after this operation. When the
+     * lease settles with every native child proven gone, its working charge
+     * is replaced by a memory-only parked charge of `bytes` in one step,
+     * before any queued work is admitted. Zero bytes releases as usual. A
+     * repeat call replaces the staged bytes. Reported bytes are the lane's
+     * actual retained capacity and are charged even above the lease's
+     * estimate or the static capacity; owners evict such lanes under pressure.
+     * An unresolved or false termination proof keeps the working charge and
+     * never parks.
+     */
+    stageParkedMemory(lease: IJobBrokerLease, bytes: number): IJobBrokerParkedMemory {
+        validateParkedBytes(bytes);
+        if (!this.isRunningLease(lease)) {
+            throw new TypeError('Only a running lease issued by this broker can stage parked memory');
+        }
+        const active = this.active.get(lease.token)!;
+        if (bytes > active.resources.estimatedResidentBytes) {
+            this.reconcilePendingMemory(this.readCurrentSystemMemoryInfo(), active.token);
+            this.accountLease(active, subtractResources);
+            active.resources.estimatedResidentBytes = bytes;
+            this.accountLease(active, addResources);
+        }
+        if (active.stagedPark !== undefined) {
+            active.stagedPark.bytes = bytes;
+            return active.stagedPark.handle;
+        }
+        const entry = this.createParkedEntry(bytes, {kind: 'staged', lease: active});
+        active.stagedPark = entry;
+        return entry.handle;
+    }
+
+    /**
+     * Records that the lane `laneId` keeps `bytes` after a leaf that ran under
+     * `parentLease`'s covered budget, without a second grant. One attachment
+     * per lane per parent; a repeat replaces its bytes. Given a lane's
+     * existing token, standalone or attached to another parent, its charge
+     * moves under this parent atomically. Attachments never sum above
+     * `coveredBudgetBytes`: excess stays charged standalone until the lane
+     * exits, and `overBudget` tells the owner to retire the lane. When the
+     * parent settles, still-attached lanes become standalone parked tokens in
+     * the same step as the parent's release.
+     */
+    attachLaneMemory(parentLease: IJobBrokerLease, request: IJobBrokerLaneAttachmentRequest): IJobBrokerParkedMemory {
+        validateParkedBytes(request.bytes);
+        validateParkedBytes(request.coveredBudgetBytes);
+        if (!this.isRunningLease(parentLease)) {
+            throw new TypeError('Only a running lease issued by this broker can cover lane memory');
+        }
+        const parent = this.active.get(parentLease.token)!;
+        if (request.coveredBudgetBytes > parent.resources.estimatedResidentBytes) {
+            throw new RangeError(
+                `Job ${parent.kind} reserves ${parent.resources.estimatedResidentBytes} bytes, `
+                + `less than its covered lane budget of ${request.coveredBudgetBytes}`,
+            );
+        }
+        let entry: IParkedEntry | undefined;
+        if (request.parked !== undefined) {
+            entry = this.parkedEntries.get(request.parked);
+            if (entry === undefined || (entry.state.kind !== 'standalone' && entry.state.kind !== 'attached')) {
+                throw new TypeError('Only a live parked token this broker issued can move under a parent');
+            }
+            if (entry.pinnedBy.size > 0) {
+                throw new TypeError('A parked token a queued request resumes cannot move under a parent');
+            }
+        }
+        parent.attachments ??= new Map();
+        const current = parent.attachments.get(request.laneId);
+        if (entry === undefined) {
+            entry = current ?? this.createParkedEntry(request.bytes, {kind: 'released'});
+        } else if (current !== undefined && current !== entry) {
+            // A lane has one attachment; a replaced handle for it ends here.
+            this.detachEntry(current);
+        }
+        this.detachEntry(entry);
+        let attachedBytes = 0;
+        for (const [laneId, other] of parent.attachments) {
+            if (laneId !== request.laneId && other.state.kind === 'attached') {
+                attachedBytes += other.bytes - this.getExcessBytes(other);
+            }
+        }
+        const coveredBytes = Math.min(request.bytes, Math.max(0, request.coveredBudgetBytes - attachedBytes));
+        const excessBytes = request.bytes - coveredBytes;
+        entry.bytes = request.bytes;
+        entry.state = {
+            kind: 'attached',
+            parent,
+            laneId: request.laneId,
+            excessToken: excessBytes > 0 ? this.addMemoryCharge(parent, excessBytes) : null,
+        };
+        parent.attachments.set(request.laneId, entry);
+        this.parkedEntries.set(entry.handle, entry);
+        this.dispatch();
+        return entry.handle;
+    }
+
     isActive(lease: Pick<IJobBrokerLease, 'token'>) {
         return this.active.has(lease.token);
     }
@@ -545,8 +742,187 @@ export class JobBroker {
         this.active.delete(token);
         this.retained.delete(token);
         this.accountLease(active, subtractResources);
+        // The staged and attached lane charges replace the working charge in
+        // the same step, before any queued work can see the freed room.
+        this.settleParkedMemory(active);
         this.dispatch();
         return true;
+    }
+
+    private createParkedEntry(bytes: number, state: TParkedState): IParkedEntry {
+        const entry: IParkedEntry = {
+            handle: undefined as unknown as IJobBrokerParkedMemory,
+            bytes,
+            state,
+            pinnedBy: new Set(),
+        };
+        entry.handle = {
+            get bytes() {
+                return entry.bytes;
+            },
+            get live() {
+                return entry.state.kind === 'standalone' || entry.state.kind === 'attached';
+            },
+            get attached() {
+                return entry.state.kind === 'attached';
+            },
+            get pinned() {
+                return entry.pinnedBy.size > 0;
+            },
+            get overBudget() {
+                return entry.state.kind === 'attached' && entry.state.excessToken !== null;
+            },
+            release: () => this.releaseParked(entry),
+        };
+        return entry;
+    }
+
+    private releaseParked(entry: IParkedEntry) {
+        const state = entry.state;
+        if (state.kind === 'released') {
+            return false;
+        }
+        if (state.kind === 'staged') {
+            // The lane exited before its operation settled: nothing to park.
+            if (state.lease.stagedPark === entry) {
+                state.lease.stagedPark = undefined;
+            }
+            entry.state = {kind: 'released'};
+            return true;
+        }
+        this.detachEntry(entry);
+        entry.state = {kind: 'released'};
+        this.dispatch();
+        return true;
+    }
+
+    /** Removes `entry`'s own charge or attachment without admitting anything. */
+    private detachEntry(entry: IParkedEntry) {
+        const state = entry.state;
+        if (state.kind === 'standalone') {
+            this.removeMemoryCharge(state.token);
+        } else if (state.kind === 'attached') {
+            if (state.excessToken !== null) {
+                this.removeMemoryCharge(state.excessToken);
+            }
+            if (state.parent.attachments?.get(state.laneId) === entry) {
+                state.parent.attachments.delete(state.laneId);
+            }
+        } else {
+            return;
+        }
+        entry.state = {kind: 'released'};
+        this.parkedEntries.delete(entry.handle);
+    }
+
+    private getExcessBytes(entry: IParkedEntry) {
+        if (entry.state.kind !== 'attached' || entry.state.excessToken === null) {
+            return 0;
+        }
+        return this.active.get(entry.state.excessToken)?.resources.estimatedResidentBytes ?? 0;
+    }
+
+    /**
+     * A memory-only charge for a parked lane. It counts against the bulk
+     * static memory budget, takes no process, CPU or I/O slot, has no pending
+     * live allocation (the memory is already resident) and is kept apart from
+     * its owner's working-job limits.
+     */
+    private addMemoryCharge(source: Pick<IActiveJob, 'ownerId' | 'kind' | 'priority'>, bytes: number) {
+        const token = `parked-${++this.counter}`;
+        const charge: IActiveJob = {
+            ownerId: source.ownerId,
+            kind: `parked:${source.kind}`,
+            priority: source.priority,
+            admissionClass: 'bulk',
+            resources: memoryOnlyResources(bytes),
+            token,
+            lease: undefined as unknown as IJobBrokerLease,
+            grantedAt: this.now(),
+            pendingResidentBytes: 0,
+        };
+        charge.lease = {
+            token,
+            get resources() {
+                return {...charge.resources};
+            },
+            release: () => false,
+            shrink: () => false,
+        };
+        this.active.set(token, charge);
+        this.accountLease(charge, addResources);
+        return token;
+    }
+
+    private removeMemoryCharge(token: string) {
+        const charge = this.active.get(token);
+        if (charge === undefined) {
+            return;
+        }
+        this.active.delete(token);
+        this.accountLease(charge, subtractResources);
+    }
+
+    private settleParkedMemory(active: IActiveJob) {
+        const staged = active.stagedPark;
+        active.stagedPark = undefined;
+        if (staged?.state.kind === 'staged') {
+            if (staged.bytes > 0) {
+                staged.state = {kind: 'standalone', token: this.addMemoryCharge(active, staged.bytes)};
+                this.parkedEntries.set(staged.handle, staged);
+            } else {
+                staged.state = {kind: 'released'};
+            }
+        }
+        const attachments = active.attachments;
+        active.attachments = undefined;
+        for (const entry of attachments?.values() ?? []) {
+            if (entry.state.kind !== 'attached' || entry.state.parent !== active) {
+                continue;
+            }
+            if (entry.state.excessToken !== null) {
+                this.removeMemoryCharge(entry.state.excessToken);
+            }
+            entry.state = entry.bytes > 0
+                ? {kind: 'standalone', token: this.addMemoryCharge(active, entry.bytes)}
+                : {kind: 'released'};
+            if (entry.state.kind === 'released') {
+                this.parkedEntries.delete(entry.handle);
+            }
+        }
+    }
+
+    /** Resident bytes of a live standalone token a queued request resumes, else zero. */
+    private getCarriedBytes(request: Pick<IJobBrokerRequest, 'resumeParked'>) {
+        if (request.resumeParked === undefined) {
+            return 0;
+        }
+        const entry = this.parkedEntries.get(request.resumeParked);
+        return entry?.state.kind === 'standalone' ? entry.bytes : 0;
+    }
+
+    /**
+     * The queued request as admission sees it: a resume asks only for growth
+     * above the bytes its lane already holds, statically and in live memory.
+     */
+    private toAdmissionView(queued: IQueuedJob): IQueuedJob {
+        const carried = this.getCarriedBytes(queued.request);
+        const attached = queued.request.resumeParked;
+        const bytes = queued.request.resources.estimatedResidentBytes;
+        const staticBytes = attached?.attached ? Math.max(bytes, attached.bytes) : Math.max(0, bytes - carried);
+        if (staticBytes === bytes) {
+            return queued;
+        }
+        return {
+            ...queued,
+            request: {
+                ...queued.request,
+                resources: {
+                    ...queued.request.resources,
+                    estimatedResidentBytes: staticBytes,
+                },
+            },
+        };
     }
 
     // Active leases represent live OS resources that remain charged until their
@@ -576,7 +952,23 @@ export class JobBroker {
             queued: this.queue.length,
             used: {...this.usedResources},
             usedBulk: {...this.usedBulkResources},
+            parked: this.getParkedSnapshot(),
         };
+    }
+
+    private getParkedSnapshot() {
+        let standaloneBytes = 0;
+        let attachedBytes = 0;
+        let tokens = 0;
+        for (const entry of this.parkedEntries.values()) {
+            tokens += 1;
+            if (entry.state.kind === 'standalone') {
+                standaloneBytes += entry.bytes;
+            } else if (entry.state.kind === 'attached') {
+                attachedBytes += entry.bytes;
+            }
+        }
+        return {tokens, standaloneBytes, attachedBytes};
     }
 
     private shrink(token: string, resources: IJobResourceVector) {
@@ -608,7 +1000,25 @@ export class JobBroker {
         return true;
     }
 
+    // A release or reclaimer that runs while admission is already deciding
+    // only asks for one more pass, so admission never runs inside itself.
     private dispatch() {
+        if (this.dispatching) {
+            this.dispatchRequested = true;
+            return;
+        }
+        this.dispatching = true;
+        try {
+            do {
+                this.dispatchRequested = false;
+                this.dispatchPass();
+            } while (this.dispatchRequested);
+        } finally {
+            this.dispatching = false;
+        }
+    }
+
+    private dispatchPass() {
         while (this.queue.length > 0) {
             const memoryInfo = this.readCurrentSystemMemoryInfo();
             const pendingBytes = this.reconcilePendingMemory(memoryInfo);
@@ -616,6 +1026,7 @@ export class JobBroker {
             if (selection.index < 0) {
                 let shouldPollLiveMemory = selection.shouldPollLiveMemory;
                 if (!this.reclaimingMemory && this.memoryReclaimers.size > 0 && selection.shortOfMemory) {
+                    const usedBeforeReclaim = this.usedResources;
                     this.reclaimingMemory = true;
                     try {
                         for (const reclaim of Array.from(this.memoryReclaimers)) {
@@ -634,11 +1045,16 @@ export class JobBroker {
                     } finally {
                         this.reclaimingMemory = false;
                     }
+                    // The recheck below covers what the reclaimers released.
+                    this.dispatchRequested = false;
                     if (this.queue.length === 0) {
                         this.clearMemoryPressureTimer();
                         return;
                     }
-                    if (memoryInfo !== null) {
+                    // A reclaimer that released a parked charge synchronously
+                    // changed static usage, which matters even without OS
+                    // memory information.
+                    if (memoryInfo !== null || this.usedResources !== usedBeforeReclaim) {
                         const updatedMemoryInfo = this.readCurrentSystemMemoryInfo();
                         const updatedPendingBytes = this.reconcilePendingMemory(updatedMemoryInfo);
                         const rechecked = this.findNextGrantable(updatedMemoryInfo, updatedPendingBytes);
@@ -659,14 +1075,28 @@ export class JobBroker {
             next.removeAbortListener();
             const token = `job-${next.id}`;
             let released = false;
+            const {resumeParked, ...request} = next.request;
             const active: IActiveJob = {
-                ...next.request,
+                ...request,
                 resources: {...next.request.resources},
                 token,
                 lease: undefined as unknown as IJobBrokerLease,
                 grantedAt: this.now(),
                 pendingResidentBytes: next.request.resources.estimatedResidentBytes,
             };
+            const resumeEntry = resumeParked === undefined ? undefined : this.parkedEntries.get(resumeParked);
+            if (resumeEntry?.handle.live) {
+                // The parked charge becomes part of the working charge in this
+                // step; only growth above it is a new pending allocation.
+                const carried = resumeEntry.bytes;
+                this.detachEntry(resumeEntry);
+                if (next.preserveOnAbort) {
+                    resumeEntry.state = {kind: 'staged', lease: active};
+                    active.stagedPark = resumeEntry;
+                }
+                active.resources.estimatedResidentBytes = Math.max(active.resources.estimatedResidentBytes, carried);
+                active.pendingResidentBytes = Math.max(0, next.request.resources.estimatedResidentBytes - carried);
+            }
             const lease: IJobBrokerLease = {
                 token,
                 get resources() {
@@ -810,7 +1240,7 @@ export class JobBroker {
     }
 
     private getLiveMemoryHeadroomBytes(
-        request: Pick<IJobBrokerRequest, 'admissionClass' | 'resources'>,
+        request: Pick<IJobBrokerRequest, 'admissionClass' | 'resources' | 'resumeParked'>,
         memoryInfo: ISystemMemoryInfo | null,
         forLeafEscape = false,
     ) {
@@ -828,7 +1258,7 @@ export class JobBroker {
     }
 
     private fitsLiveMemory(request: IJobBrokerRequest, memoryInfo: ISystemMemoryInfo | null, pendingBytes: number) {
-        const bytes = request.resources.estimatedResidentBytes;
+        const bytes = request.resources.estimatedResidentBytes - (request.resumeParked?.attached ? request.resumeParked.bytes : 0);
         if (bytes <= 0 || memoryInfo === null) {
             return true;
         }
@@ -836,16 +1266,18 @@ export class JobBroker {
     }
 
     private fitsLeafLiveMemory(request: IJobBrokerRequest, memoryInfo: ISystemMemoryInfo | null, pendingBytes: number) {
-        const bytes = request.resources.estimatedResidentBytes;
+        const bytes = request.resources.estimatedResidentBytes - (request.resumeParked?.attached ? request.resumeParked.bytes : 0);
         if (bytes <= 0 || memoryInfo === null) {
             return true;
         }
         return pendingBytes + bytes <= this.getLiveMemoryHeadroomBytes(request, memoryInfo, true);
     }
 
-    private isHeavyInteractiveRequest(request: Pick<IJobBrokerRequest, 'admissionClass' | 'resources'>) {
+    private isHeavyInteractiveRequest(request: Pick<IJobBrokerRequest, 'admissionClass' | 'resources' | 'resumeParked'>) {
         return request.admissionClass === 'interactive'
-            && request.resources.estimatedResidentBytes > this.maxInteractiveJobResources.estimatedResidentBytes;
+            // The queue uses incremental bytes for fit but the whole working set sets the memory class.
+            && request.resources.estimatedResidentBytes + this.getCarriedBytes(request)
+                > this.maxInteractiveJobResources.estimatedResidentBytes;
     }
 
     /**
@@ -856,7 +1288,7 @@ export class JobBroker {
      * slots from `interactiveReserve` while staying within the bulk static
      * memory/I/O budgets (`capacity`) and the bulk live-memory floor.
      */
-    private usesBulkMemoryAndIoBudget(request: Pick<IJobBrokerRequest, 'admissionClass' | 'resources'>) {
+    private usesBulkMemoryAndIoBudget(request: Pick<IJobBrokerRequest, 'admissionClass' | 'resources' | 'resumeParked'>) {
         return request.admissionClass !== 'interactive' || this.isHeavyInteractiveRequest(request);
     }
 
@@ -910,20 +1342,21 @@ export class JobBroker {
      * live headroom permits it to run.
      */
     private findNextGrantable(memoryInfo: ISystemMemoryInfo | null, pendingBytes: number) {
+        const queue = this.queue.map(queued => this.toAdmissionView(queued));
         let waitingIndex = -1;
-        for (let index = 0; index < this.queue.length; index += 1) {
-            const candidate = this.queue[index];
+        for (let index = 0; index < queue.length; index += 1) {
+            const candidate = queue[index];
             if (!candidate || this.isOwnerLimited(candidate.request) || this.isHeavyInteractiveBurstLimited(candidate.request)) {
                 continue;
             }
-            const waiting = waitingIndex >= 0 ? this.queue[waitingIndex] : undefined;
+            const waiting = waitingIndex >= 0 ? queue[waitingIndex] : undefined;
             if (!waiting || this.compareQueued(candidate, waiting) < 0) {
                 waitingIndex = index;
             }
         }
         let shouldPollLiveMemory = false;
         let shortOfMemory = false;
-        const waiting = waitingIndex >= 0 ? this.queue[waitingIndex] : undefined;
+        const waiting = waitingIndex >= 0 ? queue[waitingIndex] : undefined;
         if (waiting) {
             const waitingGrant = this.evaluateGrant(waiting.request, memoryInfo, pendingBytes);
             if (waitingGrant.grantable) {
@@ -933,8 +1366,8 @@ export class JobBroker {
             shortOfMemory ||= waitingGrant.shortOfMemory;
         }
         let bestIndex = -1;
-        for (let index = 0; index < this.queue.length; index += 1) {
-            const candidate = this.queue[index];
+        for (let index = 0; index < queue.length; index += 1) {
+            const candidate = queue[index];
             if (!candidate || index === waitingIndex) {
                 continue;
             }
@@ -952,7 +1385,7 @@ export class JobBroker {
                     continue;
                 }
             }
-            const best = bestIndex >= 0 ? this.queue[bestIndex] : undefined;
+            const best = bestIndex >= 0 ? queue[bestIndex] : undefined;
             if (!best || this.compareQueued(candidate, best) < 0) {
                 bestIndex = index;
             }

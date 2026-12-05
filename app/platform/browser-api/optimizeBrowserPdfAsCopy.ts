@@ -2,6 +2,7 @@ import type {
     IDocumentMutationRevisionOptions,
     IPdfOptimizeCandidateResult,
     IPdfOptimizeDiagnostics,
+    IPdfOptimizeDraftSample,
     IPdfOptimizeInspection,
     IPdfOptimizeOptions,
     IPdfOptimizePreviewPair,
@@ -9,6 +10,7 @@ import type {
     IPdfOptimizeResult,
 } from '@contracts/electronApiDocuments';
 import {
+    PDF_OPTIMIZE_DRAFT_MAX_DIMENSION,
     PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS,
     PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
     PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
@@ -505,7 +507,7 @@ function compactFailure(fileName: string, error: unknown) {
  */
 async function compactCandidate(input: Blob, settings: IResolvedPdfOptimizeSettings, run: IOptimizeRun, scratch: OptimizeScratch) {
     const flags = {compressStreams: settings.qpdf.compressStreams, linearize: settings.qpdf.linearize};
-    const options = {timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, signal: run.signal};
+    const options = {timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, signal: run.signal, priority: 'batch' as const};
     const assertRewrote = (result: {exitCode: number; stderr: string; output: Blob | Uint8Array | null}) => {
         const size = result.output instanceof Blob ? result.output.size : (result.output?.byteLength ?? 0);
         if (!isQpdfSuccessExitCode(result.exitCode) || size === 0) {
@@ -1077,6 +1079,40 @@ async function renderPreviewPage(page: IPdfPage, scale: number, width: number, h
         throw new Error('Optimize preview rendered no page');
     }
     return encoded.png;
+}
+
+/** Captures a single page of the checked source without staging a PDF. */
+export async function captureBrowserPdfOptimizeDraftSample(
+    path: TDocumentRef,
+    pageNumber: number,
+    revisionToken: TRevisionToken,
+    signal: AbortSignal,
+): Promise<IPdfOptimizeDraftSample | null> {
+    const {blob} = await browserDocumentStore.readableRevision(path, {token: revisionToken});
+    const pdf = await loadBrowserPdfjsDocument(blob, {signal});
+    let sample: IPdfOptimizeDraftSample;
+    try {
+        if (pageNumber > pdf.numPages) {
+            return null;
+        }
+        const page = await pdf.getPage(pageNumber);
+        try {
+            const base = page.getViewport({scale: 1});
+            const cap = PDF_OPTIMIZE_DRAFT_MAX_DIMENSION;
+            const scale = Math.min(300 / 72, cap / Math.max(base.width, base.height, 1));
+            const width = Math.max(1, Math.min(cap, Math.floor(base.width * scale)));
+            const height = Math.max(1, Math.min(cap, Math.floor(base.height * scale)));
+            const png = await renderPreviewPage(page, scale, width, height, signal);
+            sample = {pageNumber, dpi: scale * 72, width, height, png};
+        } finally {
+            page.cleanup();
+        }
+    } finally {
+        await pdf.loadingTask.destroy().catch(() => undefined);
+    }
+    signal.throwIfAborted();
+    await browserDocumentStore.assertDocumentRevisionCurrent(path, revisionToken);
+    return signal.aborted || sample.png.byteLength > PDF_OPTIMIZE_PREVIEW_MAX_BYTES ? null : sample;
 }
 
 /**

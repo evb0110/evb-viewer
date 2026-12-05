@@ -6,6 +6,7 @@ import {app, BrowserWindow, type Session} from 'electron';
 import {PDF_RASTER_HOST_ORIGIN} from '@electron/pdf/pdfRasterHost';
 import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
+import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createRasterPrintHtmlPath} from '@electron/utils/printHandoff';
 import {isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime} from '@electron/utils/processIdentity';
@@ -292,7 +293,7 @@ async function runHarness() {
                 pdftoppmInvocations: activeCasePdftoppmInvocations,
                 exclusiveFromSiblingViewer: exclusive,
                 allRasterRenderersExited: allExited,
-                brokerActiveAfter: mainJobBroker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             };
         } finally {
             if (surface !== null) {
@@ -384,7 +385,7 @@ async function runHarness() {
             rasterWindowsCreated: activeCaseWindows.length,
             pdftoppmInvocations: activeCasePdftoppmInvocations,
             allRasterRenderersExited: cancelAllExited,
-            brokerActiveAfter: mainJobBroker.getSnapshot().active,
+            brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             leakedWorkDirCount: leakedWorkDirs.length,
         };
 
@@ -396,7 +397,7 @@ async function runHarness() {
                     siblingPid,
                     cases: caseResults,
                     cancelResult,
-                    finalBrokerActive: mainJobBroker.getSnapshot().active,
+                    finalBrokerActive: countWorkingJobLeases(mainJobBroker.getSnapshot()),
                 },
                 null,
                 2,

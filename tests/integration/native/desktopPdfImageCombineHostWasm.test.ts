@@ -22,7 +22,7 @@ import {join, resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {PDFDocument} from 'pdf-lib';
 import UTIF from 'utif';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, describe, expect, inject, it} from 'vitest';
 import {buildTiffImageIfd, writeClassicUncompressedIfds} from '@pdf-core';
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
 import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
@@ -1408,14 +1408,16 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
                         }),
                     );
                 },
-                createWorker: (script, workerOptions) => {
+                createWorker: (fileName, workerOptions) => {
+                    expect(fileName).toBe(join(inject('imageCombineWorkerDir'), 'pdf-image-combine-prepare-worker.js'));
+                    expect(workerOptions.eval).toBeUndefined();
                     spawnedCount += 1;
                     if (spawnedCount === 2) {
                         const err = new Error('Simulated ERR_WORKER_INIT_FAILED on worker #2');
                         (err as NodeJS.ErrnoException).code = 'ERR_WORKER_INIT_FAILED';
                         throw err;
                     }
-                    const worker = new Worker(script, workerOptions);
+                    const worker = new Worker(fileName, workerOptions);
                     worker.once('exit', () => {
                         firstWorkerExited = true;
                     });

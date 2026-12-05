@@ -1,3 +1,4 @@
+import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import {Window} from 'happy-dom';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import {PDF_OCR_TEXT_VISIBILITY_FORMAT, PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION} from '@contracts/pdfOcrTextVisibility';
@@ -216,6 +217,43 @@ describe('browserPageOpsWorkerClient', () => {
         await vi.runOnlyPendingTimersAsync();
         vi.useRealTimers();
         vi.unstubAllGlobals();
+    });
+
+    it.each([true, false])('classifies a typed PageOps failure with trapped=%s without changing its data', async (trapped) => {
+        wasmJobTelemetryRing.clear();
+        FakeWorker.autoRespond = false;
+        const data = {status: 'failed', error: {code: trapped ? 'panic' : 'corrupt-xref', message: 'private source'}};
+        const trap = trapped ? {functionIndex: 2, moduleOffset: 64} : null;
+        FakeWorker.onPostMessage = (worker) => {
+            worker.dispatchMessage({
+                id: workerRequestId(worker),
+                type: 'pageStructure',
+                ok: true,
+                data,
+                telemetry: {phases: {executeMs: 2}, trapped, trap},
+            });
+        };
+        const result = runBrowserPageOpsWorkerRequest(
+            'pageStructure',
+            {
+                edit: {kind: 'delete', pages: [1]},
+                sources: [new Blob(['PDF'])],
+                output: null,
+            },
+            {dedicated: true},
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(result).resolves.toEqual(data);
+        expect(wasmJobTelemetryRing.snapshot()).toMatchObject([
+            {
+                engine: 'page-ops',
+                host: 'browser',
+                outcome: trapped ? 'trap' : 'native-error',
+                trap,
+                phases: {executeMs: 2, releaseMs: expect.any(Number)},
+            },
+        ]);
+        expect(JSON.stringify(wasmJobTelemetryRing.snapshot())).not.toContain('private source');
     });
 
     it('lets strict conformance use its ten-minute bound and terminates it at that bound', async () => {

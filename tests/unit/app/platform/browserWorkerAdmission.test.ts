@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {BrowserHeavyWorkerAdmission, resolveBrowserHeavyWorkerLimit} from '@app/platform/browser-api/browserWorkerAdmission';
 
 const FIREFOX_DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0';
@@ -9,6 +9,33 @@ const SAFARI_IOS_UA =
 const CHROME_DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
 
 describe('browserHeavyWorkerAdmission', () => {
+    it('keeps the interactive reserve free and reclaims an active panel prewarm on demand', () => {
+        const admission = new BrowserHeavyWorkerAdmission(() => 2);
+        const releaseBatch = admission.tryAcquire('ocr', 'batch')!;
+        expect(admission.tryAcquirePanelPrewarm(() => {})).toBeNull();
+        releaseBatch();
+
+        const prewarm = admission.tryAcquirePanelPrewarm(() => prewarm?.release());
+        expect(prewarm?.state).toBe('active');
+        expect(admission.tryAcquirePanelPrewarm(() => {})).toBeNull();
+        const releaseForeground = admission.tryAcquire('search')!;
+        expect(prewarm?.state).toBe('released');
+        expect(admission.snapshot()).toMatchObject({active: 1, activeResidentBytes: 0});
+        releaseForeground();
+    });
+
+    it('evicts a parked panel module when real weighted work needs its memory', async () => {
+        const admission = new BrowserHeavyWorkerAdmission(() => 2);
+        const drop = () => prewarm?.release();
+        const prewarm = admission.tryAcquirePanelPrewarm(drop);
+        prewarm?.park(64 * 1024 * 1024, drop);
+
+        const lane = await admission.acquireLane({category: 'qpdf', estimateBytes: 512 * 1024 * 1024});
+        expect(prewarm?.state).toBe('released');
+        expect(admission.snapshot()).toMatchObject({active: 1, parkedResidentBytes: 0, parkedLanes: 0});
+        lane.release();
+    });
+
     it('scales aggregate heavy-worker limits across Chromium, Firefox, WebKit, and constrained devices', () => {
         // Explicit low memory, mobile, or low CPU stay at 2 (1 batch + 1 interactive reserve).
         expect(resolveBrowserHeavyWorkerLimit({deviceMemory: 4, hardwareConcurrency: 16, userAgent: CHROME_DESKTOP_UA})).toBe(2);
@@ -350,5 +377,131 @@ describe('browserHeavyWorkerAdmission', () => {
             release();
         }
         expect(admission.snapshot().active).toBe(0);
+    });
+});
+
+const MIB = 1024 ** 2;
+
+describe('weighted browser worker admission', () => {
+    it('shares slots with OCR and PageOps and reserves a slot and 256 MiB from batch work', async () => {
+        const admission = new BrowserHeavyWorkerAdmission(() => 3);
+        const ocr = await admission.acquire({category: 'ocr', priority: 'batch'});
+        const combine = await admission.acquireLane({category: 'pdf-image-combine', priority: 'batch', estimateBytes: 900 * MIB});
+        expect(combine.residentBytes).toBe(512 * MIB);
+
+        const djvu = admission.acquireLane({category: 'djvu', priority: 'batch', estimateBytes: 64 * MIB});
+        const qpdf = await admission.acquireLane({category: 'qpdf', estimateBytes: 256 * MIB});
+        const pageOps = admission.acquire({category: 'page-ops', priority: 'interactive'});
+        expect(admission.snapshot()).toMatchObject({
+            limit: 3,
+            residentBudgetBytes: 768 * MIB,
+            activeResidentBytes: 768 * MIB,
+            active: 3,
+            activeByCategory: {ocr: 1, 'pdf-image-combine': 1, qpdf: 1, djvu: 0, 'page-ops': 0},
+            queuedBatch: 1,
+            queuedInteractive: 1,
+        });
+
+        ocr();
+        const releasePageOps = await pageOps;
+        expect(admission.snapshot()).toMatchObject({active: 3, queuedBatch: 1, queuedInteractive: 0});
+        qpdf.release();
+        // Free slots alone cannot admit another batch when the byte ceiling is full.
+        releasePageOps();
+        expect(admission.snapshot()).toMatchObject({active: 1, queuedBatch: 1});
+        combine.release();
+        (await djvu).release();
+        expect(admission.snapshot()).toMatchObject({active: 0, queuedBatch: 0, activeResidentBytes: 0});
+    });
+
+    it('runs an oversized interactive request alone after reclaiming idle workers', async () => {
+        const admission = new BrowserHeavyWorkerAdmission(() => 2);
+        const parked = await admission.acquireLane({category: 'qpdf', estimateBytes: 64 * MIB});
+        const reclaim = vi.fn(() => parked.release());
+        parked.park(64 * MIB, reclaim);
+        const running = await admission.acquireLane({category: 'djvu', estimateBytes: 64 * MIB});
+        const oversized = admission.acquireLane({category: 'pdf-image-combine', estimateBytes: 600 * MIB});
+        expect(admission.snapshot()).toMatchObject({active: 1, queuedInteractive: 1});
+        running.release();
+        const exclusive = await oversized;
+        expect(reclaim).toHaveBeenCalledTimes(1);
+        expect(admission.snapshot()).toMatchObject({active: 1, activeResidentBytes: 600 * MIB, parkedResidentBytes: 0});
+        const next = admission.acquireLane({category: 'qpdf', estimateBytes: 1});
+        expect(admission.snapshot().queuedInteractive).toBe(1);
+        exclusive.release();
+        (await next).release();
+    });
+
+    it('reclaims the oldest unprotected idle lane and preserves the younger lane for warm growth', async () => {
+        const admission = new BrowserHeavyWorkerAdmission(() => 2);
+        const viewer = await admission.acquireLane({category: 'djvu', estimateBytes: 128 * MIB});
+        viewer.park(128 * MIB);
+        const oldest = await admission.acquireLane({category: 'qpdf', estimateBytes: 64 * MIB});
+        const oldestReclaim = vi.fn(() => oldest.release());
+        oldest.park(64 * MIB, oldestReclaim);
+        const youngest = await admission.acquireLane({category: 'pdf-image-combine', estimateBytes: 64 * MIB});
+        const youngestReclaim = vi.fn(() => youngest.release());
+        youngest.park(64 * MIB, youngestReclaim);
+
+        const qpdf = await admission.acquireLane({category: 'qpdf', estimateBytes: 320 * MIB});
+        expect(oldestReclaim).toHaveBeenCalledTimes(1);
+        expect(youngestReclaim).not.toHaveBeenCalled();
+        expect(viewer.state).toBe('parked');
+        expect(admission.snapshot()).toMatchObject({activeResidentBytes: 320 * MIB, parkedResidentBytes: 192 * MIB});
+
+        const controller = new AbortController();
+        const resume = admission.acquireLane({
+            category: 'pdf-image-combine',
+            estimateBytes: 80 * MIB,
+            resume: youngest,
+            signal: controller.signal,
+        });
+        expect(youngest.pinned).toBe(true);
+        expect(youngestReclaim).not.toHaveBeenCalled();
+        const canceled = expect(resume).rejects.toMatchObject({name: 'AbortError'});
+        controller.abort();
+        await canceled;
+        expect(youngest).toMatchObject({state: 'parked', residentBytes: 64 * MIB, pinned: false});
+
+        qpdf.release();
+        expect(await admission.acquireLane({category: 'pdf-image-combine', estimateBytes: 80 * MIB, resume: youngest})).toBe(youngest);
+        expect(admission.snapshot()).toMatchObject({activeResidentBytes: 80 * MIB, parkedResidentBytes: 128 * MIB});
+        youngest.report(400 * MIB);
+        expect(admission.snapshot().activeResidentBytes).toBe(400 * MIB);
+        youngest.park(400 * MIB, youngestReclaim);
+        expect(admission.snapshot()).toMatchObject({active: 0, activeResidentBytes: 0, parkedResidentBytes: 528 * MIB});
+        youngest.release();
+        viewer.release();
+    });
+
+    it.each(['abort', 'pagehide'])('restores a warm grant interrupted by %s before continuation', async (interrupt) => {
+        const fakeWindow = new EventTarget();
+        vi.stubGlobal('window', fakeWindow);
+        try {
+            const admission = new BrowserHeavyWorkerAdmission(() => 1);
+            const parked = await admission.acquireLane({category: 'qpdf', estimateBytes: 64 * MIB});
+            parked.park(64 * MIB);
+            const release = await admission.acquire({category: 'page-ops', priority: 'interactive'});
+            const controller = new AbortController();
+            const wait = admission.acquireLane({category: 'qpdf', estimateBytes: 128 * MIB, resume: parked, signal: controller.signal});
+            const rejection = expect(wait).rejects.toMatchObject(
+                interrupt === 'abort' ? {name: 'AbortError'} : {code: 'BROWSER_WORKER_RESET'},
+            );
+            release();
+            if (interrupt === 'abort') {
+                controller.abort();
+            } else {
+                fakeWindow.dispatchEvent(new Event('pagehide'));
+            }
+            await rejection;
+            expect(parked).toMatchObject({state: 'parked', residentBytes: 64 * MIB, pinned: false});
+            expect(admission.snapshot()).toMatchObject({active: 0, queuedInteractive: 0, activeResidentBytes: 0});
+            const next = await admission.acquireLane({category: 'qpdf', estimateBytes: 128 * MIB, resume: parked});
+            expect(next).toBe(parked);
+            expect(admission.snapshot()).toMatchObject({active: 1, parkedResidentBytes: 0, activeResidentBytes: 128 * MIB});
+            next.release();
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

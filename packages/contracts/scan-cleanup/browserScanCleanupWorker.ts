@@ -82,6 +82,7 @@ export type TBrowserScanCleanupWorkerRequest = {
         id: number;
         type: K;
         payload: IBrowserScanCleanupWorkerRequestMap[K];
+        requireEngineIdentity?: boolean;
     };
 }[TBrowserScanCleanupWorkerRequestType];
 
@@ -98,6 +99,7 @@ export function parseBrowserScanCleanupWorkerRequest(value: unknown): TBrowserSc
     if (
         !isRecord(value) ||
         !isSafeWorkerRequestId(value.id) ||
+        (value.requireEngineIdentity !== undefined && typeof value.requireEngineIdentity !== 'boolean') ||
         !isRecord(value.payload) ||
         !(BROWSER_SCAN_CLEANUP_WORKER_REQUEST_TYPES as readonly unknown[]).includes(value.type)
     ) {

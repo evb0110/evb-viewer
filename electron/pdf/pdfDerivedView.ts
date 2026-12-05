@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, statfs, writeFile} from 'node:fs/promises';
+import {chmod, lstat, mkdir, mkdtemp, realpath, rm, stat, statfs} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 import * as v from 'valibot';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
@@ -10,6 +10,12 @@ import {
 } from '@contracts/pdfPageOpsWire.generated';
 import {isErrnoException} from '@contracts/runtimeGuards';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import type {TDesktopPageOpsKind, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {
+    runDesktopPageOpsWasm,
+    type IRunDesktopPageOpsWasmOptions,
+    type TRunDesktopPageOps,
+} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runNativeToolCommand, type IRunNativeToolCommandOptions} from '@electron/native-tools/runNativeToolCommand';
 import {readPdfNativePageGeometry, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
 import {
@@ -93,6 +99,7 @@ export interface ICreatePdfDerivedViewOptions {
     timeoutMs?: number;
     /** Optional test hooks for page-ops execution or filesystem free-space probes. */
     runCommand?: typeof runNativeToolCommand;
+    runPageOps?: TRunDesktopPageOps;
     pageOpsBinaryPath?: string | null;
     readFreeSpaceBytes?: (dirPath: string) => Promise<number | null>;
 }
@@ -481,19 +488,26 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
         };
     }
 
-    const baseRunCommand = options.runCommand ?? runNativeToolCommand;
-    const runTrackedPageOps = (command: string, args: string[], cmdOptions: IRunNativeToolCommandOptions = {}) => {
+    const trackedRunOptions = <TOptions extends {onTerminationProof?: TTerminationProofSink}>(cmdOptions: TOptions): TOptions => {
         const outerProof = cmdOptions.onTerminationProof;
-        const combinedProof: TTerminationProofSink = (proof) => {
-            trackPageOpsProof(proof);
-            outerProof?.(proof);
-        };
-        return baseRunCommand(command, args, {
+        return {
             ...cmdOptions,
             ...(effectiveBrokerRun === undefined ? {} : {brokerRun: effectiveBrokerRun}),
-            onTerminationProof: combinedProof,
-        });
+            onTerminationProof: (proof: Promise<boolean>) => {
+                trackPageOpsProof(proof);
+                outerProof?.(proof);
+            },
+        };
     };
+    // PW-09b: the page-size reader still speaks argv through the Scan Cleanup core.
+    const baseRunCommand = options.runCommand ?? runNativeToolCommand;
+    const runTrackedPageOps = (command: string, args: string[], cmdOptions: IRunNativeToolCommandOptions = {}) =>
+        baseRunCommand(command, args, trackedRunOptions(cmdOptions));
+    const runPageOps: TRunDesktopPageOps = options.runPageOps ?? runDesktopPageOpsWasm;
+    const runTrackedTypedPageOps = <K extends TDesktopPageOpsKind>(
+        request: TDesktopPageOpsRequest<K>,
+        cmdOptions: IRunDesktopPageOpsWasmOptions = {},
+    ) => runPageOps(pageOpsBinary, request, trackedRunOptions(cmdOptions));
 
     const assertOriginalSourceCurrent = async () => {
         await options.assertRevisionCurrent?.();
@@ -552,16 +566,8 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             }
             await assertOriginalSourceCurrent();
 
-            const pagesFilePath = join(stageDir, 'pages.txt');
-            await writeFile(pagesFilePath, `${selectedPages.join('\n')}\n`, {
-                encoding: 'utf8',
-                mode: 0o600,
-                flag: 'wx',
-            });
-
-            await runTrackedPageOps(
-                pageOpsBinary,
-                ['remove-crop', '--input', resolvedSourcePath, '--pages-file', pagesFilePath, '--output', stagedPdfPath],
+            await runTrackedTypedPageOps(
+                {kind: 'removeCrop', inputPath: resolvedSourcePath, outputPath: stagedPdfPath, pages: selectedPages},
                 {
                     timeoutMs,
                     commandLabel: 'evb-pdf-page-ops(remove-crop)',
@@ -582,20 +588,22 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
                 runCommand: runTrackedPageOps,
             });
             verifyRemoveCropGeometry(sourcePages, stagedPages, selectedPageSet);
-            await rm(pagesFilePath, {force: true}).catch(() => undefined);
             await assertOriginalSourceCurrent();
             const recheckedStageWitness = await readFileIdentity(stagedPdfPath);
             if (!isSameFileIdentity(recheckedStageWitness, finalWitness)) {
                 throw new PdfDerivedViewError('SOURCE_REPLACED', 'Staged remove-crop PDF changed during verification');
             }
         } else {
-            const sidecarPath = `${stagedPdfPath}.decrypt.json`;
+            let outcome: unknown;
             try {
-                await runTrackedPageOps(pageOpsBinary, ['decrypt', '--input', resolvedSourcePath, '--output', stagedPdfPath], {
-                    timeoutMs,
-                    commandLabel: 'evb-pdf-page-ops(decrypt)',
-                    ...(options.signal === undefined ? {} : {signal: options.signal}),
-                });
+                outcome = await runTrackedTypedPageOps(
+                    {kind: 'decrypt', inputPath: resolvedSourcePath, outputPath: stagedPdfPath},
+                    {
+                        timeoutMs,
+                        commandLabel: 'evb-pdf-page-ops(decrypt)',
+                        ...(options.signal === undefined ? {} : {signal: options.signal}),
+                    },
+                );
             } catch (error) {
                 const mapped = mapNativeDecryptError(error);
                 if (mapped !== null) {
@@ -608,17 +616,8 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             }
             await assertOriginalSourceCurrent();
 
-            let parsedSidecar: unknown;
-            try {
-                parsedSidecar = JSON.parse(await readFile(sidecarPath, 'utf8'));
-            } catch (error) {
-                throw new PdfDerivedViewError(
-                    'DECRYPT_RECEIPT_INVALID',
-                    `Failed to read decrypt outcome receipt: ${getErrorMessage(error)}`,
-                    {cause: error},
-                );
-            }
-            const receipt = parseDecryptOutcomeReceipt(parsedSidecar);
+            // A view of a rewritten document needs the revision it was encrypted with.
+            const receipt = parseDecryptOutcomeReceipt(outcome);
             if (receipt.outcome === 'opened') {
                 wasEncrypted = false;
                 encryptionRevision = null;

@@ -1,11 +1,8 @@
 /// <reference lib="webworker" />
 
-import {
-    BROWSER_OCR_ENGINE_REVISION,
-    parseBrowserOcrEngineRequest,
-    type IBrowserOcrEngineResult,
-    type TBrowserOcrRecognizeRequest,
-} from '@contracts/browserOcrEngine';
+import {parseBrowserOcrEngineRequest, type IBrowserOcrEngineResult, type TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
+import {BROWSER_OCR_ENGINE_GLUE_PATH, BROWSER_OCR_ENGINE_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
+import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
 import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
 import {isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
@@ -18,12 +15,10 @@ declare const self: DedicatedWorkerGlobalScope;
 
 const recognizeWithEngine = createTesseractEngine({
     loadEngine: async () => {
-        // Each revision's pair has its own immutable names (scripts/wasm-artifacts.mjs),
-        // so a deploy never pairs this module with another revision's binary.
-        const enginePath = `/wasm/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}`;
+        // Load the glue and binary from the same immutable cohort.
         const [imported, module] = await Promise.all([
-            import(/* @vite-ignore */ new URL(`${enginePath}.mjs`, self.location.href).href) as Promise<{default: TTesseractModuleFactory}>,
-            WebAssembly.compileStreaming(fetch(new URL(`${enginePath}.wasm`, self.location.href))),
+            import(/* @vite-ignore */ resolveWasmUrl(BROWSER_OCR_ENGINE_GLUE_PATH)) as Promise<{default: TTesseractModuleFactory}>,
+            compileWasmWithDeadline(resolveWasmUrl(BROWSER_OCR_ENGINE_WASM_PATH)),
         ]);
         return {
             factory: imported.default,
@@ -45,6 +40,9 @@ function recognize(payload: TBrowserOcrRecognizeRequest['payload']): Promise<IBr
 }
 
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
+    if (handlePrecompiledWasmModuleMessage(event.data)) {
+        return;
+    }
     const request = parseBrowserOcrEngineRequest(event.data);
     if (request === null || request.type !== 'recognize') {
         const id = getBrowserPageOpsWorkerRequestId(event.data);

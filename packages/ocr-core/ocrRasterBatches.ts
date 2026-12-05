@@ -6,6 +6,19 @@
  */
 export const OCR_RASTER_BATCH_CHUNK_SIZE = 6;
 
+/**
+ * Pages the first raster run of a job renders: small, so the first page
+ * reaches recognition after a short run while later runs render behind it.
+ */
+export const OCR_RASTER_FIRST_BATCH_MAX_PAGES = 2;
+
+/**
+ * Pages a later raster run renders when every page's geometry is known in
+ * advance, so its scratch peak is planned exactly. Pages whose geometry the
+ * host must probe keep `OCR_RASTER_BATCH_CHUNK_SIZE`.
+ */
+export const OCR_RASTER_STEADY_BATCH_MAX_PAGES = 10;
+
 export interface IOcrRasterBatchCandidate {
     pageNumber: number;
     /**
@@ -22,15 +35,18 @@ export interface IOcrRasterBatchCandidate {
 
 /**
  * Groups the pages left to render into raster batches: runs of consecutive
- * page numbers with one render key, at most `OCR_RASTER_BATCH_CHUNK_SIZE`
- * pages whose rasters together fit `scratchBudgetBytes`. Every page lands in
+ * page numbers with one render key, at most `maxPages` pages (by default
+ * `OCR_RASTER_BATCH_CHUNK_SIZE`) whose rasters together fit
+ * `scratchBudgetBytes`. Every page lands in
  * exactly one batch, in page order; a page that cannot share a run is a
  * batch of one.
  */
 export function planOcrRasterBatches<TPage extends IOcrRasterBatchCandidate>(
     pages: readonly TPage[],
     scratchBudgetBytes = Number.POSITIVE_INFINITY,
+    maxPages = OCR_RASTER_BATCH_CHUNK_SIZE,
 ): TPage[][] {
+    const pageCap = Math.max(1, Math.trunc(maxPages));
     const batches: TPage[][] = [];
     let current: TPage[] = [];
     let currentBytes = 0;
@@ -41,7 +57,7 @@ export function planOcrRasterBatches<TPage extends IOcrRasterBatchCandidate>(
             page.renderKey !== null &&
             previous.renderKey === page.renderKey &&
             page.pageNumber === previous.pageNumber + 1 &&
-            current.length < OCR_RASTER_BATCH_CHUNK_SIZE &&
+            current.length < pageCap &&
             currentBytes + page.rasterBytes <= scratchBudgetBytes;
         if (!joins && current.length > 0) {
             batches.push(current);

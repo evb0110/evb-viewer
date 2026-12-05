@@ -5,7 +5,7 @@
     >
         <div class="optimize-preview-toolbar">
             <USelectMenu
-                v-if="pageItems.length > 1"
+                v-if="!draft && pageItems.length > 1"
                 :model-value="pageNumber"
                 :items="pageItems"
                 value-key="value"
@@ -20,7 +20,11 @@
                 v-else
                 class="optimize-preview-page-label"
             >
-                {{ t('optimizePdf.preview.pageOption', {page: pageNumber}) }}
+                {{
+                    draft
+                        ? t('optimizePdf.preview.draftPage', {page: draft.pageNumber})
+                        : t('optimizePdf.preview.pageOption', {page: pageNumber})
+                }}
             </span>
 
             <div
@@ -62,6 +66,14 @@
                 </UButton>
             </div>
         </div>
+
+        <p
+            v-if="draft"
+            class="optimize-preview-page-label"
+        >
+            {{ t('optimizePdf.preview.draftSample') }}
+            <template v-if="draftUsesSavedRevision"> · {{ t('optimizePdf.preview.draftSavedRevision') }} </template>
+        </p>
 
         <div
             v-if="status === 'loading'"
@@ -170,12 +182,20 @@
 
 <script setup lang="ts">
 import type {IPdfOptimizePreviewPair} from '@contracts/electronApiDocuments';
+import type {IPdfOptimizeDraft} from '@app/types/pdfOptimizeDraft';
 import {BrowserLogger} from '@app/utils/browserLogger';
 
-const {pageNumbers, load} = defineProps<{
+const {
+    pageNumbers = [],
+    load,
+    draft,
+    draftUsesSavedRevision,
+} = defineProps<{
     /** Pages the reader may compare, first one shown first. */
-    pageNumbers: readonly number[];
-    load: (pageNumber: number) => Promise<IPdfOptimizePreviewPair | null>;
+    pageNumbers?: readonly number[];
+    load?: (pageNumber: number) => Promise<IPdfOptimizePreviewPair | null>;
+    draft?: IPdfOptimizeDraft;
+    draftUsesSavedRevision?: boolean;
 }>();
 
 const {t} = useTypedI18n();
@@ -268,8 +288,20 @@ function releaseImages() {
     }
 }
 
-function toPngUrl(png: Uint8Array) {
-    return URL.createObjectURL(new Blob([png.slice()], {type: 'image/png'}));
+function showImages(
+    geometry: Pick<IPreviewImages, 'pageNumber' | 'width' | 'height'>,
+    before: Uint8Array,
+    after: Uint8Array,
+    afterType: 'image/png' | 'image/jpeg',
+) {
+    images.value = {
+        pageNumber: geometry.pageNumber,
+        width: geometry.width,
+        height: geometry.height,
+        before: URL.createObjectURL(new Blob([before.slice()], {type: 'image/png'})),
+        after: URL.createObjectURL(new Blob([after.slice()], {type: afterType})),
+    };
+    status.value = 'ready';
 }
 
 async function loadPage(page: number) {
@@ -278,7 +310,7 @@ async function loadPage(page: number) {
     releaseImages();
     status.value = 'loading';
     try {
-        const pair = await load(page);
+        const pair = await load?.(page);
         if (generation !== loadGeneration) {
             return;
         }
@@ -286,14 +318,7 @@ async function loadPage(page: number) {
             status.value = 'unavailable';
             return;
         }
-        images.value = {
-            pageNumber: pair.pageNumber,
-            width: pair.width,
-            height: pair.height,
-            before: toPngUrl(pair.originalPng),
-            after: toPngUrl(pair.optimizedPng),
-        };
-        status.value = 'ready';
+        showImages(pair, pair.originalPng, pair.optimizedPng, 'image/png');
     } catch (error) {
         if (generation !== loadGeneration) {
             return;
@@ -312,7 +337,23 @@ function selectPage(value: number | undefined) {
     }
 }
 
-watch(pageNumber, (page) => void loadPage(page), {immediate: true});
+if (load) {
+    watch(pageNumber, (page) => void loadPage(page), {immediate: true});
+}
+watch(
+    () => draft,
+    (current) => {
+        if (current) {
+            releaseImages();
+            status.value = current.status;
+            if (current.frame) {
+                const {sample, jpeg} = current.frame;
+                showImages(sample, sample.png, jpeg, 'image/jpeg');
+            }
+        }
+    },
+    {immediate: true, flush: 'sync'},
+);
 
 onBeforeUnmount(() => {
     loadGeneration += 1;

@@ -4,11 +4,8 @@ import {
     type TNativeAnnotationDeleteEffects,
 } from '@contracts/nativePdfSaveReport';
 import {withContentReadLease} from '@electron/features/documents/main/documentFileReadHandlers';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {readFile, stat, writeFile} from 'fs/promises';
+import {stat} from 'fs/promises';
 import {performance} from 'perf_hooks';
-import {basename, dirname, join} from 'path';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfNativeMutationSet,
@@ -21,7 +18,8 @@ import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
 import {normalizePdfNativeModifiedAt, normalizePdfNativeAnnotationIdentityBindings} from '@pdf-core';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {SavePublicationError} from '@document-store/saveDocument';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {enqueueWorkingCopyMutation, type IWorkingCopyMutationOperation} from '@electron/file-access/workingCopyMutationQueue';
 import {
@@ -215,7 +213,6 @@ async function prepareNativeNoteMutation(options: {
     context: IDocumentsSenderIdContext;
     modifiedAt: ReturnType<typeof normalizePdfNativeModifiedAt>;
     mutationOperation: IWorkingCopyMutationOperation;
-    payloadFilePath: string;
     phaseTimings: INativeNotePhaseTiming[];
     targetPath: string;
 }) {
@@ -227,44 +224,23 @@ async function prepareNativeNoteMutation(options: {
     const identityBindings: Array<NonNullable<IPdfNativeNoteTextSaveResult['identityBindings']>[number]> = [];
     await measureNativeNotePhase(options.phaseTimings, 'native-command', () =>
         withLargePdfMutationAdmission(sourceBytes, options.mutationOperation.signal, async (signal) => {
-            for (const [chunkIndex, chunk] of mutationChunks.entries()) {
-                const payloadFilePath = join(
-                    dirname(options.payloadFilePath),
-                    chunkIndex === 0
-                        ? basename(options.payloadFilePath)
-                        : `${basename(options.payloadFilePath, '.json')}-${chunkIndex}.json`,
+            // Chunks append in order onto the document's own file; each reports its bindings in memory.
+            for (const chunk of mutationChunks) {
+                const nativePayload: TDesktopPageOpsMutations = await measureNativeNotePhase(options.phaseTimings, 'prepare-payload', () =>
+                    materializeNativeBinarySidecars(options.context, chunk),
                 );
-                await measureNativeNotePhase(options.phaseTimings, 'write-payload', async () => {
-                    const nativePayload = await materializeNativeBinarySidecars(options.context, chunk);
-                    await writeFile(payloadFilePath, JSON.stringify(nativePayload));
-                });
-                const identityBindingsFileName = needsBindings
-                    ? chunkIndex === 0
-                        ? 'identity-bindings.json'
-                        : `identity-bindings-${chunkIndex}.json`
-                    : undefined;
-                const run = (source?: string) =>
-                    runNativeToolCommand(
+                const run = (appearanceSourcePath?: string) =>
+                    runDesktopPageOpsWasm(
                         options.binaryPath,
-                        [
-                            'save-mutations',
-                            '--input',
-                            options.targetPath,
-                            '--output',
-                            options.targetPath,
-                            '--mutations-file',
-                            payloadFilePath,
-                            ...(source === undefined ? [] : ['--source', source]),
-                            ...(identityBindingsFileName
-                                ? ['--identity-bindings-file', join(dirname(payloadFilePath), identityBindingsFileName)]
-                                : []),
-                            '--annotation-ownership-cache',
-                            join(getAppTempDir(), 'annotation-ownership'),
-                            '--modified-at',
-                            options.modifiedAt,
-                            '--append',
-                            '--append-in-place',
-                        ],
+                        {
+                            kind: 'saveMutations',
+                            inputPath: options.targetPath,
+                            outputPath: options.targetPath,
+                            mutations: nativePayload,
+                            modifiedAt: options.modifiedAt,
+                            ...(appearanceSourcePath === undefined ? {} : {appearanceSourcePath}),
+                            mode: 'in-place',
+                        },
                         {
                             timeoutMs: PDF_NATIVE_MUTATION_TIMEOUT_MS,
                             commandLabel: 'evb-pdf-page-ops(save-mutations-working-copy)',
@@ -273,7 +249,7 @@ async function prepareNativeNoteMutation(options: {
                         },
                     );
                 const sourceRef = chunk.originalAppearanceSource;
-                await (sourceRef === undefined
+                const {report: rawReport} = await (sourceRef === undefined
                     ? run()
                     : withContentReadLease(sourceRef, () =>
                           runWithWorkingCopyReadBacking(sourceRef, (physicalPath) => run(physicalPath), {
@@ -281,12 +257,8 @@ async function prepareNativeNoteMutation(options: {
                           }),
                       ));
                 await measureNativeNotePhase(options.phaseTimings, 'assert-output', () => assertNativeOutputReady(options.targetPath));
-                if (identityBindingsFileName) {
-                    const report = await measureNativeNotePhase(options.phaseTimings, 'read-identity-bindings', async () =>
-                        parseNativePdfSaveReport(
-                            JSON.parse(await readFile(join(dirname(payloadFilePath), identityBindingsFileName), 'utf8')),
-                        ),
-                    );
+                if (needsBindings) {
+                    const report = parseNativePdfSaveReport(rawReport);
                     identityBindings.push(...report.identityBindings);
                     if (report.annotationDeleteEffects) {
                         deleteEffects.push(report.annotationDeleteEffects);
@@ -333,15 +305,13 @@ async function runNativeWorkingCopyCommand(
             try {
                 // Edits a Save carries build on the PDF as it is now: a changed one makes Save refuse and Save As rescue them.
                 const appendTargetPath = (targetPath = await prepareDocumentAppend(entry, true));
-                return await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (tempDir) => {
-                    const payloadFilePath = join(tempDir, 'mutations.json');
+                {
                     const prepared = await prepareNativeNoteMutation({
                         binaryPath,
                         mutations,
                         context,
                         modifiedAt,
                         mutationOperation,
-                        payloadFilePath,
                         phaseTimings,
                         targetPath: appendTargetPath,
                     });
@@ -379,7 +349,7 @@ async function runNativeWorkingCopyCommand(
                         ...(identityBindings === undefined ? {} : {identityBindings}),
                         ...(annotationDeleteEffects === undefined ? {} : {annotationDeleteEffects}),
                     };
-                });
+                }
             } catch (error) {
                 if (targetPath !== undefined) {
                     await discardDocumentAppend(entry, error);

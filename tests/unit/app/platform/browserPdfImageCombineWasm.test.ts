@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {deflateSync} from 'node:zlib';
@@ -1086,7 +1087,9 @@ describe('tryCombineImageInputsWithWasm', () => {
             status: 'success',
             data: new Uint8Array([9, 8, 7]),
         });
-        expect(fetchMock).toHaveBeenCalledWith('https://viewer.test/wasm/evb-pdf-image-combine.wasm', {signal: expect.any(AbortSignal)});
+        expect(fetchMock).toHaveBeenCalledWith(`https://viewer.test${browserWasmPath('evb-pdf-image-combine.wasm')}`, {
+            signal: expect.any(AbortSignal),
+        });
         expect(instantiateMock).toHaveBeenCalledTimes(1);
         expect(wasmMock.free).toHaveBeenCalledTimes(1);
         const request = wasmMock.capturedRequest();

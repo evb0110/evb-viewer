@@ -1,3 +1,5 @@
+import {useBrowserToolPanelPrewarm} from '@app/composables/useBrowserToolPanelPrewarm';
+import type {Ref} from 'vue';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceDocumentIdentity,
@@ -14,6 +16,7 @@ interface IDocumentWorkspaceScanCleanupSurfaceOptions {
     documentSession: IWorkspaceDocumentController;
     documentView: IWorkspaceDocumentView;
     closeAllDropdowns: () => void;
+    isActive: Readonly<Ref<boolean>>;
 }
 
 /** Which surface the tab shows, reader or Scan Cleanup; the tab's view state owns it. */
@@ -27,6 +30,7 @@ export const useDocumentWorkspaceScanCleanupSurface = (options: IDocumentWorkspa
                 surfaceMode,
             }),
     });
+    useBrowserToolPanelPrewarm('scan-cleanup', () => options.isActive.value && surfaceMode.value === 'scan-cleanup');
     const scanCleanupSessionState = computed(() => documentView.viewState.value.scanCleanup ?? null);
     // Set once the lazily loaded cleanup surface has painted, so the reader
     // stays laid out underneath until then.

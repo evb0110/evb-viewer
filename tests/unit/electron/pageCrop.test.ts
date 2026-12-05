@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type * as TViMockJobBroker from '@electron/resources/jobBroker';
 import {mkdtemp, readFile, rm, truncate, writeFile} from 'fs/promises';
 import {tmpdir} from 'os';
@@ -11,7 +12,7 @@ const mocks = vi.hoisted(() => ({
     broker: null as InstanceType<typeof TViMockJobBroker.JobBroker> | null,
     nativePageOpsPath: null as string | null,
     readFileCount: 0,
-    runNativeToolCommand: vi.fn(),
+    runDesktopPageOpsWasm: vi.fn(),
 }));
 
 vi.mock('@electron/utils/createLogger', () => ({
@@ -51,8 +52,8 @@ vi.mock('fs/promises', async () => {
         },
     };
 });
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: (...args: unknown[]) => mocks.runDesktopPageOpsWasm(...args),
 }));
 vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => mocks.nativePageOpsPath}));
 
@@ -104,27 +105,23 @@ describe('page crop operations', () => {
     it('uses native page geometry without loading the PDF in JavaScript', async () => {
         await createPdf(pdfPath, {inheritedCropBox: [20, 10, 180, 90]});
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
-        mocks.runNativeToolCommand.mockImplementation(async (_binaryPath: string, args: string[]) => {
-            expect(args.slice(0, 1)).toEqual(['page-geometry']);
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binaryPath: string, args: TDesktopPageOpsRequest) => {
+            expect(args).toEqual({kind: 'pageGeometry', inputPath: pdfPath, pageNumber: 1});
             return {
-                exitCode: 0,
-                stderr: '',
-                stdout: JSON.stringify({
-                    mediaBox: {
-                        x: 0,
-                        y: 0,
-                        width: 200,
-                        height: 100,
-                    },
-                    cropBox: {
-                        x: 20,
-                        y: 10,
-                        width: 160,
-                        height: 80,
-                    },
-                    rotation: 0,
-                    userUnit: 2,
-                }),
+                mediaBox: {
+                    x: 0,
+                    y: 0,
+                    width: 200,
+                    height: 100,
+                },
+                cropBox: {
+                    x: 20,
+                    y: 10,
+                    width: 160,
+                    height: 80,
+                },
+                rotation: 0,
+                userUnit: 2,
             };
         });
         const loadSpy = vi.spyOn(PDFDocument, 'load');
@@ -156,7 +153,7 @@ describe('page crop operations', () => {
         await createPdf(pdfPath);
         await truncate(pdfPath, 2 * 1024 * 1024 * 1024 + 1);
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
-        mocks.runNativeToolCommand.mockRejectedValue(new Error('native geometry unavailable'));
+        mocks.runDesktopPageOpsWasm.mockRejectedValue(new Error('native geometry unavailable'));
         const loadSpy = vi.spyOn(PDFDocument, 'load');
 
         try {
@@ -205,20 +202,22 @@ describe('page crop operations', () => {
     it('propagates cancellation while native page geometry is running', async () => {
         await createPdf(pdfPath);
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
-        mocks.runNativeToolCommand.mockImplementation(async (_binaryPath: string, _args: string[], options: {signal?: AbortSignal}) => {
-            await new Promise<never>((_resolve, reject) => {
-                options.signal?.addEventListener(
-                    'abort',
-                    () => {
-                        const error = new Error('Operation aborted');
-                        error.name = 'AbortError';
-                        reject(error);
-                    },
-                    {once: true},
-                );
-            });
-            throw new Error('unreachable');
-        });
+        mocks.runDesktopPageOpsWasm.mockImplementation(
+            async (_binaryPath: string, _args: TDesktopPageOpsRequest, options: {signal?: AbortSignal}) => {
+                await new Promise<never>((_resolve, reject) => {
+                    options.signal?.addEventListener(
+                        'abort',
+                        () => {
+                            const error = new Error('Operation aborted');
+                            error.name = 'AbortError';
+                            reject(error);
+                        },
+                        {once: true},
+                    );
+                });
+                throw new Error('unreachable');
+            },
+        );
         const controller = new AbortController();
         const request = getPageGeometry(pdfPath, 1, undefined, controller.signal);
         controller.abort();
@@ -229,18 +228,14 @@ describe('page crop operations', () => {
     it('appends the native crop in place without parsing the document in JavaScript', async () => {
         await createPdf(pdfPath);
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
-        let capturedArgs: string[] = [];
-        let capturedMutations: unknown = null;
-        mocks.runNativeToolCommand.mockImplementation(async (_binaryPath: string, args: string[]) => {
-            capturedArgs = [...args];
-            const mutationsPath = args[args.indexOf('--mutations-file') + 1]!;
-            capturedMutations = JSON.parse(await readFile(mutationsPath, 'utf8'));
-            await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\nnative crop');
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
+        let capturedRequest: TDesktopPageOpsRequest<'saveMutations'> | undefined;
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binaryPath: string, args: TDesktopPageOpsRequest) => {
+            if (args.kind !== 'saveMutations') {
+                throw new Error(`unexpected request ${args.kind}`);
+            }
+            capturedRequest = args;
+            await writeFile(args.outputPath, '%PDF-1.7\nnative crop');
+            return {report: {}};
         });
         const loadSpy = vi.spyOn(PDFDocument, 'load');
         let javaScriptParseCount = 0;
@@ -258,12 +253,8 @@ describe('page crop operations', () => {
         }
 
         expect(javaScriptParseCount).toBe(0);
-        expect(capturedArgs[0]).toBe('save-mutations');
-        expect(capturedArgs[capturedArgs.indexOf('--input') + 1]).toBe(pdfPath);
-        expect(capturedArgs[capturedArgs.indexOf('--output') + 1]).toBe(pdfPath);
-        expect(capturedArgs).toContain('--append');
-        expect(capturedArgs).toContain('--append-in-place');
-        expect(capturedMutations).toEqual({
+        expect(capturedRequest).toMatchObject({kind: 'saveMutations', inputPath: pdfPath, outputPath: pdfPath, mode: 'in-place'});
+        expect(capturedRequest?.mutations).toEqual({
             pageCrops: [
                 {
                     pageIndex: 0,
@@ -297,13 +288,12 @@ describe('page crop operations', () => {
     ])('queues %s behind an active native lease and releases when finished', async (_kind, runOp) => {
         await createPdf(pdfPath);
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
-        mocks.runNativeToolCommand.mockImplementationOnce(async (_binaryPath: string, args: string[]) => {
-            await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\nbrokered crop');
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
+        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_binaryPath: string, args: TDesktopPageOpsRequest) => {
+            if (args.kind !== 'saveMutations') {
+                throw new Error(`unexpected request ${args.kind}`);
+            }
+            await writeFile(args.outputPath, '%PDF-1.7\nbrokered crop');
+            return {report: {}};
         });
         const originalRun = mocks.broker!.run.bind(mocks.broker);
         const queued = Promise.withResolvers<void>();
@@ -333,7 +323,7 @@ describe('page crop operations', () => {
         try {
             await queued.promise;
             await new Promise<void>((resolve) => queueMicrotask(resolve));
-            expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
+            expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
             expect(mocks.broker!.getSnapshot()).toMatchObject({
                 active: 1,
                 queued: 1,
@@ -342,7 +332,7 @@ describe('page crop operations', () => {
             blockerGate.resolve();
             await blockerDone;
             await expect(opPromise).resolves.toBeUndefined();
-            expect(mocks.runNativeToolCommand).toHaveBeenCalledTimes(1);
+            expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledTimes(1);
             expect(mocks.broker!.getSnapshot().active).toBe(0);
         } finally {
             blockerGate.resolve();
@@ -372,10 +362,10 @@ describe('page crop operations', () => {
         await createPdf(pdfPath);
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
         const unproven = markUnprovenNativeTermination(new Error('crop child hung'), 'crop child still alive');
-        mocks.runNativeToolCommand.mockImplementationOnce(
+        mocks.runDesktopPageOpsWasm.mockImplementationOnce(
             async (
                 _binaryPath: string,
-                _args: string[],
+                _args: TDesktopPageOpsRequest,
                 options: {brokerRun?: {onTerminationProof?: (proof: Promise<boolean>) => void}},
             ) => {
                 options.brokerRun?.onTerminationProof?.(Promise.resolve(false));

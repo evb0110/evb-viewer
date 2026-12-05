@@ -42,8 +42,12 @@ import {
     type IJobResourceVector,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {cancelDesktopPageOpsWasmGroup, cancelDesktopPageOpsWasmGroupAndWait} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {cancelDesktopQpdfWasmGroup, cancelDesktopQpdfWasmGroupAndWait} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {
+    cancelCommandGroup,
+    cancelCommandGroupAndWait,
+    isCommandCancelGroupCanceled,
+    registerCommandCancelHandler,
+} from '@electron/native-tools/commandCancellationScope';
 
 export interface IRunCommandOptions {
     cwd?: string;
@@ -190,11 +194,6 @@ async function runNativeCommandUnderLease(
 }
 
 type TNativeProcess = ChildProcessByStdio<Writable | null, Readable, Readable>;
-type TCancelGroupHandler = () => void;
-type TCancelGroupCompletion = () => Promise<boolean>;
-
-const activeCancelGroups = new Map<string, Set<TCancelGroupHandler>>();
-const activeCancelGroupCompletions = new Map<string, Set<TCancelGroupCompletion>>();
 
 interface ICommandRunContext {
     effectiveCwd: string | undefined;
@@ -475,11 +474,14 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
             reject(abortErrorFromSignal(signal));
             return;
         }
+        if (isCommandCancelGroupCanceled(cancelGroup)) {
+            reject(createAbortError('Operation canceled'));
+            return;
+        }
 
         let proc: TNativeProcess | null = null;
         let abortHandler: (() => void) | null = null;
-        let cancelGroupHandler: TCancelGroupHandler | null = null;
-        let cancelGroupCompletion: TCancelGroupCompletion | null = null;
+        let unregisterCancelGroup: (() => void) | null = null;
 
         const contextOptions: IRunCommandOptions = {
             defaultCwdToCommandDir,
@@ -655,12 +657,8 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
             if (signal && abortHandler) {
                 signal.removeEventListener('abort', abortHandler);
             }
-            if (cancelGroup && cancelGroupHandler) {
-                unregisterCancelGroupHandler(cancelGroup, cancelGroupHandler);
-            }
-            if (cancelGroup && cancelGroupCompletion) {
-                unregisterCancelGroupCompletion(cancelGroup, cancelGroupCompletion);
-            }
+            unregisterCancelGroup?.();
+            unregisterCancelGroup = null;
             cleanupProcessHandlers();
             complete();
         };
@@ -687,12 +685,11 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
             signal.addEventListener('abort', abortHandler, {once: true});
         }
         if (cancelGroup) {
-            cancelGroupHandler = () => {
+            unregisterCancelGroup = registerCommandCancelHandler(cancelGroup, () => {
                 requestTermination(createAbortError());
-            };
-            cancelGroupCompletion = () => terminationPromise ?? Promise.resolve(false);
-            registerCancelGroupHandler(cancelGroup, cancelGroupHandler);
-            registerCancelGroupCompletion(cancelGroup, cancelGroupCompletion);
+                // A command stopped before its child spawned has no child to prove gone.
+                return terminationPromise ?? Promise.resolve(proc === null);
+            });
         }
         if (settled) {
             return;
@@ -909,76 +906,12 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
     });
 }
 
-function registerCancelGroupHandler(cancelGroup: string, handler: TCancelGroupHandler) {
-    const handlers = activeCancelGroups.get(cancelGroup) ?? new Set<TCancelGroupHandler>();
-    handlers.add(handler);
-    activeCancelGroups.set(cancelGroup, handlers);
-}
-
-function unregisterCancelGroupHandler(cancelGroup: string, handler: TCancelGroupHandler) {
-    const handlers = activeCancelGroups.get(cancelGroup);
-    if (!handlers) {
-        return;
-    }
-    handlers.delete(handler);
-    if (handlers.size === 0) {
-        activeCancelGroups.delete(cancelGroup);
-    }
-}
-
-function registerCancelGroupCompletion(cancelGroup: string, completion: TCancelGroupCompletion) {
-    const completions = activeCancelGroupCompletions.get(cancelGroup) ?? new Set<TCancelGroupCompletion>();
-    completions.add(completion);
-    activeCancelGroupCompletions.set(cancelGroup, completions);
-}
-
-function unregisterCancelGroupCompletion(cancelGroup: string, completion: TCancelGroupCompletion) {
-    const completions = activeCancelGroupCompletions.get(cancelGroup);
-    if (!completions) {
-        return;
-    }
-    completions.delete(completion);
-    if (completions.size === 0) {
-        activeCancelGroupCompletions.delete(cancelGroup);
-    }
-}
-
+/** Cancels every native subprocess and WASM worker command in `cancelGroup`. */
 export function cancelNativeCommandGroup(cancelGroup: string) {
-    const canceledPageOps = cancelDesktopPageOpsWasmGroup(cancelGroup);
-    const canceledQpdf = cancelDesktopQpdfWasmGroup(cancelGroup);
-    const canceledWasm = canceledPageOps || canceledQpdf;
-    const handlers = activeCancelGroups.get(cancelGroup);
-    if (!handlers || handlers.size === 0) {
-        return canceledWasm;
-    }
-    for (const handler of Array.from(handlers)) {
-        handler();
-    }
-    return true;
+    return cancelCommandGroup(cancelGroup);
 }
 
+/** Cancels the group and resolves whether every child it started is proven gone; `false` when nothing ran. */
 export async function cancelNativeCommandGroupAndWait(cancelGroup: string) {
-    const wasmPromise = Promise.all([
-        cancelDesktopPageOpsWasmGroupAndWait(cancelGroup),
-        cancelDesktopQpdfWasmGroupAndWait(cancelGroup),
-    ]).then(([pageOpsSettled, qpdfSettled]) => {
-        if (pageOpsSettled === null && qpdfSettled === null) {
-            return null;
-        }
-        return (pageOpsSettled ?? true) && (qpdfSettled ?? true);
-    });
-    const handlers = activeCancelGroups.get(cancelGroup);
-    const completions = activeCancelGroupCompletions.get(cancelGroup);
-    if (!handlers || !completions || handlers.size === 0 || completions.size === 0) {
-        return (await wasmPromise) ?? false;
-    }
-    for (const handler of Array.from(handlers)) {
-        handler();
-    }
-    const [wasmSettled, nativeResults] = await Promise.all([
-        wasmPromise,
-        Promise.all(Array.from(completions, (completion) => completion())),
-    ]);
-    const nativeSettled = nativeResults.every(Boolean);
-    return wasmSettled !== null ? wasmSettled && nativeSettled : nativeSettled;
+    return (await cancelCommandGroupAndWait(cancelGroup)) ?? false;
 }

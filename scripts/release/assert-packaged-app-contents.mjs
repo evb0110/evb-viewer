@@ -8,6 +8,7 @@ import {
     isForbiddenPublicArtifactPath,
     shouldScanPublicArtifactContent,
 } from '../check-build-artifacts-hygiene.mjs';
+import {assertPackagedDesktopWasm, readDesktopWasmManifest} from '../desktopWasmManifest.mjs';
 import {activePdfjsManifest, readActivePdfjsSnapshot} from '../package-pdfjs.cjs';
 import {WASM_ARTIFACTS} from '../wasm-artifacts.mjs';
 
@@ -270,6 +271,7 @@ export async function main() {
     }
 
     const failures = [];
+    const wasmManifest = readDesktopWasmManifest(process.cwd());
     const publicRoot = path.join(process.cwd(), 'public');
     const activePdf = readActivePdfjsSnapshot(publicRoot);
     const pdfRoot = '/nuxt-output/public/pdf';
@@ -277,6 +279,7 @@ export async function main() {
     const snapshotEntry = `${pdfRoot}/${activePdf}`;
     const snapshotFiles = readdirSync(path.join(publicRoot, 'pdf', activePdf), {recursive: true, encoding: 'utf8'});
     for (const asarPath of archives) {
+        assertPackagedDesktopWasm(asarPath, wasmManifest, asar);
         const entries = normalizeAsarEntries(asar.listPackage(asarPath, {isPack: false}));
         const contentProblems = [];
         for (const entry of entries) {

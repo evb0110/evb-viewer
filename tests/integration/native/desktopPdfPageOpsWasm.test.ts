@@ -1,3 +1,6 @@
+import {requireEpochMs} from '@contracts/timestamps';
+import {requirePageIndex} from '@contracts/pageNumbers';
+import {parseNativePdfSaveReport} from '@contracts/nativePdfSaveReport';
 import {
     access,
     mkdir,
@@ -21,59 +24,11 @@ import {
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
 import {createPdfConformanceProfile, scanPdfMarkerEvidence} from '@pdf-core/pdfConformanceHelpers';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {cancelNativeCommandGroupAndWait} from '@electron/native-tools/runNativeCommand';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {createMultiPagePdf, runQpdf, TIMEOUT_MS} from '../pdfPageOpsWasmFixture';
-
-/**
- * Builds a valid >2.1 GiB sparse PDF whose large unreferenced stream body is a
- * zero-filled sparse hole so the test uses negligible disk blocks while still
- * forcing 64-bit offsets above 2^31.
- */
-async function createSparseMultiGibPdf(filePath: string, payloadBytes: number) {
-    const handle = await open(filePath, 'w');
-    try {
-        const enc = (text: string) => Buffer.from(text, 'latin1');
-        let pos = 0;
-        const offsets: number[] = [0];
-
-        const writeAtCursor = async (buf: Buffer) => {
-            await handle.write(buf, 0, buf.byteLength, pos);
-            pos += buf.byteLength;
-        };
-
-        await writeAtCursor(enc('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n'));
-
-        offsets[1] = pos;
-        await writeAtCursor(enc('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'));
-
-        offsets[2] = pos;
-        await writeAtCursor(enc('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n'));
-
-        offsets[3] = pos;
-        await writeAtCursor(enc('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n'));
-
-        offsets[4] = pos;
-        await writeAtCursor(enc(`4 0 obj\n<< /Length ${payloadBytes} >>\nstream\n`));
-        // Advance past the payload via sparse write of the final byte.
-        pos += payloadBytes - 1;
-        await writeAtCursor(Buffer.from([0x20]));
-        await writeAtCursor(enc('\nendstream\nendobj\n'));
-
-        const xrefStart = pos;
-        let xref = `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
-        for (let i = 1; i < offsets.length; i += 1) {
-            xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-        }
-        xref += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
-        await writeAtCursor(enc(xref));
-        return pos;
-    } finally {
-        await handle.close();
-    }
-}
+import {createMultiPagePdf, createSparsePdf, runQpdf, TIMEOUT_MS} from '../pdfPageOpsWasmFixture';
 
 /**
  * Builds a valid >512 MiB sparse PDF with searchable text on page 1 and an
@@ -159,106 +114,49 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         const wasmPath = resolveNativePageOpsPath()!;
         const sparsePdf = join(tempRoot, 'sparse-2.1gib.pdf');
         const payloadBytes = 2_200_000_000;
-        const initialSize = await createSparseMultiGibPdf(sparsePdf, payloadBytes);
+        const initialSize = await createSparsePdf(sparsePdf, payloadBytes);
         expect(initialSize).toBeGreaterThan(2_147_483_648);
 
         const rssBefore = process.memoryUsage().rss;
 
-        const admRes = await runNativeToolCommand(wasmPath, [
-            'append-admission',
-            '--input',
-            sparsePdf,
-        ]);
-        expect(JSON.parse(admRes.stdout)).toMatchObject({
-            verdict: 'unverified',
-            reason: expect.any(String),
-        });
+        const admission = await runDesktopPageOpsWasm(wasmPath, {kind: 'appendAdmission', inputPath: sparsePdf});
+        expect(admission).toMatchObject({verdict: 'unverified', reason: expect.any(String)});
+        await expect(runDesktopPageOpsWasm(wasmPath, {kind: 'pageGeometry', inputPath: sparsePdf, pageNumber: 1}))
+            .resolves.toMatchObject({mediaBox: {width: 612, height: 792}});
 
-        const geomRes = await runNativeToolCommand(wasmPath, [
-            'page-geometry',
-            '--input',
-            sparsePdf,
-            '--page',
-            '1',
-        ]);
-        expect(JSON.parse(geomRes.stdout)).toMatchObject({
-            mediaBox: {
-                width: 612,
-                height: 792,
-            },
-        });
-
-        const mutationsPath = join(tempRoot, 'note.json');
-        const bindingsPath = join(tempRoot, 'bindings.json');
-        await writeFile(mutationsPath, JSON.stringify({notes: [{
+        const mutations = {freeTextNotes: [{
             author: 'sparse-test',
             color: '#ffff00',
-            createdAt: 1,
-            markerRect: {
-                left: 0.1,
-                top: 0.1,
-                width: 0.1,
-                height: 0.1,
-            },
+            createdAt: requireEpochMs(1),
+            markerRect: {left: 0.1, top: 0.1, width: 0.1, height: 0.1},
             open: false,
-            pageIndex: 0,
+            pageIndex: requirePageIndex(0),
             stableKey: 'sparse-2gib-note',
             text: 'Appended past 2.1 GiB via WASM',
-        }]}), 'utf8');
-
-        await runNativeToolCommand(wasmPath, [
-            'save-mutations',
-            '--input',
-            sparsePdf,
-            '--output',
-            sparsePdf,
-            '--mutations-file',
-            mutationsPath,
-            '--identity-bindings-file',
-            bindingsPath,
-            '--modified-at',
-            'D:20260829120000Z',
-            '--append',
-            '--append-in-place',
-        ]);
-
+        }]};
+        const modifiedAt = 'D:20260829120000Z';
+        const {report} = await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'saveMutations', inputPath: sparsePdf, outputPath: sparsePdf, mutations, modifiedAt, mode: 'in-place',
+        });
         const finalSize = (await stat(sparsePdf)).size;
         expect(finalSize).toBeGreaterThan(initialSize);
-        const report = JSON.parse(await readFile(bindingsPath, 'utf8')) as {identityBindings: Array<{annotationId: string}>};
-        expect(report.identityBindings.length).toBeGreaterThanOrEqual(1);
+        expect(parseNativePdfSaveReport(report).identityBindings.length).toBeGreaterThanOrEqual(1);
 
-        // Re-verify append-admission and parse-annotations on the >2.1 GiB mutated file.
         const parseOut = join(tempRoot, 'sparse-annots.jsonl');
-        await runNativeToolCommand(wasmPath, [
-            'parse-annotations',
-            '--input',
-            sparsePdf,
-            '--output',
-            parseOut,
-            '--modified-at',
-            'D:20260829120000Z',
-        ]);
+        await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'parseAnnotations', inputPath: sparsePdf, outputPath: parseOut, modifiedAt,
+        });
         const parsedContent = await readFile(parseOut, 'utf8');
         expect(parsedContent).toContain('Appended past 2.1 GiB via WASM');
 
-        const rssDeltaBytes = process.memoryUsage().rss - rssBefore;
         // Must stay orders of magnitude below the 2.1 GiB file size.
-        expect(rssDeltaBytes).toBeLessThan(256 * 1024 * 1024);
+        expect(process.memoryUsage().rss - rssBefore).toBeLessThan(256 * 1024 * 1024);
 
-        // Separate-output (non-in-place) append on >2.1 GiB sparse PDF must preserve holes.
         const separateOut = join(tempRoot, 'sparse-2.1gib-separate-out.pdf');
-        await runNativeToolCommand(wasmPath, [
-            'save-mutations',
-            '--input',
-            sparsePdf,
-            '--output',
-            separateOut,
-            '--mutations-file',
-            mutationsPath,
-            '--modified-at',
-            'D:20260829120001Z',
-            '--append',
-        ]);
+        await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'saveMutations', inputPath: sparsePdf, outputPath: separateOut,
+            mutations, modifiedAt: 'D:20260829120001Z', mode: 'staged',
+        });
         const separateStat = await stat(separateOut);
         expect(separateStat.size).toBeGreaterThan(finalSize);
         if (process.platform !== 'win32' && typeof separateStat.blocks === 'number') {
@@ -461,42 +359,31 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         await expect(pending).rejects.toThrow(/canceled|aborted/iu);
     }, TIMEOUT_MS);
 
-    it('cleans up rewritten decrypt output on receipt write failure while preserving non-rewritten outputs', async () => {
-        tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-decrypt-receipt-'));
+    it('preserves the encrypted source and all existing output when decrypt publication fails', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-decrypt-publish-'));
         const wasmPath = resolveNativePageOpsPath()!;
         const plainPdf = join(tempRoot, 'plain.pdf');
-        await createMultiPagePdf(plainPdf, 2);
-
         const encryptedPdf = join(tempRoot, 'encrypted.pdf');
-        await runQpdf({command: 'fixture-encrypt', userPassword: 'secret123', ownerPassword: 'owner456', revision: 6, inputPath: plainPdf, outputPath: encryptedPdf});
-        const passwordFile = join(tempRoot, 'pw.txt');
-        await writeFile(passwordFile, 'secret123\n', 'utf8');
+        await createMultiPagePdf(plainPdf, 2);
+        await runQpdf({
+            command: 'fixture-encrypt', userPassword: 'secret123', ownerPassword: 'owner456',
+            revision: 6, inputPath: plainPdf, outputPath: encryptedPdf,
+        });
+        const encrypted = await readFile(encryptedPdf);
 
-        // Blocking the receipt path with a directory forces atomicWriteFileSync's rename to fail.
-        const rewrittenOut = join(tempRoot, 'rewritten-out.pdf');
-        await mkdir(`${rewrittenOut}.decrypt.json`);
-        await expect(runNativeToolCommand(wasmPath, [
-            'decrypt',
-            '--input',
-            encryptedPdf,
-            '--output',
-            rewrittenOut,
-            '--password-file',
-            passwordFile,
-        ])).rejects.toThrow(/(?:EISDIR|EPERM|EACCES|ENOTEMPTY|EEXIST).*rename.*rewritten-out\.pdf\.decrypt\.json/u);
-        await expect(access(rewrittenOut)).rejects.toMatchObject({code: 'ENOENT'});
+        const blockedOutput = join(tempRoot, 'blocked.pdf');
+        await mkdir(blockedOutput);
+        await writeFile(join(blockedOutput, 'retained'), 'existing-content');
+        await expect(runDesktopPageOpsWasm(wasmPath, {
+            kind: 'decrypt', inputPath: encryptedPdf, outputPath: blockedOutput, passwordBytes: new TextEncoder().encode('secret123'),
+        })).rejects.toThrow(/rename/u);
+        expect(await readFile(encryptedPdf)).toEqual(encrypted);
+        expect(await readFile(join(blockedOutput, 'retained'), 'utf8')).toBe('existing-content');
 
-        // Non-rewritten decrypt leaves any pre-existing file at --output untouched when receipt publication fails.
         const preservedOut = join(tempRoot, 'preserved-out.pdf');
-        await writeFile(preservedOut, 'pre-existing-content', 'utf8');
-        await mkdir(`${preservedOut}.decrypt.json`);
-        await expect(runNativeToolCommand(wasmPath, [
-            'decrypt',
-            '--input',
-            plainPdf,
-            '--output',
-            preservedOut,
-        ])).rejects.toThrow(/(?:EISDIR|EPERM|EACCES|ENOTEMPTY|EEXIST).*rename.*preserved-out\.pdf\.decrypt\.json/u);
+        await writeFile(preservedOut, 'pre-existing-content');
+        await expect(runDesktopPageOpsWasm(wasmPath, {kind: 'decrypt', inputPath: plainPdf, outputPath: preservedOut}))
+            .resolves.toMatchObject({outcome: 'opened'});
         expect(await readFile(preservedOut, 'utf8')).toBe('pre-existing-content');
     }, TIMEOUT_MS);
 
@@ -844,7 +731,7 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         expect(JSON.parse(closeRes.stdout)).toEqual({});
 
         // Encrypted input contract: I1, I2, I3, and Op 47 return typed `encrypted` at the trailer
-        // without creating any output file, while `decrypt` (Op 35) writes plaintext + receipt.
+        // without creating any output file, while `decrypt` (Op 35) writes plaintext and returns its outcome.
         const encryptedPdf = join(tempRoot, 'encrypted-empty-user.pdf');
         await runQpdf({command: 'fixture-encrypt', userPassword: '', ownerPassword: 'owner456', revision: 6, inputPath: rasterPdf, outputPath: encryptedPdf});
 
@@ -916,14 +803,8 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
 
         // Plaintext decrypt view (Op 35) allows Op 47 to render cleanly.
         const decryptedPdf = join(tempRoot, 'decrypted.pdf');
-        await runNativeToolCommand(wasmPath, [
-            'decrypt',
-            '--input',
-            encryptedPdf,
-            '--output',
-            decryptedPdf,
-        ]);
-        expect(JSON.parse(await readFile(`${decryptedPdf}.decrypt.json`, 'utf8'))).toMatchObject({
+        const decrypted = await runDesktopPageOpsWasm(wasmPath, {kind: 'decrypt', inputPath: encryptedPdf, outputPath: decryptedPdf});
+        expect(decrypted).toMatchObject({
             outcome: 'rewritten',
             wasEncrypted: true,
         });

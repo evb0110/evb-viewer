@@ -130,6 +130,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
             documentSession,
             documentView: viewOf(documentSession),
             closeAllDropdowns: vi.fn(),
+            isActive: ref(true),
         });
 
         expect(surface.scanCleanupSessionState.value?.previewPage).toBe(3);
@@ -157,6 +158,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
             documentSession,
             documentView: viewOf(documentSession),
             closeAllDropdowns: vi.fn(),
+            isActive: ref(true),
         });
 
         expect(surface.surfaceMode.value).toBe('scan-cleanup');
@@ -181,6 +183,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
             documentSession,
             documentView: viewOf(documentSession),
             closeAllDropdowns: vi.fn(),
+            isActive: ref(true),
         });
         expect(surface.surfaceMode.value).toBe('scan-cleanup');
 
@@ -204,6 +207,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
             documentSession,
             documentView: viewOf(documentSession),
             closeAllDropdowns: vi.fn(),
+            isActive: ref(true),
         });
         scanCleanupDetectionSessionCache.set(provisionalKey, detectionCacheEntry());
         scanCleanupDetectionSessionCache.set(authoritativeKey, detectionCacheEntry());
@@ -227,6 +231,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
             documentSession,
             documentView: viewOf(documentSession),
             closeAllDropdowns: vi.fn(),
+            isActive: ref(true),
         });
 
         snapshot.value = {

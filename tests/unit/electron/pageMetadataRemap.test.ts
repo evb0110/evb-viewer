@@ -1,7 +1,7 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {linkSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
@@ -13,15 +13,17 @@ import {requirePageIndex} from '@contracts/pageNumbers';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 
 const mocks = vi.hoisted(() => ({
-    runNativeToolCommand: vi.fn(),
+    runDesktopPageOpsWasm: vi.fn(),
 }));
 
 vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/mock/evb-pdf-page-ops'}));
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: (path: string, request: TDesktopPageOpsRequest, options: unknown) => {
+        return mocks.runDesktopPageOpsWasm(path, request, options);
+    },
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', command, options),
+    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runDesktopPageOpsWasm('/mock/qpdf', command, options),
 }));
 
 const bookmark = (title: string, pageIndex: number | null, items: IPdfBookmarkEntry[] = []): IPdfBookmarkEntry => ({
@@ -39,12 +41,10 @@ let tempRoot = '';
 describe('page metadata remap', () => {
     beforeEach(() => {
         tempRoot = mkdtempSync(join(tmpdir(), 'evb-page-metadata-remap-'));
-        mocks.runNativeToolCommand.mockReset();
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stdout: '',
-            stderr: '',
-            exitCode: 0,
-        });
+        mocks.runDesktopPageOpsWasm.mockReset();
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_path: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
+            'command' in request ? {stdout: '', stderr: '', exitCode: 0} : {report: []},
+        );
     });
 
     afterEach(() => {
@@ -83,35 +83,32 @@ describe('page metadata remap', () => {
             bookmarks: [pending],
             untitledBookmarkLabel: 'Untitled',
         };
-        mocks.runNativeToolCommand.mockImplementation(async (_binary: string, args: TQpdfCommand | string[]) => ({
-            stdout:
-                !Array.isArray(args) && args.command === 'page-count'
-                    ? '2'
-                    : JSON.stringify({
-                          bookmarks: [
-                              {
-                                  ...pending,
-                                  pageIndex: 1,
-                                  originalDestination: {
-                                      ...pending.originalDestination,
-                                      sourceTarget: 1,
-                                  },
-                                  items: [
-                                      {
-                                          ...child,
-                                          pageIndex: 0,
-                                          originalDestination: {
-                                              ...child.originalDestination,
-                                              sourceTarget: 0,
-                                          },
-                                      },
-                                  ],
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binary: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
+            'command' in request
+                ? {stdout: '2', stderr: '', exitCode: 0}
+                : {
+                      bookmarks: [
+                          {
+                              ...pending,
+                              pageIndex: 1,
+                              originalDestination: {
+                                  ...pending.originalDestination,
+                                  sourceTarget: 1,
                               },
-                          ],
-                      }),
-            stderr: '',
-            exitCode: 0,
-        }));
+                              items: [
+                                  {
+                                      ...child,
+                                      pageIndex: 0,
+                                      originalDestination: {
+                                          ...child.originalDestination,
+                                          sourceTarget: 0,
+                                      },
+                                  },
+                              ],
+                          },
+                      ],
+                  },
+        );
         const source = await resolvePageMetadataSourceTargets(metadata, '/source.pdf', {
             signal: new AbortController().signal,
             cancelGroup: 'test',
@@ -131,21 +128,18 @@ describe('page metadata remap', () => {
     });
 
     it('resolves an accepted name from the source catalog before deleting its page', async () => {
-        mocks.runNativeToolCommand.mockImplementation(async (_binary: string, args: TQpdfCommand | string[]) => ({
-            stdout:
-                !Array.isArray(args) && args.command === 'page-count'
-                    ? '3'
-                    : JSON.stringify({
-                          bookmarks: [
-                              {
-                                  ...bookmark('Removed', 2, [bookmark('Child', 0)]),
-                                  namedDest: 'chapter-two',
-                              },
-                          ],
-                      }),
-            stderr: '',
-            exitCode: 0,
-        }));
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binary: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
+            'command' in request
+                ? {stdout: '3', stderr: '', exitCode: 0}
+                : {
+                      bookmarks: [
+                          {
+                              ...bookmark('Removed', 2, [bookmark('Child', 0)]),
+                              namedDest: 'chapter-two',
+                          },
+                      ],
+                  },
+        );
         const source = await resolvePageMetadataSourceTargets(
             {
                 bookmarks: [
@@ -200,15 +194,13 @@ describe('page metadata remap', () => {
                 pageIndex: item.namedDest === 'missing' ? null : requirePageIndex(2),
                 items: resolve(item.items),
             }));
-        mocks.runNativeToolCommand.mockImplementation(async (_binary: string, args: TQpdfCommand | string[]) => ({
-            stdout: !Array.isArray(args)
-                ? '3'
-                : JSON.stringify({
-                      bookmarks: resolve(JSON.parse(await readFile(args[args.indexOf('--mutations-file') + 1]!, 'utf8')).bookmarks.items),
-                  }),
-            stderr: '',
-            exitCode: 0,
-        }));
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binary: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
+            'command' in request
+                ? {stdout: '3', stderr: '', exitCode: 0}
+                : {
+                      bookmarks: resolve((request as TDesktopPageOpsRequest<'readCatalogWithMutations'>).mutations.bookmarks!.items),
+                  },
+        );
         const source = await resolvePageMetadataSourceTargets(metadata, '/source.pdf', {
             signal: new AbortController().signal,
             cancelGroup: 'nested-bookmarks',
@@ -231,16 +223,12 @@ describe('page metadata remap', () => {
     });
 
     it("leaves the document's own page labels to the page engine and remaps unsaved ones as ranges", async () => {
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stdout: JSON.stringify({
-                bookmarks: [],
-                pageLabels: [
-                    {pageIndex: 0, style: 'r', prefix: 'front-'},
-                    {pageIndex: 2, style: 'D', prefix: 'chapter-'},
-                ],
-            }),
-            stderr: '',
-            exitCode: 0,
+        mocks.runDesktopPageOpsWasm.mockResolvedValue({
+            bookmarks: [],
+            pageLabels: [
+                {pageIndex: 0, style: 'r', prefix: 'front-'},
+                {pageIndex: 2, style: 'D', prefix: 'chapter-'},
+            ],
         });
         const front = {startPage: 1, style: 'r' as const, prefix: 'front-', startNumber: 1};
         const read = (prefix: string) =>
@@ -489,27 +477,22 @@ describe('page metadata remap', () => {
             cancelGroup: 'page-remap-test',
         });
 
-        const args = mocks.runNativeToolCommand.mock.calls[0]?.[1] as string[];
-        expect(args[0]).toBe('save-mutations');
-        expect(args).toContain('--append');
-        expect(args).toContain('--append-in-place');
-        expect(args).not.toContain('--qpdf');
-        expect(args.some((arg) => arg.startsWith('--incremental-validation'))).toBe(false);
+        expect(mocks.runDesktopPageOpsWasm.mock.calls[0]?.[1]).toMatchObject({
+            kind: 'saveMutations',
+            inputPath: workingCopyPath,
+            outputPath: workingCopyPath,
+            mode: 'in-place',
+        });
     });
 
     it('splits a 10,001-item outline across bounded native continuation appends', async () => {
         const workingCopyPath = join(tempRoot, 'working-large.pdf');
         writeFileSync(workingCopyPath, 'pdf');
-        const payloads: Array<Record<string, unknown>> = [];
-        mocks.runNativeToolCommand.mockImplementation(async (_binaryPath: string, args: string[]) => {
-            const mutationsFlagIndex = args.indexOf('--mutations-file');
-            const payloadPath = args[mutationsFlagIndex + 1];
-            payloads.push(JSON.parse(await readFile(payloadPath!, 'utf8')) as Record<string, unknown>);
-            return {
-                stdout: '',
-                stderr: '',
-                exitCode: 0,
-            };
+        const payloads: Array<TDesktopPageOpsRequest<'saveMutations'>['mutations']> = [];
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binaryPath: string, request: TDesktopPageOpsRequest<'saveMutations'>) => {
+            expect(request).toMatchObject({kind: 'saveMutations', mode: 'in-place'});
+            payloads.push(request.mutations);
+            return {report: []};
         });
 
         await applyPageMetadataRemap({
@@ -542,7 +525,7 @@ describe('page metadata remap', () => {
         });
 
         expect(payloads).toHaveLength(3);
-        expect(payloads.map((payload) => (payload.bookmarks as {items: unknown[]}).items.length)).toEqual([5_000, 5_000, 1]);
+        expect(payloads.map((payload) => payload.bookmarks!.items.length)).toEqual([5_000, 5_000, 1]);
         expect(payloads[0]!.continuation).toBeUndefined();
         expect(payloads[1]!.continuation).toEqual({
             family: 'bookmarks',
@@ -554,11 +537,6 @@ describe('page metadata remap', () => {
             chunkIndex: 2,
             chunkCount: 3,
         });
-        expect(
-            mocks.runNativeToolCommand.mock.calls.every(
-                (call) => (call[1] as string[]).includes('--append') && (call[1] as string[]).includes('--append-in-place'),
-            ),
-        ).toBe(true);
     });
 
     it('refuses an in-place append when the working-copy inode is shared', async () => {
@@ -583,6 +561,6 @@ describe('page metadata remap', () => {
                 cancelGroup: 'page-remap-shared-inode',
             }),
         ).rejects.toThrow('exclusively owned working-copy inode');
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
+        expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
     });
 });

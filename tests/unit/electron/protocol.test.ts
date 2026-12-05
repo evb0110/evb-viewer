@@ -110,18 +110,22 @@ describe('app protocol', () => {
         expect(() => fresh.setupAppProtocolHandler()).toThrow('App protocol handler must be registered after Electron app readiness');
     });
 
-    it('serves known assets through net.fetch with a MIME override', async () => {
-        useStaticFiles(['/app/dist/assets/app.js']);
+    it.each([
+        ['/assets/app.js', 'text/javascript; charset=utf-8'],
+        [`/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, 'application/wasm'],
+    ])('serves %s through net.fetch with the required MIME type', async (assetPath, mimeType) => {
+        const file = resolve(`/app/dist${assetPath}`);
+        useStaticFiles([file]);
         const {setupAppProtocolHandler} = await import('@electron/protocol');
 
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
-        const response = await handler(new Request('evb-viewer://app/assets/app.js'));
+        const response = await handler(new Request(`evb-viewer://app${assetPath}`));
 
         expect(mocks.handle).toHaveBeenCalledWith('evb-viewer', expect.any(Function));
-        expect(mocks.fetch).toHaveBeenCalledWith(pathToFileURL(resolve('/app/dist/assets/app.js')).href);
+        expect(mocks.fetch).toHaveBeenCalledWith(pathToFileURL(file).href);
         expect(response.status).toBe(200);
-        expect(response.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+        expect(response.headers.get('content-type')).toBe(mimeType);
     });
 
     it('serves a directory request from its index.html with inline production CSP', async () => {

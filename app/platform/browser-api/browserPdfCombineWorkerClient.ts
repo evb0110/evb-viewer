@@ -11,6 +11,8 @@ import {BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS, parseBrowserPdfCombineProgres
 import {isAbortError} from '@contracts/isAbortError';
 import {isNativeErrorEnvelope} from '@contracts/nativeErrors';
 import {isPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
+import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import type {IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
@@ -19,9 +21,15 @@ import {
     BrowserWorkerRequestOwner,
     canUseBrowserWorker,
     resolveBrowserPageLanes,
+    startBrowserWorkerAdmissionDeadline,
 } from '@app/platform/browser-api/browserWorkerClient';
-import {PDF_IMAGE_COMBINE_WASM_PATH} from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
+import {PDF_IMAGE_COMBINE_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser-api/browserPdfImageCombineHost';
+import {
+    BROWSER_WEIGHTED_LANE_UNIT_BYTES,
+    BrowserWorkerLaneMemory,
+    type TBrowserHeavyWorkerPriority,
+} from '@app/platform/browser-api/browserWorkerAdmission';
 import {getErrorMessage} from '@app/utils/error';
 import {captureRendererFailure} from '@app/utils/failureReporter';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
@@ -34,6 +42,8 @@ const BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS = 15_000;
 // canceling it ends the worker.
 const DESKTOP_NATIVE_IMAGE_COMBINE_TIMEOUT_MS = 5 * 60 * 1000;
 const ENGINE_DEADLINE_MS_PER_MIB = 1000;
+// What one combine may reach before it reports its own peak.
+const COMBINE_ESTIMATE_BYTES = BROWSER_WEIGHTED_LANE_UNIT_BYTES;
 
 function getCombineInputBytes(payload: IBrowserPdfCombineWorkerRequestMap[TBrowserPdfCombineWorkerRequestType]) {
     if ('output' in payload) {
@@ -160,8 +170,17 @@ export function canUseBrowserPdfCombineWorker() {
     return canUseBrowserWorker();
 }
 
+const laneMemory = new WeakMap<BrowserWorkerClient<IPendingBrowserPdfCombineRequest>, BrowserWorkerLaneMemory>();
+
 function createBrowserPdfCombineWorkerClient() {
-    return new BrowserWorkerClient<IPendingBrowserPdfCombineRequest>({
+    // A worker that dropped an instance past high water keeps no proof its
+    // memory came back, so the lane stays charged its largest peak until the
+    // worker ends; an idle lane ends under aggregate memory pressure.
+    const lane = new BrowserWorkerLaneMemory({
+        category: 'pdf-image-combine',
+        reclaim: () => client.resetWorker(),
+    });
+    const client: BrowserWorkerClient<IPendingBrowserPdfCombineRequest> = new BrowserWorkerClient<IPendingBrowserPdfCombineRequest>({
         idleTtlMs: BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS,
         preloadWasmPaths: () => [PDF_IMAGE_COMBINE_WASM_PATH, PDF_IMAGE_COMBINE_HOST_WASM_PATH],
         createWorker: () => {
@@ -181,9 +200,25 @@ function createBrowserPdfCombineWorkerClient() {
                 pendingRequests.get(progress.id)?.onProgress?.(progress.processed, progress.total);
                 return;
             }
-            settleBrowserWorkerResult(pendingRequests, response, onSettled, isNativeErrorEnvelope);
+            const id = getBrowserPageOpsWorkerRequestId(response);
+            if (id !== null && pendingRequests.has(id)) {
+                lane.observe(readWasmLinearMemorySample(Reflect.get(response as object, 'memory'), 'image-combine'));
+            }
+            // The reply is no longer pending when pressure can reclaim the parked worker.
+            settleBrowserWorkerResult(
+                pendingRequests,
+                response,
+                () => {
+                    lane.park();
+                    onSettled();
+                },
+                isNativeErrorEnvelope,
+            );
         },
+        onWorkerReset: () => lane.terminate(),
     });
+    laneMemory.set(client, lane);
+    return client;
 }
 
 let owner: BrowserWorkerRequestOwner<IPendingBrowserPdfCombineRequest> | null = null;
@@ -208,6 +243,8 @@ export async function runBrowserPdfCombineWorkerRequest<K extends TBrowserPdfCom
         onEngineIdentity?: (sha256: string) => void;
         /** Receives a file-backed combine's page progress. */
         onProgress?: (processed: number, total: number) => void;
+        /** Combines run as `batch` unless a visible operation waits on them. */
+        priority?: TBrowserHeavyWorkerPriority;
     } = {},
 ): Promise<IBrowserPdfCombineWorkerResultMap[K]> {
     if (signal?.aborted) {
@@ -218,62 +255,110 @@ export async function runBrowserPdfCombineWorkerRequest<K extends TBrowserPdfCom
         id: browserPdfCombineWorkerOwner.createRequestId(),
         type,
         payload,
+        ...(options.onEngineIdentity ? {requireEngineIdentity: true} : {}),
     } as IBrowserPdfCombineWorkerRequest<K>;
 
-    const abort = () =>
-        browserPdfCombineWorkerOwner.cancel(
-            request.id,
-            signal?.reason instanceof Error ? signal.reason : new DOMException('PDF combine was canceled.', 'AbortError'),
-        );
-    signal?.addEventListener('abort', abort, {once: true});
     const deadlineMs = options.timeoutMs ?? getCombineDeadlineMs(payload, signal);
+    const createAbortError = () =>
+        signal?.reason instanceof Error ? signal.reason : new DOMException('PDF combine was canceled.', 'AbortError');
+    const createTimeoutError = () =>
+        reportWorkerFailure(
+            new BrowserPdfCombineWorkerUnavailableError(`Browser PDF combine worker request timed out after ${String(deadlineMs)}ms`),
+        );
+    const deadline = startBrowserWorkerAdmissionDeadline({
+        signal,
+        timeoutMs: deadlineMs,
+        createAbortError,
+        createTimeoutError,
+        cancel: (error) => browserPdfCombineWorkerOwner.cancel(request.id, error),
+    });
     try {
-        return await browserPdfCombineWorkerOwner.run(request.id, (client) => {
-            const worker = client.getWorker();
-            return new Promise<IBrowserPdfCombineWorkerResultMap[K]>((resolve, reject) => {
-                client.registerPendingRequest(
-                    request.id,
-                    {
-                        requestType: type,
-                        ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
-                        ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
-                        resolveData: (value) => {
-                            const result = v.safeParse(BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS[type], {data: value}, {abortEarly: true});
-                            if (!result.success) {
-                                return false;
-                            }
-                            // The schema indexed by `type` parses exactly `K`'s result.
-                            resolve(result.output as IBrowserPdfCombineWorkerResultMap[K]);
-                            return true;
-                        },
-                        // A caller that aborted names its own reason; that is not a combine failure.
-                        reject: (error) => {
-                            // A file-backed failure can mean close itself failed. End that writer before store cleanup.
-                            if (type === 'combineImageFiles' && client.getCurrentWorker() === worker) {
-                                client.resetWorker();
-                            }
-                            reject(signal?.aborted ? error : reportWorkerFailure(error));
-                        },
-                    },
-                    () =>
-                        reportWorkerFailure(
-                            new BrowserPdfCombineWorkerUnavailableError(
-                                `Browser PDF combine worker request timed out after ${String(deadlineMs)}ms`,
-                            ),
-                        ),
-                    deadlineMs,
-                );
-                try {
-                    const workerRequest = buildWorkerRequestWithTransfers(request);
-                    worker.postMessage(workerRequest.request, workerRequest.transfer);
-                } catch (error) {
-                    client.cancelPendingRequest(request.id, reportWorkerFailure(error instanceof Error ? error : new Error(String(error))));
-                }
+        return await browserPdfCombineWorkerOwner.run(request.id, async (client, isAdmitted) => {
+            const lane = laneMemory.get(client)!;
+            // A lane that fits now starts in this turn; only a lane that must wait yields.
+            const admitting = lane.admit({
+                priority: options.priority ?? 'batch',
+                estimateBytes: COMBINE_ESTIMATE_BYTES,
+                categoryLimit: () => resolveBrowserPageLanes().producerConcurrency,
+                signal: deadline.signal,
+                createAbortError: () => deadline.signal.reason,
             });
+            if (admitting) {
+                await admitting;
+            }
+            try {
+                return await postCombineRequest(
+                    client,
+                    isAdmitted,
+                    request,
+                    signal,
+                    options,
+                    deadline.finishAdmission(),
+                    createTimeoutError,
+                );
+            } finally {
+                // A reply parked the lane; anything else leaves a live worker parked or ends the charge with it.
+                lane.settle(client.hasWorker());
+            }
         });
     } finally {
-        signal?.removeEventListener('abort', abort);
+        deadline.dispose();
     }
+}
+
+function postCombineRequest<K extends TBrowserPdfCombineWorkerRequestType>(
+    client: BrowserWorkerClient<IPendingBrowserPdfCombineRequest>,
+    isAdmitted: () => boolean,
+    request: IBrowserPdfCombineWorkerRequest<K>,
+    signal: AbortSignal | undefined,
+    options: {onEngineIdentity?: (sha256: string) => void; onProgress?: (processed: number, total: number) => void},
+    remainingMs: number | undefined,
+    createTimeoutError: () => Error,
+) {
+    const type = request.type;
+    return new Promise<IBrowserPdfCombineWorkerResultMap[K]>((resolve, reject) => {
+        if (!isAdmitted()) {
+            reject(signal?.reason instanceof Error ? signal.reason : new DOMException('PDF combine was canceled.', 'AbortError'));
+            return;
+        }
+        if (remainingMs !== undefined && remainingMs <= 0) {
+            reject(createTimeoutError());
+            return;
+        }
+        const worker = client.getWorker();
+        client.registerPendingRequest(
+            request.id,
+            {
+                requestType: type,
+                ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
+                ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
+                resolveData: (value) => {
+                    const result = v.safeParse(BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS[type], {data: value}, {abortEarly: true});
+                    if (!result.success) {
+                        return false;
+                    }
+                    resolve(result.output as IBrowserPdfCombineWorkerResultMap[K]);
+                    return true;
+                },
+                // A caller that aborted names its own reason; that is not a combine failure.
+                reject: (error) => {
+                    // End the file-backed writer before store cleanup if closing failed.
+                    if (type === 'combineImageFiles' && client.getCurrentWorker() === worker) {
+                        client.resetWorker();
+                    }
+                    reject(signal?.aborted ? error : reportWorkerFailure(error));
+                },
+            },
+            createTimeoutError,
+            remainingMs,
+        );
+        try {
+            const workerRequest = buildWorkerRequestWithTransfers(request);
+            worker.postMessage(workerRequest.request, workerRequest.transfer);
+        } catch (error) {
+            client.cancelPendingRequest(request.id, reportWorkerFailure(error instanceof Error ? error : new Error(String(error))));
+        }
+    });
 }
 
 export function cloneCombineWorkerInput(fileName: string, data: Uint8Array): IBrowserPdfCombineInput {

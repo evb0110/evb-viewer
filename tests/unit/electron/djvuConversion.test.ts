@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {existsSync} from 'node:fs';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -251,15 +252,15 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
             };
         });
 
-        mocks.runPageStructureCommand.mockImplementationOnce(
-            async (command: string, firstChunk: string, finalOutput: string, args: {sources?: string[]}) => {
-                expect(command).toBe('merge-pages');
-                expect(firstChunk).toContain('direct-chunk-0001.pdf');
-                expect(args.sources).toHaveLength(1);
-                expect(args.sources?.[0]).toContain('direct-chunk-0002.pdf');
-                await writeFile(finalOutput, '%PDF-1.4\n%merged\n%%EOF\n', 'utf8');
-            },
-        );
+        mocks.runPageStructureCommand.mockImplementationOnce(async (request: TDesktopPageOpsRequest<'mergePages'>) => {
+            expect(request).toEqual({
+                kind: 'mergePages',
+                inputPath: expect.stringMatching(/direct-chunk-0001\.pdf$/u),
+                outputPath,
+                sourcePaths: [expect.stringMatching(/direct-chunk-0002\.pdf$/u)],
+            });
+            await writeFile(request.outputPath, '%PDF-1.4\n%merged\n%%EOF\n', 'utf8');
+        });
 
         const result = await convertDjvuToPdfFile('/tmp/book.djvu', outputPath, 'job-batched', {
             subsample: 1,
@@ -476,6 +477,15 @@ describe('K1 public-caller scratch retention with real DjVu pool and worker', ()
         const realConversion = await import('@electron/features/djvu/main/ddjvuConversion');
 
         const appTempRoot = join(harnessDir, 'app-temp');
+        const originalPost = Worker.prototype.postMessage;
+        let cancelRender: (() => void) | undefined;
+        const postSpy = vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(function (this: Worker, message, transfer) {
+            originalPost.call(this, message, transfer);
+            if ((message as {type?: string}).type === 'renderPageToFile' && cancelRender) {
+                queueMicrotask(cancelRender);
+                cancelRender = undefined;
+            }
+        });
         const originalTerminate = Worker.prototype.terminate;
         let capturedWorker: Worker | null = null;
         let failTerminateOnce = false;
@@ -489,13 +499,13 @@ describe('K1 public-caller scratch retention with real DjVu pool and worker', ()
         });
 
         try {
-            // Warm the real worker thread so abort lands inside the full 10,000x8,001 decode.
+            // Warm the worker, then abort at the real render dispatch instead of timing scratch setup.
             await realPool.runDjvuEngine({type: 'getDocInfo', djvuPath: hugeDjvuPath});
             expect(testBroker.getSnapshot().active).toBe(0);
 
             // Case 1: Unproven termination (failed Worker.terminate()).
             const abortController = new AbortController();
-            const abortTimer = setTimeout(() => abortController.abort(new DOMException('K1 abort', 'AbortError')), 35);
+            cancelRender = () => abortController.abort(new DOMException('K1 abort', 'AbortError'));
             failTerminateOnce = true;
 
             let scratchDirPath = '';
@@ -521,8 +531,6 @@ describe('K1 public-caller scratch retention with real DjVu pool and worker', ()
                 });
             } catch (error) {
                 caughtError = error;
-            } finally {
-                clearTimeout(abortTimer);
             }
 
             // At return: marked error, scratch file still exists, broker holds 1 active lease, no fallback ran.
@@ -547,29 +555,26 @@ describe('K1 public-caller scratch retention with real DjVu pool and worker', ()
             // Case 2: Proven cancellation cleans up scratch immediately and releases the lease.
             await realPool.runDjvuEngine({type: 'getDocInfo', djvuPath: hugeDjvuPath});
             const provenAbort = new AbortController();
-            const provenTimer = setTimeout(() => provenAbort.abort(new DOMException('K1 proven cancel', 'AbortError')), 35);
+            cancelRender = () => provenAbort.abort(new DOMException('K1 proven cancel', 'AbortError'));
             let provenScratchDir = '';
             let provenOutputPath = '';
-            try {
-                const provenResult = await realManagedScratch.usingManagedScratchScope('djvu-export-', appTempRoot, async (scratchDir) => {
-                    provenScratchDir = scratchDir;
-                    provenOutputPath = join(scratchDir, 'k1-proven.ppm');
-                    await writeFile(provenOutputPath, 'proven-cancel-sentinel');
-                    return realConversion.renderDjvuPageToImage(hugeDjvuPath, provenOutputPath, 1, 'k1-proven-case', {
-                        signal: provenAbort.signal,
-                    });
+            const provenResult = await realManagedScratch.usingManagedScratchScope('djvu-export-', appTempRoot, async (scratchDir) => {
+                provenScratchDir = scratchDir;
+                provenOutputPath = join(scratchDir, 'k1-proven.ppm');
+                await writeFile(provenOutputPath, 'proven-cancel-sentinel');
+                return realConversion.renderDjvuPageToImage(hugeDjvuPath, provenOutputPath, 1, 'k1-proven-case', {
+                    signal: provenAbort.signal,
                 });
-                expect(provenResult.success).toBe(false);
-                expect(provenResult.error).toBe('DjVu conversion canceled');
-                expect(getUnprovenNativeTerminationDetail(provenResult.cause)).toBeUndefined();
-            } finally {
-                clearTimeout(provenTimer);
-            }
+            });
+            expect(provenResult.success).toBe(false);
+            expect(provenResult.error).toBe('DjVu conversion canceled');
+            expect(getUnprovenNativeTerminationDetail(provenResult.cause)).toBeUndefined();
             expect(existsSync(provenOutputPath)).toBe(false);
             expect(existsSync(provenScratchDir)).toBe(false);
             expect(testBroker.getSnapshot().active).toBe(0);
         } finally {
             realPool.shutdownDjvuEnginePool();
+            postSpy.mockRestore();
             terminateSpy.mockRestore();
             brokerSpy.mockRestore();
             vi.doUnmock('@electron/utils/workerTask');

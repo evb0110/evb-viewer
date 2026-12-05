@@ -6,7 +6,7 @@ import {afterEach, describe, expect, it} from 'vitest';
 
 interface IBuildBrowserExtensionModule {
     assertStoreReadableScripts: (root: string) => void;
-    copyWorkspaceOutput: (sourceRoot: string, targetRoot: string) => void;
+    copyWorkspaceOutput: (sourceRoot: string, targetRoot: string, wasmKeys?: ReadonlySet<string>) => void;
 }
 
 const {assertStoreReadableScripts, copyWorkspaceOutput} = (await import(
@@ -35,10 +35,15 @@ afterEach(async () => {
 });
 
 describe('build-browser-extension', () => {
-    it('packages only the current PDF.js snapshot from the workspace build', async () => {
+    it('packages only the current browser WASM and PDF.js assets', async () => {
         const sourceRoot = await createTemporaryRoot();
         const targetRoot = path.join(await createTemporaryRoot(), 'unpacked');
+        const currentKey = `wasm/by-content/${currentId}/evb-qpdf.wasm`;
+        const retainedKey = `wasm/by-content/${retainedId}/evb-qpdf.wasm`;
         await writeTree(sourceRoot, {
+            [currentKey]: 'current qpdf',
+            [retainedKey]: 'older qpdf',
+            'wasm/evb-qpdf.wasm': 'canonical qpdf',
             'index.html': '<!doctype html>',
             'robots.txt': 'excluded',
             'pdf/assets.json': `${JSON.stringify([currentId, retainedId])}\n`,
@@ -50,7 +55,10 @@ describe('build-browser-extension', () => {
             [`pdf/${retainedId}/pdf.worker.min.mjs`]: 'export const retained = true;',
         });
 
-        copyWorkspaceOutput(sourceRoot, targetRoot);
+        copyWorkspaceOutput(sourceRoot, targetRoot, new Set([currentKey]));
+        expect(await readdir(path.join(targetRoot, 'wasm'))).toEqual(['by-content']);
+        expect(await readdir(path.join(targetRoot, 'wasm/by-content'))).toEqual([currentId]);
+        expect(await readFile(path.join(targetRoot, currentKey), 'utf8')).toBe('current qpdf');
 
         expect((await readdir(path.join(targetRoot, 'pdf'))).sort()).toEqual([currentId, 'assets.json']);
         expect(JSON.parse(await readFile(path.join(targetRoot, 'pdf/assets.json'), 'utf8'))).toEqual([currentId]);

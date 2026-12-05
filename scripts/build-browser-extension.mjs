@@ -15,6 +15,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import esbuild from 'esbuild';
 import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
+import {BROWSER_WASM_CONTENT_DIRECTORY, readStagedBrowserWasmCohorts} from './stage-browser-wasm.mjs';
 import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
 import {activePdfjsManifest, readActivePdfjsSnapshot} from './package-pdfjs.cjs';
 import {describeReleaseVersion} from './lib/release-version.mjs';
@@ -45,9 +46,6 @@ const EXCLUDED_WORKSPACE_ENTRIES = new Set([
     'robots.txt',
     'sitemap.xml',
     'workspace',
-    // The extension loads the revisioned OCR pair rather than the mutable aliases.
-    'wasm/evb-tesseract.mjs',
-    'wasm/evb-tesseract.wasm',
 ]);
 /** @type {Record<string, string>} */
 const CHROME_LOCALE_BY_APP_LOCALE = {
@@ -128,8 +126,9 @@ function isPackagedName(name) {
  * replaced as a whole and loads only the current one (assets.json[0]).
  * @param {string} sourceRoot
  * @param {string} targetRoot
+ * @param {ReadonlySet<string>} [wasmKeys]
  */
-export function copyWorkspaceOutput(sourceRoot, targetRoot) {
+export function copyWorkspaceOutput(sourceRoot, targetRoot, wasmKeys = new Set()) {
     const currentSnapshot = readActivePdfjsSnapshot(sourceRoot);
     const snapshotRoot = `pdf/${currentSnapshot}`;
     cpSync(sourceRoot, targetRoot, {
@@ -140,6 +139,11 @@ export function copyWorkspaceOutput(sourceRoot, targetRoot) {
                 relative === '' ||
                 (isPackagedName(path.basename(source)) &&
                     !EXCLUDED_WORKSPACE_ENTRIES.has(relative) &&
+                    (!relative.startsWith('wasm/') ||
+                        relative === BROWSER_WASM_CONTENT_DIRECTORY ||
+                        wasmKeys.has(relative) ||
+                        (relative.startsWith(`${BROWSER_WASM_CONTENT_DIRECTORY}/`) &&
+                            [...wasmKeys].some((key) => key.startsWith(`${relative}/`)))) &&
                     (!relative.startsWith('pdf/') ||
                         relative === PDFJS_ASSET_MANIFEST ||
                         relative === snapshotRoot ||
@@ -328,7 +332,12 @@ async function main() {
         recursive: true,
     });
     mkdirSync(unpackedRoot, {recursive: true});
-    copyWorkspaceOutput(nuxtPublicRoot, unpackedRoot);
+    const wasmKeys = new Set(
+        readStagedBrowserWasmCohorts(projectRoot)
+            .filter(({mv3}) => mv3)
+            .flatMap(({members}) => members.map(({key}) => key)),
+    );
+    copyWorkspaceOutput(nuxtPublicRoot, unpackedRoot, wasmKeys);
     externalizeInlineScripts(path.join(unpackedRoot, 'index.html'));
 
     cpSync(path.join(extensionSourceRoot, 'static'), unpackedRoot, {recursive: true});

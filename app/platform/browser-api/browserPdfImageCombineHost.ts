@@ -3,6 +3,8 @@
 // system file through its `FileSystemSyncAccessHandle`, so neither the inputs nor the output are ever held whole
 // and neither is bounded by one wasm32 request. Desktop runs the same module over file descriptors
 // (`packages/node-runtime/pdfImageCombineHostWasmRunner.ts`).
+import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {exifOrientationRotationDegrees, readBrowserJpegOrientationByRange} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {getBrowserFileExtension} from '@app/platform/browser-api/browserPlatformHelpers';
 import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
@@ -16,11 +18,10 @@ import {
     PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS,
     PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL,
     PDF_IMAGE_COMBINE_HOST_STATUS,
-    PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME,
 } from '@contracts/pdfImageCombineHostAbi';
 import {SerializableError} from '@contracts/serializableError';
 
-export const PDF_IMAGE_COMBINE_HOST_WASM_PATH = `/wasm/${PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME}`;
+export const PDF_IMAGE_COMBINE_HOST_WASM_PATH = browserWasmPath('evb-pdf-image-combine-host.wasm');
 
 const {
     io: HOST_ERR_IO,
@@ -31,6 +32,8 @@ const {
 const LIMITS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS;
 // The engine reads an input whole into its own memory; one read call copies at most this much through JavaScript.
 const MAX_INPUT_READ_BYTES = 8 * 1024 * 1024;
+const INPUT_READ_BLOCK_BYTES = 256 * 1024;
+const INPUT_READ_CACHE_BLOCKS = 8;
 const ZERO_FILL_CHUNK_BYTES = 1024 * 1024;
 // The request is a JSON plan naming inputs by index, and the response a JSON receipt.
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
@@ -55,9 +58,16 @@ export interface IImageCombineHostSession {
     isCancelled?: () => boolean;
 }
 
+interface IInputReadBlock {
+    blob: Blob;
+    offset: number;
+    bytes: Uint8Array;
+}
+
 interface IActiveCall {
     session: IImageCombineHostSession;
     handles: Map<number, Blob>;
+    readCache: IInputReadBlock[];
     nextHandle: number;
     lastError: string;
     /** The output's first failure. Once set, every later write is refused, so nothing is written past a gap. */
@@ -160,11 +170,37 @@ export function createImageCombineHostImports(memory: () => WebAssembly.Memory):
                     return 0;
                 }
                 try {
-                    const bytes = call.session.reader.readAsArrayBuffer(blob.slice(offset, offset + count));
-                    if (bytes.byteLength !== count) {
-                        return fail(call, HOST_ERR_IO, `Input ${handle} ended at ${offset + bytes.byteLength} bytes, not ${blob.size}`);
+                    const destination = getCheckedWasmMemoryView(memory(), pointer, count, 'evb_host_input_read');
+                    // Blobs are immutable snapshots. Reopening one within this call can reuse its blocks.
+                    const cache = call.readCache;
+                    for (let copied = 0; copied < count;) {
+                        const at = offset + copied;
+                        const withinBlock = at % INPUT_READ_BLOCK_BYTES;
+                        const blockOffset = at - withinBlock;
+                        const index = cache.findIndex((block) => block.blob === blob && block.offset === blockOffset);
+                        let block: IInputReadBlock;
+                        if (index >= 0) {
+                            block = cache.splice(index, 1)[0]!;
+                        } else {
+                            if (cache.length === INPUT_READ_CACHE_BLOCKS) {
+                                cache.pop();
+                            }
+                            const size = Math.min(INPUT_READ_BLOCK_BYTES, blob.size - blockOffset);
+                            const bytes = call.session.reader.readAsArrayBuffer(blob.slice(blockOffset, blockOffset + size));
+                            if (bytes.byteLength !== size) {
+                                return fail(
+                                    call,
+                                    HOST_ERR_IO,
+                                    `Input ${handle} ended at ${blockOffset + bytes.byteLength} bytes, not ${blob.size}`,
+                                );
+                            }
+                            block = {blob, offset: blockOffset, bytes: new Uint8Array(bytes)};
+                        }
+                        cache.unshift(block);
+                        const take = Math.min(count - copied, block.bytes.byteLength - withinBlock);
+                        destination.set(block.bytes.subarray(withinBlock, withinBlock + take), copied);
+                        copied += take;
                     }
-                    getCheckedWasmMemoryView(memory(), pointer, count, 'evb_host_input_read').set(new Uint8Array(bytes));
                     return count;
                 } catch (error) {
                     return fail(call, HOST_ERR_IO, `Reading input ${handle} failed: ${getErrorMessage(error)}`);
@@ -288,9 +324,15 @@ const imageCombineHostWasm = createNativeWasmToolLoader({
     trapErrorCode: 'too-large',
 });
 
-export const loadImageCombineHostWasm = imageCombineHostWasm.load;
-/** The SHA-256 of the host module this thread compiled, once it has. */
-export const readImageCombineHostDigest = imageCombineHostWasm.readDigest;
+let memoryObservation = imageCombineHostWasm.beginRequest();
+
+export function readImageCombineHostMemorySample() {
+    const sample = imageCombineHostWasm.readMemorySample(memoryObservation, 'image-combine');
+    memoryObservation = imageCombineHostWasm.beginRequest();
+    return sample;
+}
+
+export const loadImageCombineHostWasm = (observeIdentity?: TObserveWasmIdentity) => imageCombineHostWasm.load(undefined, observeIdentity);
 
 export type TImageCombineHostCallResult =
     | {status: 'succeeded'; output: Uint8Array}
@@ -310,6 +352,7 @@ export function callImageCombineHost(
     const call: IActiveCall = {
         session,
         handles: new Map(),
+        readCache: [],
         nextHandle: 1,
         lastError: '',
         sinkError: null,
@@ -317,10 +360,11 @@ export function callImageCombineHost(
     active = call;
     let result;
     try {
-        result = imageCombineHostWasm.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)));
+        result = imageCombineHostWasm.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), undefined, memoryObservation);
     } finally {
         active = null;
         call.handles.clear();
+        call.readCache.length = 0;
     }
     if (call.sinkError !== null) {
         return {status: 'sink-failed', error: call.sinkError};
@@ -398,6 +442,7 @@ function unavailable(reason: string): TBrowserPdfCombineImageFilesResult {
 }
 
 export interface ICombineImageFilesOptions {
+    observeIdentity?: TObserveWasmIdentity | undefined;
     onProgress?: (processed: number, total: number) => void;
     /** Test hook: see `buildImageCombineHostPdfRequest`. */
     sparseFiller?: {afterPageSpecs: number; byteLength: number};
@@ -423,8 +468,11 @@ export async function combineImageFilesIntoStoreFile(
     }
     let tool: INativeWasmTool;
     try {
-        tool = await loadImageCombineHostWasm();
+        tool = await loadImageCombineHostWasm(options.observeIdentity);
     } catch (error) {
+        if (error instanceof BrowserWasmIdentityError) {
+            throw error;
+        }
         return unavailable(`The file-backed image combine engine could not be loaded: ${getErrorMessage(error)}`);
     }
     const fileHandle = await opfsFileHandle(output, true);

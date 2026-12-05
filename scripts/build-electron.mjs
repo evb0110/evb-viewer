@@ -1,9 +1,10 @@
-import {statSync} from 'node:fs';
 import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import esbuild from 'esbuild';
 import {fileURLToPath} from 'node:url';
+import {electronNodeBundleOptions, workerBundleBuildOptions} from './lib/electron-worker-build.mjs';
+import {readDesktopWasmManifest} from './desktopWasmManifest.mjs';
 import {computeNativeBuildIds} from './native-build-id.mjs';
 import {readBuildEnvironment, resolveBuildGitSha} from './lib/build-environment.mjs';
 
@@ -197,9 +198,11 @@ const buildGitShaDefine = {
     __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha),
     'process.env.EVB_BUILD_GIT_SHA': JSON.stringify(buildGitSha ?? ''),
 };
+const desktopWasmManifest = readDesktopWasmManifest(REPO_ROOT, {allowMissing: true});
 const buildMetadataDefine = {
     ...buildGitShaDefine,
     __EVB_APP_VERSION__: JSON.stringify(rootAppVersion),
+    __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmManifest),
     __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
 };
 const mainSentryDefine = {
@@ -213,17 +216,13 @@ const mainSentryDefine = {
 // artifact ships unqualified and probes the artifact in a worker at runtime.
 function qualifyStagedPageOpsRaster() {
     const stagedPath = resolve(REPO_ROOT, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
-    try {
-        statSync(stagedPath);
-    } catch (error) {
-        if (error?.code === 'ENOENT') {
-            return null;
-        }
-        throw error;
+    const expectedSha256 = desktopWasmManifest['page-ops'];
+    if (expectedSha256 === undefined) {
+        return null;
     }
     const output = execFileSync(
         process.execPath,
-        ['--import', 'tsx', resolve(REPO_ROOT, 'scripts', 'qualifyPdfPageOpsRaster.ts'), stagedPath],
+        ['--import', 'tsx', resolve(REPO_ROOT, 'scripts', 'qualifyPdfPageOpsRaster.ts'), stagedPath, expectedSha256],
         {
             cwd: REPO_ROOT,
             encoding: 'utf8',
@@ -231,7 +230,7 @@ function qualifyStagedPageOpsRaster() {
         },
     );
     const {sha256} = JSON.parse(output);
-    if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(sha256)) {
+    if (sha256 !== expectedSha256) {
         throw new Error(`PageOps raster qualification printed an invalid digest: ${output.trim()}`);
     }
     return sha256;
@@ -284,9 +283,7 @@ const require = __evbCreateRequire(import.meta.url);`,
         ...preloadBundleOptions,
     },
     ...WORKER_BUNDLES.map((bundle) => ({
-        entryPoints: [bundle.entryPoint],
-        format: bundle.format,
-        outfile: `dist-electron/${bundle.fileName}`,
+        ...workerBundleBuildOptions(bundle, 'dist-electron'),
         external: ['electron'],
         ...initialBundleOptions,
     })),
@@ -301,11 +298,7 @@ await mkdir('dist-electron', {recursive: true});
 await Promise.all(
     builds.map(async ({metafileOutput, ...build}) => {
         const result = await esbuild.build({
-            bundle: true,
-            minify: true,
-            keepNames: true,
-            platform: 'node',
-            tsconfig: 'tsconfig.base.json',
+            ...electronNodeBundleOptions,
             ...build,
         });
         if (metafileOutput && result.metafile) {

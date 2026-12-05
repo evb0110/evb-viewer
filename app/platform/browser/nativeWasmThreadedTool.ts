@@ -1,5 +1,5 @@
 import {getErrorMessage} from '@app/utils/error';
-import {compileWasmWithDeadline, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
+import {compileWasmWithDeadline, readWasmModuleDigest, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
 import {createNativeWasmLineWriter, createNativeWasmThreadImports, createNativeWasmThreadMemory} from '@contracts/nativeWasmThreadHost';
 import type {
     INativeWasmThreadLoadMessage,
@@ -240,7 +240,7 @@ export function createNativeWasmThreadedInstances({
             throw error;
         }
         try {
-            return await start(module);
+            return {...(await start(module)), digest: readWasmModuleDigest(module)};
         } catch (error) {
             throw new NativeWasmThreadStartError(`The ${label} could not start its threads: ${getErrorMessage(error)}`, {cause: error});
         }

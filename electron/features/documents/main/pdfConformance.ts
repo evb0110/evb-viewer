@@ -1,3 +1,4 @@
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {stat} from 'fs/promises';
 import type {IPdfConformanceProfile, IPdfValidationResult} from '@contracts/pdfConformance';
 import {
@@ -89,7 +90,12 @@ export async function analyzePdfConformanceFile(
 }
 
 function throwIfValidationMustRefuse(error: unknown, signal?: AbortSignal) {
-    if (error instanceof DocumentOpenRefusalError || getUnprovenNativeTerminationDetail(error) !== undefined || isAbortError(error)) {
+    if (
+        isWasmIntegrityError(error) ||
+        error instanceof DocumentOpenRefusalError ||
+        getUnprovenNativeTerminationDetail(error) !== undefined ||
+        isAbortError(error)
+    ) {
         throw error;
     }
     if (signal?.aborted) {

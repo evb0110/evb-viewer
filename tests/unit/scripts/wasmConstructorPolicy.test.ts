@@ -8,13 +8,27 @@ const SCANNED_SOURCE_GLOBS = [
     'electron/**/*.{ts,mts,cts,js,mjs,cjs}',
     'packages/node-runtime/**/*.{ts,mts,cts,js,mjs,cjs}',
     'packages/wasm-runtime/**/*.{ts,mts,cts,js,mjs,cjs}',
+    'packages/{djvu-core,ocr-core}/**/*.{ts,mts,cts,js,mjs,cjs}',
 ];
 const SYNC_WASM_CONSTRUCTORS = new Set(['Module', 'Instance']);
+const WASM_BYTE_COMPILERS = new Set(['compile', 'compileStreaming', 'instantiate', 'instantiateStreaming']);
+const VERIFIED_LOADER = 'packages/node-runtime/verifiedWasmLoader.ts';
+const SCAN_CLEANUP_VERIFIERS = [
+    'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
+    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
+];
+const MODULE_ONLY_INSTANTIATIONS = new Map([
+    ['packages/node-runtime/qpdfWasmRunner.ts', 'wasmModule'],
+    ['packages/djvu-core/djvuLibreEngine.ts', 'engine.module'],
+    ['packages/ocr-core/tesseractEngine.ts', 'engine.module'],
+]);
 const HOST_COMBINE_RUNNER = 'packages/node-runtime/pdfImageCombineHostWasmRunner.ts';
 
 // Dedicated worker threads may compile and instantiate synchronously: they
 // never block the Electron main thread.
 const WORKER_ENTRY_FILES = new Set([
+    'packages/node-runtime/pdfImageCombineStagedHostWorker.ts',
+    'packages/node-runtime/pdfImageCombinePrepareWorker.ts',
     'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
     'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
     'electron/features/scan-cleanup/engine/scanCleanupEngineThreadWorker.ts',
@@ -40,6 +54,7 @@ interface IWasmConstructorViolation {
 interface IWasmConstructorAnalysis {
     violations: IWasmConstructorViolation[];
     workerSources: string[];
+    byteCompilers: IWasmConstructorViolation[];
 }
 
 function scriptKindFor(path: string): ts.ScriptKind {
@@ -54,7 +69,7 @@ function unwrapParentheses(node: ts.Expression): ts.Expression {
     return current;
 }
 
-function readSyncWasmConstructorName(node: ts.NewExpression): string | null {
+function readWasmMethodName(node: ts.CallExpression | ts.NewExpression): string | null {
     const callee = unwrapParentheses(node.expression);
     let owner: ts.Expression;
     let member: string;
@@ -68,10 +83,10 @@ function readSyncWasmConstructorName(node: ts.NewExpression): string | null {
         return null;
     }
     const ownerExpression = unwrapParentheses(owner);
-    if (!ts.isIdentifier(ownerExpression) || ownerExpression.text !== 'WebAssembly' || !SYNC_WASM_CONSTRUCTORS.has(member)) {
+    if (!ts.isIdentifier(ownerExpression) || ownerExpression.text !== 'WebAssembly') {
         return null;
     }
-    return `new WebAssembly.${member}`;
+    return member;
 }
 
 function hasEvalWorkerOptions(node: ts.CallExpression | ts.NewExpression): boolean {
@@ -105,6 +120,7 @@ function analyzeSource(path: string, text: string, lineOffset = 0, workerSource?
     const sourceFile = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, scriptKindFor(path));
     const violations: IWasmConstructorViolation[] = [];
     const workerSources: string[] = [];
+    const byteCompilers: IWasmConstructorViolation[] = [];
     const constInitializers = new Map<string, ts.Expression>();
     const evalWorkerSources: ts.Expression[] = [];
 
@@ -113,10 +129,21 @@ function analyzeSource(path: string, text: string, lineOffset = 0, workerSource?
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
             constInitializers.set(node.name.text, node.initializer);
         }
-        if (ts.isNewExpression(node)) {
-            const finding = readSyncWasmConstructorName(node);
-            if (finding !== null) {
-                violations.push({path, line: lineOf(node), finding, ...(workerSource === undefined ? {} : {workerSource})});
+        if (ts.isNewExpression(node) || ts.isCallExpression(node)) {
+            const method = readWasmMethodName(node);
+            if (method !== null) {
+                const finding = method === 'Module' || method === 'Instance' ? `new WebAssembly.${method}` : `WebAssembly.${method}`;
+                const findingAtNode = {path, line: lineOf(node), finding, ...(workerSource === undefined ? {} : {workerSource})};
+                if (ts.isNewExpression(node) && SYNC_WASM_CONSTRUCTORS.has(method)) {
+                    violations.push(findingAtNode);
+                }
+                const moduleOnly =
+                    method === 'instantiate' &&
+                    node.arguments?.[0]?.getText(sourceFile) === MODULE_ONLY_INSTANTIATIONS.get(path) &&
+                    MODULE_ONLY_INSTANTIATIONS.has(path);
+                if (method === 'Module' || (WASM_BYTE_COMPILERS.has(method) && !moduleOnly)) {
+                    byteCompilers.push(findingAtNode);
+                }
             }
         }
         if ((ts.isNewExpression(node) || ts.isCallExpression(node)) && hasEvalWorkerOptions(node) && node.arguments?.[0] !== undefined) {
@@ -138,8 +165,9 @@ function analyzeSource(path: string, text: string, lineOffset = 0, workerSource?
         workerSources.push(name);
         const embedded = analyzeSource(`${path}#${name}.js`, sourceText, lineOf(literal) - 1, name);
         violations.push(...embedded.violations.map((violation) => ({...violation, path})));
+        byteCompilers.push(...embedded.byteCompilers.map((violation) => ({...violation, path})));
     }
-    return {violations, workerSources};
+    return {violations, workerSources, byteCompilers};
 }
 
 function formatViolation({path, line, finding, workerSource}: IWasmConstructorViolation) {
@@ -154,10 +182,13 @@ function listScannedSourcePaths(): string[] {
 
 function analyzeRepository() {
     const reported: IWasmConstructorViolation[] = [];
+    const compileSites: IWasmConstructorViolation[] = [];
     const pendingWithViolations = new Set<string>();
     const pendingHostInstances: IWasmConstructorViolation[] = [];
     for (const path of listScannedSourcePaths()) {
-        const {violations} = analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8'));
+        const {violations, byteCompilers} = analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8'));
+        compileSites.push(...byteCompilers);
+
         if (violations.length === 0 || WORKER_ENTRY_FILES.has(path)) {
             continue;
         }
@@ -167,6 +198,9 @@ function analyzeRepository() {
         }
         for (const violation of violations) {
             // PW-00b migrated compilation. Track the existing instantiations separately.
+            if (path === VERIFIED_LOADER && violation.finding === 'new WebAssembly.Module') {
+                continue;
+            }
             if (path === HOST_COMBINE_RUNNER && violation.finding === 'new WebAssembly.Instance') {
                 pendingHostInstances.push(violation);
             } else {
@@ -174,7 +208,7 @@ function analyzeRepository() {
             }
         }
     }
-    return {reported, pendingWithViolations, pendingHostInstances};
+    return {reported, pendingWithViolations, pendingHostInstances, compileSites};
 }
 
 describe('Wasm constructor policy', () => {
@@ -215,6 +249,10 @@ describe('Wasm constructor policy', () => {
 
         const analysis = analyzeSource('seed.mjs', source);
 
+        expect(analysis.byteCompilers.map(formatViolation)).toEqual([
+            'seed.mjs:5 WebAssembly.instantiate (in Worker source SAFE_SCRIPT)',
+            'seed.mjs:8 new WebAssembly.Module (in Worker source <inline:8>)',
+        ]);
         expect(analysis.workerSources).toEqual(['WORKER_SCRIPT', 'SAFE_SCRIPT', '<inline:8>']);
         expect(analysis.violations.map(formatViolation)).toEqual([
             'seed.mjs:3 new WebAssembly.Instance (in Worker source WORKER_SCRIPT)',
@@ -223,11 +261,14 @@ describe('Wasm constructor policy', () => {
         ]);
     });
 
-    it('discovers the host-combine embedded Worker scripts by name', () => {
+    it('rejects eval launches in the host-combine runner, including the injected constructor', () => {
         const path = HOST_COMBINE_RUNNER;
-        const {workerSources} = analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8'));
+        const source = readFileSync(`${repoRoot}${path}`, 'utf8');
+        const {workerSources, violations} = analyzeSource(path, source);
 
-        expect(new Set(workerSources)).toEqual(new Set(['WORKER_STAGED_HOST_SCRIPT', 'WORKER_PREPARE_PAGE_SCRIPT']));
+        expect(workerSources).toEqual([]);
+        expect(violations.filter(({workerSource}) => workerSource !== undefined)).toEqual([]);
+        expect(source).not.toMatch(/\beval\s*:\s*true\b/u);
     });
 
     it('reports synchronous constructors outside dedicated workers and known pending migrations', () => {
@@ -242,8 +283,20 @@ describe('Wasm constructor policy', () => {
         expect(pendingHostInstances.map(({workerSource}) => workerSource ?? HOST_COMBINE_RUNNER)).toEqual([
             HOST_COMBINE_RUNNER,
             HOST_COMBINE_RUNNER,
-            'WORKER_STAGED_HOST_SCRIPT',
-            'WORKER_PREPARE_PAGE_SCRIPT',
         ]);
+    });
+    it('allows byte compilation only in the verified loader and the two existing Scan Cleanup verifiers', () => {
+        const {compileSites} = analyzeRepository();
+        expect(compileSites.map(({path, finding, workerSource}) => [path, finding, workerSource])).toEqual([
+            ...SCAN_CLEANUP_VERIFIERS.toSorted().map((path) => [path, 'new WebAssembly.Module', undefined]),
+            [VERIFIED_LOADER, 'new WebAssembly.Module', undefined],
+            [VERIFIED_LOADER, 'WebAssembly.compile', undefined],
+        ]);
+        for (const path of SCAN_CLEANUP_VERIFIERS) {
+            const source = readFileSync(`${repoRoot}${path}`, 'utf8');
+            expect(source).toMatch(
+                /createHash\('sha256'\)\.update\(wasmBytes\)\.digest\('hex'\);\s*if \(compiledSha256 !== workerData\.expectedSha256\) \{[^]*?return;\s*\}\s*const compiledModule = new WebAssembly\.Module\(wasmBytes\);/u,
+            );
+        }
     });
 });

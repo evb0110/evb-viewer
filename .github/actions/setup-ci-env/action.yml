@@ -120,6 +120,7 @@ runs:
           pdf-ffmpeg-xdotool) packages=(poppler-utils qpdf ffmpeg xdotool) ;;
           chromium) packages=(--playwright-chromium) ;;
           chromium-poppler) packages=(--playwright-chromium poppler-utils) ;;
+          chromium-djvu-print) packages=(--playwright-chromium djvulibre-bin poppler-utils qpdf) ;;
           chromium-pdf-ffmpeg) packages=(--playwright-chromium poppler-utils qpdf ffmpeg) ;;
           scan-cleanup-oracles) packages=(img2pdf poppler-utils python3-numpy python3-opencv python3-pil qpdf) ;;
           *) echo "Unknown Ubuntu package group: $APT_GROUP" >&2; exit 2 ;;

@@ -7,6 +7,7 @@ import {
     type TPdfSearchWorkerCommand,
 } from '@electron/features/search/pdfSearchWorkerOps';
 import {getErrorMessage} from '@electron/utils/error';
+import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 interface IPdfSearchWorkerData {
     wasmModule: WebAssembly.Module;
@@ -38,18 +39,27 @@ port.on('message', async (message: TWorkerMessage) => {
         return;
     }
     const {id, command} = message;
+    const telemetry = new WasmJobCollector();
+    runner.beginRequest(telemetry);
+    telemetry.begin('executeMs');
     try {
-        const data = await executePdfSearchWorkerCommand(runner, command, {indexCache});
+        const data = await executePdfSearchWorkerCommand(runner, command, {indexCache, telemetry});
+        telemetry.end('executeMs');
         port.postMessage({
             id,
             ok: true,
             data,
+            ...runner.finishRequest(),
+            telemetry: telemetry.summary(),
         });
     } catch (error) {
+        telemetry.end('executeMs');
         port.postMessage({
             id,
             ok: false,
             error: getErrorMessage(error),
+            ...runner.finishRequest(),
+            telemetry: telemetry.summary(),
             ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
         });
     }

@@ -40,7 +40,10 @@ const ocr = vi.hoisted(() => {
     };
 });
 
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => ({ocr: ocr.capability})}));
+vi.mock('@app/utils/platform', () => ({
+    getPlatformAPI: () => ({ocr: ocr.capability}),
+    requestBrowserToolPanelPrewarm: vi.fn(),
+}));
 const browserLogger = vi.hoisted(() => ({debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()}));
 
 vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: browserLogger}));

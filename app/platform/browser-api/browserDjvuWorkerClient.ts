@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import type {
     IDjvuComponentDirectory,
     IDjvuDocInfo,
@@ -13,8 +14,14 @@ import type {IBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserD
 import {getErrorMessage} from '@app/utils/error';
 import {BROWSER_RASTER_IO_WASM_PATH} from '@app/platform/browser-api/browserRasterIoWasm';
 import {postPrecompiledWasmModules, registerPrecompiledWasmModule, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
-import {DJVU_ENGINE_WASM_PATH} from '@contracts/djvuEngine';
-import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
+import {isPrecompiledWasmModuleMessage, parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
+import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import {
+    BROWSER_PARKED_LANE_FLOOR_BYTES,
+    BrowserWorkerLaneMemory,
+    type BrowserHeavyWorkerAdmission,
+    type TBrowserHeavyWorkerPriority,
+} from '@app/platform/browser-api/browserWorkerAdmission';
 
 export type {IDjvuPageSize} from '@contracts/electronApiDjvu';
 export type {
@@ -40,6 +47,16 @@ export interface IDjvuWorker {
     getPageInfo(pageNumber: number): Promise<IDjvuPageInfo>;
     getPageLayerSummary(pageNumber: number, defaultForegroundSubsample?: number): Promise<IDjvuPageLayerSummary>;
     renderPage(pageNumber: number, options?: IDjvuRenderPageOptions): Promise<IDjvuRenderedPage>;
+    renderPageJpeg(
+        pageNumber: number,
+        targetWidth: number,
+        targetHeight: number,
+        quality: number,
+    ): Promise<{
+        bytes: Uint8Array;
+        width: number;
+        height: number;
+    } | null>;
     /** Full-resolution PNG encoded in the worker, or `null` when the caller must encode through Canvas. */
     renderPagePng(pageNumber: number): Promise<IBrowserDjvuPagePng | null>;
     renderMaskPbm(pageNumber: number): Promise<Uint8Array | null>;
@@ -79,12 +96,25 @@ function createWorkerError(message: string, name?: string) {
     return error;
 }
 
+export interface IBrowserDjvuWorkerOptions {
+    /** Viewing is `interactive`; conversion and export pass `batch`. */
+    priority?: TBrowserHeavyWorkerPriority | undefined;
+    admission?: BrowserHeavyWorkerAdmission;
+}
+
+const terminatedError = () => new DOMException('DjVu worker was terminated', 'AbortError');
+
 /**
- * Creates a DjVuLibre WASM Web Worker client. Terminating the client kills the
- * worker, closes its component channel, and immediately rejects every pending
- * and queued request with `AbortError`.
+ * Creates a DjVuLibre WASM Web Worker client. Each command is admitted by the
+ * shared heavy-worker owner in the order it was issued, before it is posted;
+ * between commands the lane parks with the most its engine's memory reached,
+ * so an open document holds no slot while it is only viewed. An open
+ * document's lane is never ended by memory pressure: its owner closes it.
+ * Component reads use their own channel and never wait for admission.
+ * Terminating the client kills the worker, closes its component channel, and
+ * immediately rejects every pending and queued request with `AbortError`.
  */
-export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): IDjvuWorker {
+export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, options: IBrowserDjvuWorkerOptions = {}): IDjvuWorker {
     if (typeof Worker === 'undefined') {
         throw new Error('Web Workers are unavailable for DjVu decoding');
     }
@@ -92,6 +122,14 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
     let terminated = false;
     let nextRequestId = 1;
     let componentChannel: MessageChannel | null = null;
+    const lane = new BrowserWorkerLaneMemory({
+        category: 'djvu',
+        ...(options.admission ? {admission: options.admission} : {}),
+    });
+    const lifetime = new AbortController();
+    // The open command sets the estimate from the document's initial bytes.
+    let estimateBytes = BROWSER_PARKED_LANE_FLOOR_BYTES;
+    let admissionTurn: Promise<unknown> = Promise.resolve();
     const pending = new Map<
         number,
         {
@@ -113,11 +151,14 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
         const precompiled = parsePrecompiledWasmModuleMessage(event.data);
         if (precompiled !== null) {
             if (
-                precompiled.path === resolveWasmUrl(DJVU_ENGINE_WASM_PATH) ||
+                precompiled.path === resolveWasmUrl(browserWasmPath('evb-djvulibre.wasm')) ||
                 precompiled.path === resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH)
             ) {
                 registerPrecompiledWasmModule(precompiled.path, precompiled.module, precompiled.digest);
             }
+            return;
+        }
+        if (isPrecompiledWasmModuleMessage(event.data)) {
             return;
         }
         const response = event.data;
@@ -129,6 +170,9 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
             return;
         }
         pending.delete(response.id);
+        // Parked before the result settles, so the next command's turn finds the slot free.
+        lane.observe(readWasmLinearMemorySample(Reflect.get(response, 'memory'), 'djvu'));
+        lane.park();
         if (response.ok) {
             entry.resolve(response.data);
         } else {
@@ -147,6 +191,8 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
             componentChannel = null;
         }
         worker.terminate();
+        lifetime.abort(error);
+        lane.terminate();
         failAll(error);
     };
 
@@ -154,12 +200,9 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
         shutdown(new Error(event.message || 'DjVuLibre WASM worker crashed'));
     });
 
-    const call = <T>(
-        payload: Omit<TBrowserDjvuWorkerRequest, 'id'> | TBrowserDjvuWorkerRequest,
-        transfer: Transferable[] = [],
-    ): Promise<T> => {
+    const post = <T>(payload: Omit<TBrowserDjvuWorkerRequest, 'id'> | TBrowserDjvuWorkerRequest, transfer: Transferable[]): Promise<T> => {
         if (terminated) {
-            return Promise.reject(new DOMException('DjVu worker was terminated', 'AbortError'));
+            return Promise.reject(terminatedError());
         }
         const id = nextRequestId++;
         return new Promise<T>((resolve, reject) => {
@@ -182,18 +225,51 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
         });
     };
 
+    const call = <T>(
+        payload: Omit<TBrowserDjvuWorkerRequest, 'id'> | TBrowserDjvuWorkerRequest,
+        transfer: Transferable[] = [],
+    ): Promise<T> => {
+        if (terminated) {
+            return Promise.reject(terminatedError());
+        }
+        const turn = admissionTurn.then(async () => {
+            if (terminated) {
+                throw terminatedError();
+            }
+            // A lane that fits now starts in this turn; only a lane that must wait yields.
+            const admitting = lane.admit({
+                priority: options.priority ?? 'interactive',
+                estimateBytes,
+                signal: lifetime.signal,
+                createAbortError: terminatedError,
+            });
+            if (admitting) {
+                await admitting;
+            }
+            try {
+                return await post<T>(payload, transfer);
+            } finally {
+                // A reply parked the lane; a command that never posted parks it again.
+                lane.settle(!terminated);
+            }
+        });
+        admissionTurn = turn.catch(() => undefined);
+        return turn;
+    };
+
     const terminate = () => {
         shutdown(new DOMException('DjVu worker was terminated', 'AbortError'));
     };
 
-    postPrecompiledWasmModules(worker, [DJVU_ENGINE_WASM_PATH]);
+    postPrecompiledWasmModules(worker, [browserWasmPath('evb-djvulibre.wasm')]);
 
     return {
         worker,
         async open(initBytes: ArrayBuffer, hasComponents: boolean) {
             if (terminated) {
-                throw new DOMException('DjVu worker was terminated', 'AbortError');
+                throw terminatedError();
             }
+            estimateBytes = BROWSER_PARKED_LANE_FLOOR_BYTES + initBytes.byteLength;
             const transfer: Transferable[] = [initBytes];
             if (hasComponents && readComponent) {
                 const channel = new MessageChannel();
@@ -264,6 +340,14 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
                 type: 'renderPage',
                 pageNumber,
                 ...(options ? {options} : {}),
+            }),
+        renderPageJpeg: (pageNumber: number, targetWidth: number, targetHeight: number, quality: number) =>
+            call({
+                type: 'renderPageJpeg',
+                pageNumber,
+                targetWidth,
+                targetHeight,
+                quality,
             }),
         renderPagePng: (pageNumber: number) => {
             postPrecompiledWasmModules(worker, [BROWSER_RASTER_IO_WASM_PATH]);
