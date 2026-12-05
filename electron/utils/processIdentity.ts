@@ -320,8 +320,13 @@ export async function isRecordedProcessRunning(pid: number, startTime: string | 
     let observed: string | null;
     if (typeof startTime === 'string' && process.platform === 'win32' && Number.isInteger(pid) && pid > 0) {
         const response = await queryNativeIdentityHost(`running ${String(pid)}`);
-        // An older helper answers an unknown command with a blank line.
-        observed = response === 'gone' ? '' : response || null;
+        if (response === 'denied') {
+            // Windows may allow creation-time inspection while denying synchronization access.
+            observed = await readProcessStartTime(pid);
+        } else {
+            // An older helper answers an unknown command with a blank line.
+            observed = response === 'gone' ? '' : response || null;
+        }
     } else {
         observed = typeof startTime === 'string' ? await readProcessStartTime(pid) : isProcessAlive(pid) ? null : '';
     }
