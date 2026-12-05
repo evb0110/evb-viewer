@@ -33,6 +33,11 @@ const settingsBadgeAlignmentValueKeys: Record<string, TTranslationKey> = {
     'bottom-right': 'scanCleanup.pageSize.bottomRight',
 };
 
+/** The B&W threshold as people read it: `+2`, `0`, `-3`. */
+export function formatScanCleanupThickness(value: number) {
+    return value > 0 ? `+${value}` : String(value);
+}
+
 function translateSettingsBadgeValue(t: TTranslateFn, key: TTranslationKey) {
     return (t as (key: TTranslationKey) => string)(key);
 }
@@ -58,7 +63,7 @@ export function formatScanCleanupSettingsBadge(t: TTranslateFn, key: TScanCleanu
                 value: t(value === 'rtl' ? 'scanCleanup.layout.rightToLeft' : 'scanCleanup.layout.leftToRight'),
             });
         case 'thickness':
-            return t('scanCleanup.settingsBadges.items.thickness', {value});
+            return t('scanCleanup.settingsBadges.items.thickness', {value: formatScanCleanupThickness(Number(value))});
         case 'crop':
             return t('scanCleanup.settingsBadges.items.crop', {value: enabledLabel});
         case 'matchPageSize':

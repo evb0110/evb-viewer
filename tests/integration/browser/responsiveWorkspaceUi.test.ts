@@ -754,8 +754,8 @@ async function assertDesktopSsrFirstPaint() {
             scale: document.documentElement.style.getPropertyValue('--app-ui-scale').trim(),
             installHintVisible: document.querySelector('.browser-install-hint') !== null,
             recentSkeletons: document.querySelectorAll('.recent-row--skeleton').length,
-            recentNames: [...document.querySelectorAll('.recent-row--data:not(.recent-row--skeleton) .recent-open')].map(
-                (el) => el.getAttribute('title') ?? el.textContent?.trim(),
+            recentNames: [...document.querySelectorAll('.recent-row--data:not(.recent-row--skeleton) .recent-file-name')].map((el) =>
+                el.textContent?.trim(),
             ),
         }));
         await firstPaintPage.close();
@@ -771,8 +771,8 @@ async function assertDesktopSsrFirstPaint() {
             scale: document.documentElement.style.getPropertyValue('--app-ui-scale').trim(),
             installHintVisible: document.querySelector('.browser-install-hint') !== null,
             recentSkeletons: document.querySelectorAll('.recent-row--skeleton').length,
-            recentNames: [...document.querySelectorAll('.recent-row--data:not(.recent-row--skeleton) .recent-open')].map(
-                (el) => el.getAttribute('title') ?? el.textContent?.trim(),
+            recentNames: [...document.querySelectorAll('.recent-row--data:not(.recent-row--skeleton) .recent-file-name')].map((el) =>
+                el.textContent?.trim(),
             ),
         }));
 
