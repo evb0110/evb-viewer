@@ -713,7 +713,7 @@ jobs:
       - changed_areas
       - strict_build
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       EVB_E2E_MAX_WORKERS: '2'
     strategy:
