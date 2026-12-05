@@ -460,20 +460,9 @@ export default {
         cancelRefused: 'De opschoning kon niet worden geannuleerd. Probeer het opnieuw.',
         canceled: 'De scanopschoning is geannuleerd.',
         failed: 'De scanopschoning is mislukt.',
-        progressPhases: {
-            label: 'Opschoningsfasen',
-            analyze: 'Pagina’s analyseren',
-            clean: 'Pagina’s opschonen',
-            finish: 'PDF afronden',
-        },
         activity: {
             title: 'Voortgang van scanopschoning',
             showDetails: 'Voortgangsdetails tonen. {status}',
-            phase: {
-                analyze: 'Analyse',
-                clean: 'Opschonen',
-                finish: 'Afronden',
-            },
             step: {
                 read: 'Paginabeelden lezen',
                 detect: 'Pagina-indeling herkennen',
@@ -522,7 +511,8 @@ export default {
                 render: 'Opgeschoonde pagina renderen',
                 encode: 'Uitvoer coderen',
             },
-            runStartsLater: 'Begint wanneer u op Opschonen klikt',
+            cleanupQueued: 'Opschonen in de wachtrij',
+            cleanupQueuedHint: 'Opschonen staat in de wachtrij en begint zodra de analyse klaar is.',
             rechecked: '{count} opnieuw gecontroleerd',
             etaSeconds: 'nog ongeveer {seconds} s',
             etaMinutes: 'nog ongeveer {minutes} min',

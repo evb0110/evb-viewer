@@ -25,19 +25,17 @@
                     class="scan-cleanup-activity-line"
                     :class="{'is-beside-notice': notice}"
                 >
-                    <span class="scan-cleanup-activity-phase">{{ t(`scanCleanup.activity.phase.${activity.phase}`) }}</span>
-                    <UIcon
-                        name="i-ph-caret-right"
-                        class="scan-cleanup-activity-separator"
-                        :class="{'is-notice': notice}"
-                        aria-hidden="true"
-                    />
                     <span
                         class="scan-cleanup-activity-detail"
                         :class="{'is-notice': notice}"
                         >{{ notice || detailText }}</span
                     >
-                    <template v-if="countText">
+                    <!-- The dot travels with what it introduces, so a part that
+                         wraps out of the line leaves nothing behind. -->
+                    <span
+                        v-if="countText"
+                        class="scan-cleanup-activity-counter"
+                    >
                         <span
                             class="scan-cleanup-activity-dot"
                             aria-hidden="true"
@@ -53,7 +51,18 @@
                             :text="countText"
                             :widest="countWidestText"
                         />
-                    </template>
+                    </span>
+                    <span
+                        v-if="activity.queuedRun && !notice"
+                        class="scan-cleanup-activity-queued"
+                    >
+                        <span
+                            class="scan-cleanup-activity-dot"
+                            aria-hidden="true"
+                            >·</span
+                        >
+                        <span>{{ t('scanCleanup.activity.cleanupQueued') }}</span>
+                    </span>
                     <ScanCleanupStableWidthText
                         class="scan-cleanup-activity-time"
                         align="start"
@@ -77,76 +86,50 @@
                         <strong>{{ t('scanCleanup.activity.title') }}</strong>
                         <span v-if="totalElapsedText">{{ totalElapsedText }}</span>
                     </header>
-                    <section
-                        v-for="group in stepGroups"
-                        :key="group.phase"
-                        class="scan-cleanup-activity-phase-group"
-                        :data-phase="group.phase"
+                    <p
+                        v-if="activity.queuedRun"
+                        class="scan-cleanup-activity-queued-hint"
                     >
-                        <h3 class="scan-cleanup-activity-phase-heading">
-                            <span>{{ t(`scanCleanup.progressPhases.${group.phase}`) }}</span>
-                            <span
-                                v-if="group.note"
-                                class="scan-cleanup-activity-phase-note"
-                                >{{ group.note }}</span
-                            >
-                        </h3>
-                        <ol class="scan-cleanup-activity-steps">
-                            <li
-                                v-for="step in group.steps"
-                                :key="step.id"
-                                class="scan-cleanup-activity-step"
-                                :data-step="step.id"
-                                :data-state="step.state"
-                                :aria-current="step.id === activity.step ? 'step' : undefined"
-                            >
-                                <UIcon
-                                    :name="STEP_ICONS[step.state]"
-                                    class="scan-cleanup-activity-step-icon"
-                                    :class="{'is-spinning': step.state === 'active'}"
-                                    :aria-label="t(`scanCleanup.activity.stepState.${step.state}`)"
-                                />
-                                <span class="scan-cleanup-activity-step-label">{{ t(`scanCleanup.activity.step.${step.id}`) }}</span>
-                                <span class="scan-cleanup-activity-step-count">{{ step.countText }}</span>
-                                <span class="scan-cleanup-activity-step-time">{{ step.timeText }}</span>
-                                <span class="scan-cleanup-activity-step-hint">{{ t(`scanCleanup.activity.stepHint.${step.id}`) }}</span>
-                            </li>
-                        </ol>
-                    </section>
+                        {{ t('scanCleanup.activity.cleanupQueuedHint') }}
+                    </p>
+                    <ol class="scan-cleanup-activity-steps">
+                        <li
+                            v-for="step in steps"
+                            :key="step.id"
+                            class="scan-cleanup-activity-step"
+                            :data-step="step.id"
+                            :data-state="step.state"
+                            :aria-current="step.id === activity.step ? 'step' : undefined"
+                        >
+                            <UIcon
+                                :name="STEP_ICONS[step.state]"
+                                class="scan-cleanup-activity-step-icon"
+                                :class="{'is-spinning': step.state === 'active'}"
+                                :aria-label="t(`scanCleanup.activity.stepState.${step.state}`)"
+                            />
+                            <span class="scan-cleanup-activity-step-label">{{ t(`scanCleanup.activity.step.${step.id}`) }}</span>
+                            <span class="scan-cleanup-activity-step-count">{{ step.countText }}</span>
+                            <span class="scan-cleanup-activity-step-time">{{ step.timeText }}</span>
+                            <span class="scan-cleanup-activity-step-hint">{{ t(`scanCleanup.activity.stepHint.${step.id}`) }}</span>
+                        </li>
+                    </ol>
                 </section>
             </template>
         </UPopover>
         <span
-            class="scan-cleanup-activity-rail"
+            class="scan-cleanup-activity-track"
             role="progressbar"
-            :aria-label="t('scanCleanup.progressPhases.label')"
+            :aria-label="detailText"
             aria-valuemin="0"
             aria-valuemax="100"
             :aria-valuenow="activity.fraction === null ? undefined : Math.round(activity.fraction * 100)"
             :aria-valuetext="announcedSentence"
         >
             <span
-                v-for="segment in segments"
-                :key="segment.phase"
-                class="scan-cleanup-activity-segment"
-                :data-phase="segment.phase"
-                :data-state="segment.state"
-            >
-                <span
-                    v-if="segment.bufferWidth"
-                    class="scan-cleanup-activity-buffer"
-                    :style="{width: segment.bufferWidth}"
-                />
-                <span
-                    v-if="segment.state !== 'waiting'"
-                    class="scan-cleanup-activity-fill"
-                    :class="{
-                        'is-indeterminate': segment.indeterminate,
-                        'is-settling': segment.settling,
-                    }"
-                    :style="segment.indeterminate ? undefined : {width: segment.fillWidth}"
-                />
-            </span>
+                class="scan-cleanup-activity-fill"
+                :class="{'is-indeterminate': activity.fraction === null}"
+                :style="activity.fraction === null ? undefined : {width: fillWidth}"
+            />
         </span>
     </div>
 </template>
@@ -162,11 +145,7 @@ import {
     formatScanCleanupEta,
     resolveScanCleanupTimeWidestText,
 } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
-import {
-    type IScanCleanupActivity,
-    SCAN_CLEANUP_ACTIVITY_PHASES,
-    type TScanCleanupActivityStepState,
-} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import type {IScanCleanupActivity, TScanCleanupActivityStepState} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 import {SCAN_CLEANUP_RUN_METER_CLASS, SCAN_CLEANUP_TOOLBAR_COUNT_CLASS} from '@contracts/scan-cleanup/toolbarSelectors';
 
 const {
@@ -202,6 +181,7 @@ const countWidestText = computed(() =>
               t,
           ),
 );
+const fillWidth = computed(() => `${String(Math.round((activity.fraction ?? 0) * 1000) / 10)}%`);
 function elapsedSince(startedAtMs: number | undefined, endedAtMs?: number) {
     return startedAtMs === undefined ? '' : formatScanCleanupDuration((endedAtMs ?? now.value.getTime()) - startedAtMs);
 }
@@ -217,53 +197,28 @@ const timeText = computed(() => {
     return elapsed === '' ? '' : t('scanCleanup.activity.elapsed', {time: elapsed});
 });
 const timeWidestText = computed(() => resolveScanCleanupTimeWidestText(t));
-// What assistive tech announces: phase, step and count. The clock is left out
-// so a ticking time does not produce an announcement every second.
+// What assistive tech announces: the step, its count and a queued cleanup. The
+// clock is left out so a ticking time does not produce an announcement every
+// second.
 const announcedSentence = computed(() =>
-    [t(`scanCleanup.progressPhases.${activity.phase}`), notice || formatScanCleanupActivityStatus(activity, t)].join('. '),
+    [notice || formatScanCleanupActivityStatus(activity, t), activity.queuedRun && !notice ? t('scanCleanup.activity.cleanupQueued') : '']
+        .filter(Boolean)
+        .join('. '),
 );
 const statusSentence = computed(() => [announcedSentence.value, timeText.value].filter(Boolean).join('. '));
 const totalElapsedText = computed(() =>
     timeline === null ? '' : t('scanCleanup.activity.totalElapsed', {time: elapsedSince(timeline.startedAtMs)}),
 );
 
-const segments = computed(() => {
-    const currentIndex = SCAN_CLEANUP_ACTIVITY_PHASES.indexOf(activity.phase);
-    return SCAN_CLEANUP_ACTIVITY_PHASES.map((phase, index) => {
-        const state = index < currentIndex ? ('done' as const) : index === currentIndex ? ('active' as const) : ('waiting' as const);
-        const current = state === 'active';
+const steps = computed(() =>
+    activity.steps.map((step) => {
+        const timing = timeline?.steps[step.id];
         return {
-            phase,
-            state,
-            indeterminate: current && activity.fraction === null,
-            // Every page has a verdict and the document-wide pass is running.
-            settling: current && activity.step === 'compare',
-            fillWidth: `${String(state === 'done' ? 100 : Math.round((activity.fraction ?? 0) * 1000) / 10)}%`,
-            bufferWidth:
-                current && activity.bufferFraction > (activity.fraction ?? 0)
-                    ? `${String(Math.round(activity.bufferFraction * 1000) / 10)}%`
-                    : '',
+            ...step,
+            countText: step.count === undefined ? '' : formatScanCleanupActivityCount(step.count, t),
+            timeText: step.state === 'waiting' ? '' : elapsedSince(timing?.startedAtMs, timing?.endedAtMs),
         };
-    });
-});
-
-const stepGroups = computed(() =>
-    SCAN_CLEANUP_ACTIVITY_PHASES.map((phase) => ({
-        phase,
-        // Before Clean up is pressed, the run's phases are what happens next, not
-        // work that has stalled.
-        note: phase !== 'analyze' && !activity.run ? t('scanCleanup.activity.runStartsLater') : '',
-        steps: activity.steps
-            .filter((step) => step.phase === phase)
-            .map((step) => {
-                const timing = timeline?.steps[step.id];
-                return {
-                    ...step,
-                    countText: step.count === undefined ? '' : formatScanCleanupActivityCount(step.count, t),
-                    timeText: step.state === 'waiting' ? '' : elapsedSince(timing?.startedAtMs, timing?.endedAtMs),
-                };
-            }),
-    })),
+    }),
 );
 </script>
 
@@ -276,8 +231,8 @@ const stepGroups = computed(() =>
     gap: var(--app-space-xs);
 }
 
-/* One sentence: which phase, what is happening in it, how far and how long.
-   The whole line opens the step list. */
+/* One sentence: what is happening, how far and how long. The whole line
+   opens the step list. */
 .scan-cleanup-activity-trigger {
     display: flex;
     min-width: 0;
@@ -306,8 +261,8 @@ const stepGroups = computed(() =>
 }
 
 /* A part that does not fit wraps onto a hidden second row as a whole, so the
-   clock goes before the phase and count, and nothing paints into the cancel
-   button beside the meter. The step name takes what width is left. */
+   clock goes before the count, and nothing paints into the cancel button
+   beside the meter. The step name takes what width is left. */
 .scan-cleanup-activity-line {
     display: flex;
     min-width: 0;
@@ -320,38 +275,16 @@ const stepGroups = computed(() =>
     gap: var(--app-space-md);
 }
 
-.scan-cleanup-activity-phase {
-    flex: none;
-    color: var(--ui-text-dimmed);
-}
-
-.scan-cleanup-activity-separator {
-    flex: none;
-    color: var(--ui-text-dimmed);
-}
-
+/* The floor stays under the shortest step name shown beside a count, and a
+   line that cannot keep it sends the clock to the hidden row instead. */
 .scan-cleanup-activity-detail {
-    min-width: 0;
+    min-width: min(100%, 5rem);
     max-width: max-content;
     flex: 1 1 0;
     overflow: hidden;
     color: var(--ui-text-highlighted);
     font-weight: var(--app-font-weight-heading);
     text-overflow: ellipsis;
-}
-
-/* On a phone the step name yields to the phase and the page count, and the
-   dot goes so a count that does not fit leaves nothing behind. A
-   cancellation notice says why Cancel cannot be pressed, so it stays and the
-   count and clock yield to it until it clears. */
-@media (width < 37.5rem) {
-    .scan-cleanup-activity-separator:not(.is-notice),
-    .scan-cleanup-activity-detail:not(.is-notice),
-    .scan-cleanup-activity-dot,
-    .scan-cleanup-activity-line.is-beside-notice .scan-cleanup-activity-count,
-    .scan-cleanup-activity-line.is-beside-notice .scan-cleanup-activity-time {
-        display: none;
-    }
 }
 
 .scan-cleanup-activity-dot {
@@ -365,8 +298,30 @@ const stepGroups = computed(() =>
     font-variant-numeric: tabular-nums;
 }
 
+.scan-cleanup-activity-counter,
+.scan-cleanup-activity-queued {
+    display: flex;
+    flex: none;
+    gap: var(--app-space-md);
+}
+
+.scan-cleanup-activity-queued {
+    color: var(--ui-text-dimmed);
+}
+
 .scan-cleanup-activity-time {
     margin-inline-start: auto;
+}
+
+/* On a phone the step name shrinks first and the queued note goes. A
+   cancellation notice says why Cancel cannot be pressed, so it stays and the
+   count and clock yield to it until it clears. */
+@media (width < 37.5rem) {
+    .scan-cleanup-activity-queued,
+    .scan-cleanup-activity-line.is-beside-notice .scan-cleanup-activity-counter,
+    .scan-cleanup-activity-line.is-beside-notice .scan-cleanup-activity-time {
+        display: none;
+    }
 }
 
 .scan-cleanup-activity-caret {
@@ -379,16 +334,9 @@ const stepGroups = computed(() =>
     transform: rotate(180deg);
 }
 
-/* The three phases of a cleanup as one bar. A finished phase is full, the
-   current one fills with pages done and shows work read ahead of it, the
-   rest wait. */
-.scan-cleanup-activity-rail {
-    display: grid;
-    gap: var(--app-space-xs);
-    grid-template-columns: 3fr 3fr 1fr;
-}
-
-.scan-cleanup-activity-segment {
+/* One bar for the current job: it fills with the counted work, and sweeps
+   while the work has no measured size. */
+.scan-cleanup-activity-track {
     position: relative;
     display: block;
     overflow: hidden;
@@ -397,34 +345,17 @@ const stepGroups = computed(() =>
     background: var(--ui-border);
 }
 
-.scan-cleanup-activity-buffer,
 .scan-cleanup-activity-fill {
     position: absolute;
     inset: 0 auto 0 0;
     display: block;
+    background: var(--ui-primary);
     transition: width var(--app-transition-standard);
-}
-
-.scan-cleanup-activity-buffer {
-    background: var(--ui-primary);
-    opacity: var(--app-scan-toolbar-buffer-opacity);
-}
-
-.scan-cleanup-activity-fill {
-    background: var(--ui-primary);
-}
-
-.scan-cleanup-activity-segment[data-state='done'] .scan-cleanup-activity-fill {
-    width: 100%;
 }
 
 .scan-cleanup-activity-fill.is-indeterminate {
     width: 40%;
     animation: scan-cleanup-activity-indeterminate 1.5s ease-in-out infinite;
-}
-
-.scan-cleanup-activity-fill.is-settling {
-    animation: scan-cleanup-activity-settling 1.5s ease-in-out infinite alternate;
 }
 
 @keyframes scan-cleanup-activity-indeterminate {
@@ -437,25 +368,11 @@ const stepGroups = computed(() =>
     }
 }
 
-@keyframes scan-cleanup-activity-settling {
-    0% {
-        opacity: 1;
-    }
-
-    100% {
-        opacity: var(--app-scan-toolbar-indeterminate-opacity);
-    }
-}
-
 @media (prefers-reduced-motion: reduce) {
     .scan-cleanup-activity-fill.is-indeterminate {
         width: 100%;
         animation: none;
         opacity: var(--app-scan-toolbar-indeterminate-opacity);
-    }
-
-    .scan-cleanup-activity-fill.is-settling {
-        animation: none;
     }
 }
 
@@ -482,30 +399,9 @@ const stepGroups = computed(() =>
     font-variant-numeric: tabular-nums;
 }
 
-.scan-cleanup-activity-phase-group {
-    display: flex;
-    flex-direction: column;
-    gap: var(--app-space-sm);
-}
-
-.scan-cleanup-activity-phase-heading {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
+.scan-cleanup-activity-queued-hint {
     margin: 0;
     color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-heading);
-    gap: var(--app-space-5xl);
-    letter-spacing: var(--app-letter-spacing-caps);
-    text-transform: uppercase;
-}
-
-.scan-cleanup-activity-phase-note {
-    color: var(--ui-text-dimmed);
-    font-weight: normal;
-    letter-spacing: normal;
-    text-transform: none;
 }
 
 .scan-cleanup-activity-steps {

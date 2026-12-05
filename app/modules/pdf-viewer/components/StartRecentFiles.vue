@@ -131,24 +131,28 @@
                     class="recent-col recent-col--name"
                     role="cell"
                 >
-                    <button
-                        type="button"
-                        class="recent-open"
-                        :title="row.file.fileName"
-                        :disabled="row.disabled"
-                        @click.stop="openRecent(row.file, $event)"
+                    <AppTooltip
+                        :text="row.file.fileName"
+                        usefulness="overflow"
                     >
-                        <span
-                            class="recent-file-icon"
-                            aria-hidden="true"
+                        <button
+                            type="button"
+                            class="recent-open"
+                            :disabled="row.disabled"
+                            @click.stop="openRecent(row.file, $event)"
                         >
-                            <FileTypeIcon :kind="row.fileKind" />
-                        </span>
-                        <span class="recent-file-name">
-                            <span class="recent-file-name-prefix">{{ row.namePrefix }}</span>
-                            <span class="recent-file-name-suffix">{{ row.nameSuffix }}</span>
-                        </span>
-                    </button>
+                            <span
+                                class="recent-file-icon"
+                                aria-hidden="true"
+                            >
+                                <FileTypeIcon :kind="row.fileKind" />
+                            </span>
+                            <span class="recent-file-name">
+                                <span class="recent-file-name-prefix">{{ row.namePrefix }}</span>
+                                <span class="recent-file-name-suffix">{{ row.nameSuffix }}</span>
+                            </span>
+                        </button>
+                    </AppTooltip>
                 </span>
                 <span
                     v-if="shouldShowRecentLocationColumn"

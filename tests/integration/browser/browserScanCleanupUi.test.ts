@@ -137,6 +137,31 @@ const newDocumentRef = async (page: Page, previous: string | undefined) => {
 };
 
 describe('browser Scan Cleanup workspace', () => {
+    it('shows the Clean up tooltip only when the button displays just its icon', async () => {
+        const context = await lifecycle.browser.newContext({viewport: {width: 1440, height: 800}});
+        try {
+            const page = await context.newPage();
+            await installProbe(page);
+            await openWorkspace(page, conversionSourcePath);
+            const action = page.getByRole('button', {name: 'Clean up', exact: true});
+            const label = action.getByText('Clean up', {exact: true});
+            const tooltip = page.locator('.app-tooltip-text').filter({hasText: /^Clean up$/u});
+            await expect.poll(() => action.isEnabled(), {timeout: 15_000}).toBe(true);
+
+            await label.waitFor({state: 'visible'});
+            await action.hover();
+            await expect(tooltip.waitFor({state: 'visible', timeout: 1_500})).rejects.toThrow('Timeout');
+
+            await page.mouse.move(0, 0);
+            await page.setViewportSize({width: 580, height: 800});
+            await label.waitFor({state: 'hidden'});
+            await action.hover();
+            await tooltip.waitFor({state: 'visible'});
+        } finally {
+            await context.close();
+        }
+    });
+
     // One source journey, five independently timed output contracts. Keep the
     // source surface mounted so layout analysis belongs to the document once.
     describe('conversion modes', {concurrent: false}, () => {
