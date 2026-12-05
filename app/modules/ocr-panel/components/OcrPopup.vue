@@ -610,6 +610,7 @@ const {
     applyingStatusText,
     triggerTooltip,
     languageSearchQueryModel,
+    languageSearchFrame,
     languagePickerItems,
     languagePickerGroups,
     languageInventoryState,
@@ -661,26 +662,26 @@ const ocrModalUi = computed(() => ({
 }));
 
 // The dialog grows with its content, so filtering languages would shrink it
-// under the pointer. For as long as a query stays (the query outlives the
-// dialog) the body keeps the height the full list gave it; the watcher runs
-// before the filtered list renders. A shorter window takes its loss out of
-// that height, so the held frame never passes the window cap.
+// under the pointer. For as long as a query stays (the document keeps both
+// across closing the dialog and switching tabs) the body keeps the height the
+// full list gave it; the watcher runs before the filtered list renders. A
+// shorter window takes its loss out of that height, so the held frame never
+// passes the window cap.
 const ocrBodyRef = useTemplateRef<HTMLElement>('ocrBodyRef');
 const {height: windowHeight} = useWindowSize();
-const searchFrame = ref<{bodyHeight: number; windowHeight: number} | null>(null);
 watch(
     () => languageSearchQueryModel.value.trim() !== '',
     (isSearching) => {
         const bodyHeight = ocrBodyRef.value?.offsetHeight;
-        searchFrame.value = isSearching && bodyHeight ? {bodyHeight, windowHeight: windowHeight.value} : null;
+        languageSearchFrame.value = isSearching && bodyHeight ? {bodyHeight, windowHeight: windowHeight.value} : null;
     },
 );
 const searchFrameStyle = computed(() => {
-    if (!isConfiguring.value || searchFrame.value === null) {
+    const frame = languageSearchFrame.value;
+    if (!isConfiguring.value || frame === null) {
         return undefined;
     }
-    const windowLoss = Math.max(0, searchFrame.value.windowHeight - windowHeight.value);
-    return {minHeight: `${searchFrame.value.bodyHeight - windowLoss}px`};
+    return {minHeight: `${frame.bodyHeight - Math.max(0, frame.windowHeight - windowHeight.value)}px`};
 });
 
 const repeatAdvancedOpen = ref(false);
