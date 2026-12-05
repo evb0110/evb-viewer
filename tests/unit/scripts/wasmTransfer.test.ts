@@ -143,6 +143,22 @@ describe('WASM transfer verification', () => {
         expect(() => assertTransferredWasm(root)).toThrow(/stale transferred WASM/u);
     });
 
+    it('restores the verified bytes from an archive in a separate directory', async () => {
+        const file = archive('separate', manifest('browser', browserPaths));
+        const root = destination('separate-out');
+        await restoreWasmTransfer({
+            archive: file,
+            destination: root,
+            expected,
+            verify: (subject: string) => {
+                const attestation = attest(subject);
+                rmSync(subject);
+                return attestation;
+            },
+        });
+        expect(() => assertTransferredWasm(root)).not.toThrow();
+    });
+
     it('stops before staging when the checked archive digest is different', async () => {
         const file = archive('tampered', manifest('browser', browserPaths));
         const root = destination('tampered-out');

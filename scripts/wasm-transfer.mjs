@@ -49,7 +49,7 @@ const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/u;
 
-/** @param {string} cwd @param {string} executable @param {string[]} args @param {{input?: string}} [options] */
+/** @param {string} cwd @param {string} executable @param {string[]} args @param {{input?: string | Buffer}} [options] */
 function command(cwd, executable, args, options) {
     return execFileSync(executable, args, {cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...options}).trimEnd();
 }
@@ -57,12 +57,6 @@ function command(cwd, executable, args, options) {
 /** @param {string} root @param {string} relative */
 function readJson(root, relative) {
     return JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
-}
-
-/** @param {string} root @param {string} archive */
-function archiveArgs(root, archive) {
-    // GNU tar treats a Windows drive letter followed by a colon as a remote host.
-    return path.relative(root, path.resolve(archive)).split(path.sep).join('/');
 }
 
 /** @param {string} relative */
@@ -325,10 +319,15 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-pack-'));
     try {
         writeFileSync(path.join(scratch, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
-        command(root, 'tar', ['-cf', archiveArgs(root, archive), '-C', scratch, MANIFEST]);
-        command(root, 'tar', ['-rf', archiveArgs(root, archive), '--no-recursion', '-T', '-'], {
-            input: `${files.map((file) => file.path).join('\n')}\n`,
-        });
+        command(path.dirname(path.resolve(archive)), 'tar', ['-cf', path.basename(archive), '-C', scratch, MANIFEST]);
+        command(
+            path.dirname(path.resolve(archive)),
+            'tar',
+            ['-rf', path.basename(archive), '-C', path.resolve(root), '--no-recursion', '-T', '-'],
+            {
+                input: `${files.map((file) => file.path).join('\n')}\n`,
+            },
+        );
     } finally {
         rmSync(scratch, {recursive: true, force: true});
     }
@@ -356,11 +355,11 @@ export async function restoreWasmTransfer({
             ]),
         ),
 }) {
-    const localArchive = archiveArgs(destination, archive);
-    const archiveDigest = createHash('sha256').update(readFileSync(archive)).digest('hex');
+    const archiveBytes = readFileSync(archive);
+    const archiveDigest = createHash('sha256').update(archiveBytes).digest('hex');
     const attestations = verify(path.resolve(archive), WORKFLOWS[expected.kind]);
-    const names = command(destination, 'tar', ['-tf', localArchive]).split(/\r?\n/u);
-    const modes = command(destination, 'tar', ['-tvf', localArchive]).split(/\r?\n/u);
+    const names = command(destination, 'tar', ['-tf', '-'], {input: archiveBytes}).split(/\r?\n/u);
+    const modes = command(destination, 'tar', ['-tvf', '-'], {input: archiveBytes}).split(/\r?\n/u);
     if (
         names.length !== modes.length ||
         modes.some((line) => !line.startsWith('-')) ||
@@ -370,7 +369,9 @@ export async function restoreWasmTransfer({
     ) {
         throw new Error('Transfer archive must contain unique regular files at safe relative paths');
     }
-    const manifest = /** @type {ITransferManifest} */ (JSON.parse(command(destination, 'tar', ['-xOf', localArchive, MANIFEST])));
+    const manifest = /** @type {ITransferManifest} */ (
+        JSON.parse(command(destination, 'tar', ['-xOf', '-', MANIFEST], {input: archiveBytes}))
+    );
     assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
     const ocr = expected.kind === 'release' ? await bundledOcr() : null;
     const activePdf = ocr ? readJson(destination, 'public/pdf/assets.json')[0] : null;
@@ -382,7 +383,7 @@ export async function restoreWasmTransfer({
 
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-restore-'));
     try {
-        command(scratch, 'tar', ['-xf', archiveArgs(scratch, archive), '--no-same-owner', '--no-same-permissions']);
+        command(scratch, 'tar', ['-xf', '-', '--no-same-owner', '--no-same-permissions'], {input: archiveBytes});
         for (const entry of manifest.files) {
             if (!isDeepStrictEqual(fileEntry(scratch, entry.path), entry)) {
                 throw new Error(`Transfer member digest or size differs: ${entry.path}`);
