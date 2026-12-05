@@ -85,10 +85,10 @@ afterAll(async () => {
 });
 
 describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)', () => {
-    it('runs W06-1 instant JS fallback on delayed Wasm delivery then Wasm fast PNG once ready, and W06-3 OPFS-staged Deflate TIFF + dynamic split + K1 cancellation', async () => {
+    it('runs W06-1 instant Canvas fallback on delayed Wasm delivery then Wasm fast PNG once ready, and W06-3 OPFS-staged Deflate TIFF + dynamic split + K1 cancellation', async () => {
         const browser = await connectOrLaunchChromium();
         try {
-            // 1. W06-1: deterministic HTTP gate holds Wasm response until cold JS encode returns,
+            // 1. W06-1: deterministic HTTP gate holds Wasm response until cold Canvas encode returns,
             //    then releases Wasm and verifies the warm encode uses Rust Wasm.
             const gate = Promise.withResolvers<void>();
             wasmResponseGate = gate.promise;
@@ -102,7 +102,7 @@ describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)'
                     (
                         Reflect.get(globalThis, '__evbRasterIoAcceptance') as {
                             startColdPreviewPngWhileWasmHeld: () => Promise<{
-                                coldFilter: number;
+                                coldColorType: number;
                                 expectedHash: string;
                                 coldHash: string;
                                 coldPngBytes: number;
@@ -110,15 +110,15 @@ describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)'
                         }
                     ).startColdPreviewPngWhileWasmHeld(),
                 )) as {
-                    coldFilter: number;
+                    coldColorType: number;
                     expectedHash: string;
                     coldHash: string;
                     coldPngBytes: number;
                 };
 
                 // Cold encode returned BEFORE the held Wasm HTTP response was released,
-                // proving it took the JS fallback immediately without waiting on Wasm.
-                expect(coldResult.coldFilter).toBe(0);
+                // proving it took the browser's Canvas encoder without waiting on Wasm.
+                expect(coldResult.coldColorType).toBe(6);
                 expect(coldResult.coldHash).toBe(coldResult.expectedHash);
 
                 // Release the Wasm HTTP response and verify warm encode switches to Rust Wasm.

@@ -210,11 +210,11 @@ const scenarios = {
         // Kick off warmup, then immediately dispatch encode-png without waiting.
         warmBrowserRasterIoPngWasm();
         const coldResult = await runBrowserScanCleanupWorkerRequest('encode-png', {ppm: ppm.slice()}, pendingPreviewController.signal);
-        const coldFilter = await extractPngFirstFilterByte(coldResult.png);
         const coldDecoded = await decodePngToRgbaHash(coldResult.png);
 
         return {
-            coldFilter,
+            // IHDR color type: the Wasm encoder writes RGB (2), the browser's RGBA (6).
+            coldColorType: coldResult.png[25]!,
             expectedHash: expectedDecoded.rgbaHash,
             coldHash: coldDecoded.rgbaHash,
             coldPngBytes: coldResult.png.byteLength,

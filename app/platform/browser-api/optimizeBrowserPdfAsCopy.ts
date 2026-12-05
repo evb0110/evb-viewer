@@ -40,7 +40,6 @@ import {
     type IResolvedPdfOptimizeSettings,
     type TRasterPageEncoding,
 } from '@pdf-core/pdfOptimization';
-import {encode as encodePng} from 'fast-png';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {createBrowserStoreStagedArtifact, sha256Hex} from '@app/platform/browser/browserStagedArtifact';
@@ -56,7 +55,7 @@ import {
 } from '@app/platform/browser-api/browserSaveTargets';
 import {BrowserFileWriteOutcomeError, pickSaveTarget} from '@app/platform/browser-api/browserFilePickerAdapter';
 import {BrowserOcrRasterTooLargeError} from '@app/platform/browser-api/browserOcrRaster';
-import {renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
+import {renderBrowserPdfRaster, streamBrowserPdfRasterTiles} from '@app/platform/browser-api/browserPdfRaster';
 import {runBrowserPdfCombineWorkerRequest} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
 import {
     classifyPdfPageImages,
@@ -978,29 +977,42 @@ export async function inspectBrowserPdfForOptimization(
     };
 }
 
+function encodeCanvasPng(canvas: HTMLCanvasElement) {
+    return new Promise<Uint8Array>((resolve, reject) => {
+        canvas.toBlob((blob) => {
+            if (!blob) {
+                reject(new Error('Optimize preview PNG encoding failed'));
+                return;
+            }
+            void blob.arrayBuffer().then((buffer) => resolve(new Uint8Array(buffer)), reject);
+        }, 'image/png');
+    });
+}
+
+/**
+ * The page on white at exactly `width` × `height`, so a page a few points off
+ * is cropped or padded with white, encoded by the browser from its canvas.
+ * The preview's dimension cap is under the render tile edge: one tile holds it.
+ */
 async function renderPreviewPage(page: IPdfPage, scale: number, width: number, height: number, signal: AbortSignal) {
-    const raster = await renderBrowserPdfRaster(page, page.getViewport({scale}), signal, {
-        netpbm: 'rgb',
+    const encoded: {png: Uint8Array | null} = {png: null};
+    await streamBrowserPdfRasterTiles(page, page.getViewport({scale}), signal, {
         annotationMode: AnnotationMode.DISABLE,
         // The exact pixel size, so a scale's rounding cannot ask for one pixel past the cap.
         region: {x: 0, y: 0, width, height},
         maxPixels: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION * PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
         maxDimensionPx: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
+        tileSizePx: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
         tooLarge: (tooWide, tooHigh) =>
             new BrowserOcrRasterTooLargeError(tooWide, tooHigh, PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION * PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION),
+        onTile: async (_tile, canvas) => {
+            encoded.png = await encodeCanvasPng(canvas);
+        },
     });
-    if (!(raster.image instanceof Uint8Array)) {
-        throw new Error('Optimize preview expected an assembled page raster');
+    if (encoded.png === null) {
+        throw new Error('Optimize preview rendered no page');
     }
-    const ppm = readNetpbmSize(raster.image);
-    // Both images share one size: a page a few points off is cropped or padded with white.
-    const data = new Uint8Array(width * height * 3).fill(255);
-    const rowBytes = Math.min(ppm.width, width) * 3;
-    for (let row = 0; row < Math.min(ppm.height, height); row += 1) {
-        const from = ppm.offset + row * ppm.width * 3;
-        data.set(raster.image.subarray(from, from + rowBytes), row * width * 3);
-    }
-    return encodePng({width, height, data, channels: 3, depth: 8});
+    return encoded.png;
 }
 
 /**
