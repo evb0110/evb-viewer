@@ -39,7 +39,7 @@
                 </span>
                 <AppSpinner
                     v-if="isSearching"
-                    class="shrink-0"
+                    class="document-search-results-spinner document-search-results-header-spinner shrink-0"
                     size="sm"
                 />
                 <span

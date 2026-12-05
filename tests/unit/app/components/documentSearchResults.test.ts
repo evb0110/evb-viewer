@@ -120,7 +120,9 @@ describe('DocumentSearchResults', () => {
         state.isSearching = true;
         await nextTick();
         expect(status?.textContent).toContain('searchResults.searching');
-        expect(host.querySelector('.animate-spin')?.getAttribute('aria-hidden')).toBe('true');
+        const spinner = host.querySelector('.document-search-results-spinner.document-search-results-header-spinner');
+        expect(spinner?.classList.contains('animate-spin')).toBe(true);
+        expect(spinner?.getAttribute('aria-hidden')).toBe('true');
 
         state.isSearching = false;
         await nextTick();
