@@ -122,6 +122,10 @@ export {
             expect(minifiedSource).toContain(marker);
         }
         expect(minifiedSource).not.toContain('PDF.js xref recovery is disabled for range-backed documents above 16 MiB');
+        expect(minifiedSource.startsWith('/** worker license */')).toBe(true);
+        for (const polyfilled of ['toHex', 'toBase64', 'fromBase64', 'getOrInsertComputed', 'sumPrecise', 'escape']) {
+            expect(minifiedBody).toContain(`"${polyfilled}"`);
+        }
         expect(minifiedBody).not.toMatch(/\n\s{2,}/u);
         expect(Buffer.byteLength(minifiedSource, 'utf8')).toBeLessThan(PDFJS_WORKER_MAX_BYTES);
         expect(minifiedSource.split(/\r?\n/u).length).toBeLessThanOrEqual(PDFJS_WORKER_MAX_LINES);
@@ -173,8 +177,8 @@ export { ChunkedStream, indexObjectsBounded, sendRange };
             await mkdir(path.join(pdfjsRoot, 'build'), {recursive: true});
             await mkdir(path.join(pdfjsRoot, 'legacy', 'build'), {recursive: true});
             await writeFile(path.join(pdfjsRoot, 'package.json'), JSON.stringify({version: '9.8.7'}));
-            await writeFile(path.join(pdfjsRoot, 'build', 'pdf.worker.mjs'), 'export const modernWorkerDecoy = true;\n');
-            await writeFile(path.join(pdfjsRoot, 'legacy', 'build', 'pdf.worker.mjs'), workerSource);
+            await writeFile(path.join(pdfjsRoot, 'build', 'pdf.worker.mjs'), workerSource);
+            await writeFile(path.join(pdfjsRoot, 'legacy', 'build', 'pdf.worker.mjs'), 'export const legacyWorkerDecoy = true;\n');
             await writeFile(path.join(pdfjsRoot, 'LICENSE_BROTLI'), 'Brotli copyright and MIT permission notice\n');
             for (const directory of ['standard_fonts', 'cmaps', 'wasm', 'iccs']) {
                 await mkdir(path.join(pdfjsRoot, directory), {recursive: true});
@@ -224,7 +228,7 @@ export { ChunkedStream, indexObjectsBounded, sendRange };
             expect(await readFile(path.join(targetRoot, firstId, 'wasm', 'jbig2.wasm'), 'utf8')).toBe('original wasm');
             expect(await readFile(path.join(targetRoot, secondId, 'wasm', 'jbig2.wasm'), 'utf8')).toBe('next wasm');
             await writeFile(path.join(pdfjsRoot, 'package.json'), JSON.stringify({version: '9.8.8'}));
-            await writeFile(path.join(pdfjsRoot, 'legacy', 'build', 'pdf.worker.mjs'), `${workerSource}\nexport const deployment = 2;\n`);
+            await writeFile(path.join(pdfjsRoot, 'build', 'pdf.worker.mjs'), `${workerSource}\nexport const deployment = 2;\n`);
             await copyPdfjsAssets({
                 root: pdfjsRoot,
                 targetRoot,
@@ -266,7 +270,7 @@ export { ChunkedStream, indexObjectsBounded, sendRange };
                 // A rollback promotes the oldest retained identity to current;
                 // pruning must not delete it based on its former position.
                 await writeFile(path.join(pdfjsRoot, 'package.json'), JSON.stringify({version: '9.8.7'}));
-                await writeFile(path.join(pdfjsRoot, 'legacy', 'build', 'pdf.worker.mjs'), workerSource);
+                await writeFile(path.join(pdfjsRoot, 'build', 'pdf.worker.mjs'), workerSource);
                 await writeFile(path.join(pdfjsRoot, 'wasm', 'jbig2.wasm'), 'next wasm');
                 await copyPdfjsAssets({
                     root: pdfjsRoot,
@@ -283,7 +287,7 @@ export { ChunkedStream, indexObjectsBounded, sendRange };
             } finally {
                 warning.mockRestore();
             }
-            expect(publicWorkerSource).not.toContain('modernWorkerDecoy');
+            expect(publicWorkerSource).not.toContain('legacyWorkerDecoy');
             expect(publicWorkerSource).toContain('ChunkedStreamClone');
             expect(await readFile(path.join(targetRoot, 'standard_fonts', 'LICENSE_LIBERATION'), 'utf8')).toBe(
                 'license line with spaces\nlicense line without spaces\n',
