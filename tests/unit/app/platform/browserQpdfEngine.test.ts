@@ -546,6 +546,37 @@ describe('browser qpdf engine worker', () => {
         expect(reply, reply.error).toMatchObject({ok: true, data: {exitCode: 2}});
     });
 
+    it('uses bounded direct slices for large Blob reads past 2 GiB and stops at EOF', async () => {
+        const blockSize = 64 * 1024;
+        const far = 2 * GiB + 7;
+        const length = 5 * blockSize + 19;
+        const bytes = Uint8Array.from({length}, (_, index) => index % 251);
+        const input = new SparseBlob(far + length, [{at: far, bytes}]);
+        const slices = vi.spyOn(input, 'slice');
+        const {run} = await startEngine((factory) => async (options) => {
+            const engine = await factory(options);
+            return {
+                ...engine,
+                callMain() {
+                    const {FS: fs} = engine;
+                    const stream = fs.open('/work/input.pdf', 'r');
+                    const output = new Uint8Array(length + 1);
+                    expect(fs.read(stream, output, 0, output.length, far)).toBe(length);
+                    expect(fs.read(stream, output, length, 1, far + length)).toBe(0);
+                    expect(output.subarray(0, length)).toEqual(bytes);
+                    expect(slices.mock.calls).toEqual([
+                        [far, far + 4 * blockSize],
+                        [far + 4 * blockSize, far + length],
+                    ]);
+                    fs.close(stream);
+                    return 2;
+                },
+            };
+        });
+        const reply = await run({command: 'check', input});
+        expect(reply, reply.error).toMatchObject({ok: true, data: {exitCode: 2}});
+    });
+
     it('delivers a failed cache fill as guest EIO and can read the Blob on the next request', async () => {
         const input = new SyncReadableBlob(await createMarkedPdf('P', 2));
         const slice = vi.spyOn(input, 'slice').mockImplementationOnce(() => {

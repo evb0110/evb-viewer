@@ -71,10 +71,10 @@ const OUTPUT_PATH = `${WORK_DIR}/${OUTPUT_NAME}`;
 const BLOB_MOUNT = '/blob';
 // A store file output is mounted here, and `OUTPUT_PATH` links to it.
 const FILE_OUTPUT_MOUNT = '/store';
-// qpdf seeks back to objects it has passed and reads them in small pieces: 32 cached 64 KiB blocks per Blob
-// (2 MiB) keep a rewrite to about two reads of its input while a sparse read fetches little past what it needs.
+// Small blocks keep qpdf's sparse seeks cheap. Large reads use bounded slices without evicting those blocks.
 const BLOB_BLOCK_BYTES = 64 * 1024;
 const BLOB_CACHED_BLOCKS = 32;
+const BLOB_SCAN_CHUNK_BYTES = 256 * 1024;
 
 type TQpdfRunPayload = TBrowserQpdfEngineRequest['payload'];
 
@@ -227,24 +227,27 @@ function isWasmLimitError(error: unknown) {
 }
 
 /**
- * Reads `blob` by position through a small block cache. This build has no `WORKERFS`, so reads are synchronous
+ * Reads `blob` by position. This build has no `WORKERFS`, so reads are synchronous
  * `FileReaderSync` slices: no Blob enters the file system's memory as a whole, and positions past 2 GiB read
  * like any other.
  */
 function createBlobSource(reader: FileReaderSync, blob: Blob, sourceId: number, telemetry: WasmJobCollector): IWasmRangeSource {
     const blocks = new Map<number, Uint8Array>();
+    const readSlice = (start: number, length: number) => {
+        let raw: ArrayBuffer | null = null;
+        try {
+            raw = reader.readAsArrayBuffer(blob.slice(start, start + length));
+        } finally {
+            telemetry.physicalRead(raw?.byteLength ?? 0);
+        }
+        return new Uint8Array(raw);
+    };
     const block = (index: number, demandStart: number, demandEnd: number) => {
         let bytes = blocks.get(index);
         if (bytes) {
             blocks.delete(index);
         } else {
-            let raw: ArrayBuffer | null = null;
-            try {
-                raw = reader.readAsArrayBuffer(blob.slice(index * BLOB_BLOCK_BYTES, (index + 1) * BLOB_BLOCK_BYTES));
-            } finally {
-                telemetry.physicalRead(raw?.byteLength ?? 0);
-            }
-            bytes = new Uint8Array(raw);
+            bytes = readSlice(index * BLOB_BLOCK_BYTES, BLOB_BLOCK_BYTES);
             telemetry.readAhead(bytes.byteLength - Math.max(0, Math.min(bytes.byteLength, demandEnd) - demandStart));
             if (blocks.size >= BLOB_CACHED_BLOCKS) {
                 blocks.delete(blocks.keys().next().value!);
@@ -258,6 +261,17 @@ function createBlobSource(reader: FileReaderSync, blob: Blob, sourceId: number, 
         readAt(view, at) {
             let done = 0;
             try {
+                if (view.byteLength >= BLOB_SCAN_CHUNK_BYTES) {
+                    while (done < view.byteLength) {
+                        const bytes = readSlice(at + done, Math.min(view.byteLength - done, BLOB_SCAN_CHUNK_BYTES));
+                        if (bytes.byteLength === 0) {
+                            break;
+                        }
+                        view.set(bytes, done);
+                        done += bytes.byteLength;
+                    }
+                    return done;
+                }
                 while (done < view.byteLength) {
                     const position = at + done;
                     const from = position % BLOB_BLOCK_BYTES;
