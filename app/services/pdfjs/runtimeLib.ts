@@ -1,9 +1,13 @@
+// Installs the ES2025 built-ins PDF.js needs before the display layer loads.
+import '@pdf-core/pdfjsEs2025Polyfills';
 import {ensurePdfjsSsrGlobals} from '@app/services/pdfjs/ensurePdfjsSsrGlobals';
 import {getPdfjsAssetDir, getViewerAssetResolver} from '@app/services/pdfjs/viewerAssets';
 
 ensurePdfjsSsrGlobals();
 
-const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
+// The modern build warns on import under Node, so server rendering keeps the
+// legacy build. Browsers load the modern build without core-js.
+const pdfjsLib = await (import.meta.server ? import('pdfjs-dist/legacy/build/pdf.mjs') : import('pdfjs-dist'));
 
 type TPdfjsRuntimeLib = typeof pdfjsLib;
 type TPdfjsDocumentInit = Parameters<TPdfjsRuntimeLib['getDocument']>[0];
