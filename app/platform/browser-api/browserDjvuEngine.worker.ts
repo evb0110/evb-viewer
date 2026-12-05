@@ -19,6 +19,8 @@ import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
 import {buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex} from '@djvu-core/djvuOutline';
 import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {getErrorMessage} from '@app/utils/error';
+import {loadBrowserRasterIoWasmTool} from '@app/platform/browser-api/browserRasterIoWasm';
+import {encodeBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -56,6 +58,11 @@ export type TBrowserDjvuWorkerRequest =
           type: 'renderPage';
           pageNumber: number;
           options?: IDjvuRenderPageOptions;
+      }
+    | {
+          id: number;
+          type: 'renderPagePng';
+          pageNumber: number;
       }
     | {
           id: number;
@@ -324,6 +331,14 @@ async function handleRequest(
             return {
                 data: rendered,
                 transfer: toTransferable(rendered.bytes),
+            };
+        }
+        case 'renderPagePng': {
+            const encoded = await encodeBrowserDjvuPagePng(await ensureActiveDoc(), loadBrowserRasterIoWasmTool, request.pageNumber);
+            recycleEngineIfAboveHighWater();
+            return {
+                data: encoded,
+                ...(encoded ? {transfer: toTransferable(encoded.png)} : {}),
             };
         }
         case 'renderMaskPbm': {

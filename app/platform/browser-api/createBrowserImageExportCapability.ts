@@ -755,13 +755,21 @@ async function exportBrowserDjvuPagesAsImages(
         if (!destination) {
             return CANCELED_IMAGE_EXPORT;
         }
-        // DjVuLibre WASM returns upright full-resolution RGBA directly.
+        // DjVuLibre WASM returns upright full-resolution pixels directly.
         return await writeBrowserImagePages(
             destination,
             'djvu',
             targetPages,
             async (pageNumber, format) => {
                 const pageSize = pageSizes[targetPages.indexOf(pageNumber)]!;
+                if (format === 'png') {
+                    // DjVu pages are opaque: the worker encodes its RGB render
+                    // directly, without a Canvas upload and readback.
+                    const encoded = await worker.renderPagePng(pageNumber);
+                    if (encoded) {
+                        return addPngPhysicalResolution(encoded.png, pageSize.dpi);
+                    }
+                }
                 const rendered = await worker.renderPage(pageNumber, {
                     mode: 'color',
                     pixelFormat: 'rgba',
