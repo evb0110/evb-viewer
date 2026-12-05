@@ -11,6 +11,11 @@ use crate::{encode_png_fast, encode_tiff_rgba_strip_deflate, PixelBuffer, Raster
 
 const REQUEST_VERSION: u8 = 1;
 const REQUEST_HEADER_BYTES: usize = 12;
+const REQUEST_HEADER_VERSION_OFFSET: usize = 0;
+const REQUEST_HEADER_OP_OFFSET: usize = 1;
+const REQUEST_HEADER_RESERVED_OFFSET: usize = 2;
+const REQUEST_HEADER_WIDTH_OFFSET: usize = 4;
+const REQUEST_HEADER_HEIGHT_OFFSET: usize = 8;
 const OP_ENCODE_RGB_PNG_FAST: u8 = 1;
 const OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE: u8 = 2;
 
@@ -125,21 +130,33 @@ pub(crate) fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, RasterError
             "Raster I/O WASM request header is truncated",
         ));
     }
-    let version = request[0];
+    let version = request[REQUEST_HEADER_VERSION_OFFSET];
     if version != REQUEST_VERSION {
         return Err(RasterError::invalid(format!(
             "Unsupported raster I/O WASM request version: {version}"
         )));
     }
-    let op = request[1];
-    let reserved = u16::from_le_bytes([request[2], request[3]]);
+    let op = request[REQUEST_HEADER_OP_OFFSET];
+    let reserved = u16::from_le_bytes(
+        *request[REQUEST_HEADER_RESERVED_OFFSET..]
+            .first_chunk()
+            .unwrap(),
+    );
     if reserved != 0 {
         return Err(RasterError::invalid(
             "Raster I/O WASM request reserved header bytes must be zero",
         ));
     }
-    let width = u32::from_le_bytes([request[4], request[5], request[6], request[7]]);
-    let height = u32::from_le_bytes([request[8], request[9], request[10], request[11]]);
+    let width = u32::from_le_bytes(
+        *request[REQUEST_HEADER_WIDTH_OFFSET..]
+            .first_chunk()
+            .unwrap(),
+    );
+    let height = u32::from_le_bytes(
+        *request[REQUEST_HEADER_HEIGHT_OFFSET..]
+            .first_chunk()
+            .unwrap(),
+    );
     let payload = &request[REQUEST_HEADER_BYTES..];
 
     match op {
@@ -237,13 +254,70 @@ fn clear_last_result() {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write;
+    use std::fs;
     use std::io::Cursor;
+    use std::path::Path;
 
     use flate2::read::ZlibDecoder;
     use std::io::Read as _;
 
     use super::*;
     use crate::{decode_png, DecodeLimits};
+
+    const REGENERATE: &str = "EVB_UPDATE_GENERATED=1 cargo test --manifest-path native/Cargo.toml -p evb-raster-io --features wasm --locked generated_wasm_typescript_is_current";
+
+    fn generated_typescript() -> String {
+        let mut output = format!(
+            "// Generated from the evb-raster-io Rust WASM entry; do not edit.\n\
+             // Regenerate with `{REGENERATE}`.\n\
+             // Header field offsets are in bytes; multi-byte fields are little-endian.\n\n"
+        );
+        for (name, value) in [
+            ("REQUEST_VERSION", usize::from(REQUEST_VERSION)),
+            ("REQUEST_HEADER_BYTES", REQUEST_HEADER_BYTES),
+            (
+                "REQUEST_HEADER_VERSION_OFFSET",
+                REQUEST_HEADER_VERSION_OFFSET,
+            ),
+            ("REQUEST_HEADER_OP_OFFSET", REQUEST_HEADER_OP_OFFSET),
+            (
+                "REQUEST_HEADER_RESERVED_OFFSET",
+                REQUEST_HEADER_RESERVED_OFFSET,
+            ),
+            ("REQUEST_HEADER_WIDTH_OFFSET", REQUEST_HEADER_WIDTH_OFFSET),
+            ("REQUEST_HEADER_HEIGHT_OFFSET", REQUEST_HEADER_HEIGHT_OFFSET),
+            (
+                "OP_ENCODE_RGB_PNG_FAST",
+                usize::from(OP_ENCODE_RGB_PNG_FAST),
+            ),
+            (
+                "OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE",
+                usize::from(OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE),
+            ),
+        ] {
+            writeln!(output, "export const RASTER_IO_{name} = {value};").unwrap();
+        }
+        output
+    }
+
+    #[test]
+    fn generated_wasm_typescript_is_current() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/contracts/rasterIoWasm.generated.ts");
+        let current = generated_typescript();
+        if std::env::var_os("EVB_UPDATE_GENERATED").is_some_and(|value| value == "1") {
+            fs::write(&path, current).unwrap();
+            return;
+        }
+        let checked_in = fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(
+            checked_in,
+            current,
+            "{} is stale; regenerate it with {REGENERATE}",
+            path.display()
+        );
+    }
 
     fn build_request(op: u8, width: u32, height: u32, payload: &[u8]) -> Vec<u8> {
         let mut request = Vec::with_capacity(REQUEST_HEADER_BYTES + payload.len());

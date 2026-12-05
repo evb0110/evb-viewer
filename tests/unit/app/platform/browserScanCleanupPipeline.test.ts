@@ -66,6 +66,39 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         vi.clearAllMocks();
     });
 
+    it.each([
+        [
+            {
+                kind: 'analyze',
+                jobs: [
+                    {index: 0, view: 'primary', rerun: false},
+                    {index: 1, view: 'primary', rerun: false},
+                ],
+            },
+            'out-of-range page index 1',
+        ],
+        [{kind: 'analyze', jobs: [{index: 0, view: 'alternate', rerun: false}]}, 'has no alternate view'],
+        [{kind: 'finished', pages: []}, '0 finished pages for 1 inputs'],
+    ])('rejects a malformed analysis step before asking the caller for pixels (%j)', async (result, error) => {
+        const {runBrowserScanCleanupAnalysis} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const estimatePixels = vi.fn(() => 100);
+        const rasterize = vi.fn(async () => new Uint8Array([1, 2, 3]));
+        mocks.runBrowserScanCleanupWorkerRequest.mockResolvedValueOnce({status: 'ok', result});
+
+        await expect(
+            runBrowserScanCleanupAnalysis({
+                pages: [cast<WasmAnalysisPageV3>({sourcePageIndex: 0, options: {}})],
+                canvasScope: 'page',
+                renderMode: 'preview',
+                signal: new AbortController().signal,
+                estimatePixels,
+                rasterize,
+            }),
+        ).rejects.toThrow(error);
+        expect(estimatePixels).not.toHaveBeenCalled();
+        expect(rasterize).not.toHaveBeenCalled();
+    });
+
     it('emits onAnalyzed out-of-order as soon as page 2 finishes while page 1 is still analyzing', async () => {
         const {runBrowserScanCleanupAnalysis} = await import('@app/platform/browser-api/browserScanCleanupJob');
         const page1Gate = Promise.withResolvers<IScanCleanupWasmAnalyzeResult>();
@@ -79,7 +112,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     return {
                         status: 'ok',
                         result: {
-                            kind: 'jobs',
+                            kind: 'analyze',
                             jobs: [
                                 {index: 0, view: 'primary', rerun: false},
                                 {index: 1, view: 'primary', rerun: false},
@@ -91,7 +124,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     status: 'ok',
                     result: {
                         kind: 'finished',
-                        pages: [],
+                        pages: [makeAnalyzeResult(0), makeAnalyzeResult(1)],
                     },
                 };
             }
@@ -653,7 +686,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                         return {
                             status: 'ok',
                             result: {
-                                kind: 'jobs',
+                                kind: 'analyze',
                                 jobs: [{index: 0, view: 'primary', rerun: false}],
                             },
                         };

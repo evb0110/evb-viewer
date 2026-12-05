@@ -8,6 +8,17 @@ import {readNativeWasmTool, type INativeWasmTool} from '@app/platform/browser/na
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
+import {
+    RASTER_IO_OP_ENCODE_RGB_PNG_FAST,
+    RASTER_IO_OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE,
+    RASTER_IO_REQUEST_HEADER_BYTES,
+    RASTER_IO_REQUEST_HEADER_HEIGHT_OFFSET,
+    RASTER_IO_REQUEST_HEADER_OP_OFFSET,
+    RASTER_IO_REQUEST_HEADER_RESERVED_OFFSET,
+    RASTER_IO_REQUEST_HEADER_VERSION_OFFSET,
+    RASTER_IO_REQUEST_HEADER_WIDTH_OFFSET,
+    RASTER_IO_REQUEST_VERSION,
+} from '@contracts/rasterIoWasm.generated';
 import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import {getErrorMessage} from '@app/utils/error';
 
@@ -21,11 +32,6 @@ const RASTER_IO_WASM_DESCRIPTOR = {
     maxRequestBytes: 256 * 1024 * 1024,
     maxOutputBytes: 256 * 1024 * 1024,
 } as const;
-
-const RASTER_IO_REQUEST_VERSION = 1;
-const RASTER_IO_REQUEST_HEADER_BYTES = 12;
-const RASTER_IO_OP_ENCODE_RGB_PNG_FAST = 1;
-const RASTER_IO_OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE = 2;
 
 let readyModule: WebAssembly.Module | null = null;
 let loadedTool: INativeWasmTool | null = null;
@@ -94,11 +100,11 @@ function runDirectRequest(tool: INativeWasmTool, op: number, width: number, heig
     try {
         const allocation = getCheckedWasmMemoryView(tool.memory, pointer, totalBytes, `${RASTER_IO_WASM_DESCRIPTOR.label} allocation`);
         const header = new DataView(allocation.buffer, allocation.byteOffset, RASTER_IO_REQUEST_HEADER_BYTES);
-        header.setUint8(0, RASTER_IO_REQUEST_VERSION);
-        header.setUint8(1, op);
-        header.setUint16(2, 0, true);
-        header.setUint32(4, width, true);
-        header.setUint32(8, height, true);
+        header.setUint8(RASTER_IO_REQUEST_HEADER_VERSION_OFFSET, RASTER_IO_REQUEST_VERSION);
+        header.setUint8(RASTER_IO_REQUEST_HEADER_OP_OFFSET, op);
+        header.setUint16(RASTER_IO_REQUEST_HEADER_RESERVED_OFFSET, 0, true);
+        header.setUint32(RASTER_IO_REQUEST_HEADER_WIDTH_OFFSET, width, true);
+        header.setUint32(RASTER_IO_REQUEST_HEADER_HEIGHT_OFFSET, height, true);
         allocation.set(payload, RASTER_IO_REQUEST_HEADER_BYTES);
 
         const resultCode = tool.run(pointer, totalBytes);
