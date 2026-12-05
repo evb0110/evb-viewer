@@ -521,9 +521,10 @@ describe('scan cleanup workspace session detection guidance', () => {
         const mounted = mountSession('settled-pages');
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
         const settled = mounted.session.detection.settledPages;
-        expect(mounted.session.activity.value?.count).toEqual({
-            completed: 0,
-            total: 3,
+        // Analysis is queued: nothing has been measured yet.
+        expect(mounted.session.activity.value).toMatchObject({
+            detail: 'queued',
+            count: null,
         });
 
         // Reading the source reports pages one by one and carries no results at
@@ -543,15 +544,17 @@ describe('scan cleanup workspace session detection guidance', () => {
         await vi.waitFor(() => expect(settled.value.has(1)).toBe(true));
         expect([...settled.value].sort((left, right) => left - right)).toEqual([1, 3]);
         // Source rasters are only inputs, never analyzed pages. Until the first
-        // verdict the Reading sentence counts them; detection counts verdicts.
+        // verdict the Reading sentence carries no count, so the verdict count
+        // that follows never reads as a step backward; the read row counts them.
         expect(mounted.session.activity.value).toMatchObject({
             detail: 'read',
-            count: {
-                completed: 2,
-                total: 3,
-            },
+            count: null,
+            fraction: null,
         });
-        expect(mounted.session.activity.value?.bufferFraction).toBeCloseTo(2 / 3);
+        expect(mounted.session.activity.value?.steps.find((step) => step.id === 'read')?.count).toEqual({
+            completed: 2,
+            total: 3,
+        });
 
         // The analysis stage reports a different set; neither replaces the other.
         harness.emitDetection({

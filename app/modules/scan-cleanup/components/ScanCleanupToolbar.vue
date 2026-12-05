@@ -152,7 +152,7 @@
                 <AppTooltip
                     v-else
                     :text="runDisabledReason || runLabel"
-                    usefulness="always"
+                    :usefulness="runDisabledReason ? 'always' : 'auto'"
                 >
                     <UButton
                         :class="SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_CLASS"
