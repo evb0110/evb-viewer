@@ -2050,6 +2050,17 @@ export default {
         checkingAction: 'Checking...',
         unknownVersion: 'unknown version',
         unknownError: 'unknown error',
+        preparingStatus: 'Preparing update...',
+        downloadingStatus: 'Updating to {version}: {percent}%',
+        downloadedBytes: '{transferred} of {total} downloaded',
+        restartStatus: 'Restart to update',
+        restartingStatus: 'Restarting to update...',
+        retryStatus: 'Retry update',
+        restartHeldTitle: 'Restart postponed',
+        restartHeldDescription:
+            'EVB Viewer stayed open because some open work could not be saved. Save your documents, then restart to update.',
+        appliedTitle: 'Updated to {version}',
+        appliedDescription: 'The update was installed.',
     },
     browser: {
         filePicker: {

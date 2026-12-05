@@ -15,6 +15,7 @@ const APP_UPDATE_PHASES = [
     'available',
     'downloading',
     'downloaded',
+    'installing',
     'no-update',
     'error',
     'unsupported',
@@ -34,6 +35,8 @@ const APP_UPDATE_REASONS = [
     'store-updates',
     'signed-build-required',
     'runtime-unsupported',
+    'restart-held',
+    'update-applied',
 ] as const satisfies readonly TAppUpdateReason[];
 
 const HOST_PLATFORMS = ['darwin', 'win32', 'linux'] as const satisfies readonly THostPlatform[];
@@ -47,7 +50,7 @@ export function decodePreloadAppUpdateStatus(value: unknown): IAppUpdateStatus |
     if (!isRecord(value)) {
         return null;
     }
-    const {reason, phase, origin, version, percent, message, requestedHere} = value;
+    const {reason, phase, origin, version, percent, bytes, message, requestedHere} = value;
     if (!isOneOf(APP_UPDATE_PHASES, phase) || !isOneOf(APP_UPDATE_ORIGINS, origin)) {
         return null;
     }
@@ -63,6 +66,9 @@ export function decodePreloadAppUpdateStatus(value: unknown): IAppUpdateStatus |
     if (message !== null && (typeof message !== 'string' || message.length > APP_UPDATE_MESSAGE_MAX_LENGTH)) {
         return null;
     }
+    if (bytes !== undefined && !isUpdateByteProgress(bytes)) {
+        return null;
+    }
     if (requestedHere !== undefined && typeof requestedHere !== 'boolean') {
         return null;
     }
@@ -73,9 +79,22 @@ export function decodePreloadAppUpdateStatus(value: unknown): IAppUpdateStatus |
         origin,
         version,
         percent,
+        ...(bytes === undefined ? {} : {bytes: {transferred: bytes.transferred, total: bytes.total}}),
         message,
         ...(requestedHere === undefined ? {} : {requestedHere}),
     };
+}
+
+function isUpdateByteProgress(value: unknown): value is {transferred: number; total: number} {
+    return (
+        isRecord(value) &&
+        typeof value.transferred === 'number' &&
+        Number.isFinite(value.transferred) &&
+        value.transferred >= 0 &&
+        typeof value.total === 'number' &&
+        Number.isFinite(value.total) &&
+        value.total >= 1
+    );
 }
 
 /**

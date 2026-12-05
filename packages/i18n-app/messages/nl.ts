@@ -2081,6 +2081,17 @@ export default {
         checkingAction: 'Controleren...',
         unknownVersion: 'onbekende versie',
         unknownError: 'onbekende fout',
+        preparingStatus: 'Update voorbereiden...',
+        downloadingStatus: 'Bijwerken naar {version}: {percent}%',
+        downloadedBytes: '{transferred} van {total} gedownload',
+        restartStatus: 'Herstarten om bij te werken',
+        restartingStatus: 'Herstarten om bij te werken...',
+        retryStatus: 'Update opnieuw proberen',
+        restartHeldTitle: 'Herstart uitgesteld',
+        restartHeldDescription:
+            'EVB Viewer is open gebleven omdat een deel van het geopende werk niet kon worden opgeslagen. Sla je documenten op en herstart dan om bij te werken.',
+        appliedTitle: 'Bijgewerkt naar {version}',
+        appliedDescription: 'De update is geïnstalleerd.',
     },
     browser: {
         filePicker: {

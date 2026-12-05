@@ -212,8 +212,8 @@ function loadAgentModule() {
 function loadUpdatesModule(): Promise<TUpdatesModule> {
     updatesModulePromise ??= import('@electron/updates')
         .then((module) => {
-            module.configureUpdateInstallShutdown((install) => {
-                shutdownCoordinator?.requestGracefulQuit({afterCleanup: install});
+            module.configureUpdateInstallShutdown((install, onHeld) => {
+                shutdownCoordinator?.requestGracefulQuit({afterCleanup: install, onHeld});
             });
             loadedUpdatesModule = module;
             return module;
@@ -224,6 +224,8 @@ function loadUpdatesModule(): Promise<TUpdatesModule> {
         });
     return updatesModulePromise;
 }
+
+let updateProgressBarValue = -1;
 
 const unhandledRecoveryReceipts = new Map<string, FailureReceipt>();
 const recoverUnhandledRejectionSubsystem = createUnhandledRejectionRecovery({
@@ -712,6 +714,14 @@ function requestSystemShutdown(event?: {preventDefault(): void}) {
 }
 app.on('browser-window-created', (_event, window) => {
     window.on('query-session-end', requestSystemShutdown);
+    // macOS keeps update progress on the Dock tile after the last window
+    // closes, where a finished download could no longer clear it.
+    window.on('close', () => {
+        if (updateProgressBarValue !== -1 && getAllRegisteredAppWindows().every((registered) => registered === window)) {
+            window.setProgressBar(-1);
+            updateProgressBarValue = -1;
+        }
+    });
 });
 void app.whenReady().then(() => {
     powerMonitor.on('shutdown', requestSystemShutdown);
@@ -750,7 +760,15 @@ void runInitSequence({
     allowOpenPaths,
     attachHostEnvironmentToWindow,
     broadcastUpdateStatus: (status) => {
+        // The Dock icon (macOS) and taskbar button (Windows) show download
+        // progress even when every window is hidden behind other apps.
+        const progressBarValue = status.phase === 'downloading' && status.percent !== null ? status.percent / 100 : -1;
+        const showsProgressBar = progressBarValue !== updateProgressBarValue;
+        updateProgressBarValue = progressBarValue;
         for (const window of getAllRegisteredAppWindows()) {
+            if (showsProgressBar) {
+                window.setProgressBar(progressBarValue);
+            }
             const projectedStatus = loadedUpdatesModule
                 ? loadedUpdatesModule.projectUpdateStatusForWindow(status, window.webContents.id)
                 : status;
@@ -838,7 +856,10 @@ void runInitSequence({
         runDetached(
             async () => {
                 const {markPendingUpdateHealthy} = await import('@electron/updateHealthMarker');
-                await markPendingUpdateHealthy(resolveApplicationVersion(app));
+                const currentVersion = resolveApplicationVersion(app);
+                if (await markPendingUpdateHealthy(currentVersion)) {
+                    (await loadUpdatesModule()).reportAppliedUpdate(currentVersion);
+                }
             },
             {
                 label: 'mark current update healthy',

@@ -93,6 +93,7 @@ const mocks = vi.hoisted(() => {
         app: {
             getVersion: vi.fn(() => '1.0.0'),
             isPackaged: true,
+            quit: vi.fn(),
         },
         CancellationToken: TestCancellationToken,
         autoUpdater,
@@ -735,7 +736,7 @@ describe('updates robustness', () => {
         expect(statuses.at(-1)).toMatchObject({
             origin: 'manual',
             phase: 'downloading',
-            percent: 0,
+            percent: null,
             version: '1.1.0',
         });
     });
@@ -1727,27 +1728,37 @@ describe('updates robustness', () => {
 
         expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
 
-        mocks.autoUpdater.emit('download-progress', {percent: 10});
-        mocks.autoUpdater.emit('download-progress', {percent: 25});
-        mocks.autoUpdater.emit('download-progress', {percent: 50});
-        await flushPromises();
-
-        expect(statuses).toHaveLength(4);
+        // Until bytes arrive the download is only being prepared.
         expect(statuses.at(-1)).toMatchObject({
             phase: 'downloading',
-            percent: 0,
+            percent: null,
+        });
+        expect(statuses).toHaveLength(4);
+
+        mocks.autoUpdater.emit('download-progress', {percent: 10, transferred: 10, total: 100});
+        mocks.autoUpdater.emit('download-progress', {percent: 25, transferred: 25, total: 100});
+        mocks.autoUpdater.emit('download-progress', {percent: 50, transferred: 50, total: 100});
+        await flushPromises();
+
+        // The first measured progress goes out at once; later ticks wait for the throttle.
+        expect(statuses).toHaveLength(5);
+        expect(statuses.at(-1)).toMatchObject({
+            phase: 'downloading',
+            percent: 10,
+            bytes: {transferred: 10, total: 100},
         });
 
         await vi.advanceTimersByTimeAsync(249);
         await flushPromises();
-        expect(statuses).toHaveLength(4);
+        expect(statuses).toHaveLength(5);
 
         await vi.advanceTimersByTimeAsync(1);
         await flushPromises();
-        expect(statuses).toHaveLength(5);
+        expect(statuses).toHaveLength(6);
         expect(statuses.at(-1)).toMatchObject({
             phase: 'downloading',
             percent: 50,
+            bytes: {transferred: 50, total: 100},
         });
 
         mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
@@ -1760,6 +1771,7 @@ describe('updates robustness', () => {
             version: '1.1.0',
             percent: 100,
         });
+        expect(statuses.at(-1)).not.toHaveProperty('bytes');
         expect(installAfterCleanup).toHaveLength(0);
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
@@ -1772,6 +1784,125 @@ describe('updates robustness', () => {
         await installAfterCleanup[0]?.();
         expect(mocks.markUpdateInstallPending).toHaveBeenCalledWith('1.1.0');
         expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+    });
+
+    it('keeps an automatic poll from publishing over a slow download', async () => {
+        mocks.fetch.mockImplementation(async (_url: string, init?: {method?: string}) => {
+            if (init?.method === 'HEAD') {
+                return createEmptyResponse(200);
+            }
+            return createMetadataResponse('1.1.0');
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+        });
+        const downloaded = Promise.withResolvers<string[]>();
+        mocks.autoUpdater.downloadUpdate.mockImplementation(() => downloaded.promise);
+        const updates = await loadUpdatesModule();
+        const statuses: IAppUpdateStatus[] = [];
+        updates.initializeUpdates((statusFor) => {
+            statuses.push(updates.projectUpdateStatusForWindow(statusFor, requester.senderId));
+        });
+        await updates.triggerManualUpdateCheck(requester);
+        updates.downloadAvailableUpdate(requester);
+        mocks.autoUpdater.emit('download-progress', {percent: 20, transferred: 20, total: 100});
+        await flushPromises();
+        const fetchesBeforePoll = mocks.fetch.mock.calls.length;
+        const statusesBeforePoll = statuses.length;
+
+        // Both the startup poll and the periodic poll fall inside the download.
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+
+        expect(mocks.fetch.mock.calls.length).toBe(fetchesBeforePoll);
+        expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledOnce();
+        expect(statuses.slice(statusesBeforePoll).every((status) => status.phase === 'downloading')).toBe(true);
+        expect(updates.getUpdateStatus()).toMatchObject({phase: 'downloading', percent: 20});
+        downloaded.resolve([]);
+    });
+
+    it('keeps a download that lost its connection retryable', async () => {
+        mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+        });
+        mocks.autoUpdater.downloadUpdate.mockRejectedValueOnce(Object.assign(new Error('socket hang up'), {code: 'ECONNRESET'}));
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        updates.downloadAvailableUpdate(requester);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(updates.getUpdateStatus(requester)).toMatchObject({
+            phase: 'error',
+            reason: 'download-failed',
+            version: '1.1.0',
+            requestedHere: true,
+        });
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+    });
+
+    it('shows the restart once it is requested and returns to ready when the quit is held', async () => {
+        const updates = await loadUpdatesModule();
+        const statuses: IAppUpdateStatus[] = [];
+        const held: Array<() => void> = [];
+        updates.configureUpdateInstallShutdown((_install, onHeld) => {
+            held.push(onHeld);
+        });
+        updates.initializeUpdates((statusFor) => {
+            statuses.push(updates.projectUpdateStatusForWindow(statusFor, requester.senderId));
+        });
+        await stageDownloadedUpdate(updates);
+
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        expect(statuses.at(-1)).toMatchObject({phase: 'installing', version: '1.1.0', requestedHere: true});
+
+        held[0]?.();
+        expect(statuses.at(-1)).toMatchObject({
+            phase: 'downloaded',
+            reason: 'restart-held',
+            version: '1.1.0',
+            requestedHere: true,
+        });
+        // A second request installs the same download.
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        expect(held).toHaveLength(2);
+    });
+
+    it('quits after cleanup when the native installer fails after it was started', async () => {
+        const updates = await loadUpdatesModule();
+        const installs: Array<() => Promise<void>> = [];
+        updates.configureUpdateInstallShutdown((install) => {
+            installs.push(install);
+        });
+        updates.initializeUpdates(() => undefined);
+        await stageDownloadedUpdate(updates);
+        await updates.installDownloadedUpdate(requester);
+        await installs[0]?.();
+        expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+        expect(mocks.app.quit).not.toHaveBeenCalled();
+
+        // Squirrel reports its failure only after quitAndInstall returned.
+        mocks.autoUpdater.emit('error', new Error('No space left on device'));
+        expect(mocks.app.quit).toHaveBeenCalledOnce();
+    });
+
+    it('hands the applied-update report to the first window that claims it', async () => {
+        const updates = await loadUpdatesModule();
+        const broadcasts: IAppUpdateStatus[] = [];
+        updates.initializeUpdates((statusFor) => {
+            broadcasts.push(updates.projectUpdateStatusForWindow(statusFor, requester.senderId));
+        });
+
+        updates.reportAppliedUpdate('1.0.0');
+        expect(broadcasts.at(-1)).toMatchObject({phase: 'idle', reason: 'update-applied', requestedHere: false});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({
+            phase: 'idle',
+            reason: 'update-applied',
+            version: '1.0.0',
+            requestedHere: true,
+        });
+        expect(updates.getUpdateStatus({senderId: 2})).toMatchObject({requestedHere: false});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({requestedHere: false});
     });
 
     it('refreshes a stale available offer before downloading so the newest release is fetched', async () => {
@@ -1860,9 +1991,10 @@ describe('updates robustness', () => {
         failMetadata = true;
         expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
         await vi.advanceTimersByTimeAsync(0);
+        // The offer stays, so the failure is one the user can retry.
         expect(updates.getUpdateStatus(requester)).toMatchObject({
             phase: 'error',
-            reason: 'check-failed',
+            reason: 'download-failed',
         });
         expect(mocks.autoUpdater.downloadUpdate).not.toHaveBeenCalled();
 

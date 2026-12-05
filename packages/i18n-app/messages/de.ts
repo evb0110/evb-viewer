@@ -2099,6 +2099,17 @@ export default {
         checkingAction: 'Prüfung...',
         unknownVersion: 'unbekannte Version',
         unknownError: 'unbekannter Fehler',
+        preparingStatus: 'Update wird vorbereitet...',
+        downloadingStatus: 'Update auf {version}: {percent}%',
+        downloadedBytes: '{transferred} von {total} heruntergeladen',
+        restartStatus: 'Zum Aktualisieren neu starten',
+        restartingStatus: 'Neustart für das Update...',
+        retryStatus: 'Update wiederholen',
+        restartHeldTitle: 'Neustart verschoben',
+        restartHeldDescription:
+            'EVB Viewer bleibt geöffnet, weil einige geöffnete Arbeiten nicht gespeichert werden konnten. Speichern Sie Ihre Dokumente und starten Sie dann zum Aktualisieren neu.',
+        appliedTitle: 'Auf {version} aktualisiert',
+        appliedDescription: 'Das Update wurde installiert.',
     },
     browser: {
         filePicker: {

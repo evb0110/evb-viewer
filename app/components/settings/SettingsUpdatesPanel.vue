@@ -4,14 +4,22 @@
         <template v-if="status.phase === 'downloading'">
             <p class="settings-updates-status">
                 {{
-                    t('updates.downloadingDescription', {
-                        version: versionLabel,
-                        percent: downloadPercent,
-                    })
+                    downloadPercent === null
+                        ? t('updates.preparingStatus')
+                        : t('updates.downloadingDescription', {
+                              version: versionLabel,
+                              percent: downloadPercent,
+                          })
                 }}
             </p>
             <AppProgressBar :value="downloadPercent" />
         </template>
+        <p
+            v-else-if="status.phase === 'installing'"
+            class="settings-updates-status"
+        >
+            {{ t('updates.restartingStatus') }}
+        </p>
         <template v-else-if="status.phase === 'downloaded'">
             <p class="settings-updates-status">
                 {{ t('updates.readyDescription', {version: versionLabel}) }}
@@ -87,9 +95,10 @@ const emit = defineEmits<{
 const {t} = useTypedI18n();
 
 const versionLabel = computed(() => status.version ?? t('updates.unknownVersion'));
+// No percentage yet while the download is being prepared: the bar is indeterminate.
 const downloadPercent = computed(() => {
     if (typeof status.percent !== 'number' || !Number.isFinite(status.percent)) {
-        return 0;
+        return null;
     }
     return clamp(Math.round(status.percent), 0, 100);
 });
