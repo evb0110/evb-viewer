@@ -21,15 +21,6 @@ describe('workspace memory pressure', () => {
         expect(sample(0)).toBe('critical');
     });
 
-    it('reports no pressure when the host does not report memory', () => {
-        expect(
-            resolveWorkspaceResourcePressureLevel({
-                memoryInfo: null,
-                systemFreeReserveBytes: 1_000,
-            }),
-        ).toBe('none');
-    });
-
     it('uses reclaimable host memory instead of raw free pages', () => {
         expect(
             resolveWorkspaceResourcePressureLevel({

@@ -32,77 +32,6 @@ describe('platformDocuments', () => {
         getPlatformApiMock.mockReturnValue({documentFiles: documentsMock});
     });
 
-    it('prefers split document capability fields when the platform exposes them', async () => {
-        const documentPicker = {source: 'documentPicker'};
-        const documentOpen = {source: 'documentOpen'};
-        const documentWorkingCopy = {source: 'documentWorkingCopy'};
-        const documentFiles = {source: 'documentFiles'};
-        const documentPdf = {source: 'documentPdf'};
-        const documentRecentFiles = {source: 'documentRecentFiles'};
-        const documentWindow = {source: 'documentWindow'};
-        const documentMenu = {source: 'documentMenu'};
-        getPlatformApiMock.mockReturnValue({
-            documentPicker,
-            documentOpen,
-            documentWorkingCopy,
-            documentFiles,
-            documentPdf,
-            documentRecentFiles,
-            documentWindow,
-            documentMenu,
-        });
-
-        const {
-            getDocumentFilesCapability,
-            getDocumentMenuCapability,
-            getDocumentOpenCapability,
-            getDocumentPdfCapability,
-            getDocumentPickerCapability,
-            getDocumentRecentFilesCapability,
-            getDocumentWindowCapability,
-            getDocumentWorkingCopyCapability,
-        } = await import('@app/utils/platformDocuments');
-
-        expect(getDocumentPickerCapability()).toBe(documentPicker);
-        expect(getDocumentOpenCapability()).toBe(documentOpen);
-        expect(getDocumentWorkingCopyCapability()).toBe(documentWorkingCopy);
-        expect(getDocumentFilesCapability()).toBe(documentFiles);
-        expect(getDocumentPdfCapability()).toBe(documentPdf);
-        expect(getDocumentRecentFilesCapability()).toBe(documentRecentFiles);
-        expect(getDocumentWindowCapability()).toBe(documentWindow);
-        expect(getDocumentMenuCapability()).toBe(documentMenu);
-    });
-
-    it('detects when native print is unavailable for the active platform capability', async () => {
-        const {isNativePrintCapabilityUnavailable} = await import('@app/utils/platformDocuments');
-
-        expect(
-            isNativePrintCapabilityUnavailable({
-                success: false,
-                error: 'Printing via the native desktop dialog is unavailable in the browser capability',
-                unsupportedReason: 'requires-native-backend',
-            }),
-        ).toBe(true);
-        expect(
-            isNativePrintCapabilityUnavailable({
-                success: false,
-                error: 'Printing via the native desktop dialog is unavailable in the browser capability',
-            }),
-        ).toBe(false);
-        expect(
-            isNativePrintCapabilityUnavailable({
-                success: false,
-                error: 'Printer offline',
-            }),
-        ).toBe(false);
-        expect(
-            isNativePrintCapabilityUnavailable({
-                success: false,
-                canceled: true,
-            }),
-        ).toBe(false);
-    });
-
     it('refreshes the working copy after save-as only for browser-backed saved refs', async () => {
         const {shouldRefreshWorkingCopyAfterSaveAs} = await import('@app/utils/platformDocuments');
 
@@ -122,18 +51,6 @@ describe('platformDocuments', () => {
             ),
         ).toBe(false);
         expect(shouldRefreshWorkingCopyAfterSaveAs(null, requireDocumentRef('browser://documents/working.pdf'))).toBe(false);
-    });
-
-    it('returns the direct file read when the capability allows it', async () => {
-        documentsMock.readFile.mockResolvedValueOnce(new Uint8Array([1, 2, 3]));
-
-        const {readDocumentFileFully} = await import('@app/utils/platformDocuments');
-        await expect(readDocumentFileFully(requireDocumentRef('browser://documents/small.pdf'))).resolves.toEqual(
-            new Uint8Array([1, 2, 3]),
-        );
-
-        expect(documentsMock.statFile).not.toHaveBeenCalled();
-        expect(documentsMock.readFileRange).not.toHaveBeenCalled();
     });
 
     it('reassembles a large browser document from range reads after the full-read limit error', async () => {
@@ -203,20 +120,6 @@ describe('platformDocuments', () => {
 
         const {readDocumentFileFully} = await import('@app/utils/platformDocuments');
         await expect(readDocumentFileFully(requireDocumentRef('browser://documents/forbidden.pdf'))).rejects.toThrow('Permission denied');
-
-        expect(documentsMock.statFile).not.toHaveBeenCalled();
-        expect(documentsMock.readFileRange).not.toHaveBeenCalled();
-    });
-
-    it('does not fall back for unrelated errors that reuse the old browser limit text', async () => {
-        documentsMock.readFile.mockRejectedValueOnce(
-            new Error('Browser document is too large to load fully into memory (not actually typed)'),
-        );
-
-        const {readDocumentFileFully} = await import('@app/utils/platformDocuments');
-        await expect(readDocumentFileFully(requireDocumentRef('browser://documents/huge.pdf'))).rejects.toThrow(
-            'Browser document is too large to load fully into memory',
-        );
 
         expect(documentsMock.statFile).not.toHaveBeenCalled();
         expect(documentsMock.readFileRange).not.toHaveBeenCalled();

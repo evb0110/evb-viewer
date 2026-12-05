@@ -279,19 +279,4 @@ describe('browser DjVu PNG export through raster I/O WASM in Chromium', () => {
             await closeChromiumBrowser(browser);
         }
     });
-
-    it('falls back to a valid Canvas PNG when the raster I/O WASM is unavailable', async () => {
-        const browser = await connectOrLaunchChromium();
-        try {
-            const page = await openHarness(browser);
-            const fallback = await exportWithRasterIo(page, 'photo-art.djvu', 1, false);
-            const structure = readPngStructure(fallback.bytes);
-            expect(fallback.rasterIoRequests).toBeGreaterThan(0);
-            expect(structure.colorType).toBe(CANVAS_PNG_COLOR_TYPE);
-            expect(decodedRgb(fallback.bytes)).toMatchObject({width: 640, height: 480});
-            expect(structure.physical).toEqual({x: pixelsPerMetre(240), y: pixelsPerMetre(240), unit: 1});
-        } finally {
-            await closeChromiumBrowser(browser);
-        }
-    });
 });

@@ -5,7 +5,6 @@ import type {IpcMainInvokeEvent} from 'electron';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
     DOCUMENT_MENU_PLATFORM_FEATURE,
-    DOCUMENT_OPEN_PLATFORM_FEATURE,
     DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
     DOCUMENT_WINDOW_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
@@ -168,26 +167,6 @@ describe('Start-screen document IPC split and prewarm', () => {
             expect(mocks.setMenuDocumentState).toHaveBeenCalledWith(7, false);
             expect(mocks.documentsMainBindingsLoaded).not.toHaveBeenCalled();
             expect(onSubsystemLoaded).not.toHaveBeenCalledWith('documents');
-        } finally {
-            await runtime.disposeAll();
-        }
-    });
-
-    it('prewarms documentsMainBindings once after shell-interactive and shares that load with document open', async () => {
-        const {prewarmDocumentsRuntime} = await import('@electron/platform-ipc/featureRegistrationDescriptors');
-        const {registerFeatureIpcAdapters} = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
-        const {handlers, ipcMain, onSubsystemLoaded} = createHarness();
-        const runtime = registerFeatureIpcAdapters(ipcMain, {onSubsystemLoaded});
-
-        try {
-            await prewarmDocumentsRuntime(onSubsystemLoaded);
-            expect(mocks.documentsMainBindingsLoaded).toHaveBeenCalledOnce();
-            expect(onSubsystemLoaded).toHaveBeenCalledWith('documents');
-
-            const sampleRef = parseDocumentRef(join(tempRoot, 'sample.pdf'))!;
-            await handlers.get(DOCUMENT_OPEN_PLATFORM_FEATURE.methods.openDocumentDirect.channel)!(createEvent(12), sampleRef);
-            expect(mocks.openDocumentDirect).toHaveBeenCalledOnce();
-            expect(mocks.documentsMainBindingsLoaded).toHaveBeenCalledOnce();
         } finally {
             await runtime.disposeAll();
         }

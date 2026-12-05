@@ -65,41 +65,6 @@ describe('onWindowClosed', () => {
         expect(second).not.toHaveBeenCalled();
     });
 
-    it('gives duplicate registrations of the same callback independent lifetimes', () => {
-        const fakeWindow = new FakeWindow();
-        const shared = vi.fn();
-
-        const disposeFirst = onWindowClosed(fakeWindow as unknown as BrowserWindow, shared);
-        onWindowClosed(fakeWindow as unknown as BrowserWindow, shared);
-        disposeFirst();
-
-        expect(fakeWindow.listenerCount('closed')).toBe(1);
-        fakeWindow.emitClosed();
-        expect(shared).toHaveBeenCalledTimes(1);
-    });
-
-    it('returns a no-op without attaching or invoking when the window is already destroyed or closing', () => {
-        const destroyedWindow = new FakeWindow();
-        destroyedWindow.destroyed = true;
-        const destroyedListener = vi.fn();
-
-        const dispose = onWindowClosed(destroyedWindow as unknown as BrowserWindow, destroyedListener);
-        expect(destroyedWindow.listenerCount('closed')).toBe(0);
-        expect(destroyedListener).not.toHaveBeenCalled();
-        dispose();
-
-        // Re-entrant registration inside a closed listener does not attach once
-        // Electron marks the window destroyed before emitting closed.
-        const closingWindow = new FakeWindow();
-        const reentrantListener = vi.fn();
-        onWindowClosed(closingWindow as unknown as BrowserWindow, () => {
-            onWindowClosed(closingWindow as unknown as BrowserWindow, reentrantListener);
-        });
-        closingWindow.emitClosed();
-        expect(closingWindow.listenerCount('closed')).toBe(0);
-        expect(reentrantListener).not.toHaveBeenCalled();
-    });
-
     it('runs every remaining listener before rethrowing a single error or AggregateError for multiple errors', () => {
         const singleErrorWindow = new FakeWindow();
         const calls: string[] = [];

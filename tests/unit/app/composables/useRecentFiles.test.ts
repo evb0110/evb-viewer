@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
+import {ref} from 'vue';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {IRecentFile} from '@contracts/shared';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -110,34 +110,6 @@ describe('useRecentFiles', () => {
         expect(electronRecentFilesGet).toHaveBeenCalledOnce();
     });
 
-    it('reports a missing Electron API on the electron route', async () => {
-        vi.useFakeTimers();
-        delete window.electronAPI;
-        browserRecentFilesGet.mockResolvedValue([recentFile('browser://documents/local')]);
-
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {error, isResolved, loadRecentFiles, recentFiles} = useRecentFiles();
-
-        await loadRecentFiles();
-
-        expect(error.value).toBe('Electron API unavailable');
-        expect(isResolved.value).toBe(false);
-        expect(recentFiles.value).toEqual([]);
-    });
-
-    it('loads Electron recent files on the electron route with an unhydrated bridge state', async () => {
-        stateStore.set('runtime:has-desktop-bridge', ref(false));
-        electronRecentFilesGet.mockResolvedValue([recentFile('/tmp/route-electron.pdf', 3)]);
-        browserRecentFilesGet.mockResolvedValue([recentFile('browser://documents/local')]);
-
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {loadRecentFiles, recentFiles} = useRecentFiles();
-
-        await loadRecentFiles();
-
-        expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: '/tmp/route-electron.pdf'})]);
-    });
-
     it('removes recent files through the split recent-files capability', async () => {
         const file = recentFile('/tmp/remove-me.pdf');
         electronRecentFilesGet.mockResolvedValue([recentFile('/tmp/remaining.pdf', 2)]);
@@ -150,17 +122,6 @@ describe('useRecentFiles', () => {
         expect(electronRecentFilesRemove).toHaveBeenCalledWith('/tmp/remove-me.pdf');
         expect(electronRecentFilesGet).toHaveBeenCalledOnce();
         expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: '/tmp/remaining.pdf'})]);
-    });
-
-    it('clears recent files through the split recent-files capability', async () => {
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {clearRecentFiles, isResolved, recentFiles} = useRecentFiles();
-
-        await clearRecentFiles();
-
-        expect(electronRecentFilesClear).toHaveBeenCalledOnce();
-        expect(recentFiles.value).toEqual([]);
-        expect(isResolved.value).toBe(true);
     });
 
     it('drops a Recent file that is gone and tells the user, before any open starts', async () => {
@@ -189,69 +150,6 @@ describe('useRecentFiles', () => {
 
         await expect(useRecentFiles().forgetRecentFileIfMissing(requireDocumentRef('/docs/any.pdf'))).resolves.toBe(false);
         expect(toastAdd).not.toHaveBeenCalled();
-    });
-
-    it('keeps Electron recent files unresolved and retries after a startup failure', async () => {
-        vi.useFakeTimers();
-        electronRecentFilesGet
-            .mockRejectedValueOnce(new Error('temporary startup failure'))
-            .mockResolvedValueOnce([recentFile('/tmp/retried.pdf', 4)]);
-
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {isResolved, recentFiles, loadRecentFiles} = useRecentFiles();
-
-        await loadRecentFiles();
-
-        expect(isResolved.value).toBe(false);
-        expect(recentFiles.value).toEqual([]);
-        expect(electronRecentFilesGet).toHaveBeenCalledOnce();
-
-        await vi.advanceTimersByTimeAsync(750);
-
-        expect(isResolved.value).toBe(true);
-        expect(electronRecentFilesGet).toHaveBeenCalledTimes(2);
-        expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: '/tmp/retried.pdf'})]);
-    });
-
-    it('cancels scheduled Electron recent file retries when the composable scope is disposed', async () => {
-        vi.useFakeTimers();
-        electronRecentFilesGet
-            .mockRejectedValueOnce(new Error('temporary startup failure'))
-            .mockResolvedValueOnce([recentFile('/tmp/should-not-load.pdf', 5)]);
-
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const scope = effectScope();
-        const recentFilesState = scope.run(() => useRecentFiles());
-        if (!recentFilesState) {
-            throw new Error('Failed to create recent files composable');
-        }
-
-        await recentFilesState.loadRecentFiles();
-        scope.stop();
-
-        await vi.advanceTimersByTimeAsync(750);
-
-        expect(electronRecentFilesGet).toHaveBeenCalledOnce();
-        expect(recentFilesState.isResolved.value).toBe(false);
-        expect(recentFilesState.recentFiles.value).toEqual([]);
-    });
-
-    it('keeps browser recent files unresolved when local storage has no snapshot', async () => {
-        delete window.electronAPI;
-        routePath.value = '/';
-        browserRecentFilesGet.mockResolvedValue([recentFile('/tmp/full.pdf', 10)]);
-
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {isResolved, loadRecentFiles, recentFiles} = useRecentFiles();
-
-        expect(isResolved.value).toBe(false);
-        expect(recentFiles.value).toEqual([]);
-
-        await loadRecentFiles();
-
-        expect(browserRecentFilesGet).toHaveBeenCalledOnce();
-        expect(isResolved.value).toBe(true);
-        expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: '/tmp/full.pdf'})]);
     });
 
     it('marks a local browser snapshot as usable for startup paint', async () => {

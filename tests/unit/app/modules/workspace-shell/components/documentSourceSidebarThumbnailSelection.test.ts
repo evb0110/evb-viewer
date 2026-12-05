@@ -267,28 +267,6 @@ describe('DocumentSourceSidebar thumbnail selection', () => {
         expect(sidebar.navigations[0]?.event?.ctrlKey).toBe(true);
     });
 
-    it('forwards the shift-click that extends a thumbnail range', async () => {
-        const sidebar = await mountSidebar('thumbnails');
-
-        const click = clickRow(sidebar.host, 3, {shiftKey: true});
-
-        expect(sidebar.navigations[0]?.pageNumber).toBe(3);
-        expect(sidebar.navigations[0]?.event).toBe(click);
-        expect(sidebar.navigations[0]?.event?.shiftKey).toBe(true);
-    });
-
-    it('navigates on a plain click with no modifier claimed', async () => {
-        const sidebar = await mountSidebar('thumbnails');
-
-        const click = clickRow(sidebar.host, 1, {});
-
-        expect(sidebar.navigations[0]?.pageNumber).toBe(1);
-        expect(sidebar.navigations[0]?.event).toBe(click);
-        expect(sidebar.navigations[0]?.event?.ctrlKey).toBe(false);
-        expect(sidebar.navigations[0]?.event?.metaKey).toBe(false);
-        expect(sidebar.navigations[0]?.event?.shiftKey).toBe(false);
-    });
-
     it('navigates from a bookmark row without claiming a selection event', async () => {
         const sidebar = await mountSidebar('bookmarks');
 

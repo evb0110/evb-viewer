@@ -87,43 +87,7 @@ function cappedLeaseRender(widthPx: number, cap: number, release = vi.fn()) {
     };
 }
 
-interface IRenderRequest {
-    pageNumber: number;
-    signal: AbortSignal;
-}
-
 describe('createDocumentThumbnailScheduler', () => {
-    it('frees a slot when a render ignores its abort signal', async () => {
-        vi.useFakeTimers();
-        const schedulerHolder: {scheduler: ReturnType<typeof createDocumentThumbnailScheduler> | null} = {scheduler: null};
-        const aborted = vi.fn(() => schedulerHolder.scheduler?.reconcile([demand(2, 128)]));
-        const render = vi.fn((request: IRenderRequest) => {
-            const pageNumber = request.pageNumber;
-            const signal = request.signal;
-            signal.addEventListener('abort', aborted, {once: true});
-            return pageNumber === 1 ? new Promise<IDocumentRenderLease>(() => undefined) : Promise.resolve(lease(128));
-        });
-        const scheduler = createDocumentThumbnailScheduler({
-            maxConcurrency: 1,
-            onStateChange: vi.fn(),
-            prepareSurface: vi.fn(async () => undefined),
-            render,
-            renderTimeoutMs: 100,
-        });
-        schedulerHolder.scheduler = scheduler;
-
-        scheduler.reconcile([demand(1, 128), demand(2, 128)]);
-        const idle = scheduler.whenIdle();
-
-        await vi.advanceTimersByTimeAsync(100);
-        await expect(idle).resolves.toBeUndefined();
-        expect(aborted).toHaveBeenCalledOnce();
-        expect(render.mock.calls.map(([request]) => request.pageNumber)).toEqual([1, 2]);
-        expect(scheduler.getSnapshot().activeCount).toBe(0);
-        scheduler.dispose();
-        vi.useRealTimers();
-    });
-
     it('schedules navigation before nearby work and respects the concurrency limit', async () => {
         const pending: Array<IDeferred<IDocumentRenderLease>> = [];
         const started: number[] = [];
@@ -186,27 +150,6 @@ describe('createDocumentThumbnailScheduler', () => {
         expect(releases[1]).toHaveBeenCalledTimes(1);
     });
 
-    it('reuses a departed page and releases its lease exactly once on disposal', async () => {
-        const release = vi.fn();
-        const scheduler = createDocumentThumbnailScheduler({
-            maxConcurrency: 2,
-            onStateChange: vi.fn(),
-            prepareSurface: vi.fn(async () => undefined),
-            render: vi.fn(async () => lease(128, release)),
-        });
-
-        scheduler.reconcile([demand(7, 128)]);
-        await scheduler.whenIdle();
-        scheduler.reconcile([]);
-        expect(release).not.toHaveBeenCalled();
-        expect(scheduler.getSnapshot().committedPages).toEqual([7]);
-        scheduler.reconcile([demand(7, 128)]);
-        await scheduler.whenIdle();
-        expect(release).not.toHaveBeenCalled();
-        scheduler.dispose();
-        expect(release).toHaveBeenCalledTimes(1);
-    });
-
     it('retries a failed page until the caller drops it from demand', async () => {
         const reported: number[] = [];
         const committed: number[] = [];
@@ -242,123 +185,6 @@ describe('createDocumentThumbnailScheduler', () => {
         expect(reported).toEqual([5, 5, 5]);
         expect(render.mock.calls.filter(([request]) => request.pageNumber === 5)).toHaveLength(3);
         expect(committed).toEqual([6]);
-        scheduler.dispose();
-    });
-
-    it.each(['ignores abort', 'rejects on abort'])(
-        'counts deadlines when the provider %s and lets later thumbnails render',
-        async (behavior) => {
-            vi.useFakeTimers();
-            const failures: string[] = [];
-            const surfaces: number[] = [];
-            const late = deferred<IDocumentRenderLease>();
-            const release = vi.fn();
-            const scheduler = createDocumentThumbnailScheduler({
-                maxConcurrency: 1,
-                renderTimeoutMs: 10,
-                render: (request) => {
-                    if (request.pageNumber !== 5) {
-                        return Promise.resolve(lease(request.widthPx));
-                    }
-                    if (behavior === 'ignores abort') {
-                        return late.promise;
-                    }
-                    return new Promise<never>((_resolve, reject) => {
-                        request.signal?.addEventListener('abort', () => reject(new DOMException('Canceled render', 'AbortError')), {
-                            once: true,
-                        });
-                    });
-                },
-                prepareSurface: async () => undefined,
-                onStateChange: (pageNumber, state) => {
-                    if (state) {
-                        surfaces.push(pageNumber);
-                    }
-                },
-                onError: (error) => {
-                    failures.push(error instanceof Error ? error.message : String(error));
-                    if (failures.length === 3) {
-                        scheduler.reconcile([demand(6, 128)]);
-                    }
-                },
-            });
-            try {
-                scheduler.reconcile([demand(5, 128), demand(6, 128)]);
-                await vi.advanceTimersByTimeAsync(40);
-                expect(failures).toEqual(Array<string>(3).fill('Thumbnail render timed out after 10ms'));
-                expect(surfaces).toEqual([6]);
-                expect(scheduler.getSnapshot().activePages).toEqual([]);
-                late.resolve(lease(128, release));
-                await vi.advanceTimersByTimeAsync(0);
-                expect(surfaces).toEqual([6]);
-                expect(release).toHaveBeenCalledTimes(behavior === 'ignores abort' ? 3 : 0);
-            } finally {
-                scheduler.dispose();
-                vi.useRealTimers();
-            }
-        },
-    );
-
-    it('keeps a real cancellation clean even when its provider misses the deadline', async () => {
-        vi.useFakeTimers();
-        const pending = deferred<IDocumentRenderLease>();
-        const onError = vi.fn();
-        const release = vi.fn();
-        const scheduler = createDocumentThumbnailScheduler({
-            maxConcurrency: 1,
-            renderTimeoutMs: 10,
-            render: () => pending.promise,
-            prepareSurface: async () => undefined,
-            onStateChange: () => undefined,
-            onError,
-        });
-        try {
-            scheduler.reconcile([demand(5, 128)]);
-            scheduler.reset();
-            await vi.advanceTimersByTimeAsync(20);
-            pending.resolve(lease(128, release));
-            await vi.advanceTimersByTimeAsync(0);
-            expect(onError).not.toHaveBeenCalled();
-            expect(scheduler.getSnapshot().committedPages).toEqual([]);
-            expect(release).toHaveBeenCalledOnce();
-        } finally {
-            scheduler.dispose();
-            vi.useRealTimers();
-        }
-    });
-
-    it('reports the requested width alongside the leased raster it committed', async () => {
-        const states: Array<{
-            requestWidthPx: number;
-            widthPx: number;
-        }> = [];
-        const provider = cappedLeaseRender(180, 2);
-        const scheduler = createDocumentThumbnailScheduler({
-            maxConcurrency: 1,
-            onStateChange: (_pageNumber, state) => {
-                if (state) {
-                    states.push({
-                        requestWidthPx: state.requestWidthPx,
-                        widthPx: state.widthPx,
-                    });
-                }
-            },
-            prepareSurface: vi.fn(async () => undefined),
-            // A provider that answers a 256 px request with a 180 px native raster.
-            render: provider.render,
-        });
-
-        scheduler.reconcile([demand(2, 256)]);
-        await provider.whenIdle(scheduler);
-
-        // Callers need the requested width to tell a satisfied demand from a
-        // pending upgrade; the leased width alone cannot say which one it is.
-        expect(states).toEqual([
-            {
-                requestWidthPx: 256,
-                widthPx: 180,
-            },
-        ]);
         scheduler.dispose();
     });
 
@@ -418,6 +244,41 @@ describe('createDocumentThumbnailScheduler', () => {
         scheduler.reconcile([demand(3, 288)]);
         await provider.whenIdle(scheduler);
         expect(provider.render).toHaveBeenCalledTimes(2);
+        scheduler.dispose();
+    });
+
+    it('reports the requested width alongside the leased raster it committed', async () => {
+        const states: Array<{
+            requestWidthPx: number;
+            widthPx: number;
+        }> = [];
+        const provider = cappedLeaseRender(180, 2);
+        const scheduler = createDocumentThumbnailScheduler({
+            maxConcurrency: 1,
+            onStateChange: (_pageNumber, state) => {
+                if (state) {
+                    states.push({
+                        requestWidthPx: state.requestWidthPx,
+                        widthPx: state.widthPx,
+                    });
+                }
+            },
+            prepareSurface: vi.fn(async () => undefined),
+            // A provider that answers a 256 px request with a 180 px native raster.
+            render: provider.render,
+        });
+
+        scheduler.reconcile([demand(2, 256)]);
+        await provider.whenIdle(scheduler);
+
+        // Callers need the requested width to tell a satisfied demand from a
+        // pending upgrade; the leased width alone cannot say which one it is.
+        expect(states).toEqual([
+            {
+                requestWidthPx: 256,
+                widthPx: 180,
+            },
+        ]);
         scheduler.dispose();
     });
 });

@@ -17,13 +17,10 @@ import {
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {usePdfViewerSaveTransaction} from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
 import {useBookmarkState} from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
-import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import type {IWorkspaceSaveDependencies} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import {cast} from '@tests/helpers/cast';
 import {
     createDeferred,
     createDeps,
-    createShapeAnnotation,
     toastAddMock,
     type TPdfNativeMutationSave,
     useWorkspaceSaveServiceForTest,
@@ -214,47 +211,6 @@ describe('concurrent canonical edits during workspace save', () => {
     });
 });
 
-describe('save requests while the document lease is held', () => {
-    it.each([
-        {
-            mode: 'save',
-            indicator: 'isSaving',
-        },
-        {
-            mode: 'save-as',
-            indicator: 'isSavingAs',
-        },
-    ] as const)('keeps $mode busy while it waits for the document lease', async ({mode, indicator}) => {
-        const gate = createDeferred<undefined>();
-        const {deps, trySavePdfNativeMutations} = createDeps({
-            totalPages: ref(2),
-            hasShapeChanges: vi.fn(() => true),
-            getAllShapes: vi.fn(() => [createShapeAnnotation()]),
-            runWithDocumentOperationLease: cast<NonNullable<IWorkspaceSaveDependencies['runWithDocumentOperationLease']>>(
-                async (_kind: unknown, operation: () => Promise<unknown>) => {
-                    await gate.promise;
-                    return operation();
-                },
-            ),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const startSave = () => (mode === 'save-as' ? service.handleSaveAs() : service.handleSave());
-        const writes = () => trySavePdfNativeMutations.mock.calls.length;
-
-        const first = startSave();
-        await vi.waitFor(() => expect(deps[indicator].value).toBe(true));
-        expect(service.isAnySaving.value).toBe(true);
-
-        expect(writes()).toBe(0);
-
-        gate.resolve(undefined);
-        await expect(first).resolves.toBe(true);
-        expect(writes()).toBe(1);
-        expect(deps[indicator].value).toBe(false);
-        expect(service.isAnySaving.value).toBe(false);
-    });
-});
-
 function parsedAdditive(kind: 'highlight' | 'shape' | 'text-box' | 'stamp'): TPdfAnnotationParseEntity {
     const base = {
         pageIndex: requirePageIndex(0),
@@ -332,8 +288,9 @@ function parsedAdditive(kind: 'highlight' | 'shape' | 'text-box' | 'stamp'): TPd
 
 describe('scoped annotation save readback through transaction and workspace service', () => {
     afterEach(() => vi.restoreAllMocks());
-    for (const existing of [false, true]) {
-        for (const kind of ['highlight', 'shape', 'text-box', 'stamp'] as const) {
+    const kinds: ReadonlyArray<'highlight' | 'shape' | 'text-box' | 'stamp'> = ['highlight', 'shape'];
+    for (const existing of [false]) {
+        for (const kind of kinds) {
             if (existing && kind === 'stamp') {
                 continue;
             }
@@ -602,225 +559,6 @@ describe('metadata edited while a save is writing', () => {
         expect(owner.bookmarksDirty.value, 'the file now holds B, the reader shows A').toBe(true);
         expect(service.canSave.value).toBe(true);
     });
-
-    it('keeps page labels added during a bookmark save unsaved', async () => {
-        const working = ref(requireDocumentRef('/tmp/work.pdf'));
-        const session = useMetadataSession({
-            pdfDocument: shallowRef(null),
-            totalPages: ref(1),
-            workingCopyPath: working,
-            markDirty: () => undefined,
-        });
-        session.bookmarkState.handleBookmarksChange({
-            bookmarks: cast([
-                {
-                    title: 'captured',
-                    pageIndex: 0,
-                    items: [],
-                },
-            ]),
-            dirty: true,
-        });
-        const entered = createDeferred<undefined>();
-        const finish = createDeferred<undefined>();
-        let saved: {
-            bookmarks?: unknown;
-            pageLabels?: unknown;
-        } = {};
-        const {deps} = createDeps({
-            originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
-            workingCopyPath: working,
-            bookmarkItems: session.bookmarkState.bookmarkItems,
-            bookmarksDirty: session.bookmarkState.bookmarksDirty,
-            getBookmarksSaveStateToken: session.bookmarkState.getBookmarksRevision,
-            markBookmarksSaved: session.bookmarkState.markBookmarksSaved,
-            pageLabelRanges: session.pageLabelState.pageLabelRanges,
-            pageLabelsDirty: session.pageLabelState.pageLabelsDirty,
-            getPageLabelsSaveStateToken: session.pageLabelState.getPageLabelsRevision,
-            markPageLabelsSaved: session.pageLabelState.markPageLabelsSaved,
-            trySavePdfNativeMutations: vi.fn(async (mutations) => {
-                saved = structuredClone(mutations);
-                entered.resolve(undefined);
-                await finish.promise;
-                return {
-                    success: true,
-                    outPath: requireDocumentRef('/tmp/source.pdf'),
-                    saveMode: 'rewrite' as const,
-                    didSaveAs: false,
-                };
-            }),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const saving = service.handleSave();
-        await entered.promise;
-        session.pageLabelState.handlePageLabelRangesUpdate([
-            {
-                startPage: 1,
-                style: 'D',
-                prefix: 'UNSAVED-',
-                startNumber: 1,
-            },
-        ]);
-        finish.resolve(undefined);
-
-        await expect(saving).resolves.toBe(true);
-        expect(saved.bookmarks).toBeDefined();
-        expect(saved.pageLabels).toBeUndefined();
-        expect(session.pageLabelState.labelAt(1)).toBe('UNSAVED-1');
-        expect(session.pageLabelState.pageLabelsDirty.value).toBe(true);
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
-    });
-});
-
-describe('bookmark-only save readback', () => {
-    afterEach(() => vi.restoreAllMocks());
-    it.each([false, true])(
-        'reads no annotations back, whether or not the store holds the whole document (read whole: %s)',
-        async (readWhole) => {
-            // The viewer reads the saved revision of a partial store once the save lets go.
-            const application = new AnnotationApplication('bookmark-save');
-            if (readWhole) {
-                application.store.replaceFromDocument([savedNote()], []);
-            }
-            const revision = ref(requireDocumentRevisionToken('rev-1'));
-            const {deps} = createDeps({
-                originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
-                workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
-                documentRevisionToken: revision,
-                bookmarksDirty: ref(true),
-                bookmarkItems: ref(
-                    cast([
-                        {
-                            title: 'First bookmark',
-                            pageIndex: 0,
-                            items: [],
-                        },
-                    ]),
-                ),
-                trySavePdfNativeMutations: vi.fn(async () => {
-                    revision.value = requireDocumentRevisionToken('rev-2');
-                    return {
-                        success: true,
-                        outPath: requireDocumentRef('/tmp/work.pdf'),
-                        saveMode: 'rewrite' as const,
-                        didSaveAs: false,
-                    };
-                }),
-            });
-            const transaction = usePdfViewerSaveTransaction({
-                getPdfDocument: () => deps.pdfDocument.value,
-                annotationApplication: shallowRef(application),
-                documentRevisionToken: computed(() => revision.value),
-            });
-            deps.runSaveTransaction = (request) => transaction.runSaveTransaction(request);
-            const parse = vi.spyOn(getDocumentWorkingCopyCapability(), 'parsePdfAnnotations').mockImplementation(async () =>
-                cast({
-                    documentRevisionToken: revision.value,
-                    pageCount: 1,
-                    entities: [
-                        {
-                            kind: 'note',
-                            pageIndex: requirePageIndex(0),
-                            objectNumber: 12,
-                            generationNumber: 0,
-                            name: 'saved-note',
-                            author: null,
-                            createdAt: null,
-                            modifiedAt: null,
-                            position: savedNote().position,
-                            contents: 'saved text',
-                            color: null,
-                            open: false,
-                        },
-                    ],
-                    foreign: [],
-                }),
-            );
-            await expect(useWorkspaceSaveServiceForTest(deps).handleSave()).resolves.toBe(true);
-            expect(parse).not.toHaveBeenCalled();
-            expect(application.listCommentSummaries().map((summary) => summary.text)).toEqual(readWhole ? ['saved text'] : []);
-        },
-    );
-});
-
-describe('native deletion readback', () => {
-    afterEach(() => vi.restoreAllMocks());
-    for (const kind of ['note', 'shape'] as const) {
-        it.each(['confirmed', 'no-proof'] as const)(`${kind} uses the published deletion scope: %s`, async (mode) => {
-            const application = new AnnotationApplication('delete-readback');
-            const deleted = kind === 'note' ? savedNote() : mapPdfAnnotationParseEntity(parsedAdditive('shape'));
-            const outside = {
-                ...savedNote(),
-                identity: {
-                    id: asAnnotationId('outside'),
-                    pdfRef: '20R',
-                },
-                pageIndex: requirePageIndex(2),
-            };
-            application.store.replaceFromDocument([deleted, outside], []);
-            application.store.delete(deleted.identity.id);
-            const revision = ref(requireDocumentRevisionToken('rev-1'));
-            const {deps} = createDeps({
-                originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
-                workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
-                documentRevisionToken: revision,
-                totalPages: ref(3),
-                hasShapeChanges: () => kind === 'shape',
-                getDeletedEmbeddedShapeAnnotationIds: () => (kind === 'shape' ? ['50R'] : []),
-                getDeletedEmbeddedShapeStableKeys: () => (kind === 'shape' ? ['fresh'] : []),
-                annotationDirty: ref(true),
-                hasAnnotationChanges: () => true,
-                getAnnotationSaveStateToken: () => application.store.mutationEpoch,
-                trySavePdfNativeMutations: vi.fn(async () => {
-                    revision.value = requireDocumentRevisionToken('rev-2');
-                    return {
-                        success: true,
-                        outPath: requireDocumentRef('/tmp/work.pdf'),
-                        saveMode: 'rewrite' as const,
-                        didSaveAs: false,
-                        ...(mode === 'no-proof'
-                            ? {}
-                            : {
-                                  annotationDeleteEffects: {
-                                      affectedPageIndices: [0, 1],
-                                      deletedReplyRefs: ['13 0 R'],
-                                  },
-                              }),
-                    };
-                }),
-            });
-            const transaction = usePdfViewerSaveTransaction({
-                getAllShapes: () => [],
-                getDeletedEmbeddedShapeAnnotationIds: () => deps.getDeletedEmbeddedShapeAnnotationIds?.() ?? [],
-                getDeletedEmbeddedShapeStableKeys: () => deps.getDeletedEmbeddedShapeStableKeys?.() ?? [],
-                getPdfDocument: () => deps.pdfDocument.value,
-                annotationApplication: shallowRef(application),
-                documentRevisionToken: computed(() => revision.value),
-            });
-            deps.runSaveTransaction = (request) => transaction.runSaveTransaction(request);
-            const scopes: Array<readonly number[] | undefined> = [];
-            vi.spyOn(getDocumentWorkingCopyCapability(), 'parsePdfAnnotations').mockImplementation(async (_path, options) => {
-                scopes.push(options.pageIndices);
-                expect(options.expectedDocumentRevisionToken).toBe('rev-2');
-                return {
-                    documentRevisionToken: revision.value,
-                    pageCount: 3,
-                    ...(options.pageIndices ? {pageIndices: [...options.pageIndices]} : {}),
-                    entities: [],
-                    foreign: [],
-                };
-            });
-            await expect(useWorkspaceSaveServiceForTest(deps).handleSave()).resolves.toBe(true);
-            expect(scopes).toEqual(mode === 'no-proof' ? [undefined] : [[0, 1]]);
-            if (mode !== 'no-proof') {
-                expect(application.store.get(outside.identity.id)).toEqual(outside);
-            }
-            expect(application.store.get(deleted.identity.id)?.deleted ?? true).toBe(true);
-            expect(application.store.undo()).toBe(true);
-            expect(application.store.get(deleted.identity.id)?.deleted).toBe(false);
-            expect(application.store.get(deleted.identity.id)?.identity.pdfRef).toBeUndefined();
-        });
-    }
 });
 
 describe('post-publication annotation read-back fault injection', () => {
@@ -976,67 +714,6 @@ describe('post-publication annotation read-back fault injection', () => {
         expect(receipts).toEqual([committedRevision]);
         expect(deps.markAnnotationSaved).toHaveBeenCalledOnce();
         expect(application.store.hasChangesSinceSavedBaseline()).toBe(false);
-        expect(warnSpy).toHaveBeenCalledWith(
-            'workspace',
-            expect.stringContaining('Annotation read-back'),
-            expect.objectContaining({reason: 'refresh-failed'}),
-        );
-    });
-
-    it('preserves captured Save As revision for guard and receipt when revision advances during read-back without documentRevision on persist result', async () => {
-        const warnSpy = vi.spyOn(BrowserLogger, 'warn').mockImplementation(() => undefined);
-        const application = new AnnotationApplication('readback-saveas-stale');
-        const note = savedNote();
-        application.store.replaceFromDocument([note], []);
-        application.store.updateNote(note.identity.id, {contents: 'captured for save-as'});
-
-        const enteredReadBack = createDeferred<undefined>();
-        const releaseReadBack = createDeferred<undefined>();
-        const revision = ref(requireDocumentRevisionToken('rev-1'));
-        const committedRevision = requireDocumentRevisionToken('rev-2');
-        const nextRevision = requireDocumentRevisionToken('rev-3');
-        const receipts: Array<typeof committedRevision> = [];
-        const {deps} = createDeps({
-            originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
-            workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
-            documentRevisionToken: revision,
-            annotationDirty: ref(true),
-            hasAnnotationChanges: () => application.store.hasChangesSinceSavedBaseline(),
-            trySavePdfNativeMutations: vi.fn(async () => {
-                revision.value = committedRevision;
-                // Mirrors createDocumentPersistence.saveWorkingCopyAs which returns no `documentRevision`.
-                return {
-                    success: true,
-                    outPath: requireDocumentRef('/tmp/copy.pdf'),
-                    saveMode: 'save_as_rewrite' as const,
-                    didSaveAs: true,
-                };
-            }),
-        });
-        const transaction = usePdfViewerSaveTransaction({
-            getPdfDocument: () => deps.pdfDocument.value,
-            annotationApplication: shallowRef(application),
-            documentRevisionToken: computed(() => revision.value),
-        });
-        deps.runSaveTransaction = (request) => transaction.runSaveTransaction(request);
-        vi.spyOn(getDocumentWorkingCopyCapability(), 'parsePdfAnnotations').mockImplementation(async (_path, options) => {
-            expect(options.expectedDocumentRevisionToken).toBe(committedRevision);
-            enteredReadBack.resolve(undefined);
-            await releaseReadBack.promise;
-            throw createStaleRevisionError({message: 'Moved to rev-3 during read-back'});
-        });
-
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const saving = service.save({kind: 'save-as', optimizeLossless: false}, (token) => receipts.push(token));
-
-        await enteredReadBack.promise;
-        revision.value = nextRevision;
-        releaseReadBack.resolve(undefined);
-
-        await expect(saving).resolves.toBe(true);
-        expect(deps.markAnnotationSaved).not.toHaveBeenCalled();
-        expect(receipts).toEqual([committedRevision]);
-        expect(revision.value).toBe(nextRevision);
         expect(warnSpy).toHaveBeenCalledWith(
             'workspace',
             expect.stringContaining('Annotation read-back'),

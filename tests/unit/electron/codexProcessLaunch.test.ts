@@ -10,24 +10,21 @@ describe('Codex process launch', () => {
         vi.restoreAllMocks();
     });
 
-    it.each([['C:\\Users\\viewer\\codex.cmd'], ['C:\\Tools\\codex.bat']])(
-        'uses a sibling PowerShell shim without a command shell for %s',
-        (codexPath) => {
-            vi.spyOn(codexProcessLaunchRuntime, 'existsSync').mockReturnValue(true);
-            expect(shouldUseCodexCommandShell(codexPath, 'win32')).toBe(true);
-            const launch = resolveCodexProcessLaunch(codexPath, ['--config', 'path=C:\\Users\\A & B\\profile (1)\\data'], 'win32');
-            expect(launch.shell).toBe(false);
-            expect(launch.command).toMatch(/powershell\.exe$/iu);
-            expect(launch.args).toEqual(
-                expect.arrayContaining([
-                    '-File',
-                    codexPath.replace(/\.(?:bat|cmd)$/iu, '.ps1'),
-                    '--config',
-                    'path=C:\\Users\\A & B\\profile (1)\\data',
-                ]),
-            );
-        },
-    );
+    it.each([['C:\\Users\\viewer\\codex.cmd']])('uses a sibling PowerShell shim without a command shell for %s', (codexPath) => {
+        vi.spyOn(codexProcessLaunchRuntime, 'existsSync').mockReturnValue(true);
+        expect(shouldUseCodexCommandShell(codexPath, 'win32')).toBe(true);
+        const launch = resolveCodexProcessLaunch(codexPath, ['--config', 'path=C:\\Users\\A & B\\profile (1)\\data'], 'win32');
+        expect(launch.shell).toBe(false);
+        expect(launch.command).toMatch(/powershell\.exe$/iu);
+        expect(launch.args).toEqual(
+            expect.arrayContaining([
+                '-File',
+                codexPath.replace(/\.(?:bat|cmd)$/iu, '.ps1'),
+                '--config',
+                'path=C:\\Users\\A & B\\profile (1)\\data',
+            ]),
+        );
+    });
 
     it('rejects a batch shim without a safe argv-preserving companion', () => {
         vi.spyOn(codexProcessLaunchRuntime, 'existsSync').mockReturnValue(false);

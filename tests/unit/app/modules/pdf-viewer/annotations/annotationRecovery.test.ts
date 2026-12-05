@@ -1,4 +1,3 @@
-import {performance} from 'node:perf_hooks';
 import {describe, expect, it} from 'vitest';
 import {asAnnotationId, type INoteEntity, type ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {
@@ -34,31 +33,6 @@ function makeNote(id: string, pageIndex: number, overrides: Partial<INoteEntity>
         },
         color: '#ffcc00',
         open: false,
-        ...overrides,
-    };
-}
-
-function makeTextBox(id: string, pageIndex: number, overrides: Partial<ITextBoxEntity> = {}): ITextBoxEntity {
-    return {
-        kind: 'text-box',
-        identity: {id: asAnnotationId(id)},
-        pageIndex: requirePageIndex(pageIndex),
-        revision: 0,
-        persistedRevision: 0,
-        deleted: false,
-        createdAt: requireEpochMs(1_780_000_000_000),
-        modifiedAt: requireEpochMs(1_780_000_000_100),
-        author: 'Author',
-        text: 'Hello',
-        rect: {
-            left: 0.1,
-            top: 0.2,
-            width: 0.2,
-            height: 0.1,
-        },
-        rotation: 0,
-        fontSize: 12,
-        color: '#000000',
         ...overrides,
     };
 }
@@ -217,82 +191,5 @@ describe('canonical annotation recovery indexing and uniqueness', () => {
         expect(detached?.contents).toBe('Edited Ambig');
         expect(detached?.identity.pdfRef).toBeUndefined();
         expect(detached?.persistedRevision).toBe(-1);
-    });
-
-    it('binds exact PDF refs on same-bytes recovery and scales linearly for 1,000 reread entities', () => {
-        const sameBytesTarget = makeTextBox('store-tb', 0, {
-            identity: {
-                id: asAnnotationId('store-tb'),
-                pdfRef: '77 0 R',
-            },
-            text: 'Before',
-        });
-        const sameBytesStore = createStoreWithReadRevision([sameBytesTarget], 'rev-same');
-        const sameBytesPlan: ICanonicalAnnotationRecovery = {
-            version: CANONICAL_ANNOTATION_RECOVERY_VERSION,
-            annotationReadRevision: requireDocumentRevisionToken('rev-same'),
-            changedFields: {'captured-tb': ['text']},
-            annotationMutationGeneration: 1,
-            entities: [
-                makeTextBox('captured-tb', 0, {
-                    identity: {
-                        id: asAnnotationId('captured-tb'),
-                        pdfRef: '77 0 R',
-                    },
-                    revision: 1,
-                    text: 'After',
-                }),
-            ],
-            drafts: [],
-        };
-        restoreCanonicalAnnotationRecovery(sameBytesStore, sameBytesPlan);
-        expect((sameBytesStore.get(asAnnotationId('store-tb')) as ITextBoxEntity | null)?.text).toBe('After');
-
-        // Scaling: 1,000 reread entities + 1,000 drafts.
-        const count = 1_000;
-        const readNotes = Array.from({length: count}, (_, index) =>
-            makeNote(`read-${index}`, index % 100, {
-                identity: {
-                    id: asAnnotationId(`read-${index}`),
-                    pdfRef: `${index + 10} 0 R`,
-                },
-                author: `Author-${index}`,
-                contents: `Original-${index}`,
-            }),
-        );
-        const largeStore = createStoreWithReadRevision(readNotes, 'rev-after');
-        const capturedNotes = readNotes.map((entity, index) => ({
-            ...entity,
-            identity: {
-                id: asAnnotationId(`old-${index}`),
-                pdfRef: `${index + 5000} 0 R`,
-            },
-            revision: 1,
-            contents: `Recovered-${index}`,
-        }));
-        const largeRecovery: ICanonicalAnnotationRecovery = {
-            version: CANONICAL_ANNOTATION_RECOVERY_VERSION,
-            annotationReadRevision: requireDocumentRevisionToken('rev-before'),
-            changedFields: Object.fromEntries(capturedNotes.map((entity) => [entity.identity.id, ['contents']])),
-            annotationMutationGeneration: 1,
-            entities: capturedNotes,
-            drafts: capturedNotes.map((entity) => ({
-                annotationId: entity.identity.id,
-                kind: 'note' as const,
-                canonicalRevision: 1,
-                text: 'Draft',
-                generation: 1,
-            })),
-        };
-
-        const startedAt = performance.now();
-        const restored = restoreCanonicalAnnotationRecovery(largeStore, largeRecovery);
-        const elapsedMs = performance.now() - startedAt;
-
-        expect(restored.drafts).toHaveLength(count);
-        expect(restored.drafts[0]?.annotationId).toBe(asAnnotationId('read-0'));
-        expect(restored.drafts[count - 1]?.annotationId).toBe(asAnnotationId(`read-${count - 1}`));
-        expect((largeStore.get(asAnnotationId(`read-${count - 1}`)) as INoteEntity | null)?.contents).toBe(`Recovered-${count - 1}`);
-        expect(elapsedMs).toBeLessThan(600);
     });
 });

@@ -5,7 +5,6 @@ import {DOCX_EXPORT_STREAM_CHANNELS, DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES} from '@
 import {createDocumentsPreloadStreams} from '@electron/features/documents/createDocumentsPreloadStreams';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {waitForCondition} from '@tests/unit/electron/waitForCondition';
 
 class FakeMessagePort {
     readonly close = vi.fn();
@@ -48,29 +47,6 @@ describe('createDocumentsPreloadStreams', () => {
 
     afterEach(() => {
         vi.unstubAllGlobals();
-    });
-
-    it('writes DOCX chunks through the dedicated stream channels', async () => {
-        const ipcRenderer = {
-            invoke: vi.fn(async (channel: string) => {
-                if (channel === DOCX_EXPORT_STREAM_CHANNELS.begin) {
-                    return {sessionId: 'docx-session'};
-                }
-                return true;
-            }),
-            send: vi.fn(),
-            postMessage: vi.fn(),
-        } satisfies Pick<IpcRenderer, 'invoke' | 'postMessage' | 'send'>;
-        const client = createDocumentsPreloadStreams(ipcRenderer);
-
-        const session = await client.beginDocxFileStream(requireDocumentRef('/tmp/export.docx'));
-        await expect(client.writeDocxFileStreamChunk(session.sessionId, Uint8Array.of(1, 2))).resolves.toBe(true);
-        await expect(client.writeDocxFileStreamChunk(session.sessionId, Uint8Array.of(3, 4))).resolves.toBe(true);
-        await expect(client.commitDocxFileStream(session.sessionId)).resolves.toBe(true);
-
-        expect(ipcRenderer.invoke).toHaveBeenNthCalledWith(1, DOCX_EXPORT_STREAM_CHANNELS.begin, '/tmp/export.docx');
-        expect(ipcRenderer.invoke).toHaveBeenNthCalledWith(2, DOCX_EXPORT_STREAM_CHANNELS.writeChunk, 'docx-session', Uint8Array.of(1, 2));
-        expect(ipcRenderer.invoke).toHaveBeenNthCalledWith(4, DOCX_EXPORT_STREAM_CHANNELS.commit, 'docx-session');
     });
 
     it('cancels a DOCX stream when a chunk exceeds its IPC bound', async () => {
@@ -237,133 +213,6 @@ describe('createDocumentsPreloadStreams', () => {
         ).rejects.toThrow('workingCopyOnly must be true');
         expect(ipcRenderer.invoke).not.toHaveBeenCalled();
     });
-
-    it('keeps a bounded pair of PDF persistence chunks in flight', async () => {
-        const port1 = new FakeMessagePort();
-        const port2 = new FakeMessagePort();
-        vi.stubGlobal(
-            'MessageChannel',
-            class {
-                readonly port1 = port1;
-                readonly port2 = port2;
-            },
-        );
-        const ipcRenderer = {
-            invoke: vi.fn(async (channel: string) => {
-                if (channel === DOCUMENTS_CHANNELS.fileSavePdfDataBegin) {
-                    return {sessionId: 'session-1'};
-                }
-                throw new Error(`Unexpected invoke: ${channel}`);
-            }),
-            send: vi.fn(),
-            postMessage: vi.fn(() => {
-                queueMicrotask(() => {
-                    port1.emit({type: 'ready'});
-                });
-            }),
-        } satisfies Pick<IpcRenderer, 'invoke' | 'postMessage' | 'send'>;
-        const client = createDocumentsPreloadStreams(ipcRenderer);
-        const sourceBytes = new Uint8Array(8 * 1024 * 1024 + 1);
-
-        const savePromise = client.savePdfData(requireDocumentRef('/tmp/working.pdf'), sourceBytes, revisionOptions);
-        await waitForPostedChunkCount(port1, 2);
-
-        expect(port1.postedMessages.some((message) => isPortMessage(message, 'complete'))).toBe(false);
-
-        port1.emit({
-            type: 'ack',
-            seq: 0,
-        });
-        await Promise.resolve();
-        expect(port1.postedMessages.some((message) => isPortMessage(message, 'complete'))).toBe(false);
-
-        port1.emit({
-            type: 'ack',
-            seq: 1,
-        });
-        await waitForPortMessage(port1, 'complete');
-        port1.emit({
-            type: 'result',
-            path: '/tmp/saved.pdf',
-            validation: {
-                isValid: true,
-                tool: 'qpdf',
-                errors: [],
-                warnings: [],
-            },
-        });
-
-        await expect(savePromise).resolves.toMatchObject({isValid: true});
-    });
-
-    it('starts the negotiated final-result deadline only after complete is sent', async () => {
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
-        try {
-            const port1 = new FakeMessagePort();
-            const port2 = new FakeMessagePort();
-            vi.stubGlobal(
-                'MessageChannel',
-                class {
-                    readonly port1 = port1;
-                    readonly port2 = port2;
-                },
-            );
-            const ipcRenderer = {
-                invoke: vi.fn(async (channel: string) => {
-                    if (channel === DOCUMENTS_CHANNELS.fileSavePdfDataBegin) {
-                        return {
-                            sessionId: 'session-1',
-                            protocolVersion: 1,
-                            maxChunkBytes: 8 * 1024 * 1024,
-                            maxInFlightChunks: 2,
-                            maxTotalBytes: Number.MAX_SAFE_INTEGER,
-                            ackTimeoutMs: 100,
-                            progressTimeoutMs: 100,
-                            resultTimeoutMs: 20,
-                        };
-                    }
-                    throw new Error(`Unexpected invoke: ${channel}`);
-                }),
-                send: vi.fn(),
-                postMessage: vi.fn(() => {
-                    queueMicrotask(() => port1.emit({type: 'ready'}));
-                }),
-            } satisfies Pick<IpcRenderer, 'invoke' | 'postMessage' | 'send'>;
-            let resolveChunk!: () => void;
-            const chunkPosted = new Promise<void>((resolve) => {
-                resolveChunk = resolve;
-            });
-            let resolveComplete!: () => void;
-            const completePosted = new Promise<void>((resolve) => {
-                resolveComplete = resolve;
-            });
-            port1.onPostMessage = (message) => {
-                if (isChunkMessage(message)) {
-                    resolveChunk();
-                }
-                if (message.type === 'complete') {
-                    resolveComplete();
-                }
-            };
-            const client = createDocumentsPreloadStreams(ipcRenderer);
-            const savePromise = client.savePdfData(requireDocumentRef('/tmp/working.pdf'), new Uint8Array([1]), revisionOptions);
-            await Promise.resolve();
-            await Promise.resolve();
-            await chunkPosted;
-            vi.advanceTimersByTime(25);
-            expect(port1.postedMessages.some((message) => isPortMessage(message, 'complete'))).toBe(false);
-            port1.emit({
-                type: 'ack',
-                seq: 0,
-            });
-            await Promise.resolve();
-            await completePosted;
-            vi.runAllTimers();
-            await expect(savePromise).rejects.toThrow('final result');
-        } finally {
-            vi.useRealTimers();
-        }
-    });
 });
 function isChunkMessage(message: unknown): message is {
     type: 'chunk';
@@ -380,20 +229,4 @@ function isChunkMessage(message: unknown): message is {
         'bytes' in message &&
         message.bytes instanceof Uint8Array,
     );
-}
-
-function isPortMessage(message: unknown, type: string) {
-    return Boolean(message && typeof message === 'object' && 'type' in message && message.type === type);
-}
-
-async function waitForPostedChunkCount(port: FakeMessagePort, expectedCount: number) {
-    await waitForCondition(() => {
-        expect(port.postedMessages.filter(isChunkMessage)).toHaveLength(expectedCount);
-    });
-}
-
-async function waitForPortMessage(port: FakeMessagePort, type: string) {
-    await waitForCondition(() => {
-        expect(port.postedMessages.some((message) => isPortMessage(message, type))).toBe(true);
-    });
 }

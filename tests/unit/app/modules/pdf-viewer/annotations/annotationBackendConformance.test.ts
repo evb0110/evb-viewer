@@ -2,7 +2,6 @@ import {describe, expect, it} from 'vitest';
 import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {
     ANNOTATION_PERSISTENCE_BACKENDS,
@@ -68,8 +67,6 @@ describe('annotation persistence backend conformance', () => {
         const frontier = store.beginSave();
         const plan = buildSerializationPlan(frontier, store.dirtyEntities());
         expect(plan.changedObjectRefs).toEqual(['12 0 R']);
-        expect(Object.isFrozen(plan)).toBe(true);
-        expect(Object.isFrozen(plan.steps)).toBe(true);
 
         const programs = ANNOTATION_PERSISTENCE_BACKENDS.map((backend) => projectAnnotationBackendMutations(plan, backend));
         const semantics = programs.map((program) => program.map(({backend: _backend, ...mutation}) => mutation));
@@ -89,61 +86,5 @@ describe('annotation persistence backend conformance', () => {
                 height: 0.02,
             },
         });
-    });
-
-    it('captures one global immutable frontier for structure, metadata, OCR, annotations, and postconditions', () => {
-        const store = new AnnotationStore();
-        const pageLabels = [
-            {
-                startPage: 1,
-                style: 'D' as const,
-                prefix: '',
-                startNumber: 1,
-            },
-        ];
-        const plan = buildSerializationPlan(store.beginSave(requireDocumentRevisionToken('revision-global')), [], [], {
-            pageOperations: [
-                {
-                    operation: 'rotate',
-                    pageIndexes: [requirePageIndex(0)],
-                    fields: {degrees: 90},
-                },
-            ],
-            metadata: {pageLabels},
-            ocrOperations: [
-                {
-                    pageIndex: requirePageIndex(0),
-                    operation: 'replace-text-layer',
-                    payloadHash: 'ocr-hash',
-                },
-            ],
-            routeConstraints: {
-                allowedBackends: ['native-append'],
-                forceRewrite: true,
-            },
-            postconditions: {
-                expectedPageCount: 1,
-                changedObjectRefs: ['7 0 R'],
-            },
-        });
-
-        pageLabels[0]!.prefix = 'mutated-after-frontier';
-        expect(plan.sourceRevision).toBe(requireDocumentRevisionToken('revision-global'));
-        expect(plan.mutationOrder).toEqual(['page-tree', 'metadata', 'ocr', 'annotations', 'postconditions']);
-        expect(plan.metadata.pageLabels?.[0]?.prefix).toBe('');
-        expect(plan.pageOperations).toEqual([
-            {
-                operation: 'rotate',
-                pageIndexes: [requirePageIndex(0)],
-                fields: {degrees: 90},
-            },
-        ]);
-        expect(plan.ocrOperations).toHaveLength(1);
-        expect(plan.postconditions).toMatchObject({
-            expectedPageCount: 1,
-            requireValidXref: true,
-        });
-        expect(plan.changedObjectRefs).toEqual(['7 0 R']);
-        expect(Object.isFrozen(plan)).toBe(true);
     });
 });

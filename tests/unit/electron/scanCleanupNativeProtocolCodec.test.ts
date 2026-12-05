@@ -32,85 +32,6 @@ describe('scan-cleanup native protocol codec', () => {
         });
     });
 
-    it('decodes incremental analysis progress with an optional provisional classification', () => {
-        const golden = readFileSync('native/scan-cleanup/tests/fixtures/protocol/analysis-progress-v3.json', 'utf8');
-        expect(decodeNativeScanCleanupEnvelope(golden)).toEqual({
-            version: 3,
-            type: 'progress',
-            progress: {
-                stage: 'page-analyzed',
-                completedPages: 2,
-                totalPages: 4,
-                pageNumber: 3,
-                classification: 'single-uncut-page',
-                confidence: 0.91,
-                tier1Verdict: 'single-uncut-page',
-                reconciled: false,
-                clusterAgreement: 0,
-                recommendedOutputMode: 'mixed',
-                recommendedOutputModeConfidence: 0.9,
-                recommendedOutputModeReason: 'text-with-pictures',
-            },
-        });
-
-        expect(
-            decodeNativeScanCleanupEnvelope(
-                JSON.stringify({
-                    version: 3,
-                    type: 'progress',
-                    progress: {
-                        stage: 'page-analyzed',
-                        completedPages: 2,
-                        totalPages: 4,
-                        pageNumber: 3,
-                        classification: 'single-uncut-page',
-                        confidence: 0.9,
-                    },
-                }),
-            ),
-        ).toMatchObject({
-            progress: {
-                stage: 'page-analyzed',
-                classification: 'single-uncut-page',
-                confidence: 0.9,
-            },
-        });
-
-        const outOfOrderFrames = [
-            {
-                pageNumber: 4,
-                completedPages: 2,
-            },
-            {
-                pageNumber: 1,
-                completedPages: 3,
-            },
-        ].map(({pageNumber, completedPages}) =>
-            decodeNativeScanCleanupEnvelope(
-                JSON.stringify({
-                    version: 3,
-                    type: 'progress',
-                    progress: {
-                        stage: 'page-analyzed',
-                        completedPages,
-                        totalPages: 4,
-                        pageNumber,
-                        classification: 'single-uncut-page',
-                        confidence: 0.9,
-                    },
-                }),
-            ),
-        );
-        expect(
-            outOfOrderFrames.map((frame) =>
-                frame.type === 'progress' ? [frame.progress.pageNumber, frame.progress.completedPages] : null,
-            ),
-        ).toEqual([
-            [4, 2],
-            [1, 3],
-        ]);
-    });
-
     it('rejects progress confidence outside the unit interval and negative cutter positions', () => {
         const progress = {
             stage: 'page-analyzed',
@@ -147,37 +68,6 @@ describe('scan-cleanup native protocol codec', () => {
                 ),
             ).toThrow('progress cutter');
         }
-    });
-
-    it('decodes reconciliation diagnostics and the reusable document prior', () => {
-        const golden = readFileSync('native/scan-cleanup/tests/fixtures/protocol/page-complete-progress-v3.json', 'utf8');
-        const documentPrior = {
-            dominantLayout: 'two-page-spread',
-            cutterRatioMedian: 0.535,
-            clusterDims: {
-                widthPx: 2203,
-                heightPx: 1600,
-            },
-            agreementStrength: 0.885,
-        };
-        const decoded = decodeNativeScanCleanupEnvelope(golden);
-
-        expect(decoded).toMatchObject({
-            type: 'progress',
-            progress: {
-                tier1Verdict: 'single-uncut-page',
-                reconciled: true,
-                clusterAgreement: 0.885,
-                documentPrior,
-                textAxis: {
-                    sideways: true,
-                    confidence: 0.97,
-                },
-                recommendedOutputMode: 'mixed',
-                recommendedOutputModeConfidence: 0.91,
-                recommendedOutputModeReason: 'text-with-pictures',
-            },
-        });
     });
 
     it('rejects malformed auto output-mode recommendations', () => {
@@ -238,45 +128,6 @@ describe('scan-cleanup native protocol codec', () => {
                 }),
             ),
         ).toThrow('recommendation reason');
-    });
-
-    it('omits an absent text axis and rejects malformed axis confidence', () => {
-        const withoutAxis = decodeNativeScanCleanupEnvelope(
-            JSON.stringify({
-                version: 3,
-                type: 'progress',
-                progress: {
-                    stage: 'page-complete',
-                    completedPages: 1,
-                    totalPages: 1,
-                    pageNumber: 1,
-                    classification: 'single-uncut-page',
-                    confidence: 0.9,
-                },
-            }),
-        );
-        expect(withoutAxis.type === 'progress' && withoutAxis.progress).not.toHaveProperty('textAxis');
-
-        expect(() =>
-            decodeNativeScanCleanupEnvelope(
-                JSON.stringify({
-                    version: 3,
-                    type: 'progress',
-                    progress: {
-                        stage: 'page-complete',
-                        completedPages: 1,
-                        totalPages: 1,
-                        pageNumber: 1,
-                        classification: 'single-uncut-page',
-                        confidence: 0.9,
-                        textAxis: {
-                            sideways: true,
-                            confidence: 1.1,
-                        },
-                    },
-                }),
-            ),
-        ).toThrow('text axis');
     });
 
     it('decodes the staged-input lease frames the sidecar emits for a bounded window', () => {

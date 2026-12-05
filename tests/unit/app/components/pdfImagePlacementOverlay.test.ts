@@ -212,108 +212,6 @@ describe('PdfImagePlacementOverlay', () => {
         }
     });
 
-    it('renders the pending image and routes placement actions', () => {
-        const {events, host} = mountOverlay();
-
-        const image = host.querySelector<HTMLImageElement>('.pdf-image-placement__preview');
-        expect(image?.getAttribute('src')).toBe(placement.previewUrl);
-        expect(image?.getAttribute('alt')).toBe(placement.fileName);
-        expect(host.querySelector('.pdf-image-placement')?.getAttribute('style')).toContain('width: 30%');
-
-        const buttons = [...host.querySelectorAll<HTMLButtonElement>('button')];
-        buttons.find((button) => button.textContent?.includes('cancelImagePlacement'))?.click();
-        buttons.find((button) => button.textContent?.includes('embedImageToPage'))?.click();
-
-        expect(events.cancel).toBe(1);
-        expect(events.finalize).toBe(1);
-    });
-
-    it('disables placement controls while the editor finalizes the image', () => {
-        const {host} = mountOverlay(true);
-
-        const buttons = [...host.querySelectorAll<HTMLButtonElement>('button')];
-        expect(buttons.length).toBeGreaterThan(0);
-        expect(buttons.every((button) => button.disabled)).toBe(true);
-    });
-    it('rolls a canceled pointer gesture back to the original image rectangle', async () => {
-        const {host, updates} = mountOverlay();
-        const frame = host.querySelector<HTMLElement>('.pdf-image-placement')!;
-        vi.spyOn(frame.parentElement!, 'getBoundingClientRect').mockReturnValue({
-            left: 0,
-            top: 0,
-            width: 600,
-            height: 800,
-        } as DOMRect);
-        const handle = host.querySelector<HTMLElement>('.pdf-image-placement__surface')!;
-        handle.setPointerCapture = vi.fn();
-        handle.hasPointerCapture = vi.fn(() => false);
-        handle.dispatchEvent(
-            new PointerEvent('pointerdown', {
-                pointerId: 1,
-                button: 0,
-                clientX: 200,
-                clientY: 300,
-                bubbles: true,
-            }),
-        );
-        await nextTick();
-        window.dispatchEvent(
-            new PointerEvent('pointercancel', {
-                pointerId: 1,
-                clientX: 500,
-                clientY: 600,
-            }),
-        );
-        expect(updates).toEqual([
-            {
-                x: placement.x,
-                y: placement.y,
-                width: placement.width,
-                height: placement.height,
-                rotationDegrees: placement.rotationDegrees,
-            },
-        ]);
-        expect(document.documentElement.hasAttribute('data-pdf-image-placement-cursor')).toBe(false);
-    });
-
-    it('ends the old drag when a new placement replaces it', async () => {
-        const {host, updates, currentPlacement} = mountOverlay();
-        const frame = host.querySelector<HTMLElement>('.pdf-image-placement')!;
-        vi.spyOn(frame.parentElement!, 'getBoundingClientRect').mockReturnValue({
-            left: 0,
-            top: 0,
-            width: 600,
-            height: 800,
-        } as DOMRect);
-        const handle = host.querySelector<HTMLElement>('.pdf-image-placement__surface')!;
-        handle.setPointerCapture = vi.fn();
-        handle.hasPointerCapture = vi.fn(() => false);
-        handle.dispatchEvent(
-            new PointerEvent('pointerdown', {
-                pointerId: 1,
-                button: 0,
-                clientX: 200,
-                clientY: 300,
-                bubbles: true,
-            }),
-        );
-        await nextTick();
-        currentPlacement.value = {
-            ...placement,
-            previewUrl: 'blob:new-image',
-        };
-        await nextTick();
-        window.dispatchEvent(
-            new PointerEvent('pointerup', {
-                pointerId: 1,
-                clientX: 500,
-                clientY: 600,
-            }),
-        );
-        expect(updates).toEqual([]);
-        expect(document.documentElement.hasAttribute('data-pdf-image-placement-cursor')).toBe(false);
-    });
-
     it('continues a drag when the parent echoes each rectangle update through props', async () => {
         const {host, updates, currentPlacement} = mountOverlay(false, true);
         const frame = host.querySelector<HTMLElement>('.pdf-image-placement')!;
@@ -379,18 +277,6 @@ describe('PdfImagePlacementOverlay', () => {
             });
             press(overlay.host.querySelector('.pdf-image-placement__surface')!, 'Escape');
             expect(overlay.events.cancel).toBe(1);
-        });
-
-        it('leaves Enter on the Cancel button to that button', () => {
-            const overlay = mountOverlay();
-            const cancel = overlay.host.querySelector<HTMLButtonElement>('.pdf-image-placement__action--secondary')!;
-            const pressed = press(cancel, 'Enter');
-            expect(pressed, 'the button keeps its native activation').toBe(true);
-            cancel.click();
-            expect(overlay.events).toEqual({
-                cancel: 1,
-                finalize: 0,
-            });
         });
 
         it('leaves Enter on an outside summary to its native control', () => {

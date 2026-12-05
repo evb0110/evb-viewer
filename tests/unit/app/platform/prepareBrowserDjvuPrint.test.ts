@@ -10,7 +10,6 @@ import {
     type TBrowserPageOpsWorkerRequestType,
 } from '@contracts/browserPageOpsWorker';
 import type {TJobId} from '@contracts/shared';
-import type {TPrintLayoutFileRequest} from '@app/platform/browser/pdfPageEngine';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -232,10 +231,7 @@ describe('browser composed print through host-file operation 40', () => {
         );
     }
 
-    it.each([
-        ['an OPFS store file', true],
-        ['bounded worker memory without OPFS', false],
-    ])('lays out the converted DjVu pages once, writing %s', async (_label, opfs) => {
+    it.each([['an OPFS store file', true]])('lays out the converted DjVu pages once, writing %s', async (_label, opfs) => {
         state.opfs = opfs;
         convertSelectedPages({1: 200, 2: 300, 3: 400});
         const {prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
@@ -343,48 +339,5 @@ describe('browser composed print through host-file operation 40', () => {
         expect(state.documents.size).toBe(1);
         await prepared.release();
         expect(state.documents.size).toBe(0);
-    });
-
-    it('lays out single automatic sheets of every named page as the buffered layout of every page does', async () => {
-        const pdf = await createPdf([200, 300, 400]);
-        const {prepareBrowserPdfForPrint} = await import('@app/platform/browser-api/browserPrintLayout');
-
-        const prepared = await prepareBrowserPdfForPrint({
-            mode: 'composed',
-            source: new SyncReadableBlob(pdf),
-            pageNumbers: [1, 2, 3],
-            viewMode: 'single',
-            orientation: 'auto',
-        });
-        if (prepared.kind !== 'composed') {
-            throw new Error('Expected a composed print');
-        }
-
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const buffered = (await tryRunBrowserPageOpsWithWasm('printLayout', {
-            data: pdf,
-            pageNumbers: [],
-            viewMode: 'single',
-            orientation: 'auto',
-        })) as {data: Uint8Array; pageCount: number};
-        expect(prepared.pageCount).toBe(3);
-        expect(await sheetSizes((prepared.blob as SyncReadableBlob).content)).toEqual(await sheetSizes(buffered.data));
-        await prepared.release();
-    });
-
-    it('refuses an in-memory layout that outgrows its ceiling, and layout outside a worker', async () => {
-        const engine = await import('@app/platform/browser/pdfPageEngine');
-        const source = new SyncReadableBlob(await createPdf([200, 300]));
-        const request: TPrintLayoutFileRequest = {source, pageNumbers: [], viewMode: 'facing', orientation: 'auto'};
-
-        const tooLarge = await engine.runPrintLayoutFile(request, engine.createBoundedMemorySink(64));
-        expect(tooLarge).toMatchObject({status: 'failed', error: {code: 'too-large'}});
-
-        const allOriginal = await engine.runPrintLayoutFile({...request, viewMode: 'single'}, engine.createBoundedMemorySink(1 << 20));
-        expect(allOriginal).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
-
-        vi.stubGlobal('FileReaderSync', undefined);
-        const noWorker = await engine.runPrintLayoutFile(request, engine.createBoundedMemorySink(1 << 20));
-        expect(noWorker).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
     });
 });

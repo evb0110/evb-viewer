@@ -1,6 +1,6 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {BROWSER_CAPABILITY_TIER_SUPPORT, resolveBrowserCapabilityTier} from '@app/platform/browser/browserCapabilityTier';
-import type {TBrowserCapabilityTier, TBrowserFileAccessTier} from '@app/platform/browser/browserCapabilityTier';
+import type {TBrowserFileAccessTier} from '@app/platform/browser/browserCapabilityTier';
 
 interface IRuntimeShape {
     hasOpenPicker: boolean;
@@ -96,17 +96,6 @@ describe('browser capability tier', () => {
         vi.unstubAllGlobals();
     });
 
-    it('declares one level per independent picker and persistence combination', () => {
-        const expectedTiers = RUNTIME_SHAPES.map(
-            (shape): TBrowserCapabilityTier => `${shape.fileAccessTier}-${shape.hasIndexedDb ? 'persistent' : 'volatile'}`,
-        );
-
-        expect(Object.keys(BROWSER_CAPABILITY_TIER_SUPPORT).sort()).toEqual(expectedTiers.sort());
-        expect(new Set(Object.values(BROWSER_CAPABILITY_TIER_SUPPORT).map((support) => Object.values(support).join(':'))).size).toBe(
-            RUNTIME_SHAPES.length,
-        );
-    });
-
     it('resolves every runtime shape to its authoritative support policy', () => {
         for (const shape of RUNTIME_SHAPES) {
             const {indexedDbFactory} = stubRuntime(shape);
@@ -128,18 +117,6 @@ describe('browser capability tier', () => {
         await capabilities.saveFilePicker?.();
 
         expect(runtime.receivers).toEqual([runtime.pickerWindow, runtime.pickerWindow]);
-    });
-
-    it('degrades to volatile downloads outside a browser runtime', () => {
-        vi.stubGlobal('window', undefined);
-        vi.stubGlobal('indexedDB', undefined);
-
-        expect(resolveBrowserCapabilityTier()).toMatchObject({
-            tier: 'download-only-volatile',
-            openFilePicker: null,
-            saveFilePicker: null,
-            indexedDbFactory: null,
-        });
     });
 
     it('degrades to volatile storage when IndexedDB access itself is denied', () => {

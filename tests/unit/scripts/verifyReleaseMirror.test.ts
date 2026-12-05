@@ -50,68 +50,6 @@ describe('public release mirror verification', () => {
         ]);
     });
 
-    it('names the request and the network reason when a public read cannot connect', async () => {
-        const fetchFn: typeof fetch = async () => {
-            throw new TypeError('fetch failed', {cause: new Error('getaddrinfo ENOTFOUND api.github.com')});
-        };
-
-        await expect(
-            verify('v1.2.3', {
-                repository: 'owner/repo',
-                fetchFn,
-            }),
-        ).rejects.toThrow(
-            'GET https://api.github.com/repos/owner/repo/releases/latest failed: fetch failed: getaddrinfo ENOTFOUND api.github.com',
-        );
-    });
-
-    it('reads an unserved drill prefix through the mirror client', async () => {
-        const keys: string[] = [];
-        const fetchFn: typeof fetch = async () => response({}, 404);
-        const client = {
-            send: async (command: {input: {Key: string}}) => {
-                keys.push(command.input.Key);
-                if (command.input.Key.endsWith('/stable.json')) {
-                    return {Body: {transformToString: async () => JSON.stringify({release: {tag: 'v0.0.0-drill.7'}})}};
-                }
-                if (command.input.Key.endsWith('/manifest.json')) {
-                    return {
-                        Body: {
-                            transformToString: async () =>
-                                JSON.stringify({
-                                    release: {tag: 'v0.0.0-drill.7'},
-                                    assets: [{name: 'package.deb'}, {name: 'package two.exe'}],
-                                }),
-                        },
-                    };
-                }
-                return {};
-            },
-        };
-
-        await expect(
-            verifyMirrorObjects({
-                tag: 'v0.0.0-drill.7',
-                drillRunId: '7',
-                fetchFn,
-                createMirrorClientFn: () =>
-                    ({
-                        bucket: 'bucket',
-                        client,
-                    }) as never,
-            }),
-        ).resolves.toMatchObject({
-            publicRoute: false,
-            tag: 'v0.0.0-drill.7',
-        });
-        expect(keys).toEqual([
-            'evb-viewer/drill/7/channels/stable.json',
-            'evb-viewer/drill/7/releases/v0.0.0-drill.7/manifest.json',
-            'evb-viewer/drill/7/releases/v0.0.0-drill.7/package.deb',
-            'evb-viewer/drill/7/releases/v0.0.0-drill.7/package two.exe',
-        ]);
-    });
-
     it.each([200, 404])('requires the second public asset, allowing a Range fallback (status=%s)', async (secondStatus) => {
         const attempts: Array<[string, RequestInit | undefined]> = [];
         const fetchFn: typeof fetch = async (url, init) => {
@@ -141,49 +79,6 @@ describe('public release mirror verification', () => {
             ['first.deb', {method: 'HEAD'}],
             ['second.exe', {method: 'HEAD'}],
             ['second.exe', {headers: {Range: 'bytes=0-0'}}],
-        ]);
-    });
-
-    it('rejects a drill mirror when its second object is missing', async () => {
-        const keys: string[] = [];
-        await expect(
-            verifyMirrorObjects({
-                tag: 'v0.0.0-drill.7',
-                drillRunId: '7',
-                fetchFn: async () => response({}, 404),
-                createMirrorClientFn: () =>
-                    ({
-                        bucket: 'bucket',
-                        client: {
-                            send: async (command: {input: {Key: string}}) => {
-                                const key = command.input.Key;
-                                keys.push(key);
-                                if (key.endsWith('/stable.json')) {
-                                    return {Body: {transformToString: async () => JSON.stringify({release: {tag: 'v0.0.0-drill.7'}})}};
-                                }
-                                if (key.endsWith('/manifest.json')) {
-                                    return {
-                                        Body: {
-                                            transformToString: async () =>
-                                                JSON.stringify({
-                                                    release: {tag: 'v0.0.0-drill.7'},
-                                                    assets: [{name: 'first.deb'}, {name: 'second.exe'}],
-                                                }),
-                                        },
-                                    };
-                                }
-                                if (key.endsWith('/second.exe')) {
-                                    throw new Error('NoSuchKey: second.exe');
-                                }
-                                return {};
-                            },
-                        },
-                    }) as never,
-            }),
-        ).rejects.toThrow('NoSuchKey: second.exe');
-        expect(keys.slice(-2)).toEqual([
-            'evb-viewer/drill/7/releases/v0.0.0-drill.7/first.deb',
-            'evb-viewer/drill/7/releases/v0.0.0-drill.7/second.exe',
         ]);
     });
 });

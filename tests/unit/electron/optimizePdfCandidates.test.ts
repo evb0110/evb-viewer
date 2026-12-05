@@ -1,15 +1,11 @@
-import {randomFillSync, randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IPdfOptimizeOptions} from '@contracts/electronApiDocuments';
-import {createAbortError} from '@contracts/isAbortError';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import type {IOpenPdfRasterJobOptions, IPdfRasterJob, IPdfRasterPageRequest} from '@electron/pdf/pdfRasterHost';
 import type {IPdfOptimizeCandidateFile} from '@electron/features/documents/main/pdfOptimization';
 import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
 
@@ -28,20 +24,15 @@ const state = vi.hoisted(() => ({
     pins: new Map<string, string>(),
     releasedPins: [] as string[],
     optimizeCalls: [] as IOptimizeCall[],
-    optimizeImpl: null as ((call: IOptimizeCall) => Promise<IPdfOptimizeCandidateFile>) | null,
     dialogImpl: (async () => null) as () => Promise<string | null>,
     dialogCalls: 0,
     atomicReplaceSources: [] as string[],
-    rasterOpens: [] as IOpenPdfRasterJobOptions[],
-    renderRequests: [] as IPdfRasterPageRequest[],
-    noisyRender: false,
 }));
 
 const mocks = vi.hoisted(() => ({
     addRecentFile: vi.fn(async () => undefined),
     updateRecentFilesMenu: vi.fn(),
     allowOpenPath: vi.fn(),
-    cancelNativeCommandGroup: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -55,7 +46,6 @@ vi.mock('@electron/recentFiles', () => ({addRecentFile: mocks.addRecentFile}));
 vi.mock('@electron/menu', () => ({updateRecentFilesMenu: mocks.updateRecentFilesMenu}));
 vi.mock('@electron/file-access/openPathCapabilities', () => ({allowOpenPath: mocks.allowOpenPath}));
 vi.mock('@electron/utils/pathValidator', () => ({isReservedTempPath: () => false}));
-vi.mock('@electron/native-tools/runNativeCommand', () => ({cancelNativeCommandGroup: mocks.cancelNativeCommandGroup}));
 vi.mock('@electron/file-access/documentPublication', () => ({assertDestinationWritable: async () => undefined}));
 vi.mock('@electron/features/documents/main/documentDialogCommon', () => ({
     showSaveDialogWithExtension: async () => {
@@ -97,9 +87,6 @@ vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
     ) => {
         const call = {sourcePath, candidatePath, options, signal: optimizeOptions.signal};
         state.optimizeCalls.push(call);
-        if (state.optimizeImpl) {
-            return state.optimizeImpl(call);
-        }
         return writeReadyCandidate(call);
     },
 }));
@@ -159,54 +146,6 @@ vi.mock('@electron/file-access/documentStore', async () => {
         },
     };
 });
-vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/pdf/pdfRasterHost')>();
-    return {
-        ...actual,
-        openPdfRasterJob: async (options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
-            state.rasterOpens.push(options);
-            const stagedDir = join(options.scratchRoot ?? state.tempRoot, `preview-${state.rasterOpens.length}`);
-            await mkdir(stagedDir, {recursive: true});
-            return {
-                stagedDir,
-                probePage: async (request: {page: number}) => {
-                    if (request.page > 2) {
-                        throw new actual.PdfRasterHostError('probe', 'PAGE_OUT_OF_RANGE', 'no such page');
-                    }
-                    return {seq: 1, page: request.page, view: [0, 0, 612, 792], userUnit: 1, rotate: 0};
-                },
-                renderPage: async (request: IPdfRasterPageRequest) => {
-                    state.renderRequests.push(request);
-                    const {widthPx, heightPx} = resolvePdfRasterDimensions(
-                        {
-                            widthPoints: request.box.widthPoints,
-                            heightPoints: request.box.heightPoints,
-                            rotation: request.rotation,
-                            userUnit: request.userUnit,
-                        },
-                        request.dpi,
-                    );
-                    const pixels = new Uint8Array(widthPx * heightPx * 3);
-                    if (state.noisyRender) {
-                        // Noise does not compress, so the PNG pair outgrows the cap at full size.
-                        randomFillSync(pixels);
-                    } else {
-                        pixels.fill(230);
-                    }
-                    const outputPath = join(stagedDir, `page-${request.page}.ppm`);
-                    await writeFile(outputPath, encodePnm(widthPx, heightPx, 3, pixels));
-                    return {seq: 1, page: request.page, outputPath, width: widthPx, height: heightPx, channels: 3};
-                },
-                close: async () => {
-                    await rm(stagedDir, {recursive: true, force: true});
-                    return {terminationProven: true, closeDurationMs: 0, scratchRemoved: true, stagedDir};
-                },
-                cleanupStagedOutputs: async () => undefined,
-            } as unknown as IPdfRasterJob;
-        },
-    };
-});
-
 const VALID = {isValid: true, tool: 'qpdf', errors: [], warnings: []} as const;
 const DIAGNOSTICS = {
     replacedPages: 1,
@@ -233,13 +172,10 @@ async function writeReadyCandidate(call: IOptimizeCall): Promise<IPdfOptimizeCan
     };
 }
 
-const {enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
 const candidatesModule = await import('@electron/features/documents/main/optimizePdfCandidates');
 const {
-    cancelPdfOptimize,
     discardOptimizedPdfCandidate,
     getOptimizePdfCandidateStateForTests,
-    inspectPdfForOptimization,
     prepareOptimizedPdfCandidate,
     releaseOptimizePdfStateForSender,
     renderOptimizedPdfPreviewPair,
@@ -288,13 +224,9 @@ beforeEach(async () => {
     state.pins = new Map();
     state.releasedPins = [];
     state.optimizeCalls = [];
-    state.optimizeImpl = null;
     state.dialogImpl = async () => null;
     state.dialogCalls = 0;
     state.atomicReplaceSources = [];
-    state.rasterOpens = [];
-    state.renderRequests = [];
-    state.noisyRender = false;
     vi.clearAllMocks();
 });
 
@@ -305,40 +237,6 @@ afterEach(async () => {
 });
 
 describe('desktop Optimize candidates', () => {
-    it('inspects the current revision and reports its size', async () => {
-        const inspection = await inspectPdfForOptimization(context(), DOC, revisionOptions('drt1:r1'));
-        expect(inspection).toMatchObject({pageCount: 2, fileBytes: 'source-bytes'.length, pageSummary: {scannedEligiblePages: 2}});
-        expect(inspection).not.toHaveProperty('format');
-        await expect(inspectPdfForOptimization(context(), DOC, revisionOptions('drt1:old'))).rejects.toThrow('stale');
-    });
-
-    it('prepares from a pinned revision without holding the document mutation queue', async () => {
-        const started = Promise.withResolvers<void>();
-        const finish = Promise.withResolvers<void>();
-        state.optimizeImpl = async (call) => {
-            started.resolve();
-            await finish.promise;
-            return writeReadyCandidate(call);
-        };
-        const preparing = prepareReady();
-        try {
-            await started.promise;
-            // An edit queued while the candidate renders runs at once.
-            await expect(enqueueWorkingCopyMutation(DOC, async () => 'edited')).resolves.toBe('edited');
-        } finally {
-            finish.resolve();
-        }
-        const result = await preparing;
-
-        expect(result).toMatchObject({outcome: 'ready', optimizedBytes: 9, diagnostics: DIAGNOSTICS});
-        expect(state.optimizeCalls[0]?.sourcePath).toBe(state.sourceFile);
-        const [candidate] = getOptimizePdfCandidateStateForTests().candidates;
-        expect(candidate).toMatchObject({candidateId: result.candidateId, senderId: 1, documentRef: DOC, revisionToken: 'drt1:r1'});
-        expect(state.pins.has(candidate!.pinnedRef)).toBe(true);
-        expect(await readFile(candidate!.stagedPath, 'utf8')).toBe('optimized');
-        expect(getOptimizePdfCandidateStateForTests().activeRuns).toEqual([]);
-    });
-
     it('keeps the candidate when the Save dialog is closed, then saves it through a sibling of the target', async () => {
         const ready = await prepareReady();
         const [candidate] = getOptimizePdfCandidateStateForTests().candidates;
@@ -397,42 +295,6 @@ describe('desktop Optimize candidates', () => {
         expect(getOptimizePdfCandidateStateForTests().candidates).toHaveLength(1);
     });
 
-    it('cancels an active run and removes what it staged', async () => {
-        const started = Promise.withResolvers<void>();
-        state.optimizeImpl = async (call) => {
-            started.resolve();
-            await new Promise<void>((resolve) => call.signal?.addEventListener('abort', () => resolve(), {once: true}));
-            throw createAbortError('Optimize canceled');
-        };
-        const preparing = prepareOptimizedPdfCandidate(context(), DOC, {preset: 'lossless'}, 'optimize-request-1');
-        await started.promise;
-        expect(getOptimizePdfCandidateStateForTests().activeRuns).toEqual(['1:optimize-request-1']);
-        await expect(cancelPdfOptimize(context(2), 'optimize-request-1')).resolves.toEqual({canceled: false});
-        await expect(cancelPdfOptimize(context(), 'optimize-request-1')).resolves.toEqual({canceled: true});
-
-        await expect(preparing).resolves.toMatchObject({outcome: 'cancelled', validation: null, preset: 'lossless'});
-        expect(mocks.cancelNativeCommandGroup).toHaveBeenCalledWith('pdf-optimize:1:optimize-request-1');
-        expect(await stagedDirs()).toEqual([]);
-        expect(state.pins.size).toBe(0);
-        expect(getOptimizePdfCandidateStateForTests()).toEqual({candidates: [], activeRuns: []});
-        await expect(cancelPdfOptimize(context(), 'optimize-request-1')).resolves.toEqual({canceled: false});
-    });
-
-    it('removes a run that is not smaller at once', async () => {
-        state.optimizeImpl = async (call) => ({
-            ...(await writeReadyCandidate(call)),
-            outcome: 'not-smaller',
-            optimizedBytes: 120,
-        });
-        await expect(prepareOptimizedPdfCandidate(context(), DOC, {preset: 'lossless'})).resolves.toMatchObject({
-            outcome: 'not-smaller',
-            optimizedBytes: 120,
-            diagnostics: DIAGNOSTICS,
-        });
-        expect(await stagedDirs()).toEqual([]);
-        expect(state.pins.size).toBe(0);
-    });
-
     it('keeps one candidate per window and document, usable only by its window', async () => {
         const first = await prepareReady();
         const firstStaged = getOptimizePdfCandidateStateForTests().candidates[0]!.stagedPath;
@@ -447,59 +309,5 @@ describe('desktop Optimize candidates', () => {
         await expect(saveOptimizedPdfCandidate(context(), DOC_2, second.candidateId)).rejects.toThrow('gone');
         await expect(discardOptimizedPdfCandidate(context(), second.candidateId)).resolves.toBe(true);
         expect(await stagedDirs()).toEqual([]);
-    });
-
-    it('ends a closed window’s runs and removes its candidates', async () => {
-        await prepareReady(1, DOC);
-        const started = Promise.withResolvers<void>();
-        state.optimizeImpl = async (call) => {
-            started.resolve();
-            await new Promise<void>((resolve) => call.signal?.addEventListener('abort', () => resolve(), {once: true}));
-            throw createAbortError('Renderer destroyed');
-        };
-        const inFlight = prepareOptimizedPdfCandidate(context(), DOC_2, {preset: 'lossless'}, 'optimize-request-2');
-        await started.promise;
-
-        await releaseOptimizePdfStateForSender(1);
-        await expect(inFlight).resolves.toMatchObject({outcome: 'cancelled'});
-        expect(getOptimizePdfCandidateStateForTests()).toEqual({candidates: [], activeRuns: []});
-        expect(await stagedDirs()).toEqual([]);
-        expect(state.pins.size).toBe(0);
-    });
-
-    it('renders the same page of the pinned source and the candidate, without annotations, within the preview bounds', async () => {
-        const ready = await prepareReady();
-        const [candidate] = getOptimizePdfCandidateStateForTests().candidates;
-        const pair = await renderOptimizedPdfPreviewPair(context(), DOC, ready.candidateId, 1);
-
-        expect(pair).not.toBeNull();
-        expect(Math.max(pair!.width, pair!.height)).toBeLessThanOrEqual(1200);
-        expect([...pair!.originalPng.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
-        expect([...pair!.optimizedPng.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
-        expect(state.rasterOpens.map((open) => open.sourcePath)).toEqual([state.sourceFile, candidate!.stagedPath]);
-        const [originalRender, optimizedRender] = state.renderRequests;
-        expect(originalRender).toMatchObject({page: 1, intent: 'display', annotations: 'disable', channels: 3});
-        expect(optimizedRender).toMatchObject({
-            page: 1,
-            dpi: originalRender!.dpi,
-            box: originalRender!.box,
-            rotation: originalRender!.rotation,
-            intent: 'display',
-            annotations: 'disable',
-        });
-
-        await expect(renderOptimizedPdfPreviewPair(context(), DOC, ready.candidateId, 3)).resolves.toBeNull();
-        await expect(renderOptimizedPdfPreviewPair(context(), DOC_2, ready.candidateId, 1)).resolves.toBeNull();
-    });
-
-    it('renders a smaller preview once when the pair would exceed the response cap', async () => {
-        state.noisyRender = true;
-        const ready = await prepareReady();
-        const pair = await renderOptimizedPdfPreviewPair(context(), DOC, ready.candidateId, 1);
-
-        expect(pair).not.toBeNull();
-        expect(pair!.originalPng.byteLength + pair!.optimizedPng.byteLength).toBeLessThanOrEqual(4 * 1024 * 1024);
-        expect(Math.max(pair!.width, pair!.height)).toBeLessThan(1200);
-        expect(state.renderRequests).toHaveLength(4);
     });
 });

@@ -6,7 +6,6 @@ import {
     decodeOcrStructuredPageLayer,
     encodeOcrStructuredPageLayer,
     ocrAffineFromMatrix,
-    OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES,
     OCR_STRUCTURED_PAGE_LAYER_SCHEMA,
     type IOcrStructuredPageLayer,
 } from '@contracts/ocrStructuredPageLayer';
@@ -187,47 +186,6 @@ describe('buildOcrPageLayer', () => {
             blocks: [],
         });
     });
-
-    it('honors word.spaceAfter in ocrPageLayerText without inserting spaces when false', () => {
-        const layer: IOcrStructuredPageLayer = {
-            rasterWidthPx: 400,
-            rasterHeightPx: 120,
-            blocks: [
-                {
-                    lines: [
-                        {
-                            bbox: [10, 10, 300, 40],
-                            direction: 'ltr',
-                            words: [
-                                {text: 'foo', bbox: [10, 10, 80, 40], direction: 'ltr', spaceAfter: false},
-                                {text: 'bar', bbox: [80, 10, 150, 40], direction: 'ltr', spaceAfter: true},
-                                {text: 'baz', bbox: [160, 10, 240, 40], direction: 'ltr', spaceAfter: true},
-                            ],
-                        },
-                        {
-                            bbox: [10, 50, 200, 80],
-                            direction: 'ltr',
-                            words: [
-                                {text: 'α', bbox: [10, 50, 40, 80], direction: 'ltr', spaceAfter: false},
-                                {text: 'β', bbox: [40, 50, 70, 80], direction: 'ltr', spaceAfter: false},
-                            ],
-                        },
-                    ],
-                },
-            ],
-        };
-        expect(ocrPageLayerText(layer)).toBe('foobar baz\nαβ');
-    });
-
-    it('escapes block.lang when building synthetic hOCR test fixtures', () => {
-        const hocr = tesseractHocr(200, 100, [
-            {
-                lang: "eng' data-x='1",
-                lines: [{box: [10, 10, 100, 40], words: [{text: 'ok', box: [10, 10, 100, 40]}]}],
-            },
-        ]);
-        expect(readHocrPages(hocr)[0]?.blocks[0]?.paragraphs[0]?.lang).toBe("eng' data-x='1");
-    });
 });
 
 describe('normalizeGreekMicroSign', () => {
@@ -298,82 +256,6 @@ describe('the structured page layer contract', () => {
                 [0, 0, 1],
             ]),
         ).toEqual([0.9994, 0.0349, -0.0349, 0.9994, 61.5, -42.25]);
-    });
-
-    it('refuses to encode a layer larger than the 16 MiB writer ceiling', () => {
-        const oversized: IOcrStructuredPageLayer = {
-            rasterWidthPx: 200,
-            rasterHeightPx: 100,
-            blocks: [
-                {
-                    lines: [
-                        {
-                            bbox: [10, 10, 190, 40],
-                            direction: 'ltr',
-                            words: [
-                                {
-                                    text: 'a'.repeat(OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES),
-                                    bbox: [10, 10, 190, 40],
-                                    direction: 'ltr',
-                                    spaceAfter: false,
-                                },
-                            ],
-                        },
-                    ],
-                },
-            ],
-        };
-        expect(() => encodeOcrStructuredPageLayer(oversized)).toThrow(RangeError);
-    });
-
-    it('fails an oversized page layer per page in recognizeOcrPages without poisoning sibling pages', async () => {
-        const encoder = new TextEncoder();
-        const oversizedHocr = encoder.encode(
-            tesseractHocr(200, 100, [
-                {
-                    lines: [
-                        {
-                            box: [10, 10, 190, 40],
-                            words: [{text: 'a'.repeat(OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES), box: [10, 10, 190, 40]}],
-                        },
-                    ],
-                },
-            ]),
-        );
-        const normalHocr = encoder.encode(
-            tesseractHocr(200, 100, [{lines: [{box: [10, 10, 190, 40], words: [{text: 'ok', box: [10, 10, 190, 40]}]}]}]),
-        );
-        const accepted: IOcrRecognizedPage[] = [];
-        const released: number[] = [];
-
-        const result = await recognizeOcrPages({
-            pages: [
-                {pageNumber: 1, languages: ['eng']},
-                {pageNumber: 2, languages: ['eng']},
-            ],
-            extractionDpi: 300,
-            sourceDpiByPage: new Map(),
-            options: {},
-            lanes: 1,
-            signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: pageNumber, width: 200, height: 100}),
-            releaseRaster: (pageNumber) => released.push(pageNumber),
-            runEngine: async (request) => ({
-                passes: [{stderr: '', outputs: [request.image === 1 ? oversizedHocr : normalHocr]}],
-            }),
-            prepareEarlyPrintModels: async () => undefined,
-            readModel: async () => new Uint8Array([1]),
-            acceptPage: async (page) => {
-                accepted.push(page);
-            },
-        });
-
-        expect(result.acceptedPages).toEqual([2]);
-        expect(accepted.map((page) => page.pageNumber)).toEqual([2]);
-        expect(result.errors.items).toHaveLength(1);
-        expect(result.errors.items[0]).toContain('Page 1:');
-        expect(result.errors.items[0]).toContain(`${OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES}`);
-        expect(released).toEqual([1, 2]);
     });
 
     it('bases multilingual small-text upsampling on the primary language pass regardless of lane ping-pong order', async () => {

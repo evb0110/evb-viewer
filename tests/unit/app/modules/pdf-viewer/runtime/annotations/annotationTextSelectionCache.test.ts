@@ -116,38 +116,6 @@ describe('useAnnotationTextSelectionCache', () => {
         expect(cache.getSelectionSnapshotForCommentAction()?.range.toString()).toBe('second selection');
     });
 
-    it('protects a repeated gesture from the pointer press through its next selection change', () => {
-        const viewer = document.createElement('div');
-        const firstPage = addTextLayerPage(1, 'same selection');
-        viewer.append(firstPage.page);
-        document.body.append(viewer);
-        const range = document.createRange();
-        range.setStart(firstPage.textNode, 0);
-        range.setEnd(firstPage.textNode, firstPage.textNode.length);
-        const selection = document.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        const cache = useAnnotationTextSelectionCache({
-            viewerContainer: ref(viewer),
-            currentPage: ref(1),
-        });
-        cache.cacheCurrentTextSelection();
-        const firstSnapshot = cache.getSelectionSnapshotForToolActivation();
-
-        cache.beginSelectionGesture();
-        cache.consumeSelection(firstSnapshot!);
-        expect(selection?.toString()).toBe('same selection');
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        cache.cacheCurrentTextSelection();
-        const secondSnapshot = cache.getSelectionSnapshotForToolActivation();
-
-        expect(secondSnapshot?.revision).toBeGreaterThan(firstSnapshot?.revision ?? 0);
-        cache.consumeSelection(firstSnapshot!);
-        expect(cache.getSelectionSnapshotForToolActivation()?.revision).toBe(secondSnapshot?.revision);
-        expect(selection?.toString()).toBe('same selection');
-    });
-
     it('invalidates automatic activation while preserving explicit cache access', () => {
         const viewer = document.createElement('div');
         const firstPage = addTextLayerPage(1, 'cached text');

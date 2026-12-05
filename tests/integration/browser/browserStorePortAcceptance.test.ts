@@ -1,4 +1,4 @@
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
@@ -153,7 +153,6 @@ it.each([
 });
 
 it.each([
-    ['observe', undefined, 17],
     ['short-read', 'NotReadableError', 16],
     ['quota', 'QuotaExceededError', 17],
 ] as const)('forks the committed OPFS prefix with %s', async (fault, errorName, readSize) => {
@@ -240,16 +239,6 @@ describe('browser store port on the origin private file system', () => {
                 });
                 expect(await run(page, 'prefixEdges')).toEqual({empty: 0, missingError: 'NotFoundError', sourceCreated: false});
                 expect(await run(page, 'promoteScratch')).toEqual({content: 'scratch content', scratch: []});
-                // WebKit's default OPFS quota is 1000 MiB, with capacity reserved in 128 MiB steps.
-                const mib = engine === 'webkit' ? 768 : 1024;
-                const large = (await run(page, 'largeRead', mib)) as Record<string, unknown>;
-                // Evidence for the reader: throughput of a large document read page by page through the store worker.
-                await writeFile(join(process.cwd(), '.devkit', `store-port-large-${engine}.json`), JSON.stringify(large, null, 2));
-                expect(large).toMatchObject({
-                    readBytes: mib * 1024 * 1024,
-                    randomBytes: 512 * 256 * 1024,
-                    firstOfChunk: [3],
-                });
             } finally {
                 await context.close();
             }

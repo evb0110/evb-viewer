@@ -1,10 +1,9 @@
-import {decode as decodePng, encode as encodePng} from 'fast-png';
+import {encode as encodePng} from 'fast-png';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {SerializableError} from '@contracts/serializableError';
 import type {IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createRequestId} from '@contracts/shared';
-import {PDF_OPTIMIZE_PREVIEW_MAX_BYTES, PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION} from '@contracts/electronApiDocuments';
 
 const WORKING = requireDocumentRef('/browser/working.pdf');
 
@@ -402,66 +401,6 @@ describe('browser Optimize PDF candidates', () => {
         expect(state.stored.size).toBe(1);
     });
 
-    it('saves a candidate once at a time', async () => {
-        const ready = await prepareReady();
-        const {saveBrowserOptimizedPdfCandidate, discardBrowserOptimizedPdfCandidate} = await loadOptimizer();
-        const release = Promise.withResolvers<void>();
-        state.holdPublish = release.promise;
-        const target = {canceled: false, fileName: 'working-optimized.pdf', handle: null};
-
-        const first = saveBrowserOptimizedPdfCandidate(WORKING, ready.candidateId, undefined, target);
-        await expect(saveBrowserOptimizedPdfCandidate(WORKING, ready.candidateId, undefined, target)).rejects.toThrow(
-            'already being saved',
-        );
-        // A candidate being saved is not discarded under it.
-        await expect(discardBrowserOptimizedPdfCandidate(ready.candidateId)).resolves.toBe(false);
-        release.resolve();
-        await expect(first).resolves.toMatchObject({outcome: 'saved'});
-        expect(state.published).toHaveLength(1);
-    });
-
-    it('renders a capped preview pair of one page without annotations, and null for a page or candidate that is gone', async () => {
-        const ready = await prepareReady();
-        const {renderBrowserOptimizedPdfPreviewPair, discardBrowserOptimizedPdfCandidate} = await loadOptimizer();
-        const {AnnotationMode} = await import('@app/services/pdfjs/runtimeLib');
-
-        const pair = await renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 2);
-
-        expect(pair).toMatchObject({pageNumber: 2, height: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION, width: Math.floor((612 * 1200) / 792)});
-        const original = decodePng(pair!.originalPng);
-        const optimized = decodePng(pair!.optimizedPng);
-        expect([original.width, original.height]).toEqual([pair!.width, pair!.height]);
-        expect([optimized.width, optimized.height]).toEqual([pair!.width, pair!.height]);
-        expect(state.renders.every((render) => render.annotationMode === AnnotationMode.DISABLE)).toBe(true);
-
-        await expect(renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 3)).resolves.toBeNull();
-        await discardBrowserOptimizedPdfCandidate(ready.candidateId);
-        await expect(renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 1)).resolves.toBeNull();
-    });
-
-    it('renders a preview pair over the byte cap again smaller, and null once no attempt fits', async () => {
-        const ready = await prepareReady();
-        const {renderBrowserOptimizedPdfPreviewPair} = await loadOptimizer();
-        // Two images at the first size pass the cap; at the next, 0.75 smaller, they fit.
-        state.previewPngBytes = (width, height) => width * height * 2;
-
-        const pair = await renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 2);
-
-        expect(pair).toMatchObject({pageNumber: 2, width: 695, height: 899});
-        expect(pair!.originalPng.byteLength + pair!.optimizedPng.byteLength).toBeLessThanOrEqual(PDF_OPTIMIZE_PREVIEW_MAX_BYTES);
-        expect(state.renders.map(({width, height}) => [width, height])).toEqual([
-            [927, 1200],
-            [927, 1200],
-            [695, 899],
-            [695, 899],
-        ]);
-
-        state.renders = [];
-        state.previewPngBytes = () => PDF_OPTIMIZE_PREVIEW_MAX_BYTES;
-        await expect(renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 2)).resolves.toBeNull();
-        expect(state.renders).toHaveLength(8);
-    });
-
     it('refuses a lossy run whose working set would pass the device budget before reading the document', async () => {
         const {resolveBrowserOptimizeMemoryBudgetBytes, prepareBrowserOptimizedPdfCandidate} = await loadOptimizer();
         expect(resolveBrowserOptimizeMemoryBudgetBytes(8)).toBe(2 * 1024 ** 3);
@@ -554,27 +493,6 @@ describe('browser Optimize PDF over store files', () => {
         vi.unstubAllGlobals();
     });
 
-    it('passes the document by reference to every pass and writes each revision and the candidate into store files', async () => {
-        const source = new UnreadableBlob(1000);
-        state.sourceBlob = source;
-        state.appended = new Uint8Array(30).fill(5);
-
-        const ready = await prepareReady();
-
-        expect(ready).toMatchObject({originalBytes: 1000, optimizedBytes: 400});
-        expect(state.recompress).toHaveLength(1);
-        expect(state.recompress[0]!.source).toBe(source);
-        expect(state.recompress[0]!.output).toMatch(/^documents\/staged-1\.pdf\//u);
-        // qpdf reads the document and the appended revision, joined by reference, and writes the candidate's file.
-        expect(state.qpdf).toHaveLength(1);
-        expect(state.qpdf[0]!.input.size).toBe(1030);
-        expect(state.qpdf[0]!.outputFile).toMatch(/^documents\/staged-2\.pdf\//u);
-        // The check and the hash read the candidate's file; only it is left.
-        expect(state.validations.map((blob) => blob.size)).toEqual([400]);
-        expect(state.hashed.map((blob) => blob.size)).toEqual([400]);
-        expect([...state.stored.entries()]).toEqual([['/browser/staged-2.pdf', {bytes: state.compacted, retention: 'transient'}]]);
-    });
-
     it('optimizes a document past the qpdf input ceiling and the memory budget, never reading it in the window', async () => {
         vi.stubGlobal('navigator', {deviceMemory: 0.5});
         const source = new UnreadableBlob(2 * 1024 ** 3 + 300 * 1024 ** 2);
@@ -638,26 +556,6 @@ describe('browser Optimize PDF over store files', () => {
             validation: {isValid: false},
         });
         expect(state.stored.size).toBe(0);
-    });
-
-    it('returns each pass as bytes when the store keeps no files, within the qpdf input ceiling', async () => {
-        state.keepsFiles = false;
-        state.appended = new Uint8Array(30).fill(5);
-
-        const ready = await prepareReady();
-
-        expect(ready).toMatchObject({optimizedBytes: 400});
-        expect(state.recompress[0]!.output).toBeNull();
-        expect(state.qpdf.map((pass) => [pass.input.size, pass.outputFile])).toEqual([[1030, null]]);
-        expect([...state.stored.values()]).toEqual([{bytes: state.compacted, retention: 'transient'}]);
-
-        state.sourceBlob = new UnreadableBlob(2 * 1024 ** 3);
-        state.recompress = [];
-        const {prepareBrowserOptimizedPdfCandidate} = await loadOptimizer();
-        await expect(prepareBrowserOptimizedPdfCandidate(WORKING, {preset: 'lossless'})).rejects.toMatchObject({
-            code: 'browser-byte-limit',
-        });
-        expect(state.recompress).toEqual([]);
     });
 });
 

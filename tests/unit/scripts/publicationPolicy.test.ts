@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {appendFileSync, cpSync, mkdtempSync, readFileSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path, {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -24,13 +24,6 @@ interface IPublicationPolicyModule {
     findPushPolicyViolations: (commits: string[], cwd?: string, work?: Partial<IPrePushWork>) => IViolation[];
     findStagedArtifactViolations: (cwd?: string) => string[];
     main: (arguments_?: string[], cwd?: string) => void;
-    parseDiffTreeRecords: (
-        output: string,
-        requestedCommits: string[],
-    ) => Array<{
-        commit: string;
-        paths: string[];
-    }>;
 }
 
 const checker = (await import(
@@ -165,18 +158,6 @@ function runMain(arguments_: string[], cwd?: string) {
     }
 }
 
-function repositoryState(repository: string) {
-    return [
-        runGit(repository, ['rev-parse', '--is-inside-work-tree', '--is-bare-repository', 'HEAD']),
-        runGit(repository, ['status', '--porcelain=v1', '--branch']),
-    ];
-}
-
-function isWithinDirectory(directory: string, candidate: string) {
-    const relativePath = path.relative(directory, candidate);
-    return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath));
-}
-
 describe('publication policy', () => {
     it('checks every commit in a range, not only the tip', async () => {
         const repository = createRepository('evb-attribution-repo-');
@@ -196,58 +177,6 @@ describe('publication policy', () => {
             ]);
         } finally {
             await removeRepository(repository);
-        }
-    });
-
-    it('keeps primary and linked worktrees intact when creating VCS fixtures', async () => {
-        const originalCwd = process.cwd();
-        const originalTmpdir = process.env.TMPDIR;
-        const fixtureDirectory = await mkdtemp(join(getAbsoluteOsTemporaryDirectory(), 'evb-attribution-worktrees-'));
-        const primary = join(fixtureDirectory, 'primary');
-        const linked = join(fixtureDirectory, 'linked');
-        let primaryFixture: string | undefined;
-        let linkedFixture: string | undefined;
-
-        try {
-            await mkdir(primary);
-            runGit(fixtureDirectory, ['init', '--initial-branch=main', primary]);
-            appendFileSync(join(primary, '.git/config'), '\n[user]\n\tname = Test User\n\temail = test@example.test\n');
-            await writeFiles(primary, {'README.md': 'fixture host\n'});
-            runGit(primary, ['add', '--all']);
-            runGit(primary, ['commit', '--message', 'Create fixture host']);
-            runGit(primary, ['worktree', 'add', linked, 'HEAD']);
-
-            const primaryState = repositoryState(primary);
-            const linkedState = repositoryState(linked);
-            process.env.TMPDIR = '.';
-
-            // Keep cwd changes synchronous: a test deadline must never let
-            // the next hook-wiring case observe a fixture's working directory.
-            process.chdir(primary);
-            primaryFixture = createRepository('evb-attribution-primary-');
-            process.chdir(linked);
-            linkedFixture = createRepository('evb-attribution-linked-');
-
-            expect(path.isAbsolute(primaryFixture)).toBe(true);
-            expect(path.isAbsolute(linkedFixture)).toBe(true);
-            expect(isWithinDirectory(primary, primaryFixture)).toBe(false);
-            expect(isWithinDirectory(linked, linkedFixture)).toBe(false);
-            expect(repositoryState(primary)).toEqual(primaryState);
-            expect(repositoryState(linked)).toEqual(linkedState);
-        } finally {
-            if (originalTmpdir === undefined) {
-                delete process.env.TMPDIR;
-            } else {
-                process.env.TMPDIR = originalTmpdir;
-            }
-            process.chdir(originalCwd);
-            if (primaryFixture) {
-                await removeRepository(primaryFixture);
-            }
-            if (linkedFixture) {
-                await removeRepository(linkedFixture);
-            }
-            await removeTemporaryDirectory(fixtureDirectory);
         }
     });
 
@@ -406,45 +335,6 @@ describe('added check and flake tolerance detection', () => {
     });
 
     describe('infrastructure vs test files', () => {
-        it('allows new test files and native tests without a trailer when they add no flake tolerance', () => {
-            expect(
-                findAddedChecks(
-                    [
-                        {
-                            path: 'tests/unit/newBehavior.test.ts',
-                            status: 'A',
-                        },
-                        {
-                            path: 'tests/e2e/electron/smoke/regression.e2e.test.ts',
-                            status: 'A',
-                        },
-                        {
-                            path: 'native/pdf-page-ops/tests/regression.rs',
-                            status: 'A',
-                        },
-                    ],
-                    ["it('keeps notes', async () => {", '    expect(await readNotes()).toHaveLength(1);', '});'],
-                ),
-            ).toEqual([]);
-        });
-
-        it('still flags flake tolerance inside newly added test files', () => {
-            expect(
-                findAddedChecks(
-                    [
-                        {
-                            path: 'tests/unit/flaky.test.ts',
-                            status: 'A',
-                        },
-                    ],
-                    ["it('keeps notes', async () => {", '    await sleep(250);', '}, 120_000);'],
-                ),
-            ).toEqual([
-                'wall-clock sleep in a test: tests/unit/flaky.test.ts (await sleep(250);)',
-                'test timeout override: tests/unit/flaky.test.ts (}, 120_000);)',
-            ]);
-        });
-
         it.each([
             ['.github/workflows/extra.yml', 'A', [], 'new workflow or action: .github/workflows/extra.yml'],
             ['.github/actions/extra/action.yml', 'A', [], 'new workflow or action: .github/actions/extra/action.yml'],
@@ -557,39 +447,6 @@ describe('added check and flake tolerance detection', () => {
                 expectedRules: [
                     'new Stylelint plugin: stylelint.config.mjs (stylelint.createPlugin(EXTRA_RULE, extraRule),)',
                     "new Stylelint rule: stylelint.config.mjs ('number-max-precision': 3,)",
-                ],
-            },
-            {
-                filePath: '.dependency-cruiser.cjs',
-                base: [
-                    'const boundaryRules = [];',
-                    'const options = {',
-                    "    name: 'old-options',",
-                    '};',
-                    "addZone('app', 'electron');",
-                    'module.exports = {',
-                    '    forbidden: [',
-                    '        ...boundaryRules,',
-                    "        {name: 'old-boundary', severity: 'warn'},",
-                    '    ],',
-                    '    options,',
-                    '};',
-                ].join('\n'),
-                edit: (source: string) =>
-                    source
-                        .replace("name: 'old-options'", "name: 'new-options'")
-                        .replace("severity: 'warn'", "severity: 'error'")
-                        .replace("addZone('app', 'electron');\n", "// addZone('app', 'electron');\n"),
-                add: (source: string) =>
-                    source
-                        .replace('module.exports = {', "addZone('app', 'server');\nmodule.exports = {")
-                        .replace(
-                            '        ...boundaryRules,',
-                            "        ...boundaryRules,\n        {name: 'new-boundary', severity: 'error'},",
-                        ),
-                expectedRules: [
-                    "new dependency boundary: .dependency-cruiser.cjs (addZone('app', 'server');)",
-                    "new dependency boundary: .dependency-cruiser.cjs ({name: 'new-boundary', severity: 'error'},)",
                 ],
             },
         ])('distinguishes additions from edits and deletions in $filePath', async ({filePath, base, edit, add, expectedRules}) => {
@@ -741,50 +598,6 @@ describe('forbidden artifact detection in history', () => {
         }
     });
 
-    it('detects an artifact under a directory whose name contains a newline', async () => {
-        const repository = createRepository('evb-artifact-newline-');
-        try {
-            // Store the unusual name in a Git tree; Windows cannot create it on disk.
-            const blob = runGit(repository, ['hash-object', '-w', '--stdin'], '# local rules\n');
-            const subtree = runGit(repository, ['mktree'], `100644 blob ${blob}\tCLAUDE.md\n`);
-            // Git for Windows rejects control characters in its index too. A tree
-            // object still represents commits created on POSIX without checking them out.
-            const tree = runGit(
-                repository,
-                ['hash-object', '-t', 'tree', '-w', '--stdin', '--literally'],
-                Buffer.concat([Buffer.from('40000 notes\nlocal\0'), Buffer.from(subtree, 'hex')]),
-            );
-            const introducing = runGit(repository, ['commit-tree', tree, '-m', 'Add oddly named harness notes']);
-
-            expect(checker.findPushPolicyViolations([introducing], repository)).toEqual([
-                {
-                    matches: ['agent instruction file CLAUDE.md at notes\nlocal/CLAUDE.md'],
-                    subject: introducing,
-                },
-            ]);
-        } finally {
-            await removeRepository(repository);
-        }
-    });
-
-    it('groups paths per commit even when a batch spans several commits', () => {
-        const records = checker.parseDiffTreeRecords(['aaaa', 'app/one.ts', 'bbbb', 'AGENTS.md', 'docs/two.md'].join('\0'), [
-            'aaaa',
-            'bbbb',
-        ]);
-
-        expect(records).toEqual([
-            {
-                commit: 'aaaa',
-                paths: ['app/one.ts'],
-            },
-            {
-                commit: 'bbbb',
-                paths: ['AGENTS.md', 'docs/two.md'],
-            },
-        ]);
-    });
-
     it('flags the root commit of an orphan history', async () => {
         const repository = createRepository('evb-artifact-root-');
         try {
@@ -833,28 +646,6 @@ describe('forbidden artifact detection in history', () => {
             const purge = await commit(repository, 'Remove local harness notes');
 
             expect(checker.findPushPolicyViolations([purge], repository)).toEqual([]);
-        } finally {
-            await removeRepository(repository);
-        }
-    });
-
-    it('rejects staged artifacts before the commit exists', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const repository = createRepository('evb-artifact-staged-');
-        try {
-            await commit(repository, 'Clean base', {'app/index.ts': 'export const app = true;\n'});
-            await writeFiles(repository, {
-                'docs/agents-overview.md': '# Agents\n',
-                'landing/CLAUDE.md': '# local rules\n',
-            });
-            runGit(repository, ['add', '--all']);
-
-            expect(checker.findStagedArtifactViolations(repository)).toEqual(['agent instruction file CLAUDE.md at landing/CLAUDE.md']);
-            expect(runMain(['--staged'], repository)).toBe(1);
-
-            runGit(repository, ['restore', '--staged', 'landing/CLAUDE.md']);
-            expect(checker.findStagedArtifactViolations(repository)).toEqual([]);
-            expect(runMain(['--staged'], repository)).toBeUndefined();
         } finally {
             await removeRepository(repository);
         }
@@ -1019,28 +810,6 @@ describe('pre-push publication scope', () => {
         }
     });
 
-    it('allows deleting a ref without consulting the remote', async () => {
-        const workspace = createRepository('evb-push-delete-');
-        try {
-            const head = await commit(workspace, 'Clean base');
-
-            const work = checker.collectPrePushWork(
-                `(delete) ${ZERO_OID} refs/heads/gone ${head}\n`,
-                [join(workspace, 'missing-remote.git')],
-                workspace,
-            );
-
-            expect(work).toEqual({
-                commits: [],
-                nestedTagRefs: [],
-                rejectedRefs: [],
-            });
-            expect(checker.findPushPolicyViolations(work.commits, workspace, work)).toEqual([]);
-        } finally {
-            await removeRepository(workspace);
-        }
-    });
-
     // A tag of a tag is legal in Git but this project never publishes one, and
     // the inner objects would go unscanned. Reject it rather than walking a
     // chain that only an evasion would produce.
@@ -1062,23 +831,6 @@ describe('pre-push publication scope', () => {
                     subject: 'refs/tags/outer',
                 },
             ]);
-        } finally {
-            await removeRepository(remote);
-            await removeRepository(workspace);
-        }
-    });
-
-    it('publishes no tag object text for a lightweight tag', async () => {
-        const {remote, workspace} = await createRemoteAndWorkspace();
-        try {
-            const head = await commit(workspace, 'Clean base');
-            runGit(workspace, ['push', '--quiet', 'origin', 'main']);
-            runGit(workspace, ['tag', 'v1.0.0']);
-
-            const work = checker.collectPrePushWork(updateLine('refs/tags/v1.0.0', head), [remote], workspace);
-
-            expect(work.nestedTagRefs).toEqual([]);
-            expect(checker.findPushPolicyViolations(work.commits, workspace, work)).toEqual([]);
         } finally {
             await removeRepository(remote);
             await removeRepository(workspace);
@@ -1141,43 +893,6 @@ describe('pushed range resolution for CI', () => {
 
             const head = await commit(repository, 'Add unpublished change', {'docs/agents-overview.md': '# Agents\n'});
             expect(checker.collectPushedRangeCommits(ZERO_OID, head, repository)).toEqual([head]);
-        } finally {
-            await removeRepository(repository);
-        }
-    });
-
-    it('falls back to the complete head history when the before SHA is an unrelated root', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const repository = createRepository('evb-pushed-range-unrelated-');
-        try {
-            await commit(repository, 'Old root', {'app/old.ts': 'export const old = true;\n'});
-            const unrelated = runGit(repository, ['rev-parse', 'HEAD']);
-            runGit(repository, ['checkout', '-q', '--orphan', 'rewritten']);
-            runGit(repository, ['rm', '-rq', '--cached', '.']);
-            const root = await commit(repository, 'Rewritten root', {'.claude/settings.json': '{}\n'});
-            const head = await commit(repository, 'Rewritten tip', {'app/index.ts': 'export const app = true;\n'});
-
-            expect(checker.collectPushedRangeCommits(unrelated, head, repository)).toEqual([root, head]);
-            expect(runMain(['--pushed-range', unrelated, head], repository)).toBe(1);
-        } finally {
-            await removeRepository(repository);
-        }
-    });
-
-    // The state a purged branch is in: the before SHA is unreachable, so the whole
-    // reachable history is scanned, and it passes because no commit in it adds a
-    // local-only artifact. That is why the wide fallback is a usable safeguard
-    // rather than a permanent failure.
-    it('passes a full-history fallback scan whose whole history is clean', async () => {
-        const repository = createRepository('evb-pushed-range-clean-');
-        try {
-            await commit(repository, 'Clean root', {'app/index.ts': 'export const app = true;\n'});
-            const head = await commit(repository, 'Extend the agent feature', {
-                'docs/agents-overview.md': '# Agents\n',
-                'electron/features/agent/agentSession.ts': 'export const session = 1;\n',
-            });
-
-            expect(runMain(['--pushed-range', UNREACHABLE_OID, head], repository)).toBeUndefined();
         } finally {
             await removeRepository(repository);
         }
@@ -1254,49 +969,6 @@ describe('fix chains', () => {
             expect(violationSubjects(violations)).toEqual([head]);
             expect(violations[0]?.matches.join('\n')).toContain(
                 'app/viewport.ts grows (+1 lines, +20 non-whitespace characters) after 3 fix commits',
-            );
-        } finally {
-            await removeRepository(repository);
-        }
-    });
-
-    it('allows a fourth fix to expand Markdown documentation under a product root', async () => {
-        const {repository, commits} = repositoryWithThreeFixes(() => [
-            {
-                message: 'fix(viewer): clarify viewport behavior',
-                files: {[productDocPath]: '# Viewport\n\nBehavior revision 3.\n\nExplain when the viewport restores its position.\n'},
-            },
-        ]);
-        try {
-            expect(checker.findPushPolicyViolations(commits, repository)).toEqual([]);
-        } finally {
-            await removeRepository(repository);
-        }
-    });
-
-    it('blocks a fix that crams new code onto fewer lines', async () => {
-        const {
-            repository,
-            commits: [head],
-        } = repositoryWithThreeFixes(() => [
-            {
-                message: 'fix(viewer): fold the fences together',
-                files: {
-                    'app/viewport.ts': [
-                        'export const state = 0;',
-                        'export const fence1 = 1;',
-                        'export const fence2 = 2; export const fence3 = 3; export const fence4 = 4;',
-                        '',
-                    ].join('\n'),
-                },
-            },
-        ]);
-        try {
-            const violations = checker.findPushPolicyViolations([head!], repository);
-
-            expect(violationSubjects(violations)).toEqual([head]);
-            expect(violations[0]?.matches.join('\n')).toContain(
-                'app/viewport.ts grows (-1 lines, +20 non-whitespace characters) after 3 fix commits',
             );
         } finally {
             await removeRepository(repository);

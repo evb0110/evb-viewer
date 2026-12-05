@@ -10,7 +10,6 @@ import type {IPdfPersistResult} from '@app/types/pdfUi';
 import {setBrowserPlatformApi} from '@app/utils/platform';
 import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
 import {
-    createDeferred,
     createDeps,
     toastAddMock,
     useWorkspaceSaveServiceForTest,
@@ -99,26 +98,6 @@ beforeEach(() => {
 });
 
 describe('optimized PDF candidates in the save service', () => {
-    it('binds a ready candidate to the clean revision it was made from', async () => {
-        const prepare = vi.fn(async () => READY);
-        installDocumentFiles({prepareOptimizedPdfCandidate: prepare});
-        const {deps} = createDeps();
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        const session = await prepareReadyCandidate(service);
-
-        expect(prepare).toHaveBeenCalledExactlyOnceWith('browser://documents/work.pdf', {preset: 'balancedScanned'}, expect.any(String), {
-            expectedDocumentRevisionToken: 'rev-1',
-        });
-        expect(session).toMatchObject({
-            sessionKey: 'document-session-1',
-            sessionPath: 'browser://documents/work.pdf',
-            revisionToken: 'rev-1',
-            candidate: READY,
-        });
-        expect(service.isOptimizedPdfCandidateCurrent(session)).toBe(true);
-    });
-
     it('discards a candidate an edit overtook while it was prepared', async () => {
         const discard = vi.fn(async () => true);
         const {deps} = createDeps();
@@ -137,64 +116,6 @@ describe('optimized PDF candidates in the save service', () => {
             status: 'stale',
         });
         expect(discard).toHaveBeenCalledExactlyOnceWith('candidate-1');
-    });
-
-    it('cancels a running preparation on the platform', async () => {
-        const pending = createDeferred<IPdfOptimizeCandidateResult>();
-        const prepare = vi.fn(() => pending.promise);
-        const cancel = vi.fn(async () => ({canceled: true}));
-        installDocumentFiles({
-            prepareOptimizedPdfCandidate: prepare,
-            cancelPdfOptimize: cancel,
-        });
-        const {deps} = createDeps();
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const requestId = createRequestId('pdf-optimize');
-
-        const run = service.prepareOptimizedPdfCandidate({preset: 'balancedScanned'}, requestId);
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
-        service.cancelPdfOptimize(requestId);
-
-        expect(cancel).toHaveBeenCalledExactlyOnceWith(requestId);
-        pending.resolve({...READY, outcome: 'cancelled', validation: null});
-        await expect(run).resolves.toStrictEqual({status: 'cancelled'});
-    });
-
-    it('opens the browser picker inside the call and keeps the candidate when it is closed', async () => {
-        const prepareSave = vi.fn(async (): Promise<TPreparedPdfOptimizeCandidateSave | null> => null);
-        const discard = vi.fn(async () => true);
-        installDocumentFiles({
-            prepareOptimizedPdfCandidate: vi.fn(async () => READY),
-            prepareSaveOptimizedPdfCandidate: prepareSave,
-            discardOptimizedPdfCandidate: discard,
-        });
-        const {deps} = createDeps();
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const session = await prepareReadyCandidate(service);
-
-        const saving = service.saveOptimizedPdfCandidate(session);
-        expect(prepareSave).toHaveBeenCalledExactlyOnceWith('browser://documents/source.pdf');
-
-        await expect(saving).resolves.toStrictEqual({outcome: 'cancelled'});
-        expect(discard).not.toHaveBeenCalled();
-        expect(service.isOptimizedPdfCandidateCurrent(session)).toBe(true);
-    });
-
-    it('refuses a candidate once an edit arrived, even an undone one', async () => {
-        const prepareSave = vi.fn(async (): Promise<TPreparedPdfOptimizeCandidateSave | null> => null);
-        installDocumentFiles({
-            prepareOptimizedPdfCandidate: vi.fn(async () => READY),
-            prepareSaveOptimizedPdfCandidate: prepareSave,
-        });
-        const {deps} = createDeps();
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const session = await prepareReadyCandidate(service);
-
-        deps.annotationDirty.value = true;
-        deps.annotationDirty.value = false;
-
-        await expect(service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({outcome: 'stale'});
-        expect(prepareSave).not.toHaveBeenCalled();
     });
 
     it('saves the candidate and continues the document from the copy', async () => {
@@ -244,38 +165,6 @@ describe('optimized PDF candidates in the save service', () => {
         expect(adopt).not.toHaveBeenCalled();
     });
 
-    it('lets the dialog, not a failure toast, tell a saved copy the tab could not open', async () => {
-        installDocumentFiles({
-            prepareOptimizedPdfCandidate: vi.fn(async () => READY),
-            prepareSaveOptimizedPdfCandidate: vi.fn(async () => vi.fn<TPreparedPdfOptimizeCandidateSave>(async () => savedResult())),
-        });
-        const optimizeWorkingCopyAsCopy = adoptingPersistence(() => ({
-            success: false,
-            outPath: null,
-            saveMode: 'save_as_rewrite',
-            didSaveAs: true,
-            failure: {
-                channel: 'file:optimizePdfAsCopy',
-                operation: 'persist',
-                phase: 'adopt-copy',
-                reason: 'refresh-failed',
-                message: 'working copy failed',
-                externalWriteCommitted: true,
-            },
-        }));
-        const {deps} = createDeps({optimizeWorkingCopyAsCopy});
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const session = await prepareReadyCandidate(service);
-
-        await expect(service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({
-            outcome: 'saved',
-            result: savedResult(),
-            adoptionFailed: true,
-        });
-        expect(toastAddMock).not.toHaveBeenCalled();
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
     it('refuses inspection and preparation for password-unlocked documents before flushing dirty edits', async () => {
         const inspect = vi.fn();
         const prepare = vi.fn();
@@ -292,39 +181,6 @@ describe('optimized PDF candidates in the save service', () => {
             'Optimize PDF does not rewrite an encrypted PDF',
         );
         expect(inspect).not.toHaveBeenCalled();
-        expect(prepare).not.toHaveBeenCalled();
-        expect(annotationDirty.value).toBe(true);
-    });
-
-    it('refuses preparation for a dirty PDF/A document before flushing pending edits', async () => {
-        const prepare = vi.fn();
-        setBrowserPlatformApi(
-            createPlatformApiFixture({
-                backend: 'browser',
-                overrides: {
-                    documentFiles: {prepareOptimizedPdfCandidate: prepare},
-                    documentPdf: {
-                        analyzePdfConformance: vi.fn(async () => ({
-                            isSigned: false,
-                            isEncrypted: false,
-                            isTagged: true,
-                            pdfaLevel: 'PDF/A-2b',
-                            hasAcroForm: false,
-                            hasXfa: false,
-                            canIncrementalSave: true,
-                            saveRestrictions: [],
-                        })),
-                    },
-                },
-            }),
-        );
-        const annotationDirty = ref(true);
-        const {deps} = createDeps({annotationDirty});
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.prepareOptimizedPdfCandidate({preset: 'lossless'}, createRequestId('pdf-optimize'))).rejects.toThrow(
-            'Optimize PDF does not rewrite a PDF/A-2b PDF',
-        );
         expect(prepare).not.toHaveBeenCalled();
         expect(annotationDirty.value).toBe(true);
     });

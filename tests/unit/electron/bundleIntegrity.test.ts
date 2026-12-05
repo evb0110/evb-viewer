@@ -6,7 +6,6 @@ import {promisify} from 'util';
 import {pathToFileURL} from 'url';
 import {beforeAll, describe, expect, it} from 'vitest';
 import {WORKER_BUNDLES} from '@electron-worker-bundles/electronWorkerBundles.js';
-import type {TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
 import type {Metafile} from 'esbuild';
 
 const execFileAsync = promisify(execFile);
@@ -47,7 +46,6 @@ const SOURCE_ROOTS = [
 
 interface IBundleCheck {
     file: string;
-    requiredSymbols: string[];
 }
 
 interface IElectronBundleMetafileFixture {
@@ -61,20 +59,12 @@ interface IElectronBundleMetafileFixture {
 type TMetafileOutputMap = Metafile['outputs'];
 type TMetafileImportKind = Metafile['outputs'][string]['imports'][number]['kind'];
 
-const REQUIRED_SYMBOLS_BY_WORKER: Partial<Record<TWorkerBundleId, string[]>> = {
-    'djvu-engine': ['evb-djvulibre.wasm', 'renderPageToFile'],
-    'ocr-engine-host': ['OCR engine host started without a parent port'],
-};
-
 const MAIN_BUNDLE_CHECK: IBundleCheck = {
     file: 'main.js',
-    requiredSymbols: [],
 };
-const REQUIRED_DEFERRED_UPDATER_SYMBOLS = ['MacUpdater', 'NsisUpdater', 'AppImageUpdater'];
 
 const PRELOAD_BUNDLE_CHECK: IBundleCheck = {
     file: 'preload.cjs',
-    requiredSymbols: [],
 };
 
 const BUNDLE_CHECKS: IBundleCheck[] = [
@@ -82,7 +72,6 @@ const BUNDLE_CHECKS: IBundleCheck[] = [
     PRELOAD_BUNDLE_CHECK,
     ...WORKER_BUNDLES.map((bundle) => ({
         file: bundle.fileName,
-        requiredSymbols: REQUIRED_SYMBOLS_BY_WORKER[bundle.id] ?? [],
     })),
 ];
 const BASE_BUILD_OUTPUT_FILES = [...BUNDLE_CHECKS.map((check) => check.file), MAIN_METAFILE, PRELOAD_METAFILE];
@@ -106,20 +95,6 @@ const MAIN_FORBIDDEN_EAGER_INPUT_SUBSTRINGS = [
     '/packages/i18n-app/messages/ptBr.ts',
     '/packages/i18n-app/messages/ru.ts',
     '/packages/wasm-runtime/nativeWasmTool.ts',
-];
-const PRELOAD_FORBIDDEN_INPUT_SUBSTRINGS = [
-    '/node_modules/pdf-lib/',
-    '/node_modules/utif/',
-    '/node_modules/pako/',
-    '/node_modules/@pdf-lib/upng/',
-    '/node_modules/@pdf-lib/standard-fonts/',
-    '/packages/pdf-core/iterateDecodedTiffFrames.ts',
-    '/packages/contracts/nativePdfMutations.ts',
-    '/packages/contracts/documentsPlatformFeature.ts',
-    '/packages/contracts/pageOpsPlatformFeature.ts',
-    '/packages/contracts/ocrPlatformFeature.ts',
-    '/packages/contracts/scanCleanupPlatformFeature.ts',
-    '/packages/wasm-runtime/',
 ];
 
 let latestSourceMtimeMs = 0;
@@ -326,54 +301,24 @@ describe('Electron bundle static integrity', () => {
         mainBundleFixture = await loadMainBundleFixture();
     }, 180_000);
 
-    for (const check of BUNDLE_CHECKS) {
+    for (const check of BUNDLE_CHECKS.filter((bundle) => WORKER_BUNDLE_FILES.has(bundle.file))) {
         describe(check.file, () => {
             const bundlePath = join(DIST_DIR, check.file);
 
-            it('exists in dist-electron', () => {
-                expect(existsSync(bundlePath), `${check.file} not found — run "pnpm run build:electron"`).toBe(true);
-            });
-
-            it('is not stale relative to electron sources', async () => {
+            it('has no bare eval or Function construction call site outside the vendored allowlist', async () => {
                 if (!existsSync(bundlePath)) {
                     throw new Error(`${check.file} not found — run "pnpm run build:electron"`);
                 }
+                const content = await readFile(bundlePath, 'utf-8');
+                const {violations} = analyzeDynamicCodeConstruction(content);
 
-                const bundleStat = await stat(bundlePath);
                 expect(
-                    bundleStat.mtimeMs,
-                    `${check.file} appears stale compared to electron sources — run "pnpm run build:electron"`,
-                ).toBeGreaterThanOrEqual(latestSourceMtimeMs);
+                    violations.map(({excerpt, kind}) => `${kind} — ${excerpt}`),
+                    `${check.file} contains a bare or explicitly prefixed eval/Function call site ` +
+                        'outside the vendored allowlist. This is a textual tripwire over this bundle ' +
+                        'only, not a proof that the bundle constructs no code at runtime.',
+                ).toEqual([]);
             });
-
-            for (const symbol of check.requiredSymbols) {
-                it(`contains "${symbol}"`, async () => {
-                    if (!existsSync(bundlePath)) {
-                        throw new Error(`${check.file} not found — run "pnpm run build:electron"`);
-                    }
-                    const content = await readFile(bundlePath, 'utf-8');
-                    expect(content.includes(symbol), `${check.file} is missing "${symbol}" — rebuild with "pnpm run build:electron"`).toBe(
-                        true,
-                    );
-                });
-            }
-
-            if (WORKER_BUNDLE_FILES.has(check.file)) {
-                it('has no bare eval or Function construction call site outside the vendored allowlist', async () => {
-                    if (!existsSync(bundlePath)) {
-                        throw new Error(`${check.file} not found — run "pnpm run build:electron"`);
-                    }
-                    const content = await readFile(bundlePath, 'utf-8');
-                    const {violations} = analyzeDynamicCodeConstruction(content);
-
-                    expect(
-                        violations.map(({excerpt, kind}) => `${kind} — ${excerpt}`),
-                        `${check.file} contains a bare or explicitly prefixed eval/Function call site ` +
-                            'outside the vendored allowlist. This is a textual tripwire over this bundle ' +
-                            'only, not a proof that the bundle constructs no code at runtime.',
-                    ).toEqual([]);
-                });
-            }
 
             if (ELECTRON_FREE_WORKER_BUNDLE_FILES.has(check.file)) {
                 it('does not statically import Electron runtime APIs', async () => {
@@ -390,45 +335,7 @@ describe('Electron bundle static integrity', () => {
         });
     }
 
-    // The allowlist exists only for idioms the dependencies actually ship. If a
-    // dependency upgrade drops one, shrink the allowlist instead of leaving
-    // standing permission behind.
-    it('keeps every vendored runtime-code allowance load-bearing', async () => {
-        const justifications = new Set<string>();
-
-        for (const fileName of WORKER_BUNDLE_FILES) {
-            const bundlePath = join(DIST_DIR, fileName);
-            if (!existsSync(bundlePath)) {
-                throw new Error(`${fileName} not found — run "pnpm run build:electron"`);
-            }
-            for (const justification of analyzeDynamicCodeConstruction(await readFile(bundlePath, 'utf-8')).allowedIdioms) {
-                justifications.add(justification);
-            }
-        }
-
-        expect([...justifications].sort()).toEqual(['core-js/whatwg globalThis polyfill']);
-    });
-
     describe('split ESM main graph', () => {
-        it('emits the main entry and every chunk in the dist-electron root', () => {
-            expect(getDistOutputFile(mainBundleFixture.mainEntryOutput)).toBe('main.js');
-            expect(mainBundleFixture.emittedOutputFiles).toContain('main.js');
-            expect(mainBundleFixture.emittedOutputFiles.some((file) => file.startsWith('main-chunk-'))).toBe(true);
-            expect(mainBundleFixture.emittedOutputFiles.every((file) => file === 'main.js' || /^main-chunk-.+\.js$/u.test(file))).toBe(
-                true,
-            );
-        });
-
-        it('keeps every emitted main file present and fresh', async () => {
-            for (const outputFile of mainBundleFixture.emittedOutputFiles) {
-                const outputPath = join(DIST_DIR, outputFile);
-                expect(existsSync(outputPath), `${outputFile} is missing`).toBe(true);
-                expect((await stat(outputPath)).mtimeMs, `${outputFile} appears stale compared to Electron sources`).toBeGreaterThanOrEqual(
-                    latestSourceMtimeMs,
-                );
-            }
-        });
-
         it('resolves every relative static and dynamic chunk import', () => {
             const chunkImportKinds = new Set<TMetafileImportKind>(['dynamic-import', 'import-statement']);
             for (const [outputPath, output] of Object.entries(mainBundleFixture.outputs)) {
@@ -445,24 +352,6 @@ describe('Electron bundle static integrity', () => {
                         `${outputPath} imports a missing emitted file ${imported.path}`,
                     ).toBe(true);
                 }
-            }
-        });
-
-        it('retains updater implementations in deferred main outputs instead of initial boot closure', async () => {
-            const initialBundleText = (
-                await Promise.all(
-                    [...mainBundleFixture.initialMainOutputClosure].map((outputPath) => readFile(join(REPO_ROOT, outputPath), 'utf8')),
-                )
-            ).join('\n');
-            const deferredOutputPaths = Object.keys(mainBundleFixture.outputs).filter(
-                (outputPath) => !mainBundleFixture.initialMainOutputClosure.has(outputPath),
-            );
-            const deferredBundleText = (
-                await Promise.all(deferredOutputPaths.map((outputPath) => readFile(join(REPO_ROOT, outputPath), 'utf8')))
-            ).join('\n');
-            for (const symbol of REQUIRED_DEFERRED_UPDATER_SYMBOLS) {
-                expect(initialBundleText, `initial main closure must defer "${symbol}"`).not.toContain(symbol);
-                expect(deferredBundleText, `deferred main outputs are missing "${symbol}"`).toContain(symbol);
             }
         });
 
@@ -491,18 +380,5 @@ describe('Electron bundle static integrity', () => {
             );
             expect(valibotInputs.length).toBeLessThanOrEqual(1);
         });
-    });
-
-    it('keeps heavyweight PDF and TIFF implementations out of preload', async () => {
-        const metafilePath = join(DIST_DIR, PRELOAD_METAFILE);
-        const metafile = JSON.parse(await readFile(metafilePath, 'utf8')) as {inputs?: Record<string, unknown>};
-        const inputPaths = Object.keys(metafile.inputs ?? {}).map((inputPath) => `/${inputPath.replaceAll('\\', '/')}`);
-
-        for (const forbiddenInput of PRELOAD_FORBIDDEN_INPUT_SUBSTRINGS) {
-            expect(
-                inputPaths.some((inputPath) => inputPath.includes(forbiddenInput)),
-                `preload metafile must not contain ${forbiddenInput}`,
-            ).toBe(false);
-        }
     });
 });

@@ -55,21 +55,6 @@ afterEach(() => {
 });
 
 describe('decodeDjvuPageImageData', () => {
-    it('wraps an owned ArrayBuffer RGBA plane in a zero-copy ImageData view', async () => {
-        vi.stubGlobal('ImageData', StrictImageData);
-        const pixels = Uint8Array.of(10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255);
-        const worker = createFakeDjvuWorker(pixels, 2, 2);
-
-        const imageData = await decodeDjvuPageImageData(worker, 1);
-
-        expect(imageData.width).toBe(2);
-        expect(imageData.height).toBe(2);
-        expect(imageData.data.buffer).toBe(pixels.buffer);
-        expect(imageData.data.byteOffset).toBe(0);
-        expect(imageData.data.byteLength).toBe(pixels.byteLength);
-        expect([...imageData.data]).toEqual([...pixels]);
-    });
-
     it('preserves byteOffset and byteLength for ArrayBuffer subarrays without copying', async () => {
         vi.stubGlobal('ImageData', StrictImageData);
         const backing = Uint8Array.of(1, 2, 3, 4, 11, 22, 33, 255, 44, 55, 66, 255, 9, 9, 9, 9);

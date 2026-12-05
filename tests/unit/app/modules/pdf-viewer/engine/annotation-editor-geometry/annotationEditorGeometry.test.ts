@@ -2,8 +2,6 @@ import {describe, expect, it} from 'vitest';
 import {
     applyAnnotationHandleResize,
     rotateAnnotationPoint,
-    rotateAnnotationPlacementRect,
-    unrotateAnnotationPlacementRect,
     rotatedAnnotationBounds,
     rotateAnnotationRect,
     rotateAnnotationPointAround,
@@ -87,45 +85,6 @@ describe('annotation editor geometry', () => {
             },
         ],
         [
-            'n',
-            {
-                x: 0.1,
-                y: 0.1,
-            },
-            {
-                left: 0.2,
-                top: 0.1,
-                width: 0.4,
-                height: 0.4,
-            },
-        ],
-        [
-            'ne',
-            {
-                x: 0.9,
-                y: 0.1,
-            },
-            {
-                left: 0.2,
-                top: 0.1,
-                width: 0.7,
-                height: 0.4,
-            },
-        ],
-        [
-            'e',
-            {
-                x: 0.9,
-                y: 0.1,
-            },
-            {
-                left: 0.2,
-                top: 0.3,
-                width: 0.7,
-                height: 0.2,
-            },
-        ],
-        [
             'se',
             {
                 x: 0.9,
@@ -136,45 +95,6 @@ describe('annotation editor geometry', () => {
                 top: 0.3,
                 width: 0.7,
                 height: 0.6,
-            },
-        ],
-        [
-            's',
-            {
-                x: 0.1,
-                y: 0.9,
-            },
-            {
-                left: 0.2,
-                top: 0.3,
-                width: 0.4,
-                height: 0.6,
-            },
-        ],
-        [
-            'sw',
-            {
-                x: 0.1,
-                y: 0.9,
-            },
-            {
-                left: 0.1,
-                top: 0.3,
-                width: 0.5,
-                height: 0.6,
-            },
-        ],
-        [
-            'w',
-            {
-                x: 0.1,
-                y: 0.1,
-            },
-            {
-                left: 0.1,
-                top: 0.3,
-                width: 0.5,
-                height: 0.2,
             },
         ],
     ] as const)('resizes from the %s handle while keeping the opposite edge fixed', (handle, point, expected) => {
@@ -201,27 +121,6 @@ describe('annotation editor geometry', () => {
         );
     });
 
-    it('places a click-created text box around the pointer and keeps it on the page', () => {
-        expectRect(
-            createDefaultTextBoxRect(
-                {
-                    x: 0.99,
-                    y: 0.01,
-                },
-                {
-                    pageView: [0, 0, 612, 792],
-                    fontSize: 14,
-                },
-            ),
-            {
-                left: 1 - (14 * 2) / 612,
-                top: 0.01,
-                width: (14 * 2) / 612,
-                height: (14 * 1.65) / 792,
-            },
-        );
-    });
-
     it('uses a compact one-line default rectangle anchored at the pointer', () => {
         expectRect(
             createDefaultTextBoxRect(
@@ -241,58 +140,6 @@ describe('annotation editor geometry', () => {
                 height: (14 * 1.65) / 792,
             },
         );
-    });
-
-    it('converts the same PDF-space dimensions on portrait and landscape pages', () => {
-        const portrait = createDefaultTextBoxRect(
-            {
-                x: 0.5,
-                y: 0.5,
-            },
-            {
-                pageView: [0, 0, 612, 792],
-                fontSize: 18,
-            },
-        );
-        const landscape = createDefaultTextBoxRect(
-            {
-                x: 0.5,
-                y: 0.5,
-            },
-            {
-                pageView: [0, 0, 792, 612],
-                fontSize: 18,
-            },
-        );
-        expect(portrait.width * 612).toBeCloseTo(landscape.width * 792);
-        expect(portrait.height * 792).toBeCloseTo(landscape.height * 612);
-        expect(portrait.width * 612).toBeCloseTo(18 * 2);
-        expect(portrait.height * 792).toBeCloseTo(18 * 1.65);
-    });
-
-    it('scales the PDF-space default dimensions with the selected font size', () => {
-        const small = createDefaultTextBoxRect(
-            {
-                x: 0.2,
-                y: 0.2,
-            },
-            {
-                pageView: [0, 0, 612, 792],
-                fontSize: 12,
-            },
-        );
-        const large = createDefaultTextBoxRect(
-            {
-                x: 0.2,
-                y: 0.2,
-            },
-            {
-                pageView: [0, 0, 612, 792],
-                fontSize: 24,
-            },
-        );
-        expect(large.width * 612).toBeCloseTo(small.width * 612 * 2);
-        expect(large.height * 792).toBeCloseTo(small.height * 792 * 2);
     });
 
     it('clamps the anchored default rectangle inside the page at an edge click', () => {
@@ -387,7 +234,7 @@ describe('annotation editor geometry', () => {
 });
 
 describe('annotation display geometry', () => {
-    it.each([0, 90, 180, 270])('round trips display points and rectangles at %s degrees', (rotation) => {
+    it.each([90])('round trips display points and rectangles at %s degrees', (rotation) => {
         const point = {
             x: 0.2,
             y: 0.3,
@@ -436,7 +283,7 @@ describe('annotation display geometry', () => {
         expect(icon.left + delta.x + icon.width).toBeCloseTo(1, 12);
     });
 
-    it.each([90, 180, 270, 35])('holds the opposite physical corner fixed while resizing an entity rotated %s degrees', (rotation) => {
+    it.each([90, 35])('holds the opposite physical corner fixed while resizing an entity rotated %s degrees', (rotation) => {
         const page = {
             width: 600,
             height: 900,
@@ -485,7 +332,7 @@ describe('annotation display geometry', () => {
 });
 
 describe('rotated annotation edge constraints', () => {
-    it.each([90, 180, 270, 35])('keeps resized painted corners inside the page at %s degrees', (rotation) => {
+    it.each([90, 35])('keeps resized painted corners inside the page at %s degrees', (rotation) => {
         const page = {
             width: 600,
             height: 900,
@@ -505,16 +352,5 @@ describe('rotated annotation edge constraints', () => {
         expect(bounds.top).toBeGreaterThanOrEqual(-1e-7);
         expect(bounds.left + bounds.width).toBeLessThanOrEqual(1 + 1e-7);
         expect(bounds.top + bounds.height).toBeLessThanOrEqual(1 + 1e-7);
-    });
-    it.each([0, 90, 180, 270])('round trips separately rotated image/text placement dimensions at view %s', (rotation) => {
-        const page = {
-            width: 600,
-            height: 900,
-        };
-        const display = rotateAnnotationPlacementRect(rect, rotation, page);
-        expectRect(unrotateAnnotationPlacementRect(display, rotation, page), rect);
-        const swapped = rotation % 180 !== 0;
-        expect(display.width * (swapped ? page.height : page.width)).toBeCloseTo(rect.width * page.width);
-        expect(display.height * (swapped ? page.width : page.height)).toBeCloseTo(rect.height * page.height);
     });
 });

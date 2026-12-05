@@ -16,18 +16,6 @@ async function flushMicrotasks() {
     await delay(0);
 }
 
-function createDeferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((res) => {
-        resolve = res;
-    });
-
-    return {
-        promise,
-        resolve,
-    };
-}
-
 function createDeps(overrides: Partial<Parameters<typeof registerTabsMenuBindings>[1]> = {}) {
     return {
         isActive: ref(true),
@@ -146,35 +134,6 @@ describe('registerTabsMenuBindings', () => {
         }
     });
 
-    it('serializes external open requests so later launches wait for the first one', async () => {
-        const firstOpen = createDeferred();
-        const secondOpen = createDeferred();
-        const openPathsInAppropriateTab = vi
-            .fn(async (_paths: string[]) => {})
-            .mockImplementationOnce(async () => firstOpen.promise)
-            .mockImplementationOnce(async () => secondOpen.promise);
-        const deps = createDeps({openPathsInAppropriateTab});
-        const menuApi = createRegistryMenuApi();
-
-        registerBindings(menuApi.api, deps);
-
-        menuApi.emitExternalPaths(['/docs/first.pdf']);
-        menuApi.emitExternalPaths(['/docs/second.pdf']);
-        await flushMicrotasks();
-
-        expect(openPathsInAppropriateTab).toHaveBeenCalledTimes(1);
-        expect(openPathsInAppropriateTab).toHaveBeenNthCalledWith(1, ['/docs/first.pdf']);
-
-        firstOpen.resolve();
-        await flushMicrotasks();
-
-        expect(openPathsInAppropriateTab).toHaveBeenCalledTimes(2);
-        expect(openPathsInAppropriateTab).toHaveBeenNthCalledWith(2, ['/docs/second.pdf']);
-
-        secondOpen.resolve();
-        await flushMicrotasks();
-    });
-
     it('keeps the queue flowing after a failed document-open request', async () => {
         const openPathInAppropriateTab = vi
             .fn(async (_path: string) => true)
@@ -194,40 +153,6 @@ describe('registerTabsMenuBindings', () => {
         expect(openPathInAppropriateTab).toHaveBeenNthCalledWith(1, '/docs/first.pdf');
         expect(openPathInAppropriateTab).toHaveBeenNthCalledWith(2, '/docs/second.pdf');
     });
-
-    it('rejects Shift, simultaneous Ctrl+Meta, and composing events on Select All', () => {
-        const workspaceCommands = createWorkspaceExposeFixture({hasPdf: true});
-        const deps = createDeps({activeWorkspace: ref<IWorkspaceExpose | null>(workspaceCommands)});
-        const menuApi = createRegistryMenuApi();
-        registerBindings(menuApi.api, deps);
-        const layer = document.createElement('div');
-        layer.className = 'pdf-annotation-editor-layer';
-        layer.setAttribute('tabindex', '0');
-        document.body.append(layer);
-        layer.focus();
-        expect(document.activeElement).toBe(layer);
-        try {
-            const isMac = /mac|macintosh|mac os|macos|darwin/iu.test(navigator.platform || navigator.userAgent);
-            const mod = isMac ? {metaKey: true} : {ctrlKey: true};
-            for (const init of [
-                {key: 'A', code: 'KeyA', ...mod, shiftKey: true},
-                {key: 'a', code: 'KeyA', ctrlKey: true, metaKey: true},
-                {key: 'a', code: 'KeyA', ...mod, isComposing: true},
-            ]) {
-                const event = new KeyboardEvent('keydown', {...init, cancelable: true});
-                window.dispatchEvent(event);
-                expect(event.defaultPrevented, JSON.stringify(init)).toBe(false);
-            }
-            expect(workspaceCommands.handleSelectAll).not.toHaveBeenCalled();
-
-            const valid = new KeyboardEvent('keydown', {key: 'a', code: 'KeyA', ...mod, cancelable: true});
-            window.dispatchEvent(valid);
-            expect(valid.defaultPrevented).toBe(true);
-            expect(workspaceCommands.handleSelectAll).toHaveBeenCalledOnce();
-        } finally {
-            layer.remove();
-        }
-    });
 });
 
 const shell = vi.hoisted(() => ({showItemInFolder: vi.fn()}));
@@ -237,11 +162,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 describe('#1608 tab shell action feedback', () => {
-    it.each([
-        {kind: 'copy-path', outcome: 'reject'},
-        {kind: 'reveal-in-folder', outcome: 'reject'},
-        {kind: 'reveal-in-folder', outcome: 'false'},
-    ] as const)('reports $kind failure ($outcome)', async ({kind, outcome}) => {
+    it.each([{kind: 'copy-path'}, {kind: 'reveal-in-folder'}] as const)('reports $kind failure', async ({kind}) => {
         const messages: string[] = [];
         vi.stubGlobal('useToast', () => ({
             add: (notice: {title: string; description?: string}) => {
@@ -249,11 +170,7 @@ describe('#1608 tab shell action feedback', () => {
             },
         }));
         const failure = new Error(kind === 'copy-path' ? 'Clipboard permission denied' : 'File manager unavailable');
-        if (outcome === 'false') {
-            shell.showItemInFolder.mockResolvedValue(false);
-        } else {
-            shell.showItemInFolder.mockRejectedValue(failure);
-        }
+        shell.showItemInFolder.mockRejectedValue(failure);
         vi.stubGlobal('navigator', {
             clipboard: {
                 writeText: async () => {

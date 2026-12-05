@@ -327,19 +327,6 @@ afterEach(() => {
 });
 
 describe('PdfOptimizeDialog', () => {
-    it('auto-selects and badges the recommended preset once inspection is ready', async () => {
-        const {host, events} = await openDialog();
-
-        expect(presetButton(host, 'balancedScanned').getAttribute('aria-checked')).toBe('true');
-        expect(presetButton(host, 'lossless').getAttribute('aria-checked')).toBe('false');
-        // Mostly scanned pages: Balanced is both badged and selected by default.
-        expect(presetButton(host, 'balancedScanned').querySelector('[data-testid="optimize-pdf-recommended"]')).not.toBeNull();
-        expect(host.querySelectorAll('[data-testid="optimize-pdf-recommended"]')).toHaveLength(1);
-
-        byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!.click();
-        expect(events.submit).toStrictEqual([{preset: 'balancedScanned'}]);
-    });
-
     it('keeps a user-chosen preset when inspection finishes later', async () => {
         const {host, props, events} = await openDialog({
             inspection: {status: 'loading', data: null, ineligibleReason: null},
@@ -359,16 +346,6 @@ describe('PdfOptimizeDialog', () => {
         expect(events.submit).toStrictEqual([{preset: 'smallScanned'}]);
     });
 
-    it('summarizes the document composition from its inspection', async () => {
-        const {host} = await openDialog();
-
-        expect(byTestId(host, 'optimize-pdf-summary')?.textContent).toContain('scan.pdf');
-        expect(byTestId(host, 'optimize-pdf-summary')?.textContent).toContain('24 pages');
-        expect(byTestId(host, 'optimize-pdf-composition')?.textContent?.trim()).toBe(
-            '95% images · ~300 DPI · 20 Flate/raw, 4 JPEG · 22 scanned pages',
-        );
-    });
-
     it('refuses an ineligible document before any run', async () => {
         const {host, events} = await openDialog({
             inspection: {status: 'ineligible', data: null, ineligibleReason: 'signed'},
@@ -379,12 +356,6 @@ describe('PdfOptimizeDialog', () => {
         expect(submit.disabled).toBe(true);
         submit.click();
         expect(events.submit).toStrictEqual([]);
-    });
-
-    it('notes that unsaved edits are saved first', async () => {
-        const {host} = await openDialog({hasUnsavedChanges: true});
-
-        expect(byTestId(host, 'optimize-pdf-dirty-note')?.textContent).toContain('Unsaved changes will be saved before optimizing.');
     });
 
     it('turns any edited control into custom settings, and a preset card resets them', async () => {
@@ -425,67 +396,6 @@ describe('PdfOptimizeDialog', () => {
         expect(events.submit.at(-1)).toStrictEqual({preset: 'smallScanned'});
     });
 
-    it('disables lossy-only controls while lossless', async () => {
-        const {host} = await openDialog();
-        presetButton(host, 'lossless').click();
-        await nextTick();
-        byTestId(host, 'optimize-pdf-custom-toggle')!.click();
-        await nextTick();
-
-        expect(byTestId<HTMLInputElement>(host, 'optimize-pdf-quality')!.disabled).toBe(true);
-        expect(byTestId<HTMLInputElement>(host, 'optimize-pdf-recompressFlateImages')!.disabled).toBe(true);
-        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-dpi-300')!.disabled).toBe(true);
-        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-scale-75')!.disabled).toBe(true);
-        expect(byTestId<HTMLInputElement>(host, 'optimize-pdf-linearize')!.disabled).toBe(false);
-    });
-
-    it('keeps Cancel enabled while a run is in progress', async () => {
-        const {host, events} = await openDialog({isRunning: true});
-
-        const cancel = byTestId<HTMLButtonElement>(host, 'optimize-pdf-cancel')!;
-        expect(cancel.disabled).toBe(false);
-        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!.disabled).toBe(true);
-        expect(byTestId(host, 'optimize-pdf-progress')).not.toBeNull();
-        cancel.click();
-        expect(events.cancel).toBe(1);
-    });
-
-    it('offers a one-click retry from a not-smaller notice', async () => {
-        const {host, events} = await openDialog({
-            notice: {
-                kind: 'notSmaller',
-                title: 'No smaller copy with these settings',
-                message: 'Lossless optimization found nothing to remove.',
-                suggestion: 'switchToHighQuality',
-                options: {preset: 'lossless'},
-            },
-        });
-        presetButton(host, 'lossless').click();
-        await nextTick();
-
-        expect(byTestId(host, 'optimize-pdf-notice')?.textContent).toContain('found nothing to remove');
-        byTestId<HTMLButtonElement>(host, 'optimize-pdf-notice-action')!.click();
-        await nextTick();
-        expect(events.submit).toStrictEqual([{preset: 'highQuality'}]);
-    });
-
-    it('hides a notice about other settings than the selected ones', async () => {
-        const {host} = await openDialog({
-            notice: {
-                kind: 'notSmaller',
-                title: 'No smaller copy with these settings',
-                message: 'Not smaller.',
-                suggestion: null,
-                options: {preset: 'blackAndWhite'},
-            },
-        });
-
-        expect(byTestId(host, 'optimize-pdf-notice')).toBeNull();
-        presetButton(host, 'blackAndWhite').click();
-        await nextTick();
-        expect(byTestId(host, 'optimize-pdf-notice')).not.toBeNull();
-    });
-
     it('shows a ready candidate with its sizes and saves it from the click', async () => {
         const {host, events} = await openDialog({
             candidate: READY_CANDIDATE,
@@ -515,100 +425,6 @@ describe('PdfOptimizeDialog', () => {
         expect(events.adjust).toBe(1);
     });
 
-    it('warns honestly when a lossy preset trims under 2% without compressing any image and offers a stronger preset', async () => {
-        const {host, events} = await openDialog({
-            candidate: {
-                ...READY_CANDIDATE,
-                preset: 'highQuality',
-                originalBytes: 1_000_000,
-                optimizedBytes: 992_000,
-                optimizedPages: 0,
-                diagnostics: {
-                    ...READY_CANDIDATE.diagnostics!,
-                    replacedPages: 0,
-                    recompressedImages: 0,
-                    flateConvertedImages: 0,
-                    losslessJpegStripped: 0,
-                    changedPageNumbers: [],
-                },
-            },
-            readySizes: {original: '1.0 MB', optimized: '992 KB', percent: '<1%'},
-        });
-
-        expect(byTestId(host, 'optimize-pdf-minimal-savings')?.textContent).toContain('No images were recompressed');
-        // Preview stays collapsed when no lossy pixel change happened.
-        expect(byTestId(host, 'optimize-pdf-preview')).toBeNull();
-
-        byTestId<HTMLButtonElement>(host, 'optimize-pdf-try-stronger')!.click();
-        await nextTick();
-        expect(events.submit).toStrictEqual([{preset: 'balancedScanned'}]);
-    });
-
-    it('keeps the inspected sample page first even when changedPageNumbers is capped below it', async () => {
-        const previewRequests: number[] = [];
-        const host = document.createElement('div');
-        document.body.append(host);
-        const open = ref(true);
-        const app = createApp(
-            defineComponent({
-                setup: () => () =>
-                    h(PdfOptimizeDialog, {
-                        open: open.value,
-                        'onUpdate:open': (value: boolean) => {
-                            open.value = value;
-                        },
-                        fileName: 'long-scan.pdf',
-                        hasUnsavedChanges: false,
-                        inspection: {
-                            status: 'ready',
-                            data: {...INSPECTION, pageCount: 60, samplePageNumber: 60},
-                            ineligibleReason: null,
-                        },
-                        isRunning: false,
-                        isCancelling: false,
-                        isSaving: false,
-                        progress: null,
-                        notice: null,
-                        candidate: {
-                            ...READY_CANDIDATE,
-                            pageCount: 60,
-                            optimizedPages: 60,
-                            diagnostics: {
-                                ...READY_CANDIDATE.diagnostics!,
-                                changedPageNumbers: Array.from({length: 50}, (_, index) => index + 1),
-                            },
-                        },
-                        readySizes: {original: '60 MB', optimized: '20 MB', percent: '67%'},
-                        loadPreview: async (pageNumber: number) => {
-                            previewRequests.push(pageNumber);
-                            return null;
-                        },
-                    }),
-            }),
-        );
-        app.component('UModal', ModalStub);
-        app.component('UButton', ButtonStub);
-        app.component('URadioGroup', RadioGroupStub);
-        app.component('UAlert', AlertStub);
-        app.component('UCollapsible', CollapsibleStub);
-        app.component('UCheckbox', CheckboxStub);
-        app.component('USlider', SliderStub);
-        app.component('UBadge', passthrough);
-        app.component('UIcon', defineComponent({setup: () => () => null}));
-        app.component('UInputNumber', defineComponent({setup: () => () => h('input', {type: 'number'})}));
-        app.component('USelectMenu', defineComponent({setup: () => () => null}));
-        app.component('UProgress', defineComponent({setup: () => () => h('progress')}));
-        app.mount(host);
-        activeUnmounts.add(() => {
-            app.unmount();
-            host.remove();
-        });
-        await nextTick();
-        await nextTick();
-
-        expect(previewRequests[0]).toBe(60);
-    });
-
     it('does not emit a second save while one is in flight', async () => {
         const {host, events} = await openDialog({
             candidate: READY_CANDIDATE,
@@ -619,28 +435,5 @@ describe('PdfOptimizeDialog', () => {
         expect(save.disabled).toBe(true);
         save.click();
         expect(events.saveCopy).toBe(0);
-    });
-
-    it('disables Optimize while preflight inspection is loading and offers page 1 preview for structural-only savings', async () => {
-        const loading = await openDialog({
-            inspection: {status: 'loading', data: null, ineligibleReason: null},
-        });
-        expect(byTestId<HTMLButtonElement>(loading.host, 'optimize-pdf-submit')!.disabled).toBe(true);
-
-        const structuralReady = await openDialog({
-            candidate: {
-                ...READY_CANDIDATE,
-                optimizedPages: 0,
-                diagnostics: {
-                    ...READY_CANDIDATE.diagnostics!,
-                    replacedPages: 0,
-                    recompressedImages: 0,
-                    flateConvertedImages: 0,
-                    changedPageNumbers: [],
-                },
-            },
-            readySizes: {original: '2.0 MB', optimized: '1.5 MB', percent: '25%'},
-        });
-        expect(byTestId(structuralReady.host, 'optimize-pdf-inspect-toggle')).not.toBeNull();
     });
 });

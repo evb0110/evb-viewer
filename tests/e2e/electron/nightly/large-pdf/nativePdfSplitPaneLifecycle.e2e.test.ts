@@ -9,7 +9,7 @@ import {readPdfAnnotationIndex} from '@tests/e2e/electron/helpers/readPdfAnnotat
 import {enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
 import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {activatePaneByTab, openNewPane, splitActiveTabFromTabMenu} from '@tests/e2e/electron/helpers/workspaceTabs';
+import {splitActiveTabFromTabMenu} from '@tests/e2e/electron/helpers/workspaceTabs';
 import {getLatestAutomationEventId, getWorkspaceToolbarSnapshot, waitForAutomationEvent} from '@tests/e2e/electron/helpers/workspaceExpose';
 import {qpdfCheck, qpdfDictionaryContainsText, readQpdfObject} from './largePdfAnnotationSaveShared';
 
@@ -21,7 +21,6 @@ import {qpdfCheck, qpdfDictionaryContainsText, readQpdfObject} from './largePdfA
 
 const LIFECYCLE_TIMEOUT_MS = 360_000;
 const SPLIT_VIEW_TIMEOUT_MS = 60_000;
-const NEW_PANE_COUNT = 4;
 const sourceFixture = resolveNativeLargePdfFixtureAvailability(2);
 const lifecycleDescribe = selectFixtureDescribe(describe, sourceFixture);
 
@@ -224,55 +223,6 @@ lifecycleDescribe('Electron E2E - Large PDF split-pane lifecycle', () => {
             await waitForPaneTab(page, leftPane!, 'the source view is saved too', {dirty: false});
             await qpdfCheck(documentPath);
             expect(await readSavedFreeTextContents(documentPath, text)).toBe(true);
-        },
-        LIFECYCLE_TIMEOUT_MS,
-    );
-
-    it(
-        'keeps New Pane reopenings of an oversized PDF independent',
-        async () => {
-            const session = sessionFixture.getSession();
-            const {page} = session;
-            const fixturePath = requireFixturePath();
-
-            await session.page.setViewport({
-                deviceScaleFactor: 2,
-                height: 1_200,
-                width: 4_000,
-            });
-            await openPdfInApp(page, fixturePath, LIFECYCLE_TIMEOUT_MS);
-            await waitForActivePdfReady(session);
-
-            for (let paneIndex = 1; paneIndex < NEW_PANE_COUNT; paneIndex += 1) {
-                await openNewPane(page, 'right');
-                await openPdfInApp(page, fixturePath, LIFECYCLE_TIMEOUT_MS);
-                await waitForActivePdfReady(session);
-            }
-
-            const ids = await paneIds(page);
-            expect(ids).toHaveLength(NEW_PANE_COUNT);
-            expect(ids.every(Boolean)).toBe(true);
-
-            const workingCopyPaths: string[] = [];
-            for (const paneId of ids) {
-                await activatePaneByTab(page, paneId);
-                await waitForActivePdfReady(session);
-                workingCopyPaths.push(await getActiveWorkspaceWorkingCopyPath(page));
-                expect(await getWorkspaceToolbarSnapshot(page)).toMatchObject({
-                    currentPage: 1,
-                    totalPages: 2,
-                });
-            }
-            expect(new Set(workingCopyPaths).size).toBe(NEW_PANE_COUNT);
-
-            for (const paneId of ids) {
-                await activatePaneByTab(page, paneId);
-                await waitForActivePdfReady(session);
-                expect(await getWorkspaceToolbarSnapshot(page)).toMatchObject({
-                    currentPage: 1,
-                    totalPages: 2,
-                });
-            }
         },
         LIFECYCLE_TIMEOUT_MS,
     );

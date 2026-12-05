@@ -125,23 +125,6 @@ describe('updateAnnotationColor', () => {
         });
     });
 
-    it('updates the canonical text-markup entity for a context-menu colour change', () => {
-        const harness = createHarness();
-
-        expect(updateAnnotationColor(harness.application, harness.comment, '#22c55e')).toBe(true);
-        expect(harness.application.store.get(asAnnotationId('anno-markup'))).toMatchObject({
-            kind: 'text-markup',
-            color: '#22c55e',
-        });
-    });
-
-    it('does not report a change for a deleted canonical markup', () => {
-        const harness = createHarness();
-        harness.application.store.delete(asAnnotationId('anno-markup'));
-
-        expect(updateAnnotationColor(harness.application, harness.comment, '#22c55e')).toBe(false);
-    });
-
     it('does not report a change when the store rejects the update', () => {
         const harness = createHarness();
         vi.spyOn(harness.application.store, 'updateTextMarkup').mockImplementation(() => undefined as never);

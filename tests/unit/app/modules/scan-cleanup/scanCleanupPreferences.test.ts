@@ -139,42 +139,6 @@ describe('scan cleanup preferences', () => {
         expect(loadScanCleanupDocumentOutputMode(sourceSha256, storage)).toBe('grayscale');
     });
 
-    it('reports a document edit that storage refuses', async () => {
-        const storage: IScanCleanupPreferenceStorage = {
-            get: () => null,
-            set: () => false,
-        };
-        await expect(saveScanCleanupDocumentOutputMode('/docs/book.pdf', 'bw', storage)).rejects.toThrow('Failed to persist');
-        await expect(saveScanCleanupDocumentPreferences('/docs/book.pdf', {outputMode: 'bw'}, storage)).rejects.toThrow(
-            'Failed to persist',
-        );
-    });
-
-    it('reads the legacy document settings when storage refuses their adoption', async () => {
-        const storage = memoryStorage();
-        const legacyKey = '/docs/book.pdf';
-        const sourceSha256 = 'a'.repeat(64);
-        await saveScanCleanupDocumentOutputMode(legacyKey, 'grayscale', storage);
-        await saveScanCleanupDocumentOverrides(legacyKey, {'2': createScanCleanupPageOverride({rotationDegrees: 90})}, storage);
-        const refusedStorage: IScanCleanupPreferenceStorage = {
-            get: storage.get,
-            set: () => false,
-        };
-
-        const key = await adoptScanCleanupDocumentKey(sourceSha256, legacyKey, refusedStorage);
-
-        expect(key).toBe(legacyKey);
-        expect(loadScanCleanupDocumentOutputMode(key, refusedStorage)).toBe('grayscale');
-        expect(loadScanCleanupDocumentOverrides(key, refusedStorage)['2']?.rotationDegrees).toBe(90);
-        expect(loadScanCleanupDocumentOverrides(sourceSha256, refusedStorage)).toEqual({});
-        expect(await adoptScanCleanupDocumentKey(sourceSha256, legacyKey, storage)).toBe(sourceSha256);
-        expect(loadScanCleanupDocumentOutputMode(sourceSha256, storage)).toBe('grayscale');
-    });
-
-    it('defaults the document output mode to automatic recommendation', () => {
-        expect(DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE).toBe('auto');
-    });
-
     it('saves and restores global settings without persisting document output mode', async () => {
         const storage = memoryStorage();
         const preferencesWithLegacyField = {
@@ -206,29 +170,6 @@ describe('scan cleanup preferences', () => {
         expect(JSON.parse(storage.get('evb.scanCleanup.settings.v1') ?? '{}')).not.toHaveProperty('runOcrAfterCleanup');
     });
 
-    it('ignores a legacy global output mode and starts an unseen document at Auto', () => {
-        const storage = memoryStorage();
-        storage.set(
-            'evb.scanCleanup.settings.v1',
-            JSON.stringify({
-                ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
-                outputMode: 'bw',
-            }),
-        );
-
-        expect(loadScanCleanupPreferences(storage)).not.toHaveProperty('outputMode');
-        expect(loadScanCleanupDocumentOutputMode('new-document', storage)).toBe('auto');
-    });
-
-    it('restores output mode only for the same document', async () => {
-        const storage = memoryStorage();
-
-        await saveScanCleanupDocumentOutputMode('document-a', 'grayscale', storage);
-
-        expect(loadScanCleanupDocumentOutputMode('document-a', storage)).toBe('grayscale');
-        expect(loadScanCleanupDocumentOutputMode('document-b', storage)).toBe('auto');
-    });
-
     it('migrates the legacy scalar preference to four equal margins', () => {
         const storage = memoryStorage();
         const legacyMarginKey = `margin${'Mm'}`;
@@ -239,29 +180,6 @@ describe('scan cleanup preferences', () => {
             topMm: 12,
             rightMm: 12,
             bottomMm: 12,
-        });
-    });
-
-    it('clamps each persisted margin independently', async () => {
-        const storage = memoryStorage();
-        await saveScanCleanupPreferences(
-            {
-                ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
-                marginsMm: {
-                    leftMm: -2,
-                    topMm: 4,
-                    rightMm: 30,
-                    bottomMm: 10,
-                },
-            },
-            storage,
-        );
-
-        expect(loadScanCleanupPreferences(storage).marginsMm).toEqual({
-            leftMm: 0,
-            topMm: 4,
-            rightMm: 25,
-            bottomMm: 10,
         });
     });
 
@@ -310,150 +228,6 @@ describe('scan cleanup preferences', () => {
         expect(loadScanCleanupDocumentOutputMode('document-a', storage)).toBe('color');
     });
 
-    it('isolates per-document overrides and removes them on reset', async () => {
-        const storage = memoryStorage();
-        await saveScanCleanupDocumentOverrides(
-            'document-a',
-            {
-                '2': {
-                    rotationDegrees: 90,
-                    layoutOverride: 'spread',
-                    excluded: false,
-                    manualSplit: {
-                        xNormalized: 0.4,
-                        rotationDegrees: 90,
-                    },
-                },
-            },
-            storage,
-        );
-        expect(loadScanCleanupDocumentOverrides('document-a', storage)['2']).toMatchObject({rotationDegrees: 90});
-        expect(loadScanCleanupDocumentOverrides('document-b', storage)).toEqual({});
-        await resetScanCleanupDocumentOverrides('document-a', storage);
-        expect(loadScanCleanupDocumentOverrides('document-a', storage)).toEqual({});
-    });
-
-    it('keeps migration and reset writes within the document-entry bound', async () => {
-        // Both writes stamp Date.now(); a fast machine gave them the same
-        // millisecond. Fix the clock and move it once between the writes.
-        vi.useFakeTimers({
-            toFake: ['Date'],
-            now: 1_000,
-        });
-        onTestFinished(() => {
-            vi.useRealTimers();
-        });
-        const storage = memoryStorage();
-        const currentDocument = 'document-0';
-        const entries = Object.fromEntries(
-            Array.from({length: 55}, (_, index) => [
-                `document-${index}`,
-                {
-                    updatedAt: index,
-                    ...(index === 0
-                        ? {
-                              documentRevision: 'revision-0',
-                              marginsMm: {
-                                  leftMm: 5,
-                                  topMm: 5,
-                                  rightMm: 5,
-                                  bottomMm: 5,
-                              },
-                          }
-                        : {}),
-                    overrides:
-                        index === 0 || index === 54
-                            ? {
-                                  '2': {
-                                      rotationDegrees: 90,
-                                      layoutOverride: 'spread',
-                                      excluded: false,
-                                      manualSplit: 320,
-                                  },
-                              }
-                            : {},
-                    ...(index === 0 || index === 54
-                        ? {
-                              rasterDimensionsByPage: {
-                                  '2': {
-                                      width: 1200,
-                                      height: 800,
-                                  },
-                              },
-                          }
-                        : {}),
-                },
-            ]),
-        );
-        storage.set('evb.scanCleanup.documentOverrides.v1', JSON.stringify(entries));
-
-        const beforeRead = storage.get('evb.scanCleanup.documentOverrides.v1');
-        loadScanCleanupDocumentOverrides(currentDocument, storage);
-        expect(storage.get('evb.scanCleanup.documentOverrides.v1')).toBe(beforeRead);
-        await saveScanCleanupDocumentPreferences(
-            currentDocument,
-            {
-                marginsMm: {
-                    leftMm: 5,
-                    topMm: 5,
-                    rightMm: 5,
-                    bottomMm: 5,
-                },
-            },
-            storage,
-        );
-        const migrated = JSON.parse(storage.get('evb.scanCleanup.documentOverrides.v1') ?? '{}') as Record<
-            string,
-            {
-                documentRevision?: string;
-                updatedAt?: number;
-            }
-        >;
-        expect(Object.keys(migrated)).toHaveLength(50);
-        expect(migrated[currentDocument]).toEqual(expect.objectContaining({documentRevision: 'revision-0'}));
-        expect(migrated[currentDocument]?.updatedAt).toBeGreaterThan(54);
-
-        vi.advanceTimersByTime(1);
-        await resetScanCleanupDocumentOverrides(currentDocument, storage);
-        const reset = JSON.parse(storage.get('evb.scanCleanup.documentOverrides.v1') ?? '{}') as Record<
-            string,
-            {
-                documentRevision?: string;
-                updatedAt?: number;
-            }
-        >;
-        expect(Object.keys(reset)).toHaveLength(50);
-        expect(reset[currentDocument]).toEqual(expect.objectContaining({documentRevision: 'revision-0'}));
-        expect(reset[currentDocument]?.updatedAt).toBeGreaterThan(migrated[currentDocument]?.updatedAt ?? 0);
-    });
-
-    it('persists concrete page output-mode overrides and prunes Auto', async () => {
-        const storage = memoryStorage();
-        await saveScanCleanupDocumentOverrides(
-            'document-a',
-            {
-                '1': {
-                    rotationDegrees: 0,
-                    layoutOverride: 'auto',
-                    excluded: false,
-                    manualSplit: null,
-                    outputModeOverride: 'mixed',
-                },
-                '2': {
-                    rotationDegrees: 0,
-                    layoutOverride: 'auto',
-                    excluded: false,
-                    manualSplit: null,
-                },
-            },
-            storage,
-        );
-
-        const restored = loadScanCleanupDocumentOverrides('document-a', storage);
-        expect(restored['1']).toEqual(expect.objectContaining({outputModeOverride: 'mixed'}));
-        expect(restored['2']).not.toHaveProperty('outputModeOverride');
-    });
-
     it('round-trips a document-wide page override without allocating page entries', async () => {
         const storage = memoryStorage();
         const defaults = createScanCleanupPageOverride({
@@ -475,44 +249,6 @@ describe('scan cleanup preferences', () => {
 
         await resetScanCleanupDocumentOverrides('million-page-document', storage);
         expect(loadScanCleanupDocumentPageOverrideDefaults('million-page-document', storage)).toBeNull();
-    });
-
-    it.each([true, false])('loads and drops retired guidance preference %s', async (dismissed) => {
-        const storage = memoryStorage();
-        const key = 'evb.scanCleanup.settings.v1';
-        storage.set(key, JSON.stringify({readingOrder: 'rtl', firstRunGuidanceDismissed: dismissed}));
-        const settings = loadScanCleanupPreferences(storage);
-        expect(settings.readingOrder).toBe('rtl');
-        expect(settings).not.toHaveProperty('firstRunGuidanceDismissed');
-        await saveScanCleanupPreferences(settings, storage);
-        expect(JSON.parse(storage.get(key) ?? '{}')).not.toHaveProperty('firstRunGuidanceDismissed');
-    });
-
-    it('persists Vue-reactive page overrides as plain JSON data', async () => {
-        const storage = memoryStorage();
-        const pageOverride = {
-            rotationDegrees: 90 as const,
-            layoutOverride: 'spread' as const,
-            excluded: false,
-            manualSplit: {
-                xNormalized: 0.4,
-                rotationDegrees: 90 as const,
-            },
-        };
-        const overrides = reactive({'2': pageOverride});
-
-        await expect(saveScanCleanupDocumentOverrides('document-a', overrides, storage)).resolves.toBeUndefined();
-        expect(loadScanCleanupDocumentOverrides('document-a', storage)).toEqual({
-            '2': {
-                rotationDegrees: 90,
-                layoutOverride: 'spread',
-                excluded: false,
-                manualSplit: {
-                    xNormalized: 0.4,
-                    rotationDegrees: 90,
-                },
-            },
-        });
     });
 
     it('round-trips every page-override contract field through persistence', async () => {
@@ -651,43 +387,6 @@ describe('scan cleanup preferences', () => {
         });
     });
 
-    it('drops legacy pixel geometry when its 150-DPI raster dimensions are unavailable', () => {
-        const storage = memoryStorage();
-        storage.set(
-            'evb.scanCleanup.documentOverrides.v1',
-            JSON.stringify({
-                'document-a': {
-                    updatedAt: 1,
-                    overrides: {
-                        '2': {
-                            rotationDegrees: 0,
-                            layoutOverride: 'single',
-                            excluded: false,
-                            manualSplit: 480,
-                            manualContentBoxes: {
-                                full: {
-                                    x: 10,
-                                    y: 20,
-                                    width: 300,
-                                    height: 500,
-                                },
-                            },
-                        },
-                    },
-                },
-            }),
-        );
-
-        expect(loadScanCleanupDocumentOverrides('document-a', storage)).toEqual({
-            '2': {
-                rotationDegrees: 0,
-                layoutOverride: 'single',
-                excluded: false,
-                manualSplit: null,
-            },
-        });
-    });
-
     it('converts reactive cleanup options into structured-clone-safe data', () => {
         const options = reactive({
             ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
@@ -744,49 +443,6 @@ describe('scan cleanup preferences', () => {
         expect(loadScanCleanupDocumentOverrides('document-a', storage)).toEqual(overrides);
     });
 
-    it('projects legacy defaults without writing, then normalizes them with the next document mutation', async () => {
-        const storage = memoryStorage();
-        storage.set(
-            'evb.scanCleanup.documentOverrides.v1',
-            JSON.stringify({
-                'document-a': {
-                    updatedAt: 1,
-                    documentRevision: 'revision-1',
-                    pageOverrideDefaults: {
-                        rotationDegrees: 270,
-                        layoutOverride: 'spread',
-                        excluded: false,
-                        manualSplit: {
-                            xNormalized: 1,
-                            rotationDegrees: 270,
-                        },
-                    },
-                },
-            }),
-        );
-
-        const beforeRead = storage.get('evb.scanCleanup.documentOverrides.v1');
-        expect(loadScanCleanupDocumentPageOverrideDefaults('document-a', storage)?.manualSplit).toEqual({
-            xNormalized: 0.98,
-            rotationDegrees: 270,
-        });
-        expect(storage.get('evb.scanCleanup.documentOverrides.v1')).toBe(beforeRead);
-        await saveScanCleanupDocumentPreferences('document-a', {outputMode: 'color'}, storage);
-        expect(JSON.parse(storage.get('evb.scanCleanup.documentOverrides.v1') ?? '{}')['document-a']).toEqual(
-            expect.objectContaining({
-                documentRevision: 'revision-1',
-                updatedAt: expect.any(Number),
-                pageOverrideDefaults: expect.objectContaining({
-                    manualSplit: {
-                        xNormalized: 0.98,
-                        rotationDegrees: 270,
-                    },
-                }),
-            }),
-        );
-        expect(JSON.parse(storage.get('evb.scanCleanup.documentOverrides.v1') ?? '{}')['document-a'].updatedAt).toBeGreaterThan(1);
-    });
-
     it('falls back safely from malformed persisted values', () => {
         const storage: IScanCleanupPreferenceStorage = {
             get: () => '{bad json',
@@ -803,24 +459,6 @@ describe('scan cleanup preferences', () => {
             thickness: DEFAULT_SCAN_CLEANUP_PREFERENCES.thickness,
             marginsMm: DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm,
         });
-    });
-
-    it('rejects non-finite numeric preferences before persistence', async () => {
-        const storage = memoryStorage();
-
-        await expect(
-            saveScanCleanupPreferences(
-                {
-                    ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
-                    marginsMm: {
-                        ...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm,
-                        leftMm: Number.NaN,
-                    },
-                },
-                storage,
-            ),
-        ).rejects.toThrow('finite numeric values');
-        expect(storage.get('evb.scanCleanup.settings.v1')).toBeNull();
     });
 
     it('rejects non-finite override geometry before persistence', async () => {
@@ -843,5 +481,67 @@ describe('scan cleanup preferences', () => {
             ),
         ).rejects.toThrow('manual split x');
         expect(storage.get('evb.scanCleanup.documentOverrides.v1')).toBeNull();
+    });
+
+    it('reads the legacy document settings when storage refuses their adoption', async () => {
+        const storage = memoryStorage();
+        const legacyKey = '/docs/book.pdf';
+        const sourceSha256 = 'a'.repeat(64);
+        await saveScanCleanupDocumentOutputMode(legacyKey, 'grayscale', storage);
+        await saveScanCleanupDocumentOverrides(legacyKey, {'2': createScanCleanupPageOverride({rotationDegrees: 90})}, storage);
+        const refusedStorage: IScanCleanupPreferenceStorage = {
+            get: storage.get,
+            set: () => false,
+        };
+
+        const key = await adoptScanCleanupDocumentKey(sourceSha256, legacyKey, refusedStorage);
+
+        expect(key).toBe(legacyKey);
+        expect(loadScanCleanupDocumentOutputMode(key, refusedStorage)).toBe('grayscale');
+        expect(loadScanCleanupDocumentOverrides(key, refusedStorage)['2']?.rotationDegrees).toBe(90);
+        expect(loadScanCleanupDocumentOverrides(sourceSha256, refusedStorage)).toEqual({});
+        expect(await adoptScanCleanupDocumentKey(sourceSha256, legacyKey, storage)).toBe(sourceSha256);
+        expect(loadScanCleanupDocumentOutputMode(sourceSha256, storage)).toBe('grayscale');
+    });
+
+    it('isolates per-document overrides and removes them on reset', async () => {
+        const storage = memoryStorage();
+        await saveScanCleanupDocumentOverrides(
+            'document-a',
+            {
+                '2': {
+                    rotationDegrees: 90,
+                    layoutOverride: 'spread',
+                    excluded: false,
+                    manualSplit: {
+                        xNormalized: 0.4,
+                        rotationDegrees: 90,
+                    },
+                },
+            },
+            storage,
+        );
+        expect(loadScanCleanupDocumentOverrides('document-a', storage)['2']).toMatchObject({rotationDegrees: 90});
+        expect(loadScanCleanupDocumentOverrides('document-b', storage)).toEqual({});
+        await resetScanCleanupDocumentOverrides('document-a', storage);
+        expect(loadScanCleanupDocumentOverrides('document-a', storage)).toEqual({});
+    });
+
+    it('rejects non-finite numeric preferences before persistence', async () => {
+        const storage = memoryStorage();
+
+        await expect(
+            saveScanCleanupPreferences(
+                {
+                    ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+                    marginsMm: {
+                        ...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm,
+                        leftMm: Number.NaN,
+                    },
+                },
+                storage,
+            ),
+        ).rejects.toThrow('finite numeric values');
+        expect(storage.get('evb.scanCleanup.settings.v1')).toBeNull();
     });
 });

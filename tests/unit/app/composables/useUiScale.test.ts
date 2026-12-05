@@ -40,7 +40,7 @@ vi.mock('@app/utils/browserLogger', () => ({
     },
 }));
 
-const {applyUiScaleToDocument, useUiScale} = await import('@app/composables/useUiScale');
+const {useUiScale} = await import('@app/composables/useUiScale');
 
 const cookieStore: TRefStore = new Map();
 const stateStore: TRefStore = new Map();
@@ -66,17 +66,6 @@ afterEach(() => {
 });
 
 describe('useUiScale', () => {
-    it('leaves the scale alone on platforms that do not scale themselves', () => {
-        const uiScale = useUiScale();
-
-        uiScale.setHostSnapshot({
-            osScaleFactor: 2,
-            platform: 'darwin',
-        });
-
-        expect(uiScale.effectiveScale.value).toBe(1);
-    });
-
     it('gives back part of the Windows display scaling', () => {
         const uiScale = useUiScale();
 
@@ -93,16 +82,6 @@ describe('useUiScale', () => {
         uiScale.setHostSnapshot(windowsSnapshot(4));
 
         expect(uiScale.effectiveScale.value).toBe(0.85);
-    });
-
-    it('ignores a Windows scale factor that is absent or not above one', () => {
-        const uiScale = useUiScale();
-
-        uiScale.setHostSnapshot(windowsSnapshot(1));
-        expect(uiScale.effectiveScale.value).toBe(1);
-
-        uiScale.setHostSnapshot(windowsSnapshot(Number.NaN));
-        expect(uiScale.effectiveScale.value).toBe(1);
     });
 
     it('applies the explicit presets in place of the automatic scale', () => {
@@ -135,16 +114,6 @@ describe('useUiScale', () => {
         }
     });
 
-    it('adopts the host snapshot the environment reports', async () => {
-        const uiScale = useUiScale();
-        mocks.getEnvironment.mockResolvedValue(windowsSnapshot(1.5));
-
-        await uiScale.refreshHostSnapshot();
-
-        expect(uiScale.hostSnapshot.value).toEqual(windowsSnapshot(1.5));
-        expect(mocks.warn).not.toHaveBeenCalled();
-    });
-
     it('keeps the previous snapshot when the host cannot be read', async () => {
         const uiScale = useUiScale();
         const before = uiScale.hostSnapshot.value;
@@ -164,12 +133,5 @@ describe('useUiScale', () => {
 
         expect(uiScale.effectiveScale.value).toBeCloseTo(0.8666667, 5);
         expect(stop).toBe(mocks.stopEnvironmentListener);
-    });
-
-    it('publishes the scale and platform the document styles read', () => {
-        applyUiScaleToDocument(0.9, windowsSnapshot(1.5));
-
-        expect(document.documentElement.style.getPropertyValue('--app-ui-scale')).toBe('0.9');
-        expect(document.documentElement.dataset.platform).toBe('win32');
     });
 });

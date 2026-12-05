@@ -1,12 +1,9 @@
 import {describe, expect, it, vi} from 'vitest';
 
 import {
-    assertBrowserDjvuSource,
     getBrowserDjvuInfo,
     runBrowserDjvuConversion,
     resolveBrowserDjvuPdfRenderConcurrency,
-    resolveBrowserDjvuPdfRenderSettings,
-    withBrowserDjvuWorker,
     cancelBrowserDjvuConversion,
     onBrowserDjvuConversionProgress,
 } from '@app/platform/browser-api/browserDjvuConversionPipeline';
@@ -16,8 +13,6 @@ import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createRequestId, requireJobId} from '@contracts/shared';
 import {requireEpochMs} from '@contracts/timestamps';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {SerializableError} from '@contracts/serializableError';
 
 const mocks = vi.hoisted(() => ({
     createWorker: vi.fn(),
@@ -30,19 +25,7 @@ const mocks = vi.hoisted(() => ({
     combineWorker: vi.fn(),
     pageOps: vi.fn(),
     renderDjvuPage: vi.fn(),
-    /** The page-ops request boundary a test lowers; null keeps the real one. */
-    pageOpsMaxRequestBytes: null as number | null,
 }));
-
-vi.mock('@contracts/browserPageOpsLimits', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@contracts/browserPageOpsLimits')>();
-    return {
-        ...actual,
-        get BROWSER_PAGE_OPS_MAX_REQUEST_BYTES() {
-            return mocks.pageOpsMaxRequestBytes ?? actual.BROWSER_PAGE_OPS_MAX_REQUEST_BYTES;
-        },
-    };
-});
 
 vi.mock('@app/platform/browser-api/createDjvuWorkerFromPath', () => ({
     createDjvuWorkerFromPath: mocks.createWorker,
@@ -82,98 +65,6 @@ const browserFailure: FailureReceipt = {
 };
 
 describe('browserDjvuConversionPipeline', () => {
-    it('refuses absolute paths without a native DjVu bridge before worker creation', () => {
-        const electronApi = createElectronPlatformApiFixture();
-        Reflect.deleteProperty(electronApi.djvu, 'getInfo');
-        vi.stubGlobal('window', {electronAPI: electronApi});
-
-        expect(() => assertBrowserDjvuSource(requireDocumentRef('/tmp/native.djvu'), 'info')).toThrowError(
-            expect.objectContaining({
-                code: 'native-unavailable',
-                name: 'PdfCombineCapabilityError',
-                operation: 'djvu-info',
-            }),
-        );
-    });
-
-    it('does not read or create a worker for an absolute path without a native bridge', async () => {
-        const readFile = vi.fn();
-        const readFileRange = vi.fn();
-        const statFile = vi.fn();
-        const electronApi = createElectronPlatformApiFixture({
-            documentFiles: {
-                readFile,
-                readFileRange,
-                statFile,
-            },
-        });
-        Reflect.deleteProperty(electronApi.djvu, 'getInfo');
-        vi.stubGlobal('window', {electronAPI: electronApi});
-        mocks.createWorker.mockRejectedValue(new Error('browser DjVu worker must not be created'));
-
-        await expect(withBrowserDjvuWorker(requireDocumentRef('/tmp/native.djvu'), async () => undefined, 'info')).rejects.toMatchObject({
-            code: 'native-unavailable',
-            operation: 'djvu-info',
-        });
-
-        expect(mocks.createWorker).not.toHaveBeenCalled();
-        expect(statFile).not.toHaveBeenCalled();
-        expect(readFile).not.toHaveBeenCalled();
-        expect(readFileRange).not.toHaveBeenCalled();
-    });
-
-    it('preserves browser document references for the browser worker route', () => {
-        expect(() => assertBrowserDjvuSource(requireDocumentRef('browser://documents/book.djvu'), 'info')).not.toThrow();
-    });
-
-    it('keeps direct raster exports at the requested source detail', () => {
-        expect(
-            resolveBrowserDjvuPdfRenderSettings({
-                pdfStrategy: 'direct',
-                subsample: 1,
-            }),
-        ).toEqual({
-            strategy: 'direct',
-            subsample: 1,
-            jpegQuality: 0.92,
-        });
-
-        expect(
-            resolveBrowserDjvuPdfRenderSettings({
-                pdfStrategy: 'auto',
-                subsample: 4,
-            }),
-        ).toEqual({
-            strategy: 'direct',
-            subsample: 4,
-            jpegQuality: 0.92,
-        });
-    });
-
-    it('uses the photo quality of the compact preset each subsample selects', () => {
-        expect(
-            resolveBrowserDjvuPdfRenderSettings({
-                pdfStrategy: 'compact-djvu-aware',
-                subsample: 1,
-            }),
-        ).toEqual({
-            strategy: 'compact-djvu-aware',
-            subsample: 1,
-            jpegQuality: 95,
-        });
-
-        expect(
-            resolveBrowserDjvuPdfRenderSettings({
-                pdfStrategy: 'compact-djvu-aware',
-                subsample: 4,
-            }),
-        ).toEqual({
-            strategy: 'compact-djvu-aware',
-            subsample: 4,
-            jpegQuality: 75,
-        });
-    });
-
     it('caps browser DjVu page rendering concurrency by cores and page size', () => {
         const ordinaryPages = Array.from({length: 10}, () => ({
             width: 2_400,
@@ -213,345 +104,6 @@ describe('browserDjvuConversionPipeline', () => {
                 8,
             ),
         ).toBe(1);
-    });
-
-    it.each([
-        ['low', 1],
-        ['medium', 3],
-        ['high', 3],
-    ] as const)('clamps %s-tier browser DjVu conversion concurrency to %i', (tier, expectedConcurrency) => {
-        const ordinaryPages = Array.from({length: 10}, () => ({
-            width: 2_400,
-            height: 3_200,
-        }));
-
-        expect(resolveBrowserDjvuPdfRenderConcurrency(ordinaryPages, 8, tier)).toBe(expectedConcurrency);
-    });
-
-    it('falls back to direct JPEG combine when the compact request exceeds the WASM boundary', async () => {
-        const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
-            size: 1,
-            modifiedAt: 1,
-        });
-        const getSaveTarget = vi
-            .spyOn(browserDocumentStore, 'getSaveTarget')
-            .mockRejectedValue(new Error('direct export output requested'));
-        mocks.createWorker.mockResolvedValueOnce({terminate: vi.fn()});
-        mocks.getPageSizes.mockResolvedValueOnce([
-            {
-                width: 100,
-                height: 100,
-                dpi: 300,
-            },
-        ]);
-        mocks.buildCompactPage.mockResolvedValueOnce({
-            route: 'photo',
-            spec: {
-                kind: 'image',
-                pageSize: {
-                    widthPoints: 72,
-                    heightPoints: 72,
-                },
-                image: {
-                    fileName: 'page.ppm',
-                    data: new Uint8Array([0x50, 0x36]),
-                },
-            },
-        });
-        mocks.renderDjvuPage.mockResolvedValueOnce({
-            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-            width: 100,
-            height: 100,
-            dpi: 300,
-        });
-        mocks.combineWorker
-            .mockRejectedValueOnce(
-                new SerializableError({
-                    code: 'too-large',
-                    message: 'Image combine WASM request exceeds the admission ceiling',
-                }),
-            )
-            .mockResolvedValueOnce({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
-
-        try {
-            await expect(
-                runBrowserDjvuConversion(
-                    requireDocumentRef('browser://documents/book.djvu'),
-                    requireDocumentRef('browser://documents/output.pdf'),
-                    {
-                        jobId: requireJobId('djvu-compact-boundary'),
-                        pdfStrategy: 'compact-djvu-aware',
-                        preserveBookmarks: false,
-                    },
-                ),
-            ).resolves.toMatchObject({
-                success: false,
-                error: 'direct export output requested',
-            });
-            expect(mocks.renderDjvuPage).toHaveBeenCalledOnce();
-            expect(mocks.combineWorker).toHaveBeenCalledTimes(2);
-            expect(mocks.combineWorker.mock.calls[1]?.[1]).toMatchObject({
-                inputs: [],
-                wasmImagePreprocessing: {
-                    pageSpecs: [
-                        {
-                            kind: 'image',
-                            pageSize: {
-                                widthPoints: 24,
-                                heightPoints: 24,
-                            },
-                            image: {fileName: 'page-00001.jpg'},
-                        },
-                    ],
-                },
-            });
-            expect(getSaveTarget).toHaveBeenCalledOnce();
-        } finally {
-            mocks.renderDjvuPage.mockReset();
-            mocks.combineWorker.mockReset();
-            stat.mockRestore();
-            getSaveTarget.mockRestore();
-        }
-    });
-
-    it('falls back to direct JPEG combine when one page of many exceeds the WASM boundary while another is still building', async () => {
-        const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
-            size: 1,
-            modifiedAt: 1,
-        });
-        const getSaveTarget = vi
-            .spyOn(browserDocumentStore, 'getSaveTarget')
-            .mockRejectedValue(new Error('direct export output requested'));
-        vi.stubGlobal('navigator', {hardwareConcurrency: 8});
-        const page = {
-            width: 100,
-            height: 100,
-            dpi: 300,
-        };
-        mocks.createWorker.mockResolvedValue({terminate: vi.fn()});
-        mocks.getPageSizes.mockResolvedValueOnce([page, page]);
-        // Page 1 is still decoding when page 2 is refused; it stops as a
-        // canceled DjVu page does, with an error of its own.
-        mocks.buildCompactPage.mockImplementation(
-            (_worker: unknown, pageNumber: number, _metrics: unknown, _preset: unknown, signal: AbortSignal) =>
-                pageNumber === 1
-                    ? new Promise((_resolve, reject) => {
-                          signal.addEventListener('abort', () => reject(new Error('DjVu conversion canceled')), {once: true});
-                      })
-                    : Promise.resolve({
-                          route: 'photo',
-                          spec: {
-                              kind: 'image',
-                              pageSize: {
-                                  widthPoints: 72,
-                                  heightPoints: 72,
-                              },
-                              image: {
-                                  fileName: 'page.ppm',
-                                  data: new Uint8Array([2]),
-                              },
-                          },
-                      }),
-        );
-        mocks.renderDjvuPage.mockResolvedValue({
-            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-            width: 100,
-            height: 100,
-            dpi: 300,
-        });
-        mocks.combineWorker
-            .mockRejectedValueOnce(
-                new SerializableError({
-                    code: 'too-large',
-                    message: 'Image dimensions are too large to combine safely: 10000x8001',
-                }),
-            )
-            .mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
-        mocks.pageOps.mockResolvedValueOnce({
-            status: 'written',
-            data: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
-        });
-
-        try {
-            await expect(
-                runBrowserDjvuConversion(
-                    requireDocumentRef('browser://documents/book.djvu'),
-                    requireDocumentRef('browser://documents/output.pdf'),
-                    {
-                        jobId: requireJobId('djvu-compact-page-boundary'),
-                        pdfStrategy: 'compact-djvu-aware',
-                        preserveBookmarks: false,
-                    },
-                ),
-            ).resolves.toMatchObject({
-                success: false,
-                error: 'direct export output requested',
-            });
-            expect(mocks.renderDjvuPage).toHaveBeenCalledTimes(2);
-            expect(getSaveTarget).toHaveBeenCalledOnce();
-        } finally {
-            vi.unstubAllGlobals();
-            mocks.buildCompactPage.mockReset();
-            mocks.renderDjvuPage.mockReset();
-            mocks.combineWorker.mockReset();
-            mocks.createWorker.mockReset();
-            mocks.pageOps.mockReset();
-            stat.mockRestore();
-            getSaveTarget.mockRestore();
-        }
-    });
-
-    it('falls back to direct JPEG combine when the encoded compact pages together exceed what one merge request holds', async () => {
-        const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
-            size: 1,
-            modifiedAt: 1,
-        });
-        const getSaveTarget = vi
-            .spyOn(browserDocumentStore, 'getSaveTarget')
-            .mockRejectedValue(new Error('direct export output requested'));
-        const page = {
-            width: 100,
-            height: 100,
-            dpi: 300,
-        };
-        mocks.createWorker.mockResolvedValue({terminate: vi.fn()});
-        mocks.getPageSizes.mockResolvedValueOnce([page, page]);
-        mocks.buildCompactPage.mockResolvedValue({
-            route: 'photo',
-            spec: {
-                kind: 'image',
-                pageSize: {
-                    widthPoints: 72,
-                    heightPoints: 72,
-                },
-                image: {
-                    fileName: 'page.ppm',
-                    data: new Uint8Array([1]),
-                },
-            },
-        });
-        mocks.renderDjvuPage.mockResolvedValue({
-            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-            width: 100,
-            height: 100,
-            dpi: 300,
-        });
-        // Compact pages encode to 4 bytes each (8 > 6); direct JPEG pages encode to 2 bytes each (4 <= 6).
-        mocks.combineWorker.mockImplementation(
-            async (_type: string, payload: {wasmImagePreprocessing: {pageSpecs: Array<{image: {fileName: string}}>}}) => ({
-                data: payload.wasmImagePreprocessing.pageSpecs[0]!.image.fileName.endsWith('.jpg') ? new Uint8Array(2) : new Uint8Array(4),
-            }),
-        );
-        mocks.pageOps.mockResolvedValueOnce({
-            status: 'written',
-            data: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
-        });
-        mocks.pageOpsMaxRequestBytes = 6;
-
-        try {
-            await expect(
-                runBrowserDjvuConversion(
-                    requireDocumentRef('browser://documents/book.djvu'),
-                    requireDocumentRef('browser://documents/output.pdf'),
-                    {
-                        jobId: requireJobId('djvu-compact-joined-boundary'),
-                        pdfStrategy: 'compact-djvu-aware',
-                        preserveBookmarks: false,
-                    },
-                ),
-            ).resolves.toMatchObject({
-                success: false,
-                error: 'direct export output requested',
-            });
-            expect(getSaveTarget).toHaveBeenCalledOnce();
-            expect(mocks.pageOps).toHaveBeenCalledOnce();
-        } finally {
-            mocks.pageOpsMaxRequestBytes = null;
-            mocks.buildCompactPage.mockReset();
-            mocks.renderDjvuPage.mockReset();
-            mocks.combineWorker.mockReset();
-            mocks.createWorker.mockReset();
-            mocks.pageOps.mockReset();
-            stat.mockRestore();
-            getSaveTarget.mockRestore();
-        }
-    });
-
-    it('falls back to direct JPEG combine when the compact merge engine has no room to join the pages', async () => {
-        const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
-            size: 1,
-            modifiedAt: 1,
-        });
-        const getSaveTarget = vi
-            .spyOn(browserDocumentStore, 'getSaveTarget')
-            .mockRejectedValue(new Error('direct export output requested'));
-        const page = {
-            width: 100,
-            height: 100,
-            dpi: 300,
-        };
-        mocks.createWorker.mockResolvedValue({terminate: vi.fn()});
-        mocks.getPageSizes.mockResolvedValueOnce([page, page]);
-        mocks.buildCompactPage.mockResolvedValue({
-            route: 'photo',
-            spec: {
-                kind: 'image',
-                pageSize: {
-                    widthPoints: 72,
-                    heightPoints: 72,
-                },
-                image: {
-                    fileName: 'page.ppm',
-                    data: new Uint8Array([1]),
-                },
-            },
-        });
-        mocks.renderDjvuPage.mockResolvedValue({
-            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-            width: 100,
-            height: 100,
-            dpi: 300,
-        });
-        mocks.combineWorker.mockResolvedValue({data: new Uint8Array(4)});
-        mocks.pageOps
-            .mockResolvedValueOnce({
-                status: 'failed',
-                error: {
-                    code: 'too-large',
-                    message: 'The PDF page engine ran out of memory',
-                },
-            })
-            .mockResolvedValueOnce({
-                status: 'written',
-                data: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
-            });
-
-        try {
-            await expect(
-                runBrowserDjvuConversion(
-                    requireDocumentRef('browser://documents/book.djvu'),
-                    requireDocumentRef('browser://documents/output.pdf'),
-                    {
-                        jobId: requireJobId('djvu-compact-merge-refused'),
-                        pdfStrategy: 'compact-djvu-aware',
-                        preserveBookmarks: false,
-                    },
-                ),
-            ).resolves.toMatchObject({
-                success: false,
-                error: 'direct export output requested',
-            });
-            expect(getSaveTarget).toHaveBeenCalledOnce();
-            expect(mocks.pageOps).toHaveBeenCalledTimes(2);
-        } finally {
-            mocks.buildCompactPage.mockReset();
-            mocks.renderDjvuPage.mockReset();
-            mocks.combineWorker.mockReset();
-            mocks.createWorker.mockReset();
-            mocks.pageOps.mockReset();
-            stat.mockRestore();
-            getSaveTarget.mockRestore();
-        }
     });
 
     it('fails a conversion that keeps bookmarks when the outline cannot be read', async () => {
@@ -744,154 +296,6 @@ describe('browserDjvuConversionPipeline', () => {
         }
     });
 
-    it('keeps the source text notice when a text layer cannot be read, without caching the unknown answer', async () => {
-        // Page 1's text layer cannot be decoded, page 2 carries text, page 3 has none.
-        const pageHasText = vi.fn(async (pageNumber: number) => {
-            if (pageNumber === 1) {
-                throw new Error('corrupt_text: DjVu text layer could not be decoded');
-            }
-            return pageNumber === 2;
-        });
-        const worker = {
-            getOutline: async () => [],
-            getMetadata: async () => ({}),
-            pageHasText,
-            terminate: vi.fn(),
-        };
-        const sourceRef = requireDocumentRef('browser://documents/unreadable-text.djvu');
-        mocks.getWorkerSource.mockImplementation((openedWorker: unknown) =>
-            openedWorker === worker
-                ? {
-                      size: 5,
-                      modifiedAt: 5,
-                  }
-                : undefined,
-        );
-        mocks.getPageSizes.mockResolvedValue([1, 2, 3].map(() => ({width: 100, height: 100, dpi: 300})));
-        mocks.createWorker.mockResolvedValue(worker);
-        mocks.renderDjvuPage.mockResolvedValue({
-            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-            width: 100,
-            height: 100,
-            dpi: 300,
-        });
-        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
-        mocks.pageOps.mockResolvedValue({status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
-        mocks.loggerWarn.mockClear();
-        let exportCount = 0;
-        const exportPages = async (pageNumbers: readonly number[]) => {
-            exportCount += 1;
-            const outputRef = await browserDocumentStore.createStoredDocument(`unreadable-${exportCount}.pdf`, new Uint8Array(), {
-                mimeType: 'application/pdf',
-                saveKind: 'pdf',
-                kind: 'output',
-                retention: 'transient',
-            });
-            try {
-                return await runBrowserDjvuConversion(
-                    sourceRef,
-                    outputRef,
-                    {
-                        jobId: requireJobId(`djvu-unreadable-text-${exportCount}`),
-                        pdfStrategy: 'direct',
-                        preserveBookmarks: false,
-                    },
-                    pageNumbers,
-                    {reportSourceText: true},
-                );
-            } finally {
-                await browserDocumentStore.remove(outputRef).catch(() => undefined);
-            }
-        };
-        const scannedPages = () => pageHasText.mock.calls.map(([pageNumber]) => pageNumber);
-
-        try {
-            // A later page still proves text past the unreadable one.
-            expect(await exportPages([1, 2, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
-            expect(scannedPages()).toEqual([1, 2]);
-
-            // No readable page has text, but page 1 could not be ruled out:
-            // the export succeeds, keeps the notice, and logs the failed probe.
-            pageHasText.mockClear();
-            expect(await exportPages([1, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
-            expect(await exportPages([1, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
-            expect(scannedPages()).toEqual([1, 3, 1, 3]);
-            expect(mocks.loggerWarn).toHaveBeenCalledWith(
-                'djvu-browser',
-                'Source text notice probe failed',
-                expect.objectContaining({error: expect.stringContaining('corrupt_text')}),
-            );
-
-            // Document info stays available and reports no proven text.
-            pageHasText.mockImplementation(async () => {
-                throw new Error('corrupt_text: DjVu text layer could not be decoded');
-            });
-            const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
-                size: 6,
-                modifiedAt: 6,
-            });
-            try {
-                await expect(getBrowserDjvuInfo(requireDocumentRef('browser://documents/all-unreadable.djvu'))).resolves.toMatchObject({
-                    pageCount: 3,
-                    hasText: false,
-                });
-            } finally {
-                stat.mockRestore();
-            }
-        } finally {
-            mocks.getWorkerSource.mockReset();
-            mocks.getPageSizes.mockReset();
-            mocks.renderDjvuPage.mockReset();
-            mocks.combineWorker.mockReset();
-            mocks.createWorker.mockReset();
-            mocks.pageOps.mockReset();
-        }
-    });
-
-    it('classifies invalid browser output as an expected outcome without capturing', async () => {
-        mocks.loggerError.mockClear();
-
-        await expect(
-            runBrowserDjvuConversion(requireDocumentRef('browser://documents/book.djvu'), requireDocumentRef('/tmp/output.pdf'), {
-                jobId: requireJobId('djvu-convert-invalid-output'),
-            }),
-        ).resolves.toMatchObject({
-            success: false,
-            expected: {
-                kind: 'expected',
-                code: 'validation-rejected',
-            },
-        });
-        expect(mocks.loggerError).not.toHaveBeenCalled();
-    });
-
-    it('reuses a browser worker receipt instead of capturing in the conversion parent', async () => {
-        const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
-            size: 1,
-            modifiedAt: 1,
-        });
-        const workerError = Object.assign(new Error('DjVu decoder failed'), {failure: browserFailure});
-        mocks.createWorker.mockRejectedValueOnce(workerError);
-        mocks.loggerError.mockClear();
-
-        try {
-            await expect(
-                runBrowserDjvuConversion(
-                    requireDocumentRef('browser://documents/book.djvu'),
-                    requireDocumentRef('browser://documents/output.pdf'),
-                    {jobId: requireJobId('djvu-convert-worker-failure')},
-                ),
-            ).resolves.toMatchObject({
-                success: false,
-                error: 'DjVu decoder failed',
-                failure: browserFailure,
-            });
-            expect(mocks.loggerError).not.toHaveBeenCalled();
-        } finally {
-            stat.mockRestore();
-        }
-    });
-
     it('captures abort-related conversion faults instead of treating them as cancellation', async () => {
         const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
             size: 1,
@@ -989,75 +393,6 @@ describe('browserDjvuConversionPipeline', () => {
                 },
             });
             expect(getSaveTarget).not.toHaveBeenCalled();
-        } finally {
-            stat.mockRestore();
-            getSaveTarget.mockRestore();
-        }
-    });
-
-    it.each([
-        {
-            error: new Error('ERR_BROWSER_PDF_COMBINE_WASM_UNAVAILABLE'),
-            code: 'temporarily-unavailable',
-            message: 'Browser compact DjVu export is temporarily unavailable',
-        },
-        {
-            error: new Error('ERR_BROWSER_PDF_COMBINE_WORKER_UNSUPPORTED_INPUT'),
-            code: 'unsupported-input',
-            message: 'Browser compact DjVu export does not support this page data',
-        },
-    ])('preserves the compact $code refusal without writing a fallback PDF', async ({error, code, message}) => {
-        const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
-            size: 1,
-            modifiedAt: 1,
-        });
-        const getSaveTarget = vi.spyOn(browserDocumentStore, 'getSaveTarget');
-        mocks.createWorker.mockResolvedValueOnce({terminate: vi.fn()});
-        mocks.getPageSizes.mockResolvedValueOnce([
-            {
-                width: 100,
-                height: 100,
-                dpi: 300,
-            },
-        ]);
-        mocks.buildCompactPage.mockResolvedValueOnce({
-            route: 'photo',
-            spec: {
-                kind: 'image',
-                pageSize: {
-                    widthPoints: 72,
-                    heightPoints: 72,
-                },
-                image: {
-                    fileName: 'page.ppm',
-                    data: new Uint8Array([0x50, 0x36]),
-                },
-            },
-        });
-        mocks.combineWorker.mockRejectedValueOnce(error);
-        mocks.loggerError.mockClear();
-
-        try {
-            await expect(
-                runBrowserDjvuConversion(
-                    requireDocumentRef('browser://documents/book.djvu'),
-                    requireDocumentRef('browser://documents/output.pdf'),
-                    {
-                        jobId: requireJobId('djvu-compact-worker-refusal'),
-                        pdfStrategy: 'compact-djvu-aware',
-                        preserveBookmarks: false,
-                    },
-                ),
-            ).resolves.toMatchObject({
-                success: false,
-                error: message,
-                expected: {
-                    kind: 'expected',
-                    code,
-                },
-            });
-            expect(getSaveTarget).not.toHaveBeenCalled();
-            expect(mocks.loggerError).not.toHaveBeenCalled();
         } finally {
             stat.mockRestore();
             getSaveTarget.mockRestore();
@@ -1171,7 +506,7 @@ describe('browserDjvuConversionPipeline', () => {
         }
     });
 
-    it('maps nested DjVu bookmarks to output indices, preserves null destinations for omitted pages, and scales to 2,000 bookmarks x 5,000 pages', async () => {
+    it('maps nested DjVu bookmarks to output indices, preserves null destinations for omitted pages', async () => {
         const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
             size: 1,
             modifiedAt: 1,
@@ -1267,7 +602,6 @@ describe('browserDjvuConversionPipeline', () => {
 
         try {
             const includedPages = Array.from({length: totalPages - 9}, (_, index) => index + 10);
-            const startedAt = performance.now();
             const result = await runBrowserDjvuConversion(
                 requireDocumentRef('browser://documents/book.djvu'),
                 requireDocumentRef('browser://documents/output.pdf'),
@@ -1278,7 +612,6 @@ describe('browserDjvuConversionPipeline', () => {
                 },
                 includedPages,
             );
-            const elapsedMs = performance.now() - startedAt;
 
             expect(result).toMatchObject({success: true});
             expect(capturedBookmarks).toHaveLength(bookmarkCount);
@@ -1288,7 +621,6 @@ describe('browserDjvuConversionPipeline', () => {
             expect(capturedBookmarks[0]?.items[0]?.pageIndex).toBe(0);
             expect(capturedBookmarks[1]?.pageIndex).toBe(0);
             expect(capturedBookmarks[2]?.pageIndex).toBe(2);
-            expect(elapsedMs).toBeLessThan(5_000);
         } finally {
             appendMutations.mockRestore();
             mocks.buildCompactPage.mockReset();

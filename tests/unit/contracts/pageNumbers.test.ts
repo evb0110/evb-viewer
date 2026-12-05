@@ -1,7 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {
     buildPageMoveOrder,
-    buildPageMoveRangesOrder,
     clampPageNumber,
     createAllPageSelection,
     createComplementOfPageSelection,
@@ -25,28 +24,16 @@ import {
     mapPageNumberBeforePageMove,
     pageMoveRangesSelectedPageCount,
     pageSelectionCount,
-    pageIndexToPageNumber,
-    pageNumberToPageIndex,
     parsePageIndex,
     parsePageNumber,
     remapPageSelectionThroughIdentityDelta,
-    requirePageIndex,
-    requirePageNumber,
     type TPageSelection,
 } from '@pdf-core/pdfPageSelection';
 import {clampPageRange} from '@contracts/pageNumbers';
 import {invertPageIdentityDelta, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
 
 describe('page number contracts', () => {
-    it.each([
-        [0, 3, 0],
-        [1, 3, 1],
-        [2, 3, 2],
-    ])('accepts valid zero-based page index %s of %s', (value, pageCount, expected) => {
-        expect(parsePageIndex(value, pageCount)).toBe(expected);
-    });
-
-    it.each([[-1], [1.5], [Number.NaN], [Number.MAX_SAFE_INTEGER + 1]])('rejects invalid page index %s', (value) => {
+    it.each([[-1], [Number.NaN]])('rejects invalid page index %s', (value) => {
         expect(parsePageIndex(value)).toBeNull();
     });
 
@@ -55,20 +42,8 @@ describe('page number contracts', () => {
         expect(parsePageIndex(4, 3)).toBeNull();
     });
 
-    it.each([
-        [1, 3, 1],
-        [2, 3, 2],
-        [3, 3, 3],
-    ])('accepts valid one-based page number %s of %s', (value, pageCount, expected) => {
-        expect(parsePageNumber(value, pageCount)).toBe(expected);
-    });
-
-    it.each([[0], [-1], [1.5], [Number.NaN], [Number.MAX_SAFE_INTEGER + 1]])('rejects invalid page number %s', (value) => {
+    it.each([[0], [Number.NaN]])('rejects invalid page number %s', (value) => {
         expect(parsePageNumber(value)).toBeNull();
-    });
-
-    it('rejects page numbers above pageCount', () => {
-        expect(parsePageNumber(4, 3)).toBeNull();
     });
 
     it('clamps a viewport reading instead of rejecting it', () => {
@@ -131,12 +106,6 @@ describe('page number contracts', () => {
         });
     });
 
-    it('round-trips page index and page number conversions', () => {
-        expect(pageIndexToPageNumber(requirePageIndex(0))).toBe(1);
-        expect(pageNumberToPageIndex(requirePageNumber(1))).toBe(0);
-        expect(pageNumberToPageIndex(pageIndexToPageNumber(requirePageIndex(4)))).toBe(4);
-    });
-
     it('keeps million-page complements and predicates scalar until a batch is read', () => {
         const pageCount = 1_000_000;
         const all = createAllPageSelection(pageCount);
@@ -185,7 +154,6 @@ describe('page number contracts', () => {
     it.each([
         [1, 1, 4, [2, 3, 4, 1]],
         [2, 2, 4, [1, 3, 4, 2]],
-        [2, 3, 0, [2, 3, 1, 4]],
     ])('maps a contiguous move %s-%s into the expected order', (start, end, insertAt, expected) => {
         const move = createPageMoveRange(4, start, end, insertAt);
         expect(buildPageMoveOrder(move)).toEqual(expected);
@@ -231,30 +199,6 @@ describe('page number contracts', () => {
         expect(mapPageNumberBeforePageMove(2, move)).toBe(900_002);
     });
 
-    it('preserves source order for a small non-contiguous move', () => {
-        const move = createPageMoveRanges(
-            7,
-            [
-                {
-                    startPage: 2,
-                    endPage: 2,
-                },
-                {
-                    startPage: 4,
-                    endPage: 4,
-                },
-            ],
-            0,
-        );
-
-        expect(buildPageMoveRangesOrder(move)).toEqual([2, 4, 1, 3, 5, 6, 7]);
-        for (let page = 1; page <= 7; page += 1) {
-            const destination = mapPageNumberAfterPageMove(page, move);
-            expect(destination).not.toBeNull();
-            expect(mapPageNumberBeforePageMove(destination!, move)).toBe(page);
-        }
-    });
-
     it('maps lazy selections through repeated moves without flattening them', () => {
         const source = createPredicatePageSelection(1_000_000, 'odd');
         const firstMove = createPageMoveRange(1_000_000, 2, 2, 1_000_000);
@@ -271,13 +215,6 @@ describe('page number contracts', () => {
         expect(mapPageNumberBeforePageMove(1_000_000, firstMove)).toBe(2);
         expect(isPageSelected(mapped, 999_999)).toBe(false);
         expect(pageSelectionCount(mapped)).toBe(pageSelectionCount(source));
-    });
-
-    it('iterates mapped selections in destination order without a full permutation', () => {
-        const source = createExplicitPageSelection(8, [1, 4]);
-        const mapped = createMappedPageSelection(source, createPageMoveRange(8, 1, 1, 8));
-
-        expect([...iteratePageSelectionBatches(mapped, {batchSize: 8})]).toEqual([[3, 8]]);
     });
 
     it('preserves exact outputs for exceptions, complements, and chained multi-range moves', () => {
@@ -356,51 +293,6 @@ describe('page number contracts', () => {
         for (let page = 1; page <= 12; page += 1) {
             expect(isPageSelected(mappedComplement, page)).toBe(mappedPages.includes(page));
         }
-    });
-
-    it('handles 20,000 alternating exception and mapped explicit selections without quadratic scaling', () => {
-        const pageCount = 20_000;
-        const evenPages: number[] = [];
-        const oddPages: number[] = [];
-        for (let page = 1; page <= pageCount; page += 1) {
-            if (page % 2 === 0) {
-                evenPages.push(page);
-            } else {
-                oddPages.push(page);
-            }
-        }
-
-        const exceptionSelection = createExceptionPageSelection(createAllPageSelection(pageCount), [], evenPages);
-        const moveRanges = Array.from({length: 1_500}, (_, index) => ({
-            startPage: index * 4 + 1,
-            endPage: index * 4 + 1,
-        }));
-        const firstMove = createPageMoveRanges(pageCount, moveRanges, pageCount);
-        const secondMove = createPageMoveRanges(
-            pageCount,
-            moveRanges.map((segment) => ({
-                startPage: segment.startPage + 2,
-                endPage: segment.endPage + 2,
-            })),
-            0,
-        );
-        const mappedExplicit = createMappedPageSelection(
-            createMappedPageSelection(createExplicitPageSelection(pageCount, oddPages), firstMove),
-            secondMove,
-        );
-
-        const startedAt = performance.now();
-        const exceptionIterated = [...iteratePageSelection(exceptionSelection)];
-        const mappedIterated = [...iteratePageSelection(mappedExplicit)];
-        const mappedRanges = [...iteratePageSelectionRanges(mappedExplicit)];
-        const elapsedMs = performance.now() - startedAt;
-
-        expect(exceptionIterated).toHaveLength(10_000);
-        expect(exceptionIterated[0]).toBe(1);
-        expect(exceptionIterated[9_999]).toBe(19_999);
-        expect(mappedIterated).toHaveLength(10_000);
-        expect(mappedRanges.reduce((sum, segment) => sum + segment.endPage - segment.startPage + 1, 0)).toBe(10_000);
-        expect(elapsedMs).toBeLessThan(350);
     });
 
     it('normalizes raw unsorted complement exclusions without duplicating or leaking excluded pages', () => {

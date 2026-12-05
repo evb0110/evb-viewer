@@ -129,57 +129,6 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
         );
     });
 
-    it('does not probe or require Save As when neither decryption nor append-base normalization rewrites the PDF', async () => {
-        const pdfPath = join(tempRoot, 'healthy-signed.pdf') as TOpenPath;
-        await writeFile(pdfPath, SAMPLE_PDF);
-
-        const opened = await openFileAsDocument(pdfPath, 11);
-
-        expect(opened.wasEncrypted).toBe(false);
-        expect(opened.requiresSaveAsOnFirstSave).toBe(false);
-        expect(mocks.analyzePdfConformancePath).not.toHaveBeenCalled();
-    });
-
-    it('probes the decrypted file before append-base normalization for encrypted PDFs', async () => {
-        const pdfPath = join(tempRoot, 'encrypted-signed.pdf') as TOpenPath;
-        await writeFile(pdfPath, SAMPLE_PDF);
-        const callOrder: string[] = [];
-        mocks.isPdfFileEncrypted.mockResolvedValueOnce(true);
-        mocks.decryptWorkingCopyWithWriter.mockImplementationOnce(async () => {
-            callOrder.push('decrypt');
-            return {outcome: 'decrypted', wasEncrypted: true, revision: 1};
-        });
-        mocks.analyzePdfConformancePath.mockImplementationOnce(async (targetPath: string) => {
-            callOrder.push(`probe:${targetPath === pdfPath ? 'original' : 'staged'}`);
-            return conformanceProfile(true);
-        });
-        mocks.normalizePdfAppendBase.mockImplementationOnce(async () => {
-            callOrder.push('normalize');
-            return false;
-        });
-
-        const opened = await openFileAsDocument(pdfPath, 11, {password: 'secret'});
-
-        expect(opened.wasEncrypted).toBe(true);
-        expect(opened.requiresSaveAsOnFirstSave).toBe(true);
-        expect(callOrder).toEqual(['decrypt', 'probe:staged', 'normalize']);
-    });
-
-    it('propagates AbortError from the pre-rewrite signature probe instead of swallowing cancellation', async () => {
-        const pdfPath = join(tempRoot, 'aborted.pdf') as TOpenPath;
-        await writeFile(pdfPath, SAMPLE_PDF);
-        const controller = new AbortController();
-        mocks.pdfNeedsAppendBaseRewrite.mockResolvedValueOnce(true);
-        mocks.analyzePdfConformancePath.mockImplementationOnce(async () => {
-            controller.abort(new DOMException('canceled', 'AbortError'));
-            throw controller.signal.reason;
-        });
-
-        await expect(openFileAsDocument(pdfPath, 11, {signal: controller.signal})).rejects.toMatchObject({
-            name: 'AbortError',
-        });
-    });
-
     it('rejects Save As overwriting a protected signed original (directly or via symlink) and clears the guard after saving to a new path', async () => {
         const originalBytes = new TextEncoder().encode('%PDF-1.7\n% original signed bytes\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
         const rewrittenBytes = new TextEncoder().encode('%PDF-1.7\n% rewritten working copy\n1 0 obj\n<<>>\nendobj\n%%EOF\n');

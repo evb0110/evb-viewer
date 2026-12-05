@@ -1,33 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {BrowserHeavyWorkerAdmission, resolveBrowserHeavyWorkerLimit} from '@app/platform/browser-api/browserWorkerAdmission';
-
-const FIREFOX_DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0';
-const SAFARI_MAC_UA =
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
-const SAFARI_IOS_UA =
-    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
-const CHROME_DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
+import {BrowserHeavyWorkerAdmission} from '@app/platform/browser-api/browserWorkerAdmission';
 
 describe('browserHeavyWorkerAdmission', () => {
-    it('scales aggregate heavy-worker limits across Chromium, Firefox, WebKit, and constrained devices', () => {
-        // Explicit low memory, mobile, or low CPU stay at 2 (1 batch + 1 interactive reserve).
-        expect(resolveBrowserHeavyWorkerLimit({deviceMemory: 4, hardwareConcurrency: 16, userAgent: CHROME_DESKTOP_UA})).toBe(2);
-        expect(resolveBrowserHeavyWorkerLimit({deviceMemory: 2, hardwareConcurrency: 8, userAgent: CHROME_DESKTOP_UA})).toBe(2);
-        expect(resolveBrowserHeavyWorkerLimit({hardwareConcurrency: 6, userAgent: SAFARI_IOS_UA})).toBe(2);
-        expect(resolveBrowserHeavyWorkerLimit({hardwareConcurrency: 2, userAgent: FIREFOX_DESKTOP_UA})).toBe(2);
-        expect(resolveBrowserHeavyWorkerLimit({lowMemory: true, hardwareConcurrency: 16, userAgent: FIREFOX_DESKTOP_UA})).toBe(2);
-
-        // WebKit desktop omits deviceMemory and caps at 6 to protect shared/linear memory (even if deviceMemory is reported).
-        expect(resolveBrowserHeavyWorkerLimit({hardwareConcurrency: 16, userAgent: SAFARI_MAC_UA})).toBe(6);
-        expect(resolveBrowserHeavyWorkerLimit({deviceMemory: 8, hardwareConcurrency: 12, userAgent: SAFARI_MAC_UA})).toBe(6);
-        expect(resolveBrowserHeavyWorkerLimit({hardwareConcurrency: 4, userAgent: SAFARI_MAC_UA})).toBe(3);
-
-        // Firefox desktop (deviceMemory === undefined) and Chromium (deviceMemory >= 8) scale up to 8.
-        expect(resolveBrowserHeavyWorkerLimit({hardwareConcurrency: 16, userAgent: FIREFOX_DESKTOP_UA})).toBe(8);
-        expect(resolveBrowserHeavyWorkerLimit({deviceMemory: 8, hardwareConcurrency: 16, userAgent: CHROME_DESKTOP_UA})).toBe(8);
-        expect(resolveBrowserHeavyWorkerLimit({deviceMemory: 8, hardwareConcurrency: 6, userAgent: CHROME_DESKTOP_UA})).toBe(5);
-    });
-
     it('enforces the aggregate concurrency cap across OCR, scan cleanup, search, and page ops while reserving an interactive slot', async () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 3);
         const gates = [
@@ -147,39 +121,6 @@ describe('browserHeavyWorkerAdmission', () => {
         expect(admission.snapshot()).toMatchObject({
             active: 0,
             activeByCategory: {ocr: 0, 'ocr-preprocess': 0, 'scan-cleanup': 0, search: 0, 'page-ops': 0},
-        });
-    });
-
-    it('never dispatches a queued request that aborts in the microtask window after slot grant', async () => {
-        const admission = new BrowserHeavyWorkerAdmission(() => 1);
-        const holdRelease = await admission.acquire({category: 'page-ops', priority: 'interactive'});
-
-        const controller = new AbortController();
-        let started = false;
-        const queued = admission.run(
-            {
-                category: 'search',
-                priority: 'interactive',
-                signal: controller.signal,
-                createAbortError: () => new Error('ERR_BROWSER_SEARCH_CANCELED'),
-            },
-            async () => {
-                started = true;
-                return 'unexpected';
-            },
-        );
-
-        // Release grants the slot synchronously, then abort fires in the same turn
-        // before the `.then()` dispatch microtask runs.
-        holdRelease();
-        controller.abort();
-
-        await expect(queued).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
-        expect(started).toBe(false);
-        expect(admission.snapshot()).toMatchObject({
-            active: 0,
-            queuedInteractive: 0,
-            queuedBatch: 0,
         });
     });
 

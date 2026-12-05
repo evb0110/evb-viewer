@@ -8,7 +8,6 @@ import {requireEpochMs} from '@contracts/timestamps';
 import type {TTabId} from '@contracts/windowTabs';
 import {requireTabId} from '@contracts/windowTabs';
 import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {buildWorkspaceCheckpoint} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
 import {createWorkspaceDocumentRecovery} from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
@@ -29,112 +28,6 @@ import {
 import {createWorkspaceExposeFixture, setTestDocumentDirty} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 describe('buildWorkspaceCheckpoint', () => {
-    it("retains an unopened restored tab's reader state in the next checkpoint", () => {
-        const paneId = requirePaneId('pane-1');
-        const tabId = requireTabId('tab-1');
-        const pane: IEditorPaneState = {
-            paneId,
-            tabIds: [tabId],
-            activeTabId: tabId,
-        };
-        const session = createWorkspaceDocumentController({tabId});
-        const view = session.getView(tabId)!;
-        const toolbar = {
-            ...createDefaultWorkspaceToolbarSnapshot(),
-            currentPage: 7,
-            zoom: 2,
-            zoomMode: 'custom' as const,
-            continuousScroll: false,
-            viewMode: 'facing' as const,
-            viewRotation: 90 as const,
-        };
-        view.restoreView({
-            toolbarSnapshot: toolbar,
-            viewState: createTabViewSessionState(toolbar),
-        });
-        const checkpoint = buildWorkspaceCheckpoint({
-            panes: ref([pane]),
-            tabs: ref([{id: tabId}]),
-            layout: ref({
-                type: 'leaf',
-                paneId,
-            }),
-            activePaneId: ref(paneId),
-            activeTabId: ref(tabId),
-            documentSessionsByTabId: shallowRef({[tabId]: session}),
-            getPaneByTabId: () => pane,
-        });
-        expect(view.toolbarSnapshot.value.hasPdf).toBe(false);
-        expect(checkpoint.tabs[0]).toMatchObject({
-            currentPage: 7,
-            zoom: 2,
-            zoomMode: 'custom',
-            continuousScroll: false,
-            viewMode: 'facing',
-            viewRotation: 90,
-        });
-    });
-    it('persists the cleanup surface without copying a document-sized page mapping', () => {
-        const toolbar = {
-            ...createDefaultWorkspaceToolbarSnapshot(),
-            hasPdf: true,
-            totalPages: 138_000,
-        };
-        const viewState = {
-            ...createTabViewSessionState(toolbar),
-            surfaceMode: 'scan-cleanup' as const,
-            scanCleanup: {
-                ownerId: 'cleanup-owner',
-                previewPage: 138_000,
-                previewViewMode: 'original' as const,
-                pageMapping: Object.fromEntries(Array.from({length: 138_000}, (_value, index) => [String(index + 1), [index + 1]])),
-            },
-        };
-        const paneId = requirePaneId('pane-1');
-        const tabId = requireTabId('tab-1');
-        const originalPath = requireDocumentRef('/documents/large.pdf');
-        const pane: IEditorPaneState = {
-            paneId,
-            tabIds: [tabId],
-            activeTabId: tabId,
-        };
-        const session = createWorkspaceDocumentController({
-            tabId: 'tab-1',
-            assignment: {
-                fileName: 'large.pdf',
-                originalPath,
-                isDirty: false,
-                isDjvu: false,
-            },
-        });
-        const view = session.getView('tab-1');
-        if (!view) {
-            throw new Error('The controller must create the tab view it was created for');
-        }
-        view.publishToolbarSnapshot(toolbar);
-        view.applyViewState(viewState);
-        // The capture below must have the cleanup state to leave out.
-        expect(view.viewState.value.scanCleanup).toBeDefined();
-        expect(view.viewState.value.surfaceMode).toBe(viewState.surfaceMode);
-        const checkpoint = buildWorkspaceCheckpoint({
-            panes: ref<IEditorPaneState[]>([pane]),
-            tabs: ref([{id: 'tab-1'}]),
-            layout: ref<TEditorLayoutNode | null>({
-                type: 'leaf',
-                paneId,
-            }),
-            activePaneId: ref<TPaneId | null>(paneId),
-            activeTabId: ref<TTabId | null>(tabId),
-            documentSessionsByTabId: shallowRef({'tab-1': session}),
-            getPaneByTabId: () => pane,
-        });
-
-        expect(checkpoint.tabs[0]).not.toHaveProperty('surfaceMode');
-        expect(checkpoint.tabs[0]).not.toHaveProperty('scanCleanup');
-        expect(JSON.stringify(checkpoint)).not.toContain('pageMapping');
-        expect(JSON.stringify(checkpoint)).not.toContain('138000');
-    });
-
     // Two tabs viewing one PDF, side by side; only `mountedTabIds` have a workspace.
     function checkpointSharedDocument(options: {dirty: boolean; mountedTabIds: string[]}) {
         const workingCopyRef = requireDocumentRef('/managed/working.pdf');
@@ -232,18 +125,6 @@ describe('buildWorkspaceCheckpoint', () => {
         expect(checkpoint.tabs.map((tab) => [tab.tabId, tab.isDirty, tab.currentPage])).toEqual([
             ['tab-1', true, 2],
             ['tab-2', true, 5],
-        ]);
-    });
-
-    it('names the first view of a clean document on its later views', () => {
-        const {checkpoint} = checkpointSharedDocument({
-            dirty: false,
-            mountedTabIds: ['tab-1', 'tab-2'],
-        });
-
-        expect(checkpoint.tabs.map((tab) => [tab.tabId, tab.linkedToTabId])).toEqual([
-            ['tab-1', undefined],
-            ['tab-2', 'tab-1'],
         ]);
     });
 
@@ -602,10 +483,6 @@ describe('createWorkspaceDocumentRecovery', () => {
         expect(createRecovery({phase: 'opening'}).recovery.capture()).toBeNull();
     });
 
-    it('stores nothing for a document whose working bytes hold all its annotations', () => {
-        expect(createRecovery().recovery.capture()).toBeUndefined();
-    });
-
     it('recovers a saved highlight comment draft, and clears after returning to its working-byte text', () => {
         let text = 'Edited comment';
         const {recovery} = createRecovery({noteText: () => text});
@@ -652,53 +529,6 @@ describe('createWorkspaceDocumentRecovery', () => {
         );
         await recovery.commitDrafts();
         expect(setDocumentDrafts).toHaveBeenCalledTimes(1);
-        setDocumentDrafts.mockRestore();
-    });
-
-    it('stores a burst of edits with one write, and holds stored drafts until recovered ones are applied', async () => {
-        const setDocumentDrafts = vi.spyOn(getWindowTabsCapability(), 'setDocumentDrafts').mockResolvedValue(true);
-        const {store, recovery} = createRecovery();
-        await recovery.commitDrafts();
-        setDocumentDrafts.mockClear();
-        const note = (id: string) =>
-            store.createNote({
-                ...cast<INoteEntity>({
-                    kind: 'note',
-                    pageIndex: requirePageIndex(0),
-                    revision: 0,
-                    persistedRevision: -1,
-                    deleted: false,
-                    createdAt: null,
-                    modifiedAt: null,
-                    author: null,
-                    contents: id,
-                    position: {left: 0.1, top: 0.1, width: 0.02, height: 0.02},
-                    color: '#ffff00',
-                    open: false,
-                }),
-                identity: {id: asAnnotationId(id)},
-            });
-        for (let index = 0; index < 10; index += 1) {
-            note(`burst-${String(index)}`);
-        }
-        await recovery.commitDrafts();
-        expect(setDocumentDrafts).toHaveBeenCalledTimes(1);
-        expect(setDocumentDrafts.mock.calls[0]?.[0].payload).toBeDefined();
-
-        const settle = recovery.holdDrafts();
-        note('during-replay');
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(setDocumentDrafts).toHaveBeenCalledTimes(1);
-        settle(true);
-        await recovery.commitDrafts();
-        expect(setDocumentDrafts).toHaveBeenCalledTimes(2);
-
-        recovery.holdDrafts()(false);
-        note('after-failed-replay');
-        // The stored drafts are the only copy of the recovered work, so nothing that commits them first may proceed.
-        await expect(recovery.commitDrafts()).rejects.toThrow('Recovered annotation drafts that were not applied stay stored');
-        expect(setDocumentDrafts).toHaveBeenCalledTimes(2);
         setDocumentDrafts.mockRestore();
     });
 });

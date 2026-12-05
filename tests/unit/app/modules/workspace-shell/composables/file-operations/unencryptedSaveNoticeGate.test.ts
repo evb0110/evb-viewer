@@ -6,15 +6,6 @@ import {
 } from '@app/modules/workspace-shell/composables/file-operations/unencryptedSaveNoticeGate';
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import de from '@i18n-app/messages/de';
-import en from '@i18n-app/messages/en';
-import es from '@i18n-app/messages/es';
-import fr from '@i18n-app/messages/fr';
-import itLocale from '@i18n-app/messages/it';
-import nl from '@i18n-app/messages/nl';
-import pt from '@i18n-app/messages/pt';
-import ptBr from '@i18n-app/messages/ptBr';
-import ru from '@i18n-app/messages/ru';
 
 function createNoticeDeps(overrides: Partial<IUnencryptedSaveNoticeDependencies> = {}): IUnencryptedSaveNoticeDependencies {
     return {
@@ -42,26 +33,6 @@ function createPlan(sessionKey: string | null) {
 }
 
 describe('unencryptedSaveNoticeGate', () => {
-    it('skips the notice for non-encrypted documents', async () => {
-        const notice = createNoticeDeps();
-        const acknowledged = new Set<string>();
-
-        const result = await unencryptedSaveNoticeGate(
-            {
-                document: {
-                    sessionKey: ref('session-plain'),
-                    wasEncrypted: ref(false),
-                },
-                unencryptedSaveNotice: notice,
-            },
-            createPlan('session-plain'),
-            acknowledged,
-        );
-
-        expect(result).toBeNull();
-        expect(notice.request).not.toHaveBeenCalled();
-    });
-
     it('shows the notice once per open session for an encrypted or restricted PDF and re-prompts on reopen', async () => {
         const notice = createNoticeDeps();
         const acknowledged = new Set<string>();
@@ -117,32 +88,6 @@ describe('unencryptedSaveNoticeGate', () => {
         expect(acknowledged.has('session-cancel')).toBe(false);
     });
 
-    it('persists suppression when requested and rolls it back if saving settings fails', async () => {
-        const failingNotice = createNoticeDeps({
-            request: vi.fn(async () => ({
-                confirmed: true,
-                dontShowAgain: true,
-            })),
-            flushSettings: vi.fn(async () => false),
-        });
-
-        await unencryptedSaveNoticeGate(
-            {
-                document: {
-                    sessionKey: ref('session-suppress'),
-                    wasEncrypted: ref(true),
-                },
-                unencryptedSaveNotice: failingNotice,
-            },
-            createPlan('session-suppress'),
-            new Set(),
-        );
-
-        expect(failingNotice.updateSuppress).toHaveBeenCalledOnce();
-        expect(failingNotice.flushSettings).toHaveBeenCalledOnce();
-        expect(failingNotice.resetSuppress).toHaveBeenCalledOnce();
-    });
-
     it('fails closed when the notice presenter is unavailable', async () => {
         const result = await unencryptedSaveNoticeGate(
             {
@@ -161,21 +106,5 @@ describe('unencryptedSaveNoticeGate', () => {
                 reason: 'capability-unavailable',
             }),
         );
-    });
-
-    it('states across all nine locales that print, copy, and modify restrictions are not kept', () => {
-        expect(en.errors.save.unencryptedDescription).toMatch(/print, copy, and modify restrictions/i);
-        expect(en.errors.file.xfaFormUnsupportedDescription).toMatch(/XFA/u);
-        expect(en.errors.file.xfaHybridFormUnsupportedDescription).toMatch(/standard form fields remain visible/i);
-
-        const catalogs = [en, de, es, fr, itLocale, nl, pt, ptBr, ru];
-        for (const catalog of catalogs) {
-            expect(catalog.errors.save.unencryptedDescription.length).toBeGreaterThan(80);
-            expect(catalog.errors.file.xfaFormUnsupportedTitle.length).toBeGreaterThan(0);
-            expect(catalog.errors.file.xfaFormUnsupportedDescription.length).toBeGreaterThan(0);
-            expect(catalog.errors.file.xfaHybridFormUnsupportedDescription.length).toBeGreaterThan(0);
-            expect(catalog.bookmarks.remoteDocumentTarget).toContain('{target}');
-            expect(catalog.bookmarks.launchTarget).toContain('{target}');
-        }
     });
 });

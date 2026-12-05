@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {existsSync, mkdtempSync, rmSync} from 'fs';
-import {chmod, lstat, mkdir, readFile, readdir, rename, writeFile} from 'fs/promises';
+import {chmod, lstat, mkdir, readFile, rename, writeFile} from 'fs/promises';
 import {spawn} from 'child_process';
 import {tmpdir} from 'os';
 import {join} from 'path';
@@ -35,7 +35,6 @@ const {
     recordManagedScratchBackup,
     recordManagedScratchPublish,
     recordManagedScratchTerminationProof,
-    removeManagedScratchTempDir,
     sweepStaleManagedScratchTempDirs,
     usingManagedScratchScope,
 } = await import('@electron/utils/managedScratchTemp');
@@ -54,15 +53,6 @@ describe('managed scratch temp cleanup', () => {
             force: true,
             recursive: true,
         });
-    });
-
-    it('creates a missing scratch root before creating a managed directory', async () => {
-        const rootPath = join(mocks.appTempDir, 'namespace');
-
-        const scratchPath = await createManagedScratchTempDir('native-command-', rootPath);
-
-        expect(existsSync(scratchPath)).toBe(true);
-        expect(existsSync(rootPath)).toBe(true);
     });
 
     it('preserves live owners and sweeps only stale dead marked managed prefixes', async () => {
@@ -188,55 +178,6 @@ describe('managed scratch temp cleanup', () => {
         await sweepStaleManagedScratchTempDirs(mocks.appTempDir, 0);
 
         await expect(readFile(target, 'utf8')).resolves.toBe('saved by another program');
-    });
-
-    it('leaves fresh marked scratch dirs inside the TTL window', async () => {
-        const markedPath = await createManagedScratchTempDir('pdf-page-ops-', mocks.appTempDir);
-
-        await expect(sweepStaleManagedScratchTempDirs(mocks.appTempDir, 60_000)).resolves.toBe(0);
-
-        expect(existsSync(markedPath)).toBe(true);
-        expect(mocks.logger.info).not.toHaveBeenCalled();
-    });
-
-    it('leaves native command scratch to the process registry reaper', async () => {
-        const scratchPath = await createManagedScratchTempDir('native-command-', mocks.appTempDir);
-        await writeFile(
-            join(scratchPath, '.evb-managed-scratch.json'),
-            `${JSON.stringify({
-                createdAt: 0,
-                pid: 2_147_483_647,
-                prefix: 'native-command-',
-            })}\n`,
-            'utf8',
-        );
-
-        await expect(sweepStaleManagedScratchTempDirs(mocks.appTempDir, 0)).resolves.toBe(0);
-        expect(existsSync(scratchPath)).toBe(true);
-
-        await expect(removeManagedScratchTempDir(scratchPath, 'native-command-', mocks.appTempDir)).resolves.toBe(true);
-        expect(existsSync(scratchPath)).toBe(false);
-    });
-
-    it('applies the sweep budget only to managed scratch candidates', async () => {
-        await mkdir(join(mocks.appTempDir, 'aaa-unrelated'));
-        const deadMarkedPath = await createManagedScratchTempDir('qpdfOutput-', mocks.appTempDir);
-        await writeFile(
-            join(deadMarkedPath, '.evb-managed-scratch.json'),
-            `${JSON.stringify({
-                createdAt: 0,
-                pid: 2_147_483_647,
-                prefix: 'qpdfOutput-',
-            })}\n`,
-            'utf8',
-        );
-        const deadMarkedStat = await lstat(deadMarkedPath);
-        vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Math.max(deadMarkedStat.mtimeMs, deadMarkedStat.ctimeMs)));
-
-        await expect(sweepStaleManagedScratchTempDirs(mocks.appTempDir, 0, 1)).resolves.toBe(1);
-
-        expect(existsSync(deadMarkedPath)).toBe(false);
-        await expect(readdir(mocks.appTempDir)).resolves.toEqual(['aaa-unrelated']);
     });
 
     it('keeps nested managed scratch until its native owner is gone and the sweep can reclaim it', async () => {

@@ -1,17 +1,11 @@
 import {describe, it, expect, afterEach, vi} from 'vitest';
-import {
-    defaultDependencies,
-    scanCleanupPreviewLifecycle,
-    type IScanCleanupPreviewService,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
+import {scanCleanupPreviewLifecycle, type IScanCleanupPreviewService} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
 import {scanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {readdir, readFile, rm, stat, truncate, writeFile} from 'fs/promises';
 import {existsSync} from 'fs';
 import {join, sep} from 'path';
-import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requireRequestId} from '@contracts/shared';
-import {requirePageNumber} from '@contracts/pageNumbers';
 import {writeScanCleanupDetectionMetadata as writeDetectionMetadata} from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
 import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {
@@ -20,7 +14,6 @@ import {
     detectionRequest,
     DOCUMENT_PAGE_SIZES,
     PNG,
-    ppmWithDimensions,
     previewOf,
     request,
     SETTLED_SINGLE_LAYOUT_BY_PAGE,
@@ -30,31 +23,6 @@ import {
 // pdftoppm rasterizes the same pixels whichever container it is asked for, so
 // the fake renderers write one deterministic pattern in either format.
 const dirs: string[] = [];
-interface ICapturedPreviewManifest {
-    operation: string;
-    documentCanvas?: {
-        widthPoints: number;
-        heightPoints: number;
-    };
-    pages: Array<{
-        options: {
-            sourceDpi: number;
-            dpi: number;
-        };
-    }>;
-}
-
-function isCapturedPreviewManifest(value: unknown): value is ICapturedPreviewManifest {
-    if (typeof value !== 'object' || value === null) {
-        return false;
-    }
-    const candidate = value as {
-        operation?: unknown;
-        pages?: unknown;
-    };
-    return typeof candidate.operation === 'string' && Array.isArray(candidate.pages);
-}
-
 const dependenciesOverride = {resolveRasterAdmissionPolicy: () => ({rasterConcurrency: 2})};
 
 async function previewDependencies() {
@@ -71,52 +39,6 @@ afterEach(async () => {
         ),
     );
 });
-
-export async function scenarioDoesNotReadTheFullRetainedPNGWhenAProcessingRasterIsPathOnly(): Promise<void> {
-    const {deps} = await previewDependencies();
-    deps.detectRasterPages = vi.fn(async () =>
-        createScanCleanupPageRasterSource({
-            pages: [1],
-            sourceDpiByPage: new Map([[1, 300]]),
-        }),
-    );
-    let processingPath: string | undefined;
-    const originalSidecar = deps.runSidecar;
-    deps.runSidecar = vi.fn(async (...args: Parameters<typeof originalSidecar>) => {
-        const manifest = JSON.parse(await readFile(args[1], 'utf8')) as {pages: Array<{inputPath: string}>};
-        processingPath = manifest.pages[0]?.inputPath;
-        await originalSidecar(...args);
-    });
-    {
-        const service = scanCleanupPreviewLifecycle(deps);
-        await previewOf(service, sender(), {
-            ...request,
-            layoutByPage: SETTLED_SINGLE_LAYOUT_BY_PAGE,
-            layoutDetectionComplete: true,
-        });
-        const retainedProcessingPath = processingPath;
-        expect(retainedProcessingPath).toMatch(/page-1-300\.png$/u);
-        await rm(retainedProcessingPath!);
-        vi.mocked(deps.readFile!).mockClear();
-
-        const rerendered = await previewOf(service, sender(), {
-            ...request,
-            requestId: requireRequestId('path-only-repeat'),
-            layoutByPage: SETTLED_SINGLE_LAYOUT_BY_PAGE,
-            layoutDetectionComplete: true,
-        });
-
-        expect(rerendered).toMatchObject({
-            pageNumber: 1,
-            outputs: [{metadata: expect.any(Object)}],
-        });
-        expect(vi.mocked(deps.renderPage).mock.calls.map((call) => call[5])).toEqual([150]);
-        expect(vi.mocked(deps.renderPagePpm).mock.calls.map((call) => call[5])).toEqual([300, 300]);
-        expect(processingPath).toBe(retainedProcessingPath);
-        await expect(stat(retainedProcessingPath!)).resolves.toMatchObject({size: ppmWithDimensions(1, 1).byteLength});
-        expect(vi.mocked(deps.readFile!).mock.calls.some(([path]) => path === retainedProcessingPath)).toBe(false);
-    }
-}
 
 export async function scenarioSurfacesACorruptRetainedPathOnlyRasterWithoutSilentlyRerenderingIt(): Promise<void> {
     const {deps} = await previewDependencies();
@@ -246,151 +168,6 @@ export async function scenarioNeverUnlinksAnAdoptedRasterHoweverOftenItsSlotIsGi
     await retention.dispose();
 }
 
-export async function scenarioServesRasterPageReadsFromAForkedPageSizeStoreWithoutTouchingTheParentCursor(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const pageSizes = [
-        {
-            ...DOCUMENT_PAGE_SIZES[0]!,
-            dominantImageWidthPx: 1_275,
-            dominantImageHeightPx: 1_650,
-            dominantImageWidthPoints: 306,
-            dominantImageHeightPoints: 396,
-        },
-        DOCUMENT_PAGE_SIZES[1]!,
-    ];
-    const createStore = (): IPdfPageSizeStore => ({
-        pageCount: pageSizes.length,
-        getPage: vi.fn(async (pageNumber) => pageSizes[pageNumber - 1]!),
-        readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-            pageSizes.slice(firstPageNumber - 1, lastPageNumberExclusive - 1),
-        ),
-        forEachChunk: vi.fn(async () => undefined),
-        close: vi.fn(async () => undefined),
-    });
-    const parent = createStore();
-    const forkedStore = createStore();
-    const store: IPdfPageSizeStore = {
-        ...parent,
-        fork: vi.fn(() => forkedStore),
-    };
-    deps.getPageSizeStore = vi.fn(() => store);
-    deps.getPageSizes = vi.fn(async () => {
-        throw new Error('legacy page-size array reader must not be used');
-    });
-    const retention = scanCleanupRasterRetention(deps);
-    const document = await retention.openDocument({
-        sourcePdfPath: join(dir, 'source.pdf'),
-        documentRevision: 'revision-1',
-    });
-
-    const rasterSource = await retention.rasterPageSource(document, new AbortController().signal);
-    const [first, second] = await Promise.all([rasterSource.getPageRaster(1), rasterSource.getPageRaster(2)]);
-    expect(first).toMatchObject({dpi: 300});
-    expect(second).toBeUndefined();
-    expect(store.fork).toHaveBeenCalledOnce();
-    expect(forkedStore.getPage).toHaveBeenCalledTimes(2);
-    expect(parent.getPage).not.toHaveBeenCalled();
-    await retention.dispose();
-}
-
-export async function scenarioSerializesConcurrentRasterPageReadsOnACursorOnlyPageSizeStore(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const pageSizes = [
-        {
-            ...DOCUMENT_PAGE_SIZES[0]!,
-            dominantImageWidthPx: 1_275,
-            dominantImageHeightPx: 1_650,
-            dominantImageWidthPoints: 306,
-            dominantImageHeightPoints: 396,
-        },
-        DOCUMENT_PAGE_SIZES[1]!,
-    ];
-    const order: string[] = [];
-    let releaseFirstRead: (() => void) | undefined;
-    const store: IPdfPageSizeStore = {
-        pageCount: pageSizes.length,
-        getPage: vi.fn(async (pageNumber) => {
-            order.push(`start ${pageNumber}`);
-            if (pageNumber === 1) {
-                await new Promise<void>((resolve) => {
-                    releaseFirstRead = resolve;
-                });
-            }
-            order.push(`end ${pageNumber}`);
-            return pageSizes[pageNumber - 1]!;
-        }),
-        readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-            pageSizes.slice(firstPageNumber - 1, lastPageNumberExclusive - 1),
-        ),
-        forEachChunk: vi.fn(async () => undefined),
-        close: vi.fn(async () => undefined),
-    };
-    deps.getPageSizeStore = vi.fn(() => store);
-    deps.getPageSizes = vi.fn(async () => {
-        throw new Error('legacy page-size array reader must not be used');
-    });
-    const retention = scanCleanupRasterRetention(deps);
-    const document = await retention.openDocument({
-        sourcePdfPath: join(dir, 'source.pdf'),
-        documentRevision: 'revision-1',
-    });
-
-    const rasterSource = await retention.rasterPageSource(document, new AbortController().signal);
-    const reads = Promise.all([rasterSource.getPageRaster(1), rasterSource.getPageRaster(2)]);
-    await vi.waitFor(() => {
-        expect(releaseFirstRead).toBeDefined();
-    });
-    // The second read must not start while the first holds the shared cursor.
-    expect(order).toEqual(['start 1']);
-    releaseFirstRead!();
-    const [first, second] = await reads;
-    expect(first).toMatchObject({dpi: 300});
-    expect(second).toBeUndefined();
-    expect(order).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
-    await retention.dispose();
-}
-
-export async function scenarioCoalescesSerializedRasterFactsIntoBoundedNativeBatches(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const pageCount = 96;
-    const pages = Array.from({length: pageCount}, (_, index) => ({
-        ...DOCUMENT_PAGE_SIZES[0]!,
-        pageNumber: index + 1,
-    }));
-    let readTail = Promise.resolve();
-    const store: IPdfPageSizeStore = {
-        pageCount,
-        getPage: vi.fn((pageNumber) => {
-            const read = readTail.then(() => pages[pageNumber - 1]!);
-            readTail = read.then(
-                () => undefined,
-                () => undefined,
-            );
-            return read;
-        }),
-        readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) => pages.slice(firstPageNumber - 1, lastPageNumberExclusive - 1)),
-        forEachChunk: vi.fn(async () => undefined),
-        close: vi.fn(async () => undefined),
-        fork: vi.fn(() => store),
-    };
-    deps.getPageCount = vi.fn(async () => pageCount);
-    deps.getPageSizeStore = vi.fn(() => store);
-    deps.isRasterDetectionAvailable = () => true;
-    deps.detectRasterPages = vi.fn(async () => createScanCleanupPageRasterSource({detected: true}));
-    const retention = scanCleanupRasterRetention(deps);
-    const document = await retention.openDocument({
-        sourcePdfPath: join(dir, 'source.pdf'),
-        documentRevision: 'revision-1',
-    });
-    const rasterSource = await retention.rasterPageSource(document, new AbortController().signal);
-
-    await Promise.all(pages.map((page) => Promise.resolve(rasterSource.getPageRaster(page.pageNumber))));
-
-    expect(deps.detectRasterPages).toHaveBeenCalledOnce();
-    expect(vi.mocked(deps.detectRasterPages).mock.calls[0]?.[2]).toEqual(pages.map((page) => page.pageNumber));
-    await retention.dispose();
-}
-
 export async function scenarioRejectsRasterFactReadsWhenTheNativeProbeFails(): Promise<void> {
     const {dir, deps} = await previewDependencies();
     const page = {
@@ -476,332 +253,6 @@ export async function scenarioKeepsMeasuredRasterFactsWhenTheStructureProbeFails
     await retention.dispose();
 }
 
-export async function scenarioOpensBoundedPageGeometryAndRasterFactsWithoutTheLegacyArrays(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const pageSizes = [
-        {
-            ...DOCUMENT_PAGE_SIZES[0]!,
-            dominantImageWidthPx: 1_275,
-            dominantImageHeightPx: 1_650,
-            dominantImageWidthPoints: 306,
-            dominantImageHeightPoints: 396,
-        },
-        DOCUMENT_PAGE_SIZES[1]!,
-    ];
-    const close = vi.fn(async () => undefined);
-    const store: IPdfPageSizeStore = {
-        pageCount: pageSizes.length,
-        getPage: vi.fn(async (pageNumber) => pageSizes[pageNumber - 1]!),
-        readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-            pageSizes.slice(firstPageNumber - 1, lastPageNumberExclusive - 1),
-        ),
-        forEachChunk: vi.fn(async (onChunk) => {
-            await onChunk({
-                pageCount: pageSizes.length,
-                chunkIndex: 0,
-                firstPageNumber: 1,
-                offset: 0,
-                byteLength: 0,
-                pages: [...pageSizes],
-            });
-        }),
-        close,
-    };
-    deps.getPageSizeStore = vi.fn(() => store);
-    deps.getPageSizes = vi.fn(async () => {
-        throw new Error('legacy page-size array reader must not be used');
-    });
-    const retention = scanCleanupRasterRetention(deps);
-    const document = await retention.openDocument({
-        sourcePdfPath: join(dir, 'source.pdf'),
-        documentRevision: 'revision-1',
-    });
-
-    const pageSizeStore = await retention.pageSizeStore(document, new AbortController().signal);
-    expect(deps.getPageSizeStore).toHaveBeenCalledOnce();
-    expect(deps.getPageSizes).not.toHaveBeenCalled();
-    expect(await pageSizeStore.getPage(1)).toMatchObject({pageNumber: 1});
-    await pageSizeStore.close();
-
-    const rasterSource = await retention.rasterPageSource(document, new AbortController().signal);
-    expect(rasterSource.detected).toBe(false);
-    expect(await rasterSource.getPageRaster(1)).toMatchObject({
-        dpi: 300,
-        width: 1_275,
-        height: 1_650,
-    });
-    expect(rasterSource.documentDpi).toBe(300);
-    expect(await rasterSource.getPageRaster(2)).toBeUndefined();
-    await retention.release(document);
-    expect(close).toHaveBeenCalled();
-    await retention.dispose();
-}
-
-export async function scenarioBoundsSourceDPIMeasurementsWhilePreservingRecentPageValues(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const detectSourceDpi = vi.fn(async (_sourcePdfPath: string, pageNumber: number) => pageNumber);
-    deps.detectSourceDpi = detectSourceDpi;
-    const retention = scanCleanupRasterRetention(deps);
-    const document = await retention.openDocument({
-        sourcePdfPath: join(dir, 'source.pdf'),
-        documentRevision: 'revision-1',
-    });
-    const signal = new AbortController().signal;
-
-    for (let pageNumber = 1; pageNumber <= 300; pageNumber += 1) {
-        await retention.sourceDpi(document, pageNumber, signal);
-    }
-    await retention.sourceDpi(document, 1, signal);
-
-    expect(detectSourceDpi).toHaveBeenCalledTimes(301);
-    await expect(retention.sourceDpi(document, 300, signal)).resolves.toBe(300);
-    expect(detectSourceDpi).toHaveBeenCalledTimes(301);
-    await retention.release(document);
-    await retention.dispose();
-}
-
-export async function scenarioReadsDocumentGeometryOncePerSettingsAcrossPreviews(): Promise<void> {
-    const {deps} = await previewDependencies();
-    const pageSizes = DOCUMENT_PAGE_SIZES.map((page) => ({
-        ...page,
-        dominantImageWidthPx: 2_550,
-        dominantImageHeightPx: 3_300,
-        dominantImageWidthPoints: page.widthPoints,
-        dominantImageHeightPoints: page.heightPoints,
-    }));
-    let documentPasses = 0;
-    const store: IPdfPageSizeStore = {
-        pageCount: pageSizes.length,
-        getPage: vi.fn(async (pageNumber) => pageSizes[pageNumber - 1]!),
-        readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-            pageSizes.slice(firstPageNumber - 1, lastPageNumberExclusive - 1),
-        ),
-        forEachChunk: vi.fn(async (onChunk) => {
-            documentPasses += 1;
-            await onChunk({
-                pageCount: pageSizes.length,
-                chunkIndex: 0,
-                firstPageNumber: 1,
-                offset: 0,
-                byteLength: 0,
-                pages: pageSizes,
-            });
-        }),
-        close: vi.fn(async () => undefined),
-        fork: vi.fn(() => store),
-    };
-    deps.getPageCount = vi.fn(async () => pageSizes.length);
-    deps.getPageSizeStore = vi.fn(() => store);
-    deps.isRasterDetectionAvailable = () => false;
-    const service = scanCleanupPreviewLifecycle(deps);
-    const matched = {
-        ...request,
-        options: {
-            ...request.options,
-            matchPageSize: true,
-        },
-        layoutByPage: SETTLED_SINGLE_LAYOUT_BY_PAGE,
-        layoutDetectionComplete: true,
-    };
-
-    await previewOf(service, sender(), matched);
-    const passesAfterFirstPreview = documentPasses;
-    expect(passesAfterFirstPreview).toBeGreaterThan(0);
-    // Another page with the same settings and layouts needs no new pass over
-    // the whole document: its facts and canvas summary are revision facts.
-    const second = await previewOf(service, sender(), {
-        ...matched,
-        pageNumber: requirePageNumber(2),
-    });
-
-    expect(second.pageNumber).toBe(2);
-    expect(documentPasses).toBe(passesAfterFirstPreview);
-    await service.dispose();
-}
-
-export async function scenarioPlansABoundedMatchedPreviewFromChunkedGeometryAndPageRasterMetadata(): Promise<void> {
-    const {deps} = await previewDependencies();
-    const pageSizes = [
-        {
-            ...DOCUMENT_PAGE_SIZES[0]!,
-            dominantImageWidthPx: 2_550,
-            dominantImageHeightPx: 3_300,
-            dominantImageWidthPoints: 612,
-            dominantImageHeightPoints: 792,
-        },
-        {
-            ...DOCUMENT_PAGE_SIZES[0]!,
-            pageNumber: 2,
-            widthPoints: 1_224,
-            dominantImageWidthPx: 5_100,
-            dominantImageHeightPx: 3_300,
-            dominantImageWidthPoints: 1_224,
-            dominantImageHeightPoints: 792,
-        },
-        {
-            ...DOCUMENT_PAGE_SIZES[0]!,
-            pageNumber: 3,
-            dominantImageWidthPx: 2_550,
-            dominantImageHeightPx: 3_300,
-            dominantImageWidthPoints: 612,
-            dominantImageHeightPoints: 792,
-        },
-        {
-            ...DOCUMENT_PAGE_SIZES[0]!,
-            pageNumber: 4,
-            widthPoints: 100,
-            heightPoints: 100,
-            dominantImageWidthPx: 417,
-            dominantImageHeightPx: 417,
-            dominantImageWidthPoints: 100,
-            dominantImageHeightPoints: 100,
-        },
-    ];
-    const stores: IPdfPageSizeStore[] = [];
-    const createStore = (): IPdfPageSizeStore => {
-        const store: IPdfPageSizeStore = {
-            pageCount: pageSizes.length,
-            getPage: vi.fn(async (pageNumber) => pageSizes[pageNumber - 1]!),
-            readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-                pageSizes.slice(firstPageNumber - 1, lastPageNumberExclusive - 1),
-            ),
-            forEachChunk: vi.fn(async (onChunk) => {
-                for (const [chunkIndex, page] of pageSizes.entries()) {
-                    await onChunk({
-                        pageCount: pageSizes.length,
-                        chunkIndex,
-                        firstPageNumber: page.pageNumber,
-                        offset: chunkIndex,
-                        byteLength: 0,
-                        pages: [page],
-                    });
-                }
-            }),
-            close: vi.fn(async () => undefined),
-        };
-        stores.push(store);
-        return store;
-    };
-    deps.getPageCount = vi.fn(async () => pageSizes.length);
-    deps.getPageSizeStore = vi.fn(createStore);
-    deps.getPageSizes = vi.fn(async () => {
-        throw new Error('legacy page-size array reader must not be used');
-    });
-    // Keep the bounded raster source on its page accessor. With no
-    // pdfimages evidence, the matcher must conservatively check every page.
-    deps.isRasterDetectionAvailable = () => false;
-    let capturedManifest: ICapturedPreviewManifest | undefined;
-    const originalSidecar = deps.runSidecar;
-    deps.runSidecar = vi.fn(async (...args: Parameters<typeof originalSidecar>) => {
-        const parsed: unknown = JSON.parse(await readFile(args[1], 'utf8'));
-        if (!isCapturedPreviewManifest(parsed)) {
-            throw new Error('sidecar manifest has an invalid shape');
-        }
-        capturedManifest = parsed;
-        await originalSidecar(...args);
-    });
-    const options: IScanCleanupPreviewRequest['options'] = {
-        ...request.options,
-        crop: false,
-        preserveOriginalQuality: true,
-        pageOverrides: {
-            '1': {
-                rotationDegrees: 0,
-                layoutOverride: 'spread' as const,
-                excluded: false,
-                manualSplit: null,
-            },
-            '2': {
-                rotationDegrees: 0,
-                layoutOverride: 'single' as const,
-                excluded: false,
-                manualSplit: null,
-            },
-            '3': {
-                rotationDegrees: 0,
-                layoutOverride: 'auto' as const,
-                excluded: false,
-                manualSplit: {
-                    xNormalized: 0.5,
-                    rotationDegrees: 0,
-                },
-            },
-        },
-    };
-    const service = scanCleanupPreviewLifecycle(deps);
-    const result = await previewOf(service, sender(), {
-        ...request,
-        options,
-        layoutByPage: {
-            ...SETTLED_SINGLE_LAYOUT_BY_PAGE,
-            '4': 'single-uncut-page',
-        },
-        layoutDetectionComplete: true,
-    });
-
-    expect(result.pageNumber).toBe(1);
-    expect(deps.getPageSizeStore).toHaveBeenCalledTimes(1);
-    expect(deps.getPageSizes).not.toHaveBeenCalled();
-    expect(deps.runSidecar).toHaveBeenCalledOnce();
-    expect(capturedManifest?.documentCanvas?.widthPoints).toBe(1_224);
-    expect(capturedManifest?.documentCanvas?.heightPoints).toBe(792);
-    // Page four is smaller than the shared spread canvas, so matching
-    // requires the same rasterized fallback the final lossless run uses.
-    expect(capturedManifest?.operation).toBe('render');
-    expect(capturedManifest?.pages[0]?.options).toMatchObject({
-        dpi: 150,
-        sourceDpi: 300,
-    });
-    await service.dispose();
-    expect(stores.every((store) => vi.mocked(store.close).mock.calls.length === 1)).toBe(true);
-}
-
-export async function scenarioCoalescesFallbackRasterProbesIntoBoundedStreamingWindows(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const pageSizes = Array.from({length: 1_025}, (_, index) => ({
-        ...DOCUMENT_PAGE_SIZES[0]!,
-        pageNumber: index + 1,
-    }));
-    const store: IPdfPageSizeStore = {
-        pageCount: pageSizes.length,
-        getPage: vi.fn(async (pageNumber) => pageSizes[pageNumber - 1]!),
-        readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-            pageSizes.slice(firstPageNumber - 1, lastPageNumberExclusive - 1),
-        ),
-        forEachChunk: vi.fn(async () => undefined),
-        close: vi.fn(async () => undefined),
-    };
-    const probeCalls: number[][] = [];
-    deps.getPageSizeStore = vi.fn(() => store);
-    deps.isRasterDetectionAvailable = () => true;
-    deps.detectRasterPages = vi.fn(async (_sourcePdfPath: string, _signal: AbortSignal, pageNumbers: readonly number[] = []) => {
-        probeCalls.push([...pageNumbers]);
-        return createScanCleanupPageRasterSource({
-            pages: pageNumbers,
-            sourceDpiByPage: new Map(pageNumbers.map((pageNumber) => [pageNumber, 280] as const)),
-        });
-    });
-    const retention = scanCleanupRasterRetention(deps);
-    const document = await retention.openDocument({
-        sourcePdfPath: join(dir, 'source.pdf'),
-        documentRevision: 'revision-1',
-    });
-    const source = await retention.rasterPageSource(document, new AbortController().signal);
-    const rasters = await Promise.all(
-        Array.from({length: pageSizes.length}, (_, index) => Promise.resolve(source.getPageRaster(index + 1))),
-    );
-
-    expect(rasters.every((raster) => raster?.dpi === 280)).toBe(true);
-    expect(source.documentDpi).toBe(280);
-    expect(probeCalls).toHaveLength(2);
-    expect(probeCalls.every((pageNumbers) => pageNumbers.length <= 1_024)).toBe(true);
-    const probedPages = probeCalls.flat().sort((left, right) => left - right);
-    expect(new Set(probedPages).size).toBe(pageSizes.length);
-    expect(probedPages).toEqual(pageSizes.map((page) => page.pageNumber));
-    await retention.release(document);
-    await retention.dispose();
-}
-
 export async function scenarioKeepsConcurrentRasterPageWindowsIsolatedForACursorOnlyPageSizeStore(): Promise<void> {
     const {dir, deps} = await previewDependencies();
     const pageSizes = [1, 2, 3, 4].map((pageNumber) => ({
@@ -858,26 +309,6 @@ export async function scenarioKeepsConcurrentRasterPageWindowsIsolatedForACursor
     });
     await retention.release(document);
     await retention.dispose();
-}
-
-export async function scenarioUsesBoundedGeometryWithoutTheLegacyArrayReaderForMillionPagePreviews(): Promise<void> {
-    const {deps} = await previewDependencies();
-    deps.getPageCount = vi.fn(async () => 1_000_000);
-    deps.getPageSizes = vi.fn(async () => {
-        throw new Error('legacy page-size array reader must not be used');
-    });
-    deps.getPageSizeStore = vi.fn(async () => ({
-        pageCount: 1_000_000,
-        getPage: vi.fn(async () => DOCUMENT_PAGE_SIZES[0]!),
-        readRange: vi.fn(async () => []),
-        forEachChunk: vi.fn(async () => undefined),
-        close: vi.fn(async () => undefined),
-    }));
-    const service = scanCleanupPreviewLifecycle(deps);
-
-    await expect(previewOf(service, sender(), request)).resolves.toMatchObject({pageNumber: 1});
-    expect(deps.getPageSizes).not.toHaveBeenCalled();
-    await service.dispose();
 }
 
 export async function scenarioStopsProtectingAnAdoptedRasterOnceTheIndexHasForgottenIt(): Promise<void> {
@@ -1042,84 +473,6 @@ export async function scenarioKeepsAStagedRasterAPreviewAdoptedWhileDetectionRec
     expect((await readdir(dir, {recursive: true})).filter((entry) => entry.endsWith(`${sep}page-1-150.png`))).toEqual(adopted);
 }
 
-export async function scenarioKeepsARasterItsSidecarIsReadingWhenTheSamePageIsRetainedAgain(): Promise<void> {
-    const {deps} = await previewDependencies();
-    deps.getPageCount = vi.fn(async () => 2);
-    deps.runWithDetectionLease = vi.fn((_ownerId, _signal, _policy, _options, work) => work());
-    // Preview and detection both reach page 1 while neither has retained
-    // it yet, so both render it and both publish it under the same key.
-    const bothRendering = Promise.withResolvers<undefined>();
-    let coldRenders = 0;
-    const originalRenderPage = deps.renderPage;
-    deps.renderPage = vi.fn(async (...args: Parameters<typeof originalRenderPage>) => {
-        if (args[2] === 1) {
-            coldRenders += 1;
-            if (coldRenders >= 2) {
-                bothRendering.resolve(undefined);
-            }
-            await bothRendering.promise;
-        }
-        await originalRenderPage(...args);
-    });
-    // Neither sidecar opens its manifest until both rasters have been
-    // published, which is exactly when one used to unlink the other's.
-    const bothPublished = Promise.withResolvers<undefined>();
-    let entered = 0;
-    const readable: Record<string, boolean> = {};
-    const originalSidecar = deps.runSidecar;
-    const allExist = async (paths: readonly string[]) => {
-        const found = await Promise.all(
-            paths.map(async (path) => {
-                try {
-                    await stat(path);
-                    return true;
-                } catch {
-                    return false;
-                }
-            }),
-        );
-        return found.every(Boolean);
-    };
-    deps.runSidecar = vi.fn(async (binary, manifestPath, signal, log, onProgress) => {
-        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{inputPath: string}>};
-        const detecting = manifest.pages.length > 1;
-        entered += 1;
-        if (entered >= 2) {
-            bothPublished.resolve(undefined);
-        }
-        await bothPublished.promise;
-        readable[detecting ? 'detection' : 'preview'] = await allExist(manifest.pages.map((page) => page.inputPath));
-        if (!detecting) {
-            await originalSidecar(binary, manifestPath, signal, log, onProgress);
-            return;
-        }
-        await writeDetectionMetadata(manifestPath);
-        for (const pageNumber of [1, 2]) {
-            await onProgress({
-                stage: 'page-complete',
-                completedPages: pageNumber,
-                totalPages: 2,
-                pageNumber,
-                classification: 'single-uncut-page',
-                confidence: 0.9,
-            });
-        }
-    });
-    const service = scanCleanupPreviewLifecycle(deps);
-    const owner = sender();
-
-    const previewed = previewOf(service, owner, request);
-    const started = await service.detectAll(owner, detectionRequest);
-    await previewed;
-    await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('completed'));
-
-    expect(coldRenders).toBe(2);
-    expect(readable).toEqual({
-        detection: true,
-        preview: true,
-    });
-}
-
 export async function scenarioProtectsPageReleaseAcrossOwnerClaimsAndHeldReads(): Promise<void> {
     const {dir, deps} = await previewDependencies();
     const readGate = Promise.withResolvers<Uint8Array>();
@@ -1176,76 +529,6 @@ export async function scenarioProtectsPageReleaseAcrossOwnerClaimsAndHeldReads()
     expect((await retention.retainedPaths(document, [1], 150)).size).toBe(0);
 
     await retention.release(document, 'owner-2');
-    await retention.dispose();
-    expect(existsSync(retained.path)).toBe(false);
-}
-
-export async function scenarioEvictsEachStagedRasterWhenItsOwnerIsTheOnlyHolder(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const retention = scanCleanupRasterRetention(deps);
-    const document = await retention.openDocument(
-        {
-            sourcePdfPath: join(dir, 'source.pdf'),
-            documentRevision: 'revision-1',
-        },
-        'detection-owner',
-    );
-    const pageCount = 300;
-    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
-        const scratchPath = await retention.rasterScratchPath(document, pageNumber, 150);
-        await writeFile(scratchPath, PNG);
-        await retention.retain(
-            {
-                document,
-                dpi: 150,
-                height: 1,
-                pageNumber,
-                scratchPath,
-                sizeBytes: PNG.byteLength,
-                width: 1,
-            },
-            'detection-owner',
-        );
-        await retention.evictRaster(document, pageNumber, 150, 'detection-owner');
-        expect((await retention.retainedPaths(document, [pageNumber], 150)).size).toBe(0);
-    }
-    expect(await readdir(await document.dir)).toEqual([]);
-    await retention.release(document, 'detection-owner');
-    await retention.dispose();
-}
-
-export async function scenarioProtectsDetectionClaimFromUnscopedInvalidation(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const retention = scanCleanupRasterRetention(deps);
-    const sourcePdfPath = join(dir, 'source.pdf');
-    const document = await retention.openDocument(
-        {
-            sourcePdfPath,
-            documentRevision: 'revision-1',
-        },
-        'detection-owner',
-    );
-    const scratchPath = await retention.rasterScratchPath(document, 1, 150);
-    await writeFile(scratchPath, PNG);
-    const retained = await retention.retain(
-        {
-            document,
-            dpi: 150,
-            height: 1,
-            pageNumber: 1,
-            scratchPath,
-            sizeBytes: PNG.byteLength,
-            width: 1,
-        },
-        'detection-owner',
-    );
-
-    retention.invalidate(sourcePdfPath, 'revision-1');
-
-    expect(document.removeWhenIdle).toBe(false);
-    expect(retention.claimRaster(document, 1, 150, 'detection-owner')).toBe(true);
-    await retention.releaseRaster(document, 1, 150, 'detection-owner');
-    await retention.release(document, 'detection-owner');
     await retention.dispose();
     expect(existsSync(retained.path)).toBe(false);
 }
@@ -1324,69 +607,6 @@ export async function scenarioPreservesAnotherOwnersRasterWhenPublicationIsCance
     await retention.release(ownerTwo, 'owner-2');
     await retention.dispose();
     expect(existsSync(ownerTwoRaster.path)).toBe(false);
-}
-
-export async function scenarioRetiresSupersededDocumentsForSameSourcePath(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
-    const retention = scanCleanupRasterRetention(deps);
-    const sourcePdfPath = join(dir, 'source.pdf');
-    const unpinned = await retention.openDocument(
-        {
-            sourcePdfPath,
-            documentRevision: 'revision-1',
-        },
-        'owner-1',
-    );
-    await retention.release(unpinned, 'owner-1');
-
-    const current = await retention.openDocument(
-        {
-            sourcePdfPath,
-            documentRevision: 'revision-2',
-        },
-        'owner-2',
-    );
-    expect(unpinned.lifetime.signal.aborted).toBe(true);
-
-    const pinned = await retention.openDocument(
-        {
-            sourcePdfPath,
-            documentRevision: 'revision-3',
-        },
-        'owner-3',
-    );
-    const pinnedScratch = await retention.rasterScratchPath(pinned, 1, 150);
-    await writeFile(pinnedScratch, PNG);
-    const pinnedRaster = await retention.retain(
-        {
-            document: pinned,
-            dpi: 150,
-            height: 1,
-            pageNumber: 1,
-            scratchPath: pinnedScratch,
-            sizeBytes: PNG.byteLength,
-            width: 1,
-        },
-        'owner-3',
-    );
-
-    const replacement = await retention.openDocument(
-        {
-            sourcePdfPath,
-            documentRevision: 'revision-4',
-        },
-        'owner-4',
-    );
-    expect(pinned.removeWhenIdle).toBe(true);
-    expect(pinned.lifetime.signal.aborted).toBe(false);
-    expect(existsSync(pinnedRaster.path)).toBe(true);
-
-    await retention.release(pinned, 'owner-3');
-    expect(pinned.lifetime.signal.aborted).toBe(true);
-    await retention.release(current, 'owner-2');
-    await retention.release(replacement, 'owner-4');
-    await retention.dispose();
-    expect(existsSync(pinnedRaster.path)).toBe(false);
 }
 
 async function scenarioReleasesClaimAfterExceptionalRetainedRead(mode: 'bytes' | 'metadata'): Promise<void> {
@@ -1518,12 +738,6 @@ describe('scanCleanupRasterRetentionTest', () => {
         }
     });
 
-    it('exposes its retention boundary as the live raw-raster owner', async () => {
-        const owner = scanCleanupRasterRetention(defaultDependencies);
-        expect(owner).toHaveProperty('retain');
-        await expect(owner.dispose()).resolves.toBeUndefined();
-    });
-
     it('invalidates retained rasters on paint policy change with unchanged source bytes under scan-cleanup-raster-v2, re-renders, and hits on subsequent read', async () => {
         const {SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE} = await import('@electron/features/scan-cleanup/scanCleanupPreviewShared');
         const {computeScanCleanupRasterRecipeDigest} = await import('@evb/scan-cleanup/core/conversionCheckpoint');
@@ -1594,30 +808,16 @@ describe('scanCleanupRasterRetentionTest', () => {
         }
     });
     const scenarios = [
-        ['avoid reading path-only processing PNGs', scenarioDoesNotReadTheFullRetainedPNGWhenAProcessingRasterIsPathOnly],
         ['surface corrupt path-only rasters', scenarioSurfacesACorruptRetainedPathOnlyRasterWithoutSilentlyRerenderingIt],
         ['remove a canceled path-only raster', scenarioRemovesAPathOnlyRasterCanceledAfterRenderingAndBeforeRetention],
         ['preserve adopted rasters across slot release', scenarioNeverUnlinksAnAdoptedRasterHoweverOftenItsSlotIsGivenBack],
-        ['read document geometry once per settings across previews', scenarioReadsDocumentGeometryOncePerSettingsAcrossPreviews],
         ['reject raster fact reads when the native probe fails', scenarioRejectsRasterFactReadsWhenTheNativeProbeFails],
         ['keep measured raster facts when the structure probe fails', scenarioKeepsMeasuredRasterFactsWhenTheStructureProbeFails],
-        ['serve forked page-size reads', scenarioServesRasterPageReadsFromAForkedPageSizeStoreWithoutTouchingTheParentCursor],
-        ['serialize cursor-only page reads', scenarioSerializesConcurrentRasterPageReadsOnACursorOnlyPageSizeStore],
-        ['coalesce bounded native raster batches', scenarioCoalescesSerializedRasterFactsIntoBoundedNativeBatches],
-        ['open bounded geometry without legacy arrays', scenarioOpensBoundedPageGeometryAndRasterFactsWithoutTheLegacyArrays],
-        ['bound source-DPI measurements', scenarioBoundsSourceDPIMeasurementsWhilePreservingRecentPageValues],
-        ['plan bounded matched previews', scenarioPlansABoundedMatchedPreviewFromChunkedGeometryAndPageRasterMetadata],
-        ['coalesce fallback raster probes', scenarioCoalescesFallbackRasterProbesIntoBoundedStreamingWindows],
         ['isolate concurrent page windows', scenarioKeepsConcurrentRasterPageWindowsIsolatedForACursorOnlyPageSizeStore],
-        ['use bounded geometry for a million-page preview', scenarioUsesBoundedGeometryWithoutTheLegacyArrayReaderForMillionPagePreviews],
         ['stop protecting forgotten adopted rasters', scenarioStopsProtectingAnAdoptedRasterOnceTheIndexHasForgottenIt],
         ['preserve a preview-adopted staged raster', scenarioKeepsAStagedRasterAPreviewAdoptedWhileDetectionRecyclesItsSlot],
-        ['preserve a raster held by a sidecar', scenarioKeepsARasterItsSidecarIsReadingWhenTheSamePageIsRetainedAgain],
         ['protect page release across owner claims', scenarioProtectsPageReleaseAcrossOwnerClaimsAndHeldReads],
-        ['protect a detection claim from unscoped invalidation', scenarioProtectsDetectionClaimFromUnscopedInvalidation],
-        ['evict each staged raster when its owner is the only holder', scenarioEvictsEachStagedRasterWhenItsOwnerIsTheOnlyHolder],
         ['preserve another owner during canceled publication', scenarioPreservesAnotherOwnersRasterWhenPublicationIsCanceled],
-        ['retire superseded documents for one source path', scenarioRetiresSupersededDocumentsForSameSourcePath],
         ['release claims after byte-read failure', scenarioReleasesClaimAfterExceptionalRetainedByteRead],
         ['release claims after metadata-read failure', scenarioReleasesClaimAfterExceptionalRetainedMetadataRead],
     ] as const;

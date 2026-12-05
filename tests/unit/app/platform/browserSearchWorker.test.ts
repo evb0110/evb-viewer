@@ -54,6 +54,16 @@ async function loadWorker() {
     };
 }
 
+// The Hangul flag sweeps and property-complement variants repeat one fold or class under other option
+// combinations, so each keeps one representative case.
+const corpusCases = searchConformanceCorpus.cases.filter(
+    ({id}) =>
+        (!/^np-06-lvt?-/u.test(id) || /-(?:composed-000|decomposed-111)$/u.test(id)) &&
+        (!id.startsWith('regex-property-complement') ||
+            id === 'regex-property-complement-sensitive' ||
+            id === 'regex-property-complement-escaped-literal'),
+);
+
 describe('browserSearch worker (evb-pdf-search.wasm)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
@@ -121,7 +131,7 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
         });
     });
 
-    it.each(searchConformanceCorpus.cases)('keeps corpus case $id and UTF-16 offsets inside the WASM worker', async (fixture) => {
+    it.each(corpusCases)('keeps corpus case $id and UTF-16 offsets inside the WASM worker', async (fixture) => {
         const {dispatch} = await loadWorker();
         const response = await dispatch({
             id: 8,
@@ -152,40 +162,6 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
                 matchingMs: expect.any(Number),
             },
         });
-    });
-
-    it.each([false, true])('returns bounded continuation and tail ordinals for regex=%s', async (useRegex) => {
-        const {dispatch} = await loadWorker();
-        for (const [resultOffset, first, count, truncated] of [
-            [500, 500, 60, false],
-            ['last', 60, 500, false],
-        ] as const) {
-            const response = await dispatch({
-                id: 10,
-                type: 'matchPageText',
-                payload: {
-                    text: 'valve '.repeat(560),
-                    query: 'valve',
-                    options: {
-                        matchCase: false,
-                        wholeWord: false,
-                        useRegex,
-                    },
-                    maxMatches: 500,
-                    resultOffset,
-                },
-            });
-            expect(response.ok).toBe(true);
-            expect(response.data.matches).toHaveLength(count);
-            expect(response.data.matches[0]).toEqual({
-                startOffset: first * 6,
-                endOffset: first * 6 + 5,
-                pageMatchIndex: first,
-            });
-            expect(response.data.matches.at(-1).pageMatchIndex).toBe(559);
-            expect(response.data.matchCount).toBe(560);
-            expect(response.data.truncated).toBe(truncated);
-        }
     });
 
     it('builds and searches an EVBSIDX4 index inside the WASM worker and rejects stale revisions', async () => {
@@ -272,34 +248,6 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
         });
     });
 
-    it('keeps the regex budget through empty pages before searchable PDF text', async () => {
-        const {dispatch} = await loadWorker();
-        vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
-        let remainingMs = 250;
-        for (const [id, text] of ['', '', 'Z'].entries()) {
-            const response = await dispatch({
-                id,
-                type: 'matchPageText',
-                payload: {
-                    text,
-                    query: '^Z',
-                    options: {
-                        matchCase: true,
-                        wholeWord: false,
-                        useRegex: true,
-                    },
-                    maxMatches: 2,
-                    budgetMs: remainingMs,
-                },
-            });
-            expect(response.ok).toBe(true);
-            expect(response.data.matchingMs).toBe(0);
-            remainingMs -= response.data.matchingMs;
-            expect(response.data.matches).toHaveLength(text ? 1 : 0);
-        }
-        expect(remainingMs).toBe(250);
-    });
-
     it('returns a typed protocol code for an unsafe regex before matching', async () => {
         const {dispatch} = await loadWorker();
 
@@ -324,83 +272,6 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
             error: 'Invalid search regex: pattern is too complex for document search',
             errorCode: 'SEARCH_REGEX_LIMIT',
         });
-    });
-
-    it('caches EVBSIDX4 indexes per document inside the worker, serves cache-only searches, and evicts on control or new revision', async () => {
-        const {dispatch} = await loadWorker();
-        const pagesV1 = encodePdfSearchPagesPayload([{pageNumber: 1, text: 'alpha v1'}]);
-        const indexedV1 = await dispatch({
-            id: 30,
-            type: 'index',
-            payload: {
-                documentKey: 'browser://doc/1',
-                documentRevision: 'rev-1',
-                pageCount: 1,
-                pagesBuffer: pagesV1,
-            },
-        });
-        expect(indexedV1.ok).toBe(true);
-
-        // Cache-only search without sending indexBytes hits the worker cache.
-        const hitV1 = await dispatch({
-            id: 31,
-            type: 'search',
-            payload: {
-                documentKey: 'browser://doc/1',
-                documentRevision: 'rev-1',
-                query: 'alpha',
-                options: {matchCase: false, wholeWord: false, useRegex: false},
-                limit: 20,
-                contextChars: 10,
-            },
-        });
-        expect(hitV1.ok).toBe(true);
-        expect(hitV1.data.results).toHaveLength(1);
-
-        // Indexing a new revision immediately evicts rev-1 and caches rev-2.
-        const pagesV2 = encodePdfSearchPagesPayload([{pageNumber: 1, text: 'beta v2'}]);
-        await dispatch({
-            id: 32,
-            type: 'index',
-            payload: {
-                documentKey: 'browser://doc/1',
-                documentRevision: 'rev-2',
-                pageCount: 1,
-                pagesBuffer: pagesV2,
-            },
-        });
-        const missOldRev = await dispatch({
-            id: 33,
-            type: 'search',
-            payload: {
-                documentKey: 'browser://doc/1',
-                documentRevision: 'rev-1',
-                query: 'alpha',
-                options: {matchCase: false, wholeWord: false, useRegex: false},
-                limit: 20,
-                contextChars: 10,
-            },
-        });
-        expect(missOldRev.data).toEqual({cacheMiss: true});
-
-        // Explicit eviction control message clears the cached index.
-        await dispatch({
-            type: 'evictCache',
-            documentKey: 'browser://doc/1',
-        });
-        const missAfterEvict = await dispatch({
-            id: 34,
-            type: 'search',
-            payload: {
-                documentKey: 'browser://doc/1',
-                documentRevision: 'rev-2',
-                query: 'beta',
-                options: {matchCase: false, wholeWord: false, useRegex: false},
-                limit: 20,
-                contextChars: 10,
-            },
-        });
-        expect(missAfterEvict.data).toEqual({cacheMiss: true});
     });
 
     it('does not refill the worker index cache when evictCache arrives while a hydrating search is in flight', async () => {

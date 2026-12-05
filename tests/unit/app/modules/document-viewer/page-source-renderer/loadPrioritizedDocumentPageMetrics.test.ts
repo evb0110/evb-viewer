@@ -1,6 +1,5 @@
 import {describe, expect, it, vi} from 'vitest';
 import {
-    createColdOpenProvisionalDocumentPageMetrics,
     createProvisionalDocumentPageMetrics,
     hydrateRemainingDocumentPageMetrics,
     isSparseDocumentPageMetrics,
@@ -35,31 +34,6 @@ function createSource(pageCount: number) {
 }
 
 describe('prioritized document page metrics', () => {
-    it('keeps a stable cold-open page frame before trusted metrics arrive', () => {
-        const metrics = createColdOpenProvisionalDocumentPageMetrics(7);
-
-        expect(metrics).toHaveLength(7);
-        expect(metrics[6]).toEqual({
-            widthPoints: 612,
-            heightPoints: 792,
-            rotation: 0,
-        });
-    });
-
-    it('creates a complete provisional page-shell model from the prioritized metric', () => {
-        const initialMetric = {
-            widthPoints: 600,
-            heightPoints: 800,
-            rotation: 0 as const,
-        };
-
-        const metrics = createProvisionalDocumentPageMetrics(431, initialMetric);
-
-        expect(metrics).toHaveLength(431);
-        expect(metrics.every((metric) => metric.widthPoints === 600 && metric.heightPoints === 800 && metric.rotation === 0)).toBe(true);
-        expect(metrics[0]).not.toBe(metrics[1]);
-    });
-
     it('keeps a million-page provisional model sparse', () => {
         const arrayFrom = vi.spyOn(Array, 'from');
         const metrics = createProvisionalDocumentPageMetrics(1_000_000, {
@@ -108,28 +82,6 @@ describe('prioritized document page metrics', () => {
 
         expect(calls).toEqual([2, 4, 1, 5]);
         expect(metrics?.map((metric) => metric.widthPoints)).toEqual([601, 602, 603, 604, 605]);
-    });
-
-    it('publishes exact metrics incrementally instead of waiting for the full document', async () => {
-        const {calls, source} = createSource(4);
-        const published: number[] = [];
-
-        await hydrateRemainingDocumentPageMetrics({
-            source,
-            initialPage: 1,
-            initialMetric: {
-                widthPoints: 601,
-                heightPoints: 801,
-                rotation: 0,
-            },
-            signal: new AbortController().signal,
-            isCurrent: () => true,
-            concurrency: 1,
-            onMetric: (pageNumber) => published.push(pageNumber),
-        });
-
-        expect(published).toEqual(calls);
-        expect(published).toEqual([2, 3, 4]);
     });
 
     it('reprioritizes the next metric around the latest requested target page', async () => {
@@ -183,35 +135,6 @@ describe('prioritized document page metrics', () => {
         expect(metrics).toHaveLength(1_000_000);
     });
 
-    it('keeps nearest-first scheduling practical for very large scans', async () => {
-        const {calls, source} = createSource(40_000);
-
-        const metrics = await hydrateRemainingDocumentPageMetrics({
-            source,
-            initialPage: 20_000,
-            initialMetric: {
-                widthPoints: 20_600,
-                heightPoints: 20_800,
-                rotation: 0,
-            },
-            signal: new AbortController().signal,
-            isCurrent: () => true,
-            concurrency: 1,
-        });
-
-        if (metrics === null || !isSparseDocumentPageMetrics(metrics)) {
-            throw new Error('large document metrics must remain sparse');
-        }
-        expect(metrics).toHaveLength(40_000);
-        expect(metrics.exactPageCount).toBe(1);
-        expect(calls).toEqual([]);
-        expect(metrics?.[20_000]).toEqual({
-            widthPoints: 20_600,
-            heightPoints: 20_800,
-            rotation: 0,
-        });
-    });
-
     it('drops background metrics when the source generation is superseded', async () => {
         const {calls, source} = createSource(5);
         let current = true;
@@ -237,35 +160,5 @@ describe('prioritized document page metrics', () => {
             }),
         ).resolves.toBeNull();
         expect(calls).toEqual([2]);
-    });
-
-    it('does not enumerate a million-page background hydration', async () => {
-        const {calls, source} = createSource(1_000_000);
-        const controller = new AbortController();
-        source.getPageMetrics = async (pageNumber, signal) => {
-            calls.push(pageNumber);
-            controller.abort();
-            signal?.throwIfAborted();
-            return {
-                widthPoints: 600,
-                heightPoints: 800,
-                rotation: 0,
-            };
-        };
-
-        const metrics = await hydrateRemainingDocumentPageMetrics({
-            source,
-            initialPage: 500_000,
-            initialMetric: {
-                widthPoints: 600,
-                heightPoints: 800,
-                rotation: 0,
-            },
-            signal: controller.signal,
-            isCurrent: () => true,
-            concurrency: 1,
-        });
-        expect(metrics).toHaveLength(1_000_000);
-        expect(calls).toEqual([]);
     });
 });

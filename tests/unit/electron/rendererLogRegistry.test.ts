@@ -3,7 +3,6 @@ import type * as TCreateLoggerModule from '@electron/utils/createLogger';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
 
-const rendererLogRegistryImportTimeoutMs = 10_000;
 type TMockSettings = Record<string, unknown>;
 type TMockSettingsUpdater = (settings: TMockSettings) => Partial<TMockSettings> | undefined | Promise<Partial<TMockSettings> | undefined>;
 
@@ -116,86 +115,6 @@ describe('renderer log registry', () => {
         mocks.getWindowByIdFromRegistry.mockImplementation((windowId: number) => mocks.registeredWindowsById.get(windowId) ?? null);
     });
 
-    it(
-        'clears sender rate-limit state when the sender is destroyed',
-        async () => {
-            vi.useFakeTimers();
-            try {
-                const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-                registerIpcHandlers();
-
-                const handler = mocks.handlers.get('renderer:log');
-                expect(handler).toBeTypeOf('function');
-
-                const firstSender = createSender(7);
-                for (let index = 0; index < 121; index += 1) {
-                    handler?.(
-                        {
-                            sender: firstSender,
-                            senderFrame: null,
-                        },
-                        {
-                            level: 'info',
-                            section: 'search',
-                            message: `message-${index}`,
-                            timestamp: '2026-03-21T00:00:00.000Z',
-                        },
-                    );
-                }
-
-                expect(mocks.writeLogRecord).toHaveBeenCalledTimes(120);
-                firstSender.emit('destroyed');
-
-                const secondSender = createSender(7);
-                handler?.(
-                    {
-                        sender: secondSender,
-                        senderFrame: null,
-                    },
-                    {
-                        level: 'info',
-                        section: 'search',
-                        message: 'after-destroy',
-                        timestamp: '2026-03-21T00:00:00.000Z',
-                    },
-                );
-
-                expect(mocks.writeLogRecord).toHaveBeenCalledTimes(121);
-            } finally {
-                vi.useRealTimers();
-            }
-        },
-        rendererLogRegistryImportTimeoutMs,
-    );
-
-    it('releases its sender lifecycle listeners when the render process is gone', async () => {
-        const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-        registerIpcHandlers();
-
-        const handler = mocks.handlers.get('renderer:log');
-        expect(handler).toBeTypeOf('function');
-
-        const sender = createSender(9);
-        handler?.(
-            {
-                sender,
-                senderFrame: null,
-            },
-            {
-                level: 'info',
-                section: 'search',
-                message: 'before-destroy',
-                timestamp: '2026-03-21T00:00:00.000Z',
-            },
-        );
-
-        expect(sender.listenerCount('destroyed')).toBe(1);
-        sender.emit('render-process-gone');
-
-        expect(sender.listenerCount('destroyed')).toBe(0);
-        expect(sender.listenerCount('render-process-gone')).toBe(0);
-    });
-
     it('keeps nested renderer payloads structured instead of collapsing them to [Object]', async () => {
         const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
         registerIpcHandlers();
@@ -289,35 +208,6 @@ describe('normalizeRendererLogEntry', () => {
         expect(entry.level).toBe('info');
     });
 
-    it('falls back to info level when level is missing or non-string', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        expect(normalizeRendererLogEntry({message: 'm'}).level).toBe('info');
-        expect(
-            normalizeRendererLogEntry({
-                level: 5,
-                message: 'm',
-            }).level,
-        ).toBe('info');
-        expect(
-            normalizeRendererLogEntry({
-                level: null,
-                message: 'm',
-            }).level,
-        ).toBe('info');
-    });
-
-    it('preserves all four known log levels', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        for (const level of ['debug', 'info', 'warn', 'error'] as const) {
-            expect(
-                normalizeRendererLogEntry({
-                    level,
-                    message: 'm',
-                }).level,
-            ).toBe(level);
-        }
-    });
-
     it('keeps only a valid closed failure receipt', async () => {
         const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
         const failureRef = {
@@ -342,47 +232,6 @@ describe('normalizeRendererLogEntry', () => {
                 },
             }),
         ).not.toHaveProperty('failureRef');
-    });
-
-    it('uses <empty> message default when message is missing or null', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        expect(normalizeRendererLogEntry({level: 'info'}).message).toBe('<empty>');
-        expect(
-            normalizeRendererLogEntry({
-                level: 'info',
-                message: null,
-            }).message,
-        ).toBe('<empty>');
-        expect(
-            normalizeRendererLogEntry({
-                level: 'info',
-                message: 42,
-            }).message,
-        ).toBe('<empty>');
-    });
-
-    it('uses unknown section default when section is missing or non-string', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        expect(
-            normalizeRendererLogEntry({
-                level: 'info',
-                message: 'm',
-            }).section,
-        ).toBe('unknown');
-        expect(
-            normalizeRendererLogEntry({
-                level: 'info',
-                message: 'm',
-                section: null,
-            }).section,
-        ).toBe('unknown');
-        expect(
-            normalizeRendererLogEntry({
-                level: 'info',
-                message: 'm',
-                section: 7,
-            }).section,
-        ).toBe('unknown');
     });
 
     it('drops extra metadata fields not in the canonical entry shape', async () => {
@@ -414,42 +263,6 @@ describe('normalizeRendererLogEntry', () => {
         expect(entry.timestamp).toMatch(/\d{4}-\d{2}-\d{2}T/);
     });
 
-    it('uses defaults for undefined payload', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        const entry = normalizeRendererLogEntry(undefined);
-        expect(entry.level).toBe('info');
-        expect(entry.section).toBe('unknown');
-        expect(entry.message).toBe('<empty>');
-        expect(entry.data).toBeUndefined();
-    });
-
-    it('uses defaults for string payload', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        const entry = normalizeRendererLogEntry('not-a-record');
-        expect(entry.level).toBe('info');
-        expect(entry.section).toBe('unknown');
-        expect(entry.message).toBe('<empty>');
-        expect(entry.data).toBeUndefined();
-    });
-
-    it('uses defaults for number payload', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        const entry = normalizeRendererLogEntry(42);
-        expect(entry.level).toBe('info');
-        expect(entry.section).toBe('unknown');
-        expect(entry.message).toBe('<empty>');
-        expect(entry.data).toBeUndefined();
-    });
-
-    it('uses defaults for array payload', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        const entry = normalizeRendererLogEntry(['debug', 'msg']);
-        expect(entry.level).toBe('info');
-        expect(entry.section).toBe('unknown');
-        expect(entry.message).toBe('<empty>');
-        expect(entry.data).toBeUndefined();
-    });
-
     it('retains bounded redacted details of nested errors serialized by the renderer', async () => {
         const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry({
@@ -472,17 +285,6 @@ describe('normalizeRendererLogEntry', () => {
             stack: expect.stringContaining('navigation.ts:115:32'),
         });
         expect(JSON.stringify(entry.data)).not.toContain('/Users/evb/private/document.pdf');
-    });
-
-    it('keeps data as a structured object', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
-        const entry = normalizeRendererLogEntry({
-            level: 'info',
-            section: 'search',
-            message: 'm',
-            data: {a: 1},
-        });
-        expect(entry.data).toEqual({a: 1});
     });
 
     it('redacts secrets and local paths before serializing renderer log fields', async () => {

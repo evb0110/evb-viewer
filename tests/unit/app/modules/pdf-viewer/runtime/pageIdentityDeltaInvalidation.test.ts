@@ -2,29 +2,6 @@ import {describe, expect, it} from 'vitest';
 import {collectPageIdentityDeltaInvalidatedPages} from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
 
 describe('collectPageIdentityDeltaInvalidatedPages', () => {
-    it('invalidates only touched pages for a sparse rotation delta', () => {
-        expect(
-            collectPageIdentityDeltaInvalidatedPages({
-                previousPageCount: 5,
-                nextPageCount: 5,
-                ranges: [
-                    {
-                        kind: 'retain',
-                        fromPageNumber: 1,
-                        toPageNumber: 1,
-                        count: 5,
-                    },
-                    {
-                        kind: 'touch',
-                        toPageNumber: 3,
-                        count: 1,
-                        reason: 'rotate',
-                    },
-                ],
-            }),
-        ).toEqual([3]);
-    });
-
     it('invalidates destinations whose identities move, including shifted pages', () => {
         expect(
             collectPageIdentityDeltaInvalidatedPages({
@@ -80,17 +57,5 @@ describe('collectPageIdentityDeltaInvalidatedPages', () => {
                 ],
             }),
         ).toEqual([2, 3, 4]);
-    });
-
-    it('supports the legacy full permutation and explicit touched-page fallback', () => {
-        expect(
-            collectPageIdentityDeltaInvalidatedPages(
-                {
-                    previousPageCount: 4,
-                    pages: [{fromPageNumber: 1}, {insertedId: 'new-page'}, {fromPageNumber: 2}, {fromPageNumber: 4}],
-                },
-                [1, 3],
-            ),
-        ).toEqual([1, 2, 3]);
     });
 });

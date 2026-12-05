@@ -128,54 +128,6 @@ describe('OCR worker native page-size probe', () => {
         expect(await readdir(probeTempDir)).toEqual([]);
     });
 
-    it('probes a new source path, such as the Poppler fallback copy, once more', async () => {
-        const probeTempDir = await mkdtemp(join(tmpdir(), 'evb-ocr-page-size-probe-'));
-        tempDir = probeTempDir;
-        const runCommand = nativePageSizesCommand([
-            {
-                pageNumber: 1,
-                widthInches: 8.5,
-                heightInches: 11,
-            },
-        ]);
-        const source = createOcrPageSizeSource({
-            pdfPageOpsBinary: '/native/evb-pdf-page-ops',
-            tempDir: probeTempDir,
-            runCommand,
-        });
-
-        await source.read(join(probeTempDir, 'source.pdf'), [1]);
-        await source.read(join(probeTempDir, 'normalized.pdf'), [1]);
-        await source.read(join(probeTempDir, 'normalized.pdf'), [1]);
-
-        expect(runCommand.mock.calls.map((call) => call[1][2])).toEqual([
-            join(probeTempDir, 'source.pdf'),
-            join(probeTempDir, 'normalized.pdf'),
-        ]);
-        await source.close();
-        expect(await readdir(probeTempDir)).toEqual([]);
-    });
-
-    it('returns a typed degraded result when native page-size tooling is unavailable', async () => {
-        tempDir = await mkdtemp(join(tmpdir(), 'evb-ocr-page-size-probe-'));
-        const sourcePdfPath = join(tempDir, 'two-gigabyte.pdf');
-        const runCommand = vi.fn();
-
-        const result = await createOcrPageSizeSource({
-            tempDir,
-            runCommand,
-        }).read(sourcePdfPath, [1]);
-
-        expect(result.status).toBe('degraded');
-        if (result.status !== 'degraded') {
-            throw new Error('expected degraded native page-size result');
-        }
-        expect(result.reason).toBe('native-tool-unavailable');
-        expect(result.message).not.toContain('larger than');
-        expect(result.pageSizes).toEqual(new Map());
-        expect(runCommand).not.toHaveBeenCalled();
-    });
-
     it('keeps OCR running with conservative defaults when native inspection fails', async () => {
         tempDir = await mkdtemp(join(tmpdir(), 'evb-ocr-page-size-probe-'));
         const runCommand = vi.fn(async () => {

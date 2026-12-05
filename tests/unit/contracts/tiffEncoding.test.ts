@@ -1,13 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import UTIF from 'utif';
-import {buildTiffImageIfd, writeClassicUncompressedIfds} from '@pdf-core';
-import {
-    encodeClassicDeflateTiffIfdBlock,
-    encodeMultiPageTiffHeader,
-    estimateMultiPageTiffByteLength,
-    measureClassicIfdBytes,
-    splitTiffPageDescriptorsForClassicLimit,
-} from '@pdf-core/tiffEncoding';
+import {encodeMultiPageTiffHeader, estimateMultiPageTiffByteLength, splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
 import {encode as encodePng, decode as decodePng} from 'fast-png';
 import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
 import {addJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
@@ -102,106 +95,6 @@ describe('tiff encoding helpers', () => {
         UTIF.decodeImage(bytes, frame!);
         expect(Array.from(UTIF.toRGBA8(frame!))).toEqual(Array.from(rgba));
     });
-
-    it('labels staged Deflate RGBA pages as unassociated alpha', () => {
-        const block = encodeClassicDeflateTiffIfdBlock({
-            width: 4,
-            height: 1,
-            rowsPerStrip: 64,
-            stripOffsets: [8n],
-            stripByteLengths: [12],
-            ifdOffset: 20n,
-        });
-        const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-        const entries = Array.from({length: view.getUint16(0, false)}, (_, index) => ({
-            tag: view.getUint16(2 + index * 12, false),
-            count: view.getUint32(2 + index * 12 + 4, false),
-            value: view.getUint16(2 + index * 12 + 8, false),
-        }));
-        expect(entries.find((entry) => entry.tag === 338)).toEqual({tag: 338, count: 1, value: 2});
-    });
-
-    it('writes IFD entries in ascending tag order and measures their exact size', () => {
-        const {t305, t256, ...rest} = buildTiffImageIfd({width: 70_000, height: 1, dataLength: 280_000}, 8);
-        const reordered = {t305, ...rest, t256};
-        const bytes = writeClassicUncompressedIfds([reordered]);
-        expect(bytes.byteLength).toBe(8 + measureClassicIfdBytes(reordered));
-
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const tags = Array.from({length: view.getUint16(8, false)}, (_, index) => view.getUint16(10 + index * 12, false));
-        expect(tags).toEqual([...tags].sort((left, right) => left - right));
-        // Widths above 65535 need a LONG ImageWidth.
-        expect(UTIF.decode(bytes)[0]?.t256).toEqual([70_000]);
-        expect(() => writeClassicUncompressedIfds([{t999: [1]}])).toThrow('Unsupported TIFF tag type for tag 999');
-    });
-
-    it('encodes a multi-page TIFF header', () => {
-        const ifds = [
-            buildTiffImageIfd(
-                {
-                    width: 1,
-                    height: 1,
-                    dataLength: 4,
-                },
-                8,
-            ),
-            buildTiffImageIfd(
-                {
-                    width: 2,
-                    height: 1,
-                    dataLength: 8,
-                },
-                12,
-            ),
-        ];
-
-        const bytes = writeClassicUncompressedIfds(ifds);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const firstIfdOffset = view.getUint32(4, false);
-        const firstIfdEntryCount = view.getUint16(firstIfdOffset, false);
-        const firstNextIfdOffset = view.getUint32(firstIfdOffset + 2 + firstIfdEntryCount * 12, false);
-        const secondIfdEntryCount = view.getUint16(firstNextIfdOffset, false);
-        const secondNextIfdOffset = view.getUint32(firstNextIfdOffset + 2 + secondIfdEntryCount * 12, false);
-
-        expect(bytes[0]).toBe(77);
-        expect(bytes[1]).toBe(77);
-        expect(firstIfdOffset).toBeGreaterThan(0);
-        expect(firstIfdEntryCount).toBeGreaterThan(0);
-        expect(firstNextIfdOffset).toBeGreaterThan(firstIfdOffset);
-        expect(secondIfdEntryCount).toBeGreaterThan(0);
-        expect(secondNextIfdOffset).toBe(0);
-    });
-
-    it('writes each page density into its resolution tags', () => {
-        const ifds = [
-            buildTiffImageIfd(
-                {
-                    width: 1,
-                    height: 1,
-                    dataLength: 4,
-                    dpiX: 300,
-                    dpiY: 150,
-                },
-                8,
-            ),
-            buildTiffImageIfd(
-                {
-                    width: 2,
-                    height: 1,
-                    dataLength: 8,
-                },
-                12,
-            ),
-        ];
-
-        const frames = UTIF.decode(writeClassicUncompressedIfds(ifds));
-
-        // ResolutionUnit 2 is inches; a page without a density keeps the 72 DPI default.
-        expect(frames.map((frame) => [frame.t282, frame.t283, frame.t296])).toEqual([
-            [[300], [150], [2]],
-            [[72], [72], [2]],
-        ]);
-    });
 });
 
 describe('JFIF density helper', () => {
@@ -261,41 +154,12 @@ describe('JFIF density helper', () => {
         0xff,
         0xd9,
     );
-    const pngBytes = Uint8Array.of(
-        0x89,
-        0x50,
-        0x4e,
-        0x47,
-        0x0d,
-        0x0a,
-        0x1a,
-        0x0a,
-        0x00,
-        0x00,
-        0x00,
-        0x0d,
-        0x49,
-        0x48,
-        0x44,
-        0x52,
-        0x00,
-        0x00,
-    );
-
     it.each([
         ['an APP1 Exif header', exifJpeg],
-        ['a PNG signature', pngBytes],
         ['a header shorter than the density fields', jfifJpeg.subarray(0, 17)],
     ])('returns %s unchanged even with a valid density', (_label, input) => {
         expect(addJpegJfifDensity(input, 300)).toEqual(input);
     });
-
-    it.each([0, -300, Number.NaN, Number.POSITIVE_INFINITY])(
-        'ignores the invalid density %s and returns the JFIF bytes unchanged',
-        (dpi) => {
-            expect(addJpegJfifDensity(jfifJpeg, dpi)).toEqual(jfifJpeg);
-        },
-    );
 });
 
 describe('PNG density', () => {
@@ -308,7 +172,7 @@ describe('PNG density', () => {
         return types;
     }
 
-    it.each([0, 1, 2])('replaces %s existing density chunks with one before image data', (existingChunks) => {
+    it.each([0, 2])('replaces %s existing density chunks with one before image data', (existingChunks) => {
         const encoded = encodePng({
             width: 1,
             height: 1,

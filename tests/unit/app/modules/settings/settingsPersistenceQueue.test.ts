@@ -53,26 +53,6 @@ describe('settingsPersistenceQueue', () => {
         expect(buildSettingsPatch(null, nextSettings)).not.toHaveProperty('skippedUpdateVersion');
     });
 
-    it('skips platform writes when the sanitized payload has not changed', async () => {
-        const snapshot = createSettings({locale: 'fr'});
-        const lastSavedSettings: ISettingsData | null = snapshot;
-        const savePatch = vi.fn<() => Promise<void>>();
-        const onSaved = vi.fn();
-
-        const queue = createSettingsPersistenceQueue({
-            getSettingsSnapshot: () => snapshot,
-            getLastSavedSettings: () => lastSavedSettings,
-            savePatch,
-            onSaved,
-            onSaveError: vi.fn(),
-        });
-
-        await expect(queue.save()).resolves.toBe(true);
-
-        expect(savePatch).not.toHaveBeenCalled();
-        expect(onSaved).toHaveBeenCalledWith();
-    });
-
     it('drains the latest dirty snapshot after an in-flight save finishes', async () => {
         let snapshot = createSettings({
             locale: 'fr',

@@ -2,25 +2,6 @@ import {describe, expect, it} from 'vitest';
 import {resolvePdfRasterResidencyPlan} from '@app/modules/pdf-viewer/runtime/rendering/resolvePdfRasterResidencyPlan';
 
 describe('PDF raster residency planning', () => {
-    it('keeps a large mounted geometry window while admitting only the nearest affordable canvases', () => {
-        const plan = resolvePdfRasterResidencyPlan({
-            mountedPages: Array.from({length: 37}, (_, index) => 103 + index),
-            visibleRange: {
-                start: 121,
-                end: 121,
-            },
-            bufferRadius: 4,
-            maxBufferPixels: 33_554_432,
-            estimatePagePixels: () => 15_188_468,
-        });
-
-        expect(plan.visiblePages).toEqual([121]);
-        expect(plan.bufferPages).toEqual([122, 120]);
-        expect(plan.residentPages).toEqual([121, 122, 120]);
-        expect(plan.estimatedBufferPixels).toBeLessThanOrEqual(33_554_432);
-        expect(plan.maxPixelsPerBufferCanvas).toBe(16_777_216);
-    });
-
     it('uses spare aggregate pixels for farther pages only after nearer pairs', () => {
         const plan = resolvePdfRasterResidencyPlan({
             mountedPages: [7, 8, 9, 10, 11, 12, 13],

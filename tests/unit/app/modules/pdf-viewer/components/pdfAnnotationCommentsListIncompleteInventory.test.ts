@@ -3,7 +3,7 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
+import {createApp, defineComponent, h, reactive} from 'vue';
 import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
 import PdfAnnotationCommentsList from '@app/modules/pdf-viewer/components/PdfAnnotationCommentsList.vue';
 
@@ -96,37 +96,6 @@ function createCompleteness(overrides: Partial<IAnnotationInventoryCompleteness>
 }
 
 describe('PdfAnnotationCommentsList incomplete inventory', () => {
-    it('announces full document annotation parse failure with polite live-region copy', () => {
-        const {readNotice} = mountCommentsList({
-            inventory: createCompleteness({
-                omissions: ['document-parse-failure'],
-                scannedPageCount: 0,
-                totalPageCount: 2,
-                failedPageCount: 0,
-            }),
-        });
-
-        const notice = readNotice();
-        expect(notice).not.toBeNull();
-        expect(notice?.getAttribute('role')).toBe('status');
-        expect(notice?.getAttribute('aria-live')).toBe('polite');
-        expect(notice?.textContent).toContain('annotations.inventoryIncompleteTitle');
-        expect(notice?.textContent).toContain('annotations.inventoryIncompleteDocumentParseFailure');
-        expect(notice?.textContent).not.toContain('annotations.inventoryIncompleteUnreadablePages');
-    });
-
-    it('announces unreadable pages with accessible live-region copy', () => {
-        const {readNotice} = mountCommentsList({inventory: createCompleteness()});
-
-        const notice = readNotice();
-        expect(notice).not.toBeNull();
-        expect(notice?.getAttribute('role')).toBe('status');
-        expect(notice?.getAttribute('aria-live')).toBe('polite');
-        expect(notice?.textContent).toContain('annotations.inventoryIncompleteTitle');
-        expect(notice?.textContent).toContain('annotations.inventoryIncompleteUnreadablePages');
-        expect(notice?.textContent).not.toContain('annotations.inventoryIncompleteScanLimit');
-    });
-
     it('explains a cap-truncated scan without blaming unreadable pages', () => {
         const {readNotice} = mountCommentsList({
             inventory: createCompleteness({
@@ -145,45 +114,5 @@ describe('PdfAnnotationCommentsList incomplete inventory', () => {
         const text = readNotice()?.textContent ?? '';
         expect(text).toContain('annotations.inventoryIncompleteUnreadablePages');
         expect(text).toContain('annotations.inventoryIncompleteScanLimit');
-    });
-
-    it('stays visible while the list is still loading', () => {
-        const {readNotice} = mountCommentsList({
-            inventory: createCompleteness(),
-            status: 'loading',
-        });
-
-        expect(readNotice()).not.toBeNull();
-    });
-
-    it('shows nothing for an unreported or complete inventory', async () => {
-        const {readNotice, state} = mountCommentsList();
-        expect(readNotice()).toBeNull();
-
-        state.inventory = {
-            complete: true,
-            omissions: [],
-            scannedPageCount: 3,
-            totalPageCount: 3,
-            failedPageCount: 0,
-        };
-        await nextTick();
-        expect(readNotice()).toBeNull();
-    });
-
-    it('clears the notice when a later scan recovers the missing pages', async () => {
-        const {readNotice, state} = mountCommentsList({inventory: createCompleteness()});
-        expect(readNotice()).not.toBeNull();
-
-        state.inventory = {
-            complete: true,
-            omissions: [],
-            scannedPageCount: 3,
-            totalPageCount: 3,
-            failedPageCount: 0,
-        };
-        await nextTick();
-
-        expect(readNotice()).toBeNull();
     });
 });

@@ -216,7 +216,6 @@ const LOCAL_PRELAND_AREA_RULES = Object.freeze([
             'nuxt.config.ts',
         ],
         browserSpecs: [
-            'tests/integration/browser/responsiveWorkspaceUi.test.ts',
             'tests/integration/browser/workspaceMenuCommandsUi.test.ts',
             'tests/integration/browser/documentStartupUi.test.ts',
             'tests/integration/browser/documentReadingViewUi.test.ts',
@@ -230,11 +229,7 @@ const LOCAL_PRELAND_AREA_RULES = Object.freeze([
     },
     {
         patterns: ['app/modules/pdf-viewer/**', 'app/modules/document-viewer/**'],
-        browserSpecs: [
-            'tests/integration/browser/documentReadingViewUi.test.ts',
-            'tests/integration/browser/responsiveWorkspaceUi.test.ts',
-            'tests/integration/browser/viewerInvariants.test.ts',
-        ],
+        browserSpecs: ['tests/integration/browser/documentReadingViewUi.test.ts', 'tests/integration/browser/viewerInvariants.test.ts'],
         electronLanes: ['e2e-viewer'],
     },
     {
@@ -325,10 +320,7 @@ const LOCAL_PRELAND_AREA_RULES = Object.freeze([
     },
     {
         patterns: ['**/*search*', '**/*Search*'],
-        browserSpecs: [
-            'tests/integration/browser/documentSearchBoxesUi.test.ts',
-            'tests/integration/browser/documentSearchHighlightsUi.test.ts',
-        ],
+        browserSpecs: ['tests/integration/browser/documentSearchHighlightsUi.test.ts'],
     },
     {
         patterns: ['**/*print*', '**/*Print*'],

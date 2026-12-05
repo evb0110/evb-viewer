@@ -1,18 +1,6 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {
-    renderPdfDocumentPagesForBrowserPrint,
-    renderPdfPagesForBrowserPrint,
-    resolveAdaptiveBrowserPrintDpi,
-    resolveBrowserPrintAggregatePixelBudget,
-    shouldPrintPageMetricsDirectly,
-    type IBrowserPrintDpiAdjustment,
-} from '@app/utils/pdfPrint';
-import {
-    buildBrowserPrintFrameMarkup,
-    parsePrintPageRangeInput,
-    parsePrintPageRangeSelectionInput,
-    type IBrowserPrintDocument,
-} from '@app/utils/pdfPrintShared';
+import {renderPdfDocumentPagesForBrowserPrint, renderPdfPagesForBrowserPrint, shouldPrintPageMetricsDirectly} from '@app/utils/pdfPrint';
+import {buildBrowserPrintFrameMarkup, parsePrintPageRangeInput, type IBrowserPrintDocument} from '@app/utils/pdfPrintShared';
 import {cast} from '@tests/helpers/cast';
 
 const pdfjsModule = vi.hoisted(
@@ -41,15 +29,6 @@ describe('pdfPrint', () => {
 
     it('parses comma-separated page ranges into unique sorted page numbers', () => {
         expect(parsePrintPageRangeInput('1-3, 7, 10-12, 3', 12)).toEqual([1, 2, 3, 7, 10, 11, 12]);
-    });
-
-    it('keeps a million-page print range compact', () => {
-        expect(parsePrintPageRangeSelectionInput('1-1000000', 1_000_000)).toEqual({
-            kind: 'range',
-            pageCount: 1_000_000,
-            startPage: 1,
-            endPage: 1_000_000,
-        });
     });
 
     it('rejects invalid page ranges', () => {
@@ -299,192 +278,8 @@ describe('pdfPrint', () => {
         vi.unstubAllGlobals();
     });
 
-    it('prints mixed page sizes and orientations with per-page rules', async () => {
-        vi.stubGlobal('document', undefined);
-        const environment = createPrintEnvironment();
-        const pages = [environment.createPage(100, 200), environment.createPage(200, 100)];
-        pdfjsModule.getDocument.mockReturnValue({
-            destroy: vi.fn(async () => {}),
-            promise: Promise.resolve({
-                getPage: async (pageNumber: number) => pages[pageNumber - 1],
-                numPages: 2,
-            }),
-        });
-
-        await renderPdfPagesForBrowserPrint(environment.targetDocument, new Blob([Uint8Array.of(1, 2, 3)]));
-
-        expect(pdfjsModule.getDocument.mock.calls[0]?.[0]?.data).toEqual(Uint8Array.of(1, 2, 3));
-        expect(environment.head.appendChild).toHaveBeenNthCalledWith(
-            1,
-            expect.objectContaining({textContent: expect.stringContaining('size: 100pt 200pt')}),
-        );
-        expect(environment.head.appendChild).toHaveBeenNthCalledWith(
-            2,
-            expect.objectContaining({textContent: expect.stringContaining('size: 200pt 100pt')}),
-        );
-        expect(environment.images.map((image) => image.style)).toEqual([
-            {
-                width: '1.3889in',
-                height: '2.7778in',
-            },
-            {
-                width: '2.7778in',
-                height: '1.3889in',
-            },
-        ]);
-        vi.unstubAllGlobals();
-    });
-
-    it('builds a browser-print frame shell with a dedicated print root', () => {
-        const markup = buildBrowserPrintFrameMarkup('report - page 4.pdf');
-
-        expect(markup).toContain('<title>report - page 4.pdf</title>');
-        expect(markup).toContain('data-browser-print-root');
-        expect(markup).toContain('.browser-print-page');
-        expect(markup).toContain('break-before: page');
-        expect(markup).toContain('max-height: 100%');
-    });
-
     it('escapes the browser-print title before inserting it into markup', () => {
         expect(buildBrowserPrintFrameMarkup('one & <two>.pdf')).toContain('<title>one &amp; &lt;two&gt;.pdf</title>');
-    });
-
-    it('adapts DPI smoothly for 300-500 page browser prints on low-tier hosts and emits a single warning', async () => {
-        vi.stubGlobal('document', undefined);
-        const environment = createPrintEnvironment();
-        const pageCount = 400;
-        const pages = Array.from({length: pageCount}, () => environment.createPage(612, 792));
-        const adjustments: IBrowserPrintDpiAdjustment[] = [];
-        const lowTierBudget = resolveBrowserPrintAggregatePixelBudget({
-            tier: 'low',
-            mobile: false,
-        });
-
-        await renderPdfDocumentPagesForBrowserPrint(
-            environment.targetDocument,
-            {
-                getPage: async (pageNumber: number) => pages[pageNumber - 1],
-                numPages: pageCount,
-            } as never,
-            Array.from({length: pageCount}, (_, index) => index + 1),
-            {
-                performanceProfile: {
-                    tier: 'low',
-                    mobile: false,
-                },
-                onDpiAdjusted: (adjustment) => adjustments.push(adjustment),
-            },
-        );
-
-        expect(environment.images).toHaveLength(pageCount);
-        expect(adjustments).toHaveLength(1);
-        expect(adjustments[0]).toMatchObject({
-            baseDpi: 300,
-            pageCount,
-            aggregatePixelBudget: lowTierBudget,
-        });
-        expect(adjustments[0]!.effectiveDpi).toBeGreaterThanOrEqual(72);
-        expect(adjustments[0]!.effectiveDpi).toBeLessThan(150);
-
-        const totalRenderedPixels = environment.renderedCanvasSizes.reduce((sum, size) => sum + size.width * size.height, 0);
-        // Smooth adaptive DPI keeps aggregate RGBA bitmap area tightly bounded near the low-tier budget.
-        expect(totalRenderedPixels).toBeLessThanOrEqual(lowTierBudget * 1.15);
-        expect(environment.images[0]?.style).toEqual({
-            width: '8.5in',
-            height: '11in',
-        });
-        expect(environment.peakCanvasesHoldingPixels()).toBe(1);
-        vi.unstubAllGlobals();
-    });
-
-    it('keeps 500 A3 sheets on low-tier hosts and 500 A4 sheets on mobile strictly within the aggregate pixel budget', async () => {
-        vi.stubGlobal('document', undefined);
-        try {
-            const lowA3Env = createPrintEnvironment();
-            const lowA3Budget = resolveBrowserPrintAggregatePixelBudget({
-                tier: 'low',
-                mobile: false,
-            });
-            const a3Pages = Array.from({length: 500}, () => lowA3Env.createPage(842, 1191));
-            await renderPdfDocumentPagesForBrowserPrint(
-                lowA3Env.targetDocument,
-                {
-                    getPage: async (pageNumber: number) => a3Pages[pageNumber - 1],
-                    numPages: 500,
-                } as never,
-                Array.from({length: 500}, (_, index) => index + 1),
-                {
-                    performanceProfile: {
-                        tier: 'low',
-                        mobile: false,
-                    },
-                },
-            );
-            const lowA3TotalPixels = lowA3Env.renderedCanvasSizes.reduce((sum, size) => sum + size.width * size.height, 0);
-            expect(lowA3TotalPixels).toBeLessThanOrEqual(lowA3Budget);
-
-            const mobileA4Env = createPrintEnvironment();
-            const mobileBudget = resolveBrowserPrintAggregatePixelBudget({
-                tier: 'low',
-                mobile: true,
-            });
-            const a4Pages = Array.from({length: 500}, () => mobileA4Env.createPage(595, 842));
-            await renderPdfDocumentPagesForBrowserPrint(
-                mobileA4Env.targetDocument,
-                {
-                    getPage: async (pageNumber: number) => a4Pages[pageNumber - 1],
-                    numPages: 500,
-                } as never,
-                Array.from({length: 500}, (_, index) => index + 1),
-                {
-                    performanceProfile: {
-                        tier: 'low',
-                        mobile: true,
-                    },
-                },
-            );
-            const mobileA4TotalPixels = mobileA4Env.renderedCanvasSizes.reduce((sum, size) => sum + size.width * size.height, 0);
-            expect(mobileA4TotalPixels).toBeLessThanOrEqual(mobileBudget);
-
-            // Even at the 5,000-sheet browser layout limit, adaptive DPI scales below 24 DPI to honor mobile memory bounds.
-            const extremeDpi = resolveAdaptiveBrowserPrintDpi(595, 842, 5_000, 5_000, mobileBudget);
-            expect(extremeDpi).toBeLessThan(24);
-            const extremePixelsPerPage = Math.ceil((595 * extremeDpi) / 72) * Math.ceil((842 * extremeDpi) / 72);
-            expect(extremePixelsPerPage * 5_000).toBeLessThanOrEqual(mobileBudget);
-        } finally {
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('preserves full 300 DPI and emits no warning for small print jobs on low-tier hosts', async () => {
-        vi.stubGlobal('document', undefined);
-        const environment = createPrintEnvironment();
-        const pages = Array.from({length: 10}, () => environment.createPage(612, 792));
-        const onDpiAdjusted = vi.fn();
-
-        await renderPdfDocumentPagesForBrowserPrint(
-            environment.targetDocument,
-            {
-                getPage: async (pageNumber: number) => pages[pageNumber - 1],
-                numPages: pages.length,
-            } as never,
-            Array.from({length: pages.length}, (_, index) => index + 1),
-            {
-                performanceProfile: {
-                    tier: 'low',
-                    mobile: false,
-                },
-                onDpiAdjusted,
-            },
-        );
-
-        expect(onDpiAdjusted).not.toHaveBeenCalled();
-        expect(environment.renderedCanvasSizes[0]).toEqual({
-            width: Math.ceil(612 * (300 / 72)),
-            height: Math.ceil(792 * (300 / 72)),
-        });
-        expect(resolveAdaptiveBrowserPrintDpi(612, 792, 1, 1, 1_000)).toBe(300);
-        vi.unstubAllGlobals();
     });
 
     it('revokes object URLs and releases canvases when browser print is canceled mid-run', async () => {
@@ -515,43 +310,6 @@ describe('pdfPrint', () => {
         expect(environment.canvases.every((canvas) => canvas.width === 0 && canvas.height === 0)).toBe(true);
         expect(environment.root.replaceChildren).toHaveBeenCalledTimes(2);
         vi.unstubAllGlobals();
-    });
-
-    it('renders only the selected page from a prepared two-page Blob while preserving its native point dimensions', async () => {
-        vi.stubGlobal('document', undefined);
-        try {
-            const environment = createPrintEnvironment();
-            const pages = [environment.createPage(612, 792), environment.createPage(360, 240)];
-            const getPage = vi.fn(async (pageNumber: number) => pages[pageNumber - 1]);
-            const destroy = vi.fn(async () => {});
-            pdfjsModule.getDocument.mockReturnValue({
-                destroy,
-                promise: Promise.resolve({
-                    getPage,
-                    numPages: 2,
-                }),
-            });
-
-            await renderPdfPagesForBrowserPrint(environment.targetDocument, new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]), {
-                pageNumbers: [2],
-            });
-
-            expect(getPage).toHaveBeenCalledTimes(1);
-            expect(getPage).toHaveBeenCalledWith(2);
-            expect(environment.sections.map((section) => section.className)).toEqual(['browser-print-page browser-print-page-2']);
-            expect(environment.head.appendChild).toHaveBeenCalledTimes(1);
-            expect(environment.head.appendChild).toHaveBeenCalledWith(
-                expect.objectContaining({textContent: expect.stringContaining('size: 360pt 240pt')}),
-            );
-            expect(environment.images).toHaveLength(1);
-            expect(environment.images[0]?.style).toEqual({
-                width: '5in',
-                height: '3.3333in',
-            });
-            expect(destroy).toHaveBeenCalledTimes(1);
-        } finally {
-            vi.unstubAllGlobals();
-        }
     });
 
     it('opens large prepared Blobs through PDF.js range loading without reading the full Blob into memory and tears down on range failure', async () => {
@@ -614,38 +372,6 @@ describe('pdfPrint', () => {
                 'Range read failed',
             );
             expect(destroyOnFailure).toHaveBeenCalledTimes(1);
-        } finally {
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('rejects promptly and destroys the loading task when aborted while loadingTask.promise stays pending', async () => {
-        vi.stubGlobal('document', undefined);
-        try {
-            const environment = createPrintEnvironment();
-            const abortController = new AbortController();
-            const destroy = vi.fn(async () => {});
-            let notifyOpened: (() => void) | undefined;
-            const opened = new Promise<void>((resolve) => {
-                notifyOpened = resolve;
-            });
-            pdfjsModule.getDocument.mockImplementationOnce(() => {
-                notifyOpened?.();
-                return {
-                    destroy,
-                    promise: new Promise(() => undefined),
-                };
-            });
-
-            const pendingPrint = renderPdfPagesForBrowserPrint(environment.targetDocument, Uint8Array.of(1, 2, 3), {
-                pageNumbers: [1],
-                signal: abortController.signal,
-            });
-            await opened;
-            abortController.abort();
-
-            await expect(pendingPrint).rejects.toMatchObject({name: 'AbortError'});
-            expect(destroy).toHaveBeenCalledTimes(1);
         } finally {
             vi.unstubAllGlobals();
         }

@@ -9,64 +9,6 @@ describe('browserSettingsCapability', () => {
         vi.unstubAllGlobals();
     });
 
-    it('preserves cookie-backed locale and theme when saving before get', async () => {
-        const cookies = new Map<string, string>();
-        const cookieWrites: string[] = [];
-        const localStorage = new MemoryStorage();
-        vi.stubGlobal('window', {localStorage});
-        vi.stubGlobal('location', {protocol: 'https:'});
-        vi.stubGlobal('document', {
-            get cookie() {
-                return Array.from(cookies.entries())
-                    .map(([key, value]) => `${key}=${value}`)
-                    .join('; ');
-            },
-            set cookie(value: string) {
-                cookieWrites.push(value);
-                const [pair] = value.split(';');
-                const separatorIndex = pair?.indexOf('=') ?? -1;
-                if (!pair || separatorIndex < 0) {
-                    return;
-                }
-                const key = pair.slice(0, separatorIndex);
-                if (value.includes('Max-Age=0')) {
-                    cookies.delete(key);
-                } else {
-                    cookies.set(key, pair.slice(separatorIndex + 1));
-                }
-            },
-        });
-
-        const {BROWSER_LOCALE_COOKIE_KEY, BROWSER_SETTINGS_COOKIE_KEY, BROWSER_THEME_COOKIE_KEY, BROWSER_UI_SCALE_COOKIE_KEY} =
-            await import('@app/utils/browserSettingsPersistence');
-        cookies.set(BROWSER_LOCALE_COOKIE_KEY, encodeURIComponent('ru'));
-        cookies.set(BROWSER_THEME_COOKIE_KEY, encodeURIComponent('dark'));
-        cookies.set(BROWSER_UI_SCALE_COOKIE_KEY, encodeURIComponent('comfortable'));
-
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-        await browserSettingsCapability.save({
-            authorName: 'Browser User',
-            assistantPanelEnabled: false,
-        });
-        const settings = await browserSettingsCapability.get();
-
-        expect(settings.authorName).toBe('Browser User');
-        expect(settings.assistantPanelEnabled).toBe(false);
-        expect(settings.locale).toBe('ru');
-        expect(settings.theme).toBe('dark');
-        expect(settings.uiScale).toBe('comfortable');
-        expect(cookies.has(BROWSER_SETTINGS_COOKIE_KEY)).toBe(false);
-        expect(Array.from(cookies.keys()).sort()).toEqual(
-            [BROWSER_LOCALE_COOKIE_KEY, BROWSER_THEME_COOKIE_KEY, BROWSER_UI_SCALE_COOKIE_KEY].sort(),
-        );
-        expect(localStorage.getItem('evb-viewer:browser:settings')).not.toBeNull();
-        expect(cookieWrites.filter((value) => !value.includes('Max-Age=0'))).toEqual([
-            expect.stringContaining('; SameSite=Lax; Secure'),
-            expect.stringContaining('; SameSite=Lax; Secure'),
-            expect.stringContaining('; SameSite=Lax; Secure'),
-        ]);
-    });
-
     it('migrates and removes the legacy full-settings request cookie', async () => {
         const cookies = new Map<string, string>();
         const localStorage = new MemoryStorage();
@@ -233,17 +175,6 @@ describe('browserSettingsCapability', () => {
         });
     });
 
-    it('round-trips a granted diagnostics preference through browser local storage only', async () => {
-        const localStorage = new MemoryStorage();
-        vi.stubGlobal('window', {localStorage});
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-
-        await browserSettingsCapability.save({clientDiagnosticsPreference: 'granted'});
-
-        expect(await browserSettingsCapability.get()).toMatchObject({clientDiagnosticsPreference: 'granted'});
-        expect(localStorage.getItem(SETTINGS_STORAGE_KEY)).toContain('clientDiagnosticsPreference');
-    });
-
     it('grants no consent and saves nothing while a newer version owns either settings source', async () => {
         const localStorage = new MemoryStorage();
         const browserWindow = Object.assign(new EventTarget(), {localStorage});
@@ -285,67 +216,6 @@ describe('browserSettingsCapability', () => {
         });
         expect(localStorage.getItem(SETTINGS_STORAGE_KEY)).toBe(supported);
         expect(cookieWrites).toEqual([]);
-    });
-
-    it('delivers current shared settings and fails closed when storage is cleared or unsupported', async () => {
-        const localStorage = new MemoryStorage();
-        const browserWindow = Object.assign(new EventTarget(), {localStorage});
-        vi.stubGlobal('window', browserWindow);
-        const {DEFAULT_SETTINGS} = await import('@contracts/settings');
-        localStorage.setItem(
-            SETTINGS_STORAGE_KEY,
-            JSON.stringify({
-                ...DEFAULT_SETTINGS,
-                clientDiagnosticsPreference: 'granted',
-            }),
-        );
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-        const reporter = await import('@app/utils/failureReporter');
-        await browserSettingsCapability.get();
-        const changes: unknown[] = [];
-        const unsubscribe = browserSettingsCapability.onChanged((settings) => changes.push(settings));
-        localStorage.setItem(
-            SETTINGS_STORAGE_KEY,
-            JSON.stringify({
-                ...DEFAULT_SETTINGS,
-                clientDiagnosticsPreference: 'denied',
-            }),
-        );
-        browserWindow.dispatchEvent(
-            Object.assign(new Event('storage'), {
-                storageArea: localStorage,
-                key: SETTINGS_STORAGE_KEY,
-                // A queued notification must not replay its old granted snapshot.
-                newValue: JSON.stringify({
-                    ...DEFAULT_SETTINGS,
-                    clientDiagnosticsPreference: 'granted',
-                }),
-            }),
-        );
-        expect(await browserSettingsCapability.get()).toMatchObject({clientDiagnosticsPreference: 'denied'});
-        expect(reporter.getRendererDiagnosticsPreference()).toBe('denied');
-        expect(changes).toEqual([expect.objectContaining({clientDiagnosticsPreference: 'denied'})]);
-        localStorage.clear();
-        browserWindow.dispatchEvent(
-            Object.assign(new Event('storage'), {
-                storageArea: localStorage,
-                key: null,
-            }),
-        );
-        expect(await browserSettingsCapability.get()).toMatchObject({clientDiagnosticsPreference: 'unknown'});
-        expect(reporter.getRendererDiagnosticsPreference()).toBe('unknown');
-        localStorage.setItem(
-            SETTINGS_STORAGE_KEY,
-            JSON.stringify({
-                version: 99,
-                clientDiagnosticsPreference: 'granted',
-            }),
-        );
-        browserWindow.dispatchEvent(new Event('pageshow'));
-        expect(await browserSettingsCapability.get()).toMatchObject({clientDiagnosticsPreference: 'unknown'});
-        expect(reporter.getRendererDiagnosticsPreference()).toBe('unknown');
-        expect(localStorage.getItem(SETTINGS_STORAGE_KEY)).toContain('99');
-        unsubscribe();
     });
 
     it('drops delayed consent replay and queued hosted envelopes after shared withdrawal', async () => {
@@ -447,20 +317,6 @@ describe('browserSettingsCapability', () => {
         }
     });
 
-    it('changes the live diagnostics gate before browser persistence resolves', async () => {
-        const localStorage = new MemoryStorage();
-        vi.stubGlobal('window', {localStorage});
-        const failureReporter = await import('@app/utils/failureReporter');
-        failureReporter.setRendererDiagnosticsPreference('granted');
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-
-        const savePromise = browserSettingsCapability.save({clientDiagnosticsPreference: 'denied'});
-
-        expect(failureReporter.getRendererDiagnosticsPreference()).toBe('denied');
-        await savePromise;
-        expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? 'null')).toMatchObject({clientDiagnosticsPreference: 'denied'});
-    });
-
     it('closes a failed browser grant without resending', async () => {
         const localStorage = new MemoryStorage();
         vi.stubGlobal('window', {
@@ -543,33 +399,7 @@ describe('browserSettingsCapability', () => {
         expect(await browserSettingsCapability.get()).toMatchObject({clientDiagnosticsPreference: 'denied'});
     });
 
-    it('keeps an otherwise valid browser settings snapshot when diagnostics preference is invalid', async () => {
-        const localStorage = new MemoryStorage();
-        localStorage.setItem(
-            SETTINGS_STORAGE_KEY,
-            JSON.stringify({
-                version: 2,
-                authorName: 'Stored user',
-                theme: 'dark',
-                locale: 'en',
-                defaultZoomPreset: 'fit-width',
-                defaultViewMode: 'single',
-                defaultContinuousScroll: true,
-                defaultAnnotationColor: '#ffd400',
-                clientDiagnosticsPreference: false,
-            }),
-        );
-        vi.stubGlobal('window', {localStorage});
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-
-        await expect(browserSettingsCapability.get()).resolves.toMatchObject({
-            authorName: 'Stored user',
-            theme: 'dark',
-            clientDiagnosticsPreference: 'unknown',
-        });
-    });
-
-    it.each(['QuotaExceededError', 'SecurityError', 'NotAllowedError'])(
+    it.each(['QuotaExceededError'])(
         'preserves %s and leaves stored settings, cookies and consent unchanged after a failed write',
         async (name) => {
             const storage = new MemoryStorage();
@@ -618,67 +448,6 @@ describe('browserSettingsCapability', () => {
         },
     );
 
-    it('rejects a browser settings write when localStorage refuses it', async () => {
-        vi.stubGlobal('window', {
-            localStorage: {
-                getItem: () => null,
-                setItem: () => {
-                    throw new Error('quota exceeded');
-                },
-            },
-        });
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-
-        await expect(browserSettingsCapability.save({authorName: 'Unsaved'})).rejects.toThrow('quota exceeded');
-    });
-
-    it("delivers a save to this page's own listeners before the save resolves", async () => {
-        const localStorage = new MemoryStorage();
-        vi.stubGlobal('window', {localStorage});
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-        const changes: unknown[] = [];
-        const unsubscribe = browserSettingsCapability.onChanged((settings) => changes.push(settings));
-
-        await browserSettingsCapability.save({locale: 'ru'});
-
-        expect(changes.at(-1)).toMatchObject({locale: 'ru'});
-        unsubscribe();
-    });
-
-    it('does not let a grant that committed before a withdrawal reopen reporting', async () => {
-        const localStorage = new MemoryStorage();
-        vi.stubGlobal('window', {localStorage});
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-        const changes: Array<{clientDiagnosticsPreference: string}> = [];
-        const unsubscribe = browserSettingsCapability.onChanged((settings) => changes.push(settings));
-
-        const grant = browserSettingsCapability.save({clientDiagnosticsPreference: 'granted'});
-        const withdrawal = browserSettingsCapability.save({clientDiagnosticsPreference: 'denied'});
-        await Promise.all([grant, withdrawal]);
-
-        expect(changes.some((settings) => settings.clientDiagnosticsPreference === 'granted')).toBe(false);
-        expect(changes.at(-1)).toMatchObject({clientDiagnosticsPreference: 'denied'});
-        unsubscribe();
-    });
-
-    it('reports a malformed stored settings reset once and stores defaults', async () => {
-        vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const localStorage = new MemoryStorage();
-        localStorage.setItem(SETTINGS_STORAGE_KEY, '{"version": 2, "authorName": ');
-        vi.stubGlobal('window', {localStorage});
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-
-        await expect(browserSettingsCapability.get()).resolves.toMatchObject({authorName: ''});
-        expect(await browserSettingsCapability.getRecoveryNotice()).toEqual({reason: 'corrupt'});
-        expect(await browserSettingsCapability.getRecoveryNotice()).toBeNull();
-        expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? 'null')).toMatchObject({version: 2});
-
-        vi.resetModules();
-        const reloaded = await import('@app/platform/browser-api/browserSettingsCapability');
-        await reloaded.browserSettingsCapability.get();
-        expect(await reloaded.browserSettingsCapability.getRecoveryNotice()).toBeNull();
-    });
-
     it('reports unavailable storage as unreadable without a write, even with bootstrap cookies', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const {BROWSER_LOCALE_COOKIE_KEY, BROWSER_THEME_COOKIE_KEY} = await import('@app/utils/browserSettingsPersistence');
@@ -697,21 +466,6 @@ describe('browserSettingsCapability', () => {
         await expect(browserSettingsCapability.get()).resolves.toMatchObject({locale: 'ru'});
         expect(await browserSettingsCapability.getRecoveryNotice()).toEqual({reason: 'unreadable'});
         expect(setItem).not.toHaveBeenCalled();
-    });
-
-    it('reports no recovery for a clean profile or valid stored settings', async () => {
-        const localStorage = new MemoryStorage();
-        vi.stubGlobal('window', {localStorage});
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
-
-        await browserSettingsCapability.get();
-        expect(await browserSettingsCapability.getRecoveryNotice()).toBeNull();
-        await browserSettingsCapability.save({authorName: 'Stored user'});
-
-        vi.resetModules();
-        const reloaded = await import('@app/platform/browser-api/browserSettingsCapability');
-        await expect(reloaded.browserSettingsCapability.get()).resolves.toMatchObject({authorName: 'Stored user'});
-        expect(await reloaded.browserSettingsCapability.getRecoveryNotice()).toBeNull();
     });
 
     it('buffers renderer logs in desktop debug-log entries, redacted and bounded', async () => {

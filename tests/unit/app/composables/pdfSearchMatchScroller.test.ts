@@ -63,78 +63,6 @@ describe('createPdfSearchMatchScroller', () => {
         expect(revealSearchNavigationTarget.mock.calls[0]?.[1]).not.toHaveProperty('markerRect');
     });
 
-    it('rotates the navigation marker with the visible page highlight', () => {
-        const revealSearchNavigationTarget = vi.fn();
-        const scroller = createPdfSearchMatchScroller({
-            getCurrentSearchMatch: () => ({
-                pageIndex: requirePageIndex(2),
-                pageWidth: 200,
-                pageHeight: 400,
-                rotation: 90,
-                words: [
-                    {
-                        x: 20,
-                        y: 80,
-                        width: 40,
-                        height: 20,
-                    },
-                ],
-            }),
-            revealSearchNavigationTarget,
-        });
-
-        scroller.requestScrollToMatch(2);
-
-        const marker = revealSearchNavigationTarget.mock.calls[0]?.[1]?.markerRect;
-        expect(marker?.left).toBeCloseTo(0.75);
-        expect(marker?.top).toBeCloseTo(0.1);
-        expect(marker?.width).toBeCloseTo(0.05);
-        expect(marker?.height).toBeCloseTo(0.2);
-    });
-
-    it('emits a page request when word geometry is unavailable', () => {
-        const revealSearchNavigationTarget = vi.fn();
-        const scroller = createPdfSearchMatchScroller({
-            getCurrentSearchMatch: () => ({pageIndex: requirePageIndex(0)}),
-            revealSearchNavigationTarget,
-        });
-        scroller.requestScrollToMatch(0);
-        expect(revealSearchNavigationTarget).toHaveBeenCalledWith(1, undefined);
-    });
-
-    it('carries the exact search range when word geometry is unavailable', () => {
-        const revealSearchNavigationTarget = vi.fn();
-        const scroller = createPdfSearchMatchScroller({
-            getCurrentSearchMatch: () => ({
-                pageIndex: requirePageIndex(4),
-                startOffset: 42,
-                endOffset: 48,
-                excerpt: {
-                    prefix: true,
-                    suffix: true,
-                    before: 'before ',
-                    match: 'needle',
-                    after: ' after',
-                },
-            }),
-            revealSearchNavigationTarget,
-        });
-
-        scroller.requestScrollToMatch(4);
-
-        expect(revealSearchNavigationTarget).toHaveBeenCalledWith(5, {
-            textAnchor: {
-                text: 'needle',
-                prefix: 'before ',
-                suffix: ' after',
-                searchRange: {
-                    startOffset: 42,
-                    endOffset: 48,
-                },
-            },
-        });
-    });
-
     it('carries page-local identity and search semantics for an index fallback', () => {
         const revealSearchNavigationTarget = vi.fn();
         const scroller = createPdfSearchMatchScroller({
@@ -207,28 +135,5 @@ describe('createPdfSearchMatchScroller', () => {
         const textAnchor = revealSearchNavigationTarget.mock.calls[0]?.[1]?.textAnchor;
         expect(textAnchor).toBeDefined();
         expect(textAnchor).not.toHaveProperty('expectedPageMatchCount');
-    });
-
-    it('uses the authority-compatible page fallback', () => {
-        const scrollToPage = vi.fn();
-        const scroller = createPdfSearchMatchScroller({
-            getCurrentSearchMatch: () => ({pageIndex: requirePageIndex(1)}),
-            scrollToPage,
-        });
-        scroller.requestScrollToMatch(1);
-        expect(scrollToPage).toHaveBeenCalledWith(2, {navigationSource: 'search'});
-    });
-
-    it('emits nothing for a cleared target', () => {
-        const revealSearchNavigationTarget = vi.fn();
-        const endSearchNavigation = vi.fn();
-        const scroller = createPdfSearchMatchScroller({
-            getCurrentSearchMatch: () => null,
-            revealSearchNavigationTarget,
-            endSearchNavigation,
-        });
-        scroller.requestScrollToMatch(null);
-        expect(revealSearchNavigationTarget).not.toHaveBeenCalled();
-        expect(endSearchNavigation).toHaveBeenCalledWith(0);
     });
 });

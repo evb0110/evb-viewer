@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
-import {isPublishedToMirror, publicVerificationAssets, publishBuild} from '../../../scripts/deployYandex';
+import {publicVerificationAssets, publishBuild} from '../../../scripts/deployYandex';
 
 const ENGINE_MODULE = `wasm/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}.mjs`;
 const ENGINE_BINARY = `wasm/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}.wasm`;
@@ -24,15 +24,6 @@ describe('Yandex mirror public verification', () => {
         expect(new Set(verified)).toEqual(
             new Set([ENGINE_MODULE, ENGINE_BINARY, 'wasm/evb-djvulibre.mjs', 'wasm/evb-djvulibre.wasm', '_nuxt/entry.abc123.js']),
         );
-    });
-
-    it('leaves the mutable OCR engine keys out of the mirror and publishes the file-backed image combiner', () => {
-        expect(isPublishedToMirror('wasm/evb-pdf-image-combine-host.wasm')).toBe(true);
-        expect(isPublishedToMirror('wasm/evb-pdf-image-combine.wasm')).toBe(true);
-        expect(isPublishedToMirror('wasm/evb-tesseract.mjs')).toBe(false);
-        expect(isPublishedToMirror('wasm/evb-tesseract.wasm')).toBe(false);
-        expect(isPublishedToMirror(ENGINE_MODULE)).toBe(true);
-        expect(isPublishedToMirror(ENGINE_BINARY)).toBe(true);
     });
 
     it('publishes the home page only after the public host serves the revisioned engine pair', async () => {

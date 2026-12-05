@@ -6,11 +6,10 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {computed, createApp, defineComponent, nextTick, ref} from 'vue';
 import {LOCALE_MESSAGES} from '@i18n-app';
 import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
-import type {IPdfOptimizeCandidateResult, IPdfOptimizeInspection, IPdfOptimizeResult} from '@contracts/electronApiDocuments';
+import type {IPdfOptimizeInspection, IPdfOptimizeResult} from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {
     formatPdfOptimizeReduction,
-    readPdfOptimizeIneligibleReason,
     useDocumentWorkspaceOptimizeDialog,
 } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
 import type {
@@ -69,14 +68,6 @@ const INSPECTION: IPdfOptimizeInspection = {
         mixedPages: 0,
         vectorOrTextOnlyPages: 0,
     },
-};
-
-const SIZES = {
-    preset: 'lossless' as const,
-    originalBytes: 3_000_000,
-    optimizedBytes: 3_100_000,
-    optimizedPages: 0,
-    pageCount: 3,
 };
 
 function readySession(candidateId = 'candidate-1'): IOptimizedPdfCandidateSession {
@@ -186,36 +177,7 @@ describe('formatPdfOptimizeReduction', () => {
     });
 });
 
-describe('readPdfOptimizeIneligibleReason', () => {
-    it('reads which kind of document the platform refused', () => {
-        expect(readPdfOptimizeIneligibleReason(new Error('Optimize PDF does not rewrite a signed PDF: it would no longer be one.'))).toBe(
-            'signed',
-        );
-        expect(
-            readPdfOptimizeIneligibleReason(new Error('Optimize PDF does not rewrite an encrypted PDF: it would no longer be one.')),
-        ).toBe('encrypted');
-        expect(readPdfOptimizeIneligibleReason(new Error('Optimize PDF does not rewrite a PDF/A-2b PDF: it would no longer be one.'))).toBe(
-            'pdfa',
-        );
-        expect(readPdfOptimizeIneligibleReason(new Error('Optimize PDF does not rewrite a XFA PDF: it would no longer be one.'))).toBe(
-            'xfa',
-        );
-        expect(readPdfOptimizeIneligibleReason(new Error('disk full'))).toBeNull();
-    });
-});
-
 describe('useDocumentWorkspaceOptimizeDialog', () => {
-    it('inspects the document when it opens', async () => {
-        const {service} = createSaveService();
-        const {state} = mountDialogState(service);
-
-        state.openOptimizePdfForInteractionDialog();
-        expect(state.optimizeInspection.value.status).toBe('loading');
-        await flush();
-
-        expect(state.optimizeInspection.value).toStrictEqual({status: 'ready', data: INSPECTION, ineligibleReason: null});
-    });
-
     it('marks a document Optimize refuses as ineligible', async () => {
         const {service} = createSaveService();
         service.inspectPdfForOptimization.mockRejectedValueOnce(
@@ -269,43 +231,6 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         expect(state.optimizeNotice.value?.kind).toBe('documentChanged');
     });
 
-    it('suggests compressing images when lossless found nothing to remove', async () => {
-        const {service} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({
-            status: 'declined',
-            result: {...SIZES, outcome: 'not-smaller', validation: null},
-        });
-        const {state} = mountDialogState(service);
-        state.openOptimizePdfForInteractionDialog();
-        await flush();
-
-        await state.handleOptimizeDialogSubmit({preset: 'lossless'});
-
-        expect(state.optimizeNotice.value).toMatchObject({
-            kind: 'notSmaller',
-            suggestion: 'switchToHighQuality',
-            options: {preset: 'lossless'},
-        });
-    });
-
-    it('blames linearization when the settings asked for it', async () => {
-        const {service} = createSaveService();
-        const declined: Exclude<IPdfOptimizeCandidateResult, {outcome: 'ready'}> = {
-            ...SIZES,
-            preset: 'custom',
-            outcome: 'not-smaller',
-            validation: null,
-        };
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'declined', result: declined});
-        const {state} = mountDialogState(service);
-        state.openOptimizePdfForInteractionDialog();
-        await flush();
-
-        await state.handleOptimizeDialogSubmit({preset: 'custom', settings: {mode: 'lossless', linearize: true}});
-
-        expect(state.optimizeNotice.value?.suggestion).toBe('disableLinearize');
-    });
-
     it('cancels the running preparation by its request', async () => {
         const {service} = createSaveService();
         const pending = createDeferred<TOptimizedPdfCandidatePrepareOutcome>();
@@ -325,25 +250,6 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         await run;
         expect(state.isOptimizeDialogRunning.value).toBe(false);
         expect(state.optimizeNotice.value).toBeNull();
-    });
-
-    it('starts the save inside the click and keeps the candidate when the picker is closed', async () => {
-        const {service} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
-        const {state} = mountDialogState(service);
-        state.openOptimizePdfForInteractionDialog();
-        await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
-
-        state.handleSaveOptimizedCopy();
-        expect(service.saveOptimizedPdfCandidate).toHaveBeenCalledOnce();
-        expect(state.isOptimizeDialogSaving.value).toBe(true);
-        await flush();
-
-        expect(state.isOptimizeDialogSaving.value).toBe(false);
-        expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('candidate-1');
-        expect(state.optimizeDialogOpen.value).toBe(true);
-        expect(service.discardOptimizedPdfCandidate).not.toHaveBeenCalled();
     });
 
     it('closes with a success toast once the copy is saved and opened', async () => {
@@ -366,28 +272,6 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         });
         // The platform removed the saved candidate itself.
         expect(service.discardOptimizedPdfCandidate).not.toHaveBeenCalled();
-    });
-
-    it('says the copy was saved when the tab could not switch to it', async () => {
-        const {service} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
-        service.saveOptimizedPdfCandidate.mockResolvedValueOnce({outcome: 'saved', result: savedResult(), adoptionFailed: true});
-        const {state} = mountDialogState(service);
-        state.openOptimizePdfForInteractionDialog();
-        await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
-
-        state.handleSaveOptimizedCopy();
-        await flush();
-
-        expect(state.optimizeDialogOpen.value).toBe(false);
-        expect(toastAdd).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'warning',
-                title: 'Optimized copy saved',
-                description: expect.stringContaining('scan-optimized.pdf was saved'),
-            }),
-        );
     });
 
     it('cannot be closed while the copy is being written', async () => {

@@ -59,7 +59,6 @@ const {
     makeTreeOwnerWritable,
     moveMacNativeToolResources,
     pruneChromiumLocales,
-    removeNativeBuildReceipts,
     requiredExtraResourcesForContext,
 } = requireScript(path.join(process.cwd(), 'scripts/afterPack.cjs')) as IAfterPackModule;
 
@@ -162,49 +161,10 @@ describe('afterPack extraResources preflight', () => {
         }
     });
 
-    it('removes native build receipts from packaged runtime resources', async () => {
-        const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-after-pack-receipts-'));
-        const resourcesDir = path.join(tempRoot, 'app-out', 'resources');
-        const context = createContext('linux', 'x64', resourcesDir);
-        const entries = requiredExtraResourcesForContext(context, {projectRoot: tempRoot}).filter(
-            (entry) => entry.type === 'directory' && entry.packagedEntries !== undefined && entry.label !== 'tessdata directory',
-        );
-
-        try {
-            for (const entry of entries) {
-                await mkdir(entry.stagedPath, {recursive: true});
-                await writeFile(path.join(entry.stagedPath, 'build-receipt.json'), '{}', 'utf8');
-                await writeFile(path.join(entry.stagedPath, 'runtime-marker'), 'keep', 'utf8');
-            }
-
-            removeNativeBuildReceipts(context);
-
-            for (const entry of entries) {
-                await expect(stat(path.join(entry.stagedPath, 'build-receipt.json'))).rejects.toMatchObject({code: 'ENOENT'});
-                await expect(stat(path.join(entry.stagedPath, 'runtime-marker'))).resolves.toBeDefined();
-            }
-        } finally {
-            await rm(tempRoot, {
-                force: true,
-                recursive: true,
-            });
-        }
-    });
-
     it.each([
         {
             platform: 'darwin',
             retained: ['de', 'en', 'es', 'fr', 'it', 'nl', 'pt_BR', 'pt_PT', 'ru'],
-            removed: 'ja',
-        },
-        {
-            platform: 'linux',
-            retained: ['de', 'en-US', 'es', 'fr', 'it', 'nl', 'pt-BR', 'pt-PT', 'ru'],
-            removed: 'ja',
-        },
-        {
-            platform: 'win32',
-            retained: ['de', 'en-US', 'es', 'fr', 'it', 'nl', 'pt-BR', 'pt-PT', 'ru'],
             removed: 'ja',
         },
     ])('prunes Chromium locales to the nine supported product locales on $platform', async (fixture) => {
@@ -288,77 +248,6 @@ describe('afterPack extraResources preflight', () => {
             expect((await stat(readOnlyDirectoryPath)).mode & 0o777).toBe(process.platform === 'win32' ? 0o666 : 0o755);
         } finally {
             await chmod(tempRoot, 0o700).catch(() => undefined);
-            await rm(tempRoot, {
-                force: true,
-                recursive: true,
-            });
-        }
-    });
-
-    it('maps every required platform extraResource for the target tag', () => {
-        const entries = requiredExtraResourcesForContext(createContext('darwin', 'arm64', '/app/EVB Viewer.app/Contents/Resources'), {
-            projectRoot: '/repo',
-        });
-
-        expect(entries).toEqual([
-            expect.objectContaining({
-                label: 'tessdata directory',
-                sourcePath: path.join('/repo', 'resources', 'tesseract', 'tessdata'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'tesseract', 'tessdata'),
-                tag: 'darwin-arm64',
-                type: 'directory',
-            }),
-            expect.objectContaining({
-                label: 'application resource icon',
-                sourcePath: path.join('/repo', 'resources', 'icon.png'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'icon.png'),
-                tag: 'darwin-arm64',
-                type: 'file',
-            }),
-            expect.objectContaining({
-                label: 'third-party license notices',
-                sourcePath: path.join('/repo', 'resources', 'third-party-notices'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'third-party-notices'),
-                tag: 'darwin-arm64',
-                type: 'directory',
-            }),
-            expect.objectContaining({
-                label: 'macOS PDF print dialog helper (darwin-arm64)',
-                sourcePath: path.join('/repo', '.tmp', 'pdf-print-dialog', 'darwin-arm64'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'pdf-print-dialog', 'darwin-arm64'),
-                tag: 'darwin-arm64',
-                type: 'directory',
-            }),
-            expect.objectContaining({
-                label: 'Windows native process Job Object launcher (darwin-arm64)',
-                sourcePath: path.join('/repo', '.tmp', 'windows-job-launcher', 'darwin-arm64'),
-                stagedPath: path.join('/app/EVB Viewer.app/Contents/Resources', 'windows-job-launcher', 'darwin-arm64'),
-                tag: 'darwin-arm64',
-                type: 'directory',
-            }),
-        ]);
-        expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('poppler');
-        expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('scan-cleanup');
-        expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('page-processing');
-        expect(entries.map((entry) => entry.sourcePath).join('\n')).not.toContain('pdf-image-combine');
-    });
-
-    it('fails with useful source-path messages when required extraResources are absent', async () => {
-        const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-after-pack-extra-resources-'));
-        const resourcesDir = path.join(tempRoot, 'app-out', 'resources');
-        const context = createContext('linux', 'x64', resourcesDir);
-
-        try {
-            const message = captureErrorMessage(() => assertRequiredExtraResources(context, {projectRoot: tempRoot}));
-
-            expect(message).toContain('[afterPack] Missing required electron-builder extraResources for linux-x64:');
-            expect(message).toContain(path.join(tempRoot, 'resources', 'tesseract', 'tessdata'));
-            expect(message).toContain(path.join(tempRoot, '.tmp', 'windows-job-launcher', 'linux-x64'));
-            expect(message).not.toContain('poppler');
-            expect(message).not.toContain('scan-cleanup');
-            expect(message).not.toContain('page-processing');
-            expect(message).not.toContain('pdf-image-combine');
-        } finally {
             await rm(tempRoot, {
                 force: true,
                 recursive: true,

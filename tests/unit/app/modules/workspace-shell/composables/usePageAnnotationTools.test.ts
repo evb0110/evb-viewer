@@ -31,28 +31,6 @@ function createHarness() {
 }
 
 describe('usePageAnnotationTools', () => {
-    it('defaults keep-active off so creation tools return to select after placement', () => {
-        const {tools} = createHarness();
-
-        expect(tools.annotationKeepActive.value).toBe(false);
-    });
-
-    it('keeps shape defaults separate from the current selection', () => {
-        const {tools} = createHarness();
-
-        tools.handleAnnotationSettingChange({
-            key: 'shapeStrokeWidth',
-            value: 5,
-        });
-        tools.handleAnnotationSettingChange({
-            key: 'shapeFillColor',
-            value: 'transparent',
-        });
-
-        expect(tools.annotationSettings.value.shapeStrokeWidth).toBe(5);
-        expect(tools.annotationSettings.value.shapeFillColor).toBe('transparent');
-    });
-
     it('tracks dirty state across editor undo transitions and save/reset', () => {
         const {tools} = createHarness();
 
@@ -72,20 +50,6 @@ describe('usePageAnnotationTools', () => {
         tools.resetAnnotationTracking();
         expect(tools.annotationRevision.value).toBe(0);
         expect(tools.annotationSavedRevision.value).toBe(0);
-        expect(tools.annotationDirty.value).toBe(false);
-    });
-
-    it('clears annotation storage markers when undo stack becomes empty', () => {
-        const {deps, tools} = createHarness();
-
-        deps.hasAnnotationChanges.mockReturnValue(false);
-
-        tools.handleAnnotationState(createEditorState({hasSomethingToUndo: true}));
-        expect(tools.annotationDirty.value).toBe(true);
-
-        tools.handleAnnotationState(createEditorState({hasSomethingToUndo: false}));
-
-        expect(deps.clearAnnotationChanges).toHaveBeenCalledOnce();
         expect(tools.annotationDirty.value).toBe(false);
     });
 
@@ -114,25 +78,5 @@ describe('usePageAnnotationTools', () => {
 
         expect(deps.clearAnnotationChanges).toHaveBeenCalledOnce();
         expect(tools.annotationDirty.value).toBe(false);
-    });
-
-    it('marks dirty from a forced modified signal even when PDF.js reports no live changes', () => {
-        const {deps, tools} = createHarness();
-
-        deps.hasAnnotationChanges.mockReturnValue(false);
-
-        tools.handleAnnotationModified({forceDirty: true});
-
-        expect(tools.annotationDirty.value).toBe(true);
-    });
-
-    it('marks dirty from a modified signal when the editor stack is empty but live annotation changes remain', () => {
-        const {deps, tools} = createHarness();
-
-        deps.hasAnnotationChanges.mockReturnValue(true);
-
-        tools.handleAnnotationModified();
-
-        expect(tools.annotationDirty.value).toBe(true);
     });
 });

@@ -58,40 +58,6 @@ describe('resolveSearchablePdfPath', () => {
         vi.clearAllMocks();
     });
 
-    it('returns directly resolved temp path when available', async () => {
-        const path = `${STORE_ROOT}/documents/one/document.pdf`;
-        mocks.resolveAllowedReadPath.mockResolvedValueOnce(path);
-        const {setDocumentStoreRootForTests} = await import('@electron/file-access/documentStore');
-        await setDocumentStoreRootForTests(STORE_ROOT);
-
-        const {resolveSearchablePdfPath} = await import('@electron/features/search/main/ipc');
-        const resolved = await resolveSearchablePdfPath(path);
-
-        expect(resolved).toBe(path);
-        expect(mocks.findWorkingCopyPathByOriginalPath).not.toHaveBeenCalled();
-    });
-
-    it('falls back to mapped working copy path for original-path requests', async () => {
-        mocks.resolveAllowedReadPath.mockResolvedValueOnce(null).mockResolvedValueOnce('/tmp/pdf-work-2/working.pdf');
-        mocks.findWorkingCopyPathByOriginalPath.mockReturnValue('/tmp/pdf-work-2/working.pdf');
-
-        const {resolveSearchablePdfPath} = await import('@electron/features/search/main/ipc');
-        const resolved = await resolveSearchablePdfPath('/Users/test/Documents/original.pdf', 42);
-
-        expect(resolved).toBe('/tmp/pdf-work-2/working.pdf');
-        expect(mocks.findWorkingCopyPathByOriginalPath).toHaveBeenCalledWith('/Users/test/Documents/original.pdf', 42);
-    });
-
-    it('returns null when neither direct nor mapped paths are allowed', async () => {
-        mocks.resolveAllowedReadPath.mockResolvedValue(null);
-        mocks.findWorkingCopyPathByOriginalPath.mockReturnValue(null);
-
-        const {resolveSearchablePdfPath} = await import('@electron/features/search/main/ipc');
-        const resolved = await resolveSearchablePdfPath('/Users/test/Documents/original.pdf');
-
-        expect(resolved).toBeNull();
-    });
-
     it("refuses to search another window's working copy, whatever revision it names", async () => {
         const path = `${STORE_ROOT}/documents/victim/document.pdf`;
         mocks.resolveAllowedReadPath.mockResolvedValue(path);

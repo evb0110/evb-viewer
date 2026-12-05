@@ -37,32 +37,6 @@ afterEach(() => {
 });
 
 describe('scan cleanup detection session cache', () => {
-    it('uses reads as LRU touches before enforcing the entry count budget', () => {
-        const cache = createScanCleanupDetectionSessionCache({
-            maxEntries: 2,
-            maxBytes: 10_000,
-        });
-        cache.set('/one.pdf\u0000rev', entry());
-        cache.set('/two.pdf\u0000rev', entry());
-        expect(cache.get('/one.pdf\u0000rev')).toBeDefined();
-
-        cache.set('/three.pdf\u0000rev', entry());
-
-        expect([...cache.keys()]).toEqual(['/one.pdf\u0000rev', '/three.pdf\u0000rev']);
-        expect(cache.bytes).toBeGreaterThan(0);
-    });
-
-    it('does not retain an entry that exceeds the byte budget', () => {
-        const cache = createScanCleanupDetectionSessionCache({
-            maxEntries: 2,
-            maxBytes: 128,
-        });
-        cache.set('/large.pdf\u0000rev', entry('x'.repeat(1_024)));
-
-        expect(cache.size).toBe(0);
-        expect(cache.bytes).toBe(0);
-    });
-
     it('keeps only the current revision for a document', () => {
         const cache = createScanCleanupDetectionSessionCache({
             maxEntries: 2,

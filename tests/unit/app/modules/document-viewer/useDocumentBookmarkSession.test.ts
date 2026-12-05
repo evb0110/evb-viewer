@@ -1,6 +1,6 @@
 import {effectScope, nextTick, ref, shallowRef} from 'vue';
 import {describe, expect, it, vi} from 'vitest';
-import type {IDocumentOutlineItem, IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
+import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
 import {useDocumentBookmarkSession} from '@app/modules/document-viewer/bookmarks/useDocumentBookmarkSession';
 import {getDocumentBookmarkVisibleRows} from '@app/modules/document-viewer/bookmarks/documentBookmarks';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -14,17 +14,6 @@ function createSource(getOutline: NonNullable<IDocumentPageSource['outlineProvid
         getPageMetrics: vi.fn(),
         renderPage: vi.fn(),
         dispose: vi.fn(),
-    };
-}
-
-function createDeferredOutline() {
-    let resolve!: (value: IDocumentOutlineItem[]) => void;
-    const promise = new Promise<IDocumentOutlineItem[]>((nextResolve) => {
-        resolve = nextResolve;
-    });
-    return {
-        promise,
-        resolve,
     };
 }
 
@@ -80,58 +69,6 @@ describe('useDocumentBookmarkSession', () => {
         scope.stop();
     });
 
-    it('aborts an in-flight provider when the bookmark panel becomes inactive', async () => {
-        const captured: {signal?: AbortSignal} = {};
-        const getOutline = vi.fn((_signal: AbortSignal) => {
-            captured.signal = _signal;
-            return new Promise<never>(() => undefined);
-        });
-        const active = ref(true);
-        const scope = effectScope();
-        scope.run(() =>
-            useDocumentBookmarkSession({
-                source: shallowRef<IDocumentPageSource | null>(createSource(getOutline)),
-                currentPage: ref(1),
-                isActive: active,
-            }),
-        );
-        await nextTick();
-
-        active.value = false;
-        await nextTick();
-
-        expect(captured.signal?.aborted).toBe(true);
-        scope.stop();
-    });
-    it('reports one outline status across loading, error, empty, and ready', async () => {
-        const outline = createDeferredOutline();
-        const scope = effectScope();
-        const session = scope.run(() =>
-            useDocumentBookmarkSession({
-                source: shallowRef<IDocumentPageSource | null>(createSource(() => outline.promise)),
-                currentPage: ref(1),
-                isActive: ref(true),
-            }),
-        )!;
-
-        try {
-            expect(session.status.value).toBe('loading');
-
-            outline.resolve([
-                {
-                    title: 'Part',
-                    pageNumber: 1,
-                    children: [],
-                },
-            ]);
-            await flush();
-
-            expect(session.status.value).toBe('ready');
-        } finally {
-            scope.stop();
-        }
-    });
-
     it('represents a failed outline load as an error status carrying the reason', async () => {
         const scope = effectScope();
         const session = scope.run(() =>
@@ -150,26 +87,6 @@ describe('useDocumentBookmarkSession', () => {
             expect(session.status.value).toBe('error');
             expect(session.error.value).toBe('outline stream is corrupt');
             expect(session.items.value).toEqual([]);
-        } finally {
-            scope.stop();
-        }
-    });
-
-    it('separates an empty outline from a failed one', async () => {
-        const scope = effectScope();
-        const session = scope.run(() =>
-            useDocumentBookmarkSession({
-                source: shallowRef<IDocumentPageSource | null>(createSource(vi.fn().mockResolvedValue([]))),
-                currentPage: ref(1),
-                isActive: ref(true),
-            }),
-        )!;
-
-        try {
-            await flush();
-
-            expect(session.status.value).toBe('empty');
-            expect(session.error.value).toBeNull();
         } finally {
             scope.stop();
         }

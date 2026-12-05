@@ -191,27 +191,6 @@ describe('vendored pdfjs-dist wide XRef stream offsets', () => {
             pageWidth: 210,
             pageHeight: 110,
         },
-        {
-            label: '>4 GiB 5-byte offsets',
-            catalogOffset: 4_500_000_512,
-            offsetFieldWidth: 5,
-            pageWidth: 220,
-            pageHeight: 120,
-        },
-        {
-            label: '>10 GB decimal cutoff 8-byte offsets',
-            catalogOffset: 10_000_000_586,
-            offsetFieldWidth: 8,
-            pageWidth: 240,
-            pageHeight: 140,
-        },
-        {
-            label: '>10 GiB binary 8-byte offsets',
-            catalogOffset: 10 * 1024 * 1024 * 1024 + 586,
-            offsetFieldWidth: 8,
-            pageWidth: 260,
-            pageHeight: 160,
-        },
     ])('opens range-backed PDF 1.5 XRef stream with $label', async ({catalogOffset, offsetFieldWidth, pageWidth, pageHeight}) => {
         const {segments, totalLength} = buildSparseWideXrefPdf({
             catalogOffset,

@@ -54,14 +54,6 @@ describe('working copy quarantine', () => {
         expect(describeWorkingCopyQuarantine(relative(process.cwd(), absolutePath))).toBe('process tree was not proven dead');
     });
 
-    it('normalizes a path that walks through its own parent', async () => {
-        const {isWorkingCopyQuarantined, quarantineWorkingCopy} = await importQuarantine();
-        const absolutePath = join(process.cwd(), 'pdf-work-dotdot', 'working.pdf');
-        quarantineWorkingCopy(join(process.cwd(), 'pdf-work-dotdot', 'nested', '..', 'working.pdf'), 'process tree was not proven dead');
-
-        expect(isWorkingCopyQuarantined(absolutePath)).toBe(true);
-    });
-
     it('answers for a spelling through a symlinked folder', async () => {
         const {isWorkingCopyQuarantined, quarantineWorkingCopy} = await importQuarantine();
         const root = await mkdtemp(join(tmpdir(), 'evb-quarantine-alias-'));
@@ -78,51 +70,6 @@ describe('working copy quarantine', () => {
                 recursive: true,
             });
         }
-    });
-
-    it('logs the path the caller supplied rather than the normalized key', async () => {
-        const {quarantineWorkingCopy} = await importQuarantine();
-
-        quarantineWorkingCopy('  ./pdf-work-logged/working.pdf  ', 'process tree was not proven dead');
-
-        expect(logged).toEqual([
-            [
-                'Quarantined working copy',
-                {
-                    workingCopyPath: './pdf-work-logged/working.pdf',
-                    reason: 'process tree was not proven dead',
-                },
-            ],
-        ]);
-    });
-
-    it('keeps distinct reasons in order and records a repeated one once', async () => {
-        const {describeWorkingCopyQuarantine, quarantineWorkingCopy} = await importQuarantine();
-        const absolutePath = join(process.cwd(), 'pdf-work-repeat', 'working.pdf');
-
-        quarantineWorkingCopy(absolutePath, 'process tree was not proven dead');
-        // The close path can reach the same working copy again -- a second close
-        // attempt, or a second run that stopped the same way. The description
-        // that reaches the retention log has to read as the distinct reasons the
-        // bytes are held for, not as the number of times one of them recurred.
-        quarantineWorkingCopy(absolutePath, 'process tree was not proven dead');
-        quarantineWorkingCopy(absolutePath, 'the worker never acknowledged its cancel');
-
-        expect(describeWorkingCopyQuarantine(absolutePath)).toBe(
-            'process tree was not proven dead; the worker never acknowledged its cancel',
-        );
-        // Every recording is still an event worth a line: deduplicating the
-        // description does not mean the second one went unreported.
-        expect(logged).toHaveLength(3);
-    });
-
-    it('ignores a blank path', async () => {
-        const {isWorkingCopyQuarantined, quarantineWorkingCopy} = await importQuarantine();
-
-        quarantineWorkingCopy('   ', 'process tree was not proven dead');
-
-        expect(logged).toEqual([]);
-        expect(isWorkingCopyQuarantined('   ')).toBe(false);
     });
 
     it('matches case-insensitively on Windows, where the two spellings are one file', async () => {

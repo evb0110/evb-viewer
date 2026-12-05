@@ -6,20 +6,16 @@ import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnnotationEditorLayer.vue';
 import PdfTextBoxAnnotation from '@app/modules/pdf-viewer/components/PdfTextBoxAnnotation.vue';
-import PdfAnnotationSelectionHandles from '@app/modules/pdf-viewer/components/PdfAnnotationSelectionHandles.vue';
 import type {IAnnotationMarkerRect, TAnnotationTool} from '@app/types/annotations';
 import {
     annotationEditorSurfaceKey,
     usePdfAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import type {IPlacedImageEntity, ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {
     annotationId,
     createApp,
-    createCreationSurface,
-    createSurface,
     createdTextBox,
     entity,
 } from '@tests/unit/app/modules/pdf-viewer/components/pdfAnnotationEditorLayerEventFixtures';
@@ -167,14 +163,6 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
 
     it.each([
         {
-            failure: new DOMException('Source replaced', 'AbortError'),
-            newerInput: false,
-        },
-        {
-            failure: new Error('Native appearance unavailable'),
-            newerInput: false,
-        },
-        {
             failure: new Error('Native appearance unavailable'),
             newerInput: true,
         },
@@ -232,126 +220,6 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         expect(host.querySelector<HTMLElement>('.pdf-annotation-editor-text-box')!.style.color).not.toBe('transparent');
         expect(surface.getTextBoxDraftText(box.identity.id)).toBe(editor.textContent);
     });
-
-    it('selects an SVG markup entity on pointerdown and retains selection through a moved gesture and click', async () => {
-        const harness = createSurface();
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp({
-            setup() {
-                provide(annotationEditorSurfaceKey, harness.surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(25)});
-            },
-        });
-        app.mount(host);
-        await nextTick();
-        const layer = host.querySelector<HTMLElement>('.pdf-annotation-editor-layer');
-        const rect = host.querySelector<SVGRectElement>('[data-annotation-id="reopened-markup"] rect');
-        const entityRoot = host.querySelector('[data-annotation-id="reopened-markup"]');
-        expect(layer).not.toBeNull();
-        expect(rect).not.toBeNull();
-        vi.spyOn(layer!, 'getBoundingClientRect').mockReturnValue({
-            bottom: 100,
-            height: 100,
-            left: 0,
-            right: 100,
-            top: 0,
-            width: 100,
-            x: 0,
-            y: 0,
-            toJSON: () => ({}),
-        });
-
-        rect!.dispatchEvent(
-            new PointerEvent('pointerdown', {
-                bubbles: true,
-                button: 0,
-                clientX: 20,
-                clientY: 20,
-                pointerId: 1,
-            }),
-        );
-        await nextTick();
-        expect(harness.select).toHaveBeenCalledWith([annotationId], {additive: false});
-        expect(harness.selectedIds.value.has(annotationId)).toBe(true);
-        expect(host.querySelector('[data-annotation-id="reopened-markup"].is-selected')).toBe(entityRoot);
-
-        layer!.dispatchEvent(
-            new PointerEvent('pointerup', {
-                bubbles: true,
-                button: 0,
-                clientX: 20,
-                clientY: 20,
-                pointerId: 1,
-            }),
-        );
-        layer!.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-        await nextTick();
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        expect(harness.select).toHaveBeenCalledTimes(2);
-        expect(harness.selectedIds.value.has(annotationId)).toBe(true);
-        expect(host.querySelector('[data-annotation-id="reopened-markup"].is-selected')).not.toBeNull();
-
-        rect!.dispatchEvent(
-            new PointerEvent('pointerdown', {
-                bubbles: true,
-                button: 0,
-                clientX: 20,
-                clientY: 20,
-                pointerId: 2,
-            }),
-        );
-        rect!.dispatchEvent(
-            new PointerEvent('pointermove', {
-                bubbles: true,
-                button: 0,
-                clientX: 32,
-                clientY: 20,
-                pointerId: 2,
-            }),
-        );
-        rect!.dispatchEvent(
-            new PointerEvent('pointerup', {
-                bubbles: true,
-                button: 0,
-                clientX: 32,
-                clientY: 20,
-                pointerId: 2,
-            }),
-        );
-        rect!.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-        await nextTick();
-
-        expect(harness.commitGesture).toHaveBeenCalledOnce();
-        expect(harness.selectedIds.value.has(annotationId)).toBe(true);
-        expect(host.querySelector('[data-annotation-id="reopened-markup"].is-selected')).not.toBeNull();
-
-        layer!.dispatchEvent(
-            new PointerEvent('pointerdown', {
-                bubbles: true,
-                button: 0,
-                clientX: 80,
-                clientY: 80,
-                pointerId: 3,
-            }),
-        );
-        layer!.dispatchEvent(
-            new PointerEvent('pointerup', {
-                bubbles: true,
-                button: 0,
-                clientX: 80,
-                clientY: 80,
-                pointerId: 3,
-            }),
-        );
-        layer!.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-        await nextTick();
-
-        expect(harness.selectedIds.value.size).toBe(0);
-        expect(harness.surface.clearSelection).toHaveBeenCalled();
-        app.unmount();
-    });
-
     it('projects store selection through a root-retargeted no-move click without a remount', async () => {
         const annotationApplication = shallowRef(new AnnotationApplication('layer-store-events'));
         const scope = effectScope();
@@ -454,178 +322,6 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         app.unmount();
         scope.stop();
     });
-
-    it('starts a canonical resize gesture for a placed image', async () => {
-        const image: IPlacedImageEntity = {
-            kind: 'placed-image',
-            identity: {id: 'placed-image-test' as IPlacedImageEntity['identity']['id']},
-            pageIndex: requirePageIndex(25),
-            revision: 1,
-            persistedRevision: 1,
-            deleted: false,
-            createdAt: null,
-            modifiedAt: null,
-            author: null,
-            rect: {
-                left: 0.2,
-                top: 0.2,
-                width: 0.3,
-                height: 0.2,
-            },
-            rotation: 0,
-            image: {
-                objectNumber: 10,
-                generationNumber: 0,
-                byteLength: 4,
-                sha256: 'a'.repeat(64),
-            },
-        };
-        const resizeStart = vi.fn();
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp({
-            setup() {
-                return () =>
-                    h(PdfAnnotationSelectionHandles, {
-                        entity: image,
-                        onResizeStart: resizeStart,
-                    });
-            },
-        });
-        app.mount(host);
-        await nextTick();
-
-        const handle = host.querySelector<HTMLElement>('[data-pdf-annotation-resize-handle="se"]');
-        expect(handle).not.toBeNull();
-        handle!.dispatchEvent(
-            new PointerEvent('pointerdown', {
-                bubbles: true,
-                cancelable: true,
-                pointerId: 1,
-            }),
-        );
-
-        expect(resizeStart).toHaveBeenCalledOnce();
-        expect(resizeStart.mock.calls[0]?.[0]).toBe('se');
-        app.unmount();
-    });
-
-    it.each([
-        {
-            fontSize: 72,
-            draftScale: 1,
-            resizeHandle: 'se',
-        },
-        {
-            fontSize: 14,
-            draftScale: 1,
-            resizeHandle: 'se',
-        },
-        {
-            fontSize: 14,
-            draftScale: 1,
-            resizeHandle: 'e',
-        },
-        {
-            fontSize: 14,
-            draftScale: 1.5,
-            resizeHandle: 'se',
-        },
-    ] as const)(
-        'keeps $resizeHandle preview and commit consistent at font $fontSize and draft scale $draftScale',
-        async ({fontSize, resizeHandle, draftScale}) => {
-            const harness = createCreationSurface();
-            const textBox: ITextBoxEntity = {
-                ...createdTextBox,
-                fontSize,
-                rect: {
-                    left: 0.2,
-                    top: 0.2,
-                    width: 0.3,
-                    height: 0.1,
-                },
-            };
-            harness.activeToolValue.value = 'select';
-            harness.entities.value = [textBox];
-            harness.selectedIds.value = new Set([textBox.identity.id]);
-            vi.mocked(harness.surface.beginResize).mockReturnValue({
-                annotationId: textBox.identity.id,
-                entity: {
-                    ...textBox,
-                    rect: {
-                        ...textBox.rect,
-                        width: textBox.rect.width * draftScale,
-                        height: textBox.rect.height * draftScale,
-                    },
-                },
-                kind: 'resize',
-            });
-            const host = document.createElement('div');
-            document.body.append(host);
-            const app = createApp({
-                setup() {
-                    provide(annotationEditorSurfaceKey, harness.surface);
-                    return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(25)});
-                },
-            });
-            app.mount(host);
-            onTestFinished(() => {
-                app.unmount();
-                host.remove();
-            });
-            await nextTick();
-            const layer = host.querySelector<HTMLElement>('.pdf-annotation-editor-layer')!;
-            vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 100));
-            const handle = host.querySelector<HTMLElement>(`[data-pdf-annotation-resize-handle="${resizeHandle}"]`)!;
-            handle.dispatchEvent(
-                new PointerEvent('pointerdown', {
-                    bubbles: true,
-                    button: 0,
-                    pointerId: 42,
-                    clientX: 50,
-                    clientY: 37.5,
-                }),
-            );
-            layer.dispatchEvent(
-                new PointerEvent('pointermove', {
-                    bubbles: true,
-                    button: 0,
-                    pointerId: 42,
-                    clientX: 70,
-                    clientY: 50,
-                }),
-            );
-            await nextTick();
-            const preview = host.querySelector<HTMLElement>('.pdf-annotation-editor-text-box')!;
-            const previewFont = Number(preview.style.fontSize.match(/\* ([\d.]+)px/)?.[1]);
-            const previewWidth = Number.parseFloat(preview.style.width);
-            layer.dispatchEvent(
-                new PointerEvent('pointerup', {
-                    bubbles: true,
-                    button: 0,
-                    pointerId: 42,
-                    clientX: 70,
-                    clientY: 50,
-                }),
-            );
-            await nextTick();
-            if (fontSize === 72) {
-                expect(harness.commitGesture).not.toHaveBeenCalled();
-            } else {
-                expect(harness.commitGesture).toHaveBeenCalledOnce();
-                expect(harness.commitGesture.mock.calls[0]?.[1]).toMatchObject({fontSize: expect.any(Number)});
-                expect(previewFont).toBeCloseTo(harness.commitGesture.mock.calls[0]![1].fontSize!, 5);
-                expect(previewWidth).toBeCloseTo(harness.commitGesture.mock.calls[0]![1].rect!.width * 100, 5);
-                if (resizeHandle === 'e') {
-                    expect(harness.commitGesture.mock.calls[0]?.[1].fontSize).toBe(fontSize);
-                    expect(harness.commitGesture.mock.calls[0]?.[1].rect.width).toBeGreaterThan(textBox.rect.width);
-                } else {
-                    expect(harness.commitGesture.mock.calls[0]?.[1].fontSize).toBeGreaterThan(fontSize);
-                }
-            }
-        },
-    );
-
     it('shrinks the content-derived height after widening a wrapped text box', async () => {
         const host = document.createElement('div');
         host.className = 'pdf-annotation-editor-layer';

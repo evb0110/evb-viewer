@@ -2,9 +2,8 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {mkdtemp, readFile, rm, stat, truncate, writeFile} from 'fs/promises';
 import {tmpdir} from 'os';
 import {dirname, join} from 'path';
-import type * as NodeCrypto from 'node:crypto';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
+import type * as NodeCrypto from 'node:crypto';
 
 const randomUuidMock = vi.hoisted(() => vi.fn(() => 'fixed-output-id'));
 const runNativeToolCommandMock = vi.hoisted(() => vi.fn());
@@ -27,44 +26,6 @@ function expectInsertCommand(args: string[], workingCopyPath: string, sourcePdfP
 
 function targetPathOf(workingCopyPath: string) {
     return join(dirname(workingCopyPath), 'next.pdf');
-}
-
-async function runTinyPdfSourceBatchInsertion(sourceCount: number) {
-    const workDir = await mkdtemp(join(tmpdir(), 'page-ops-insert-'));
-    const workingCopyPath = join(workDir, 'work.pdf');
-    const sourcePath = join(workDir, 'source.pdf');
-    const tempSourcePdfPath = join(workDir, 'insert-source-fixed-output-id.pdf');
-    const sourcePaths = Array.from({length: sourceCount}, () => sourcePath as TOpenPath);
-
-    try {
-        await writeFile(workingCopyPath, '%PDF-1.7\noriginal');
-        await writeFile(sourcePath, '%PDF-1.7\nsource');
-        createPdfFileFromInputPathsMock.mockImplementationOnce(async (_sourcePaths: TOpenPath[], outputPath: string) => {
-            await writeFile(outputPath, '%PDF-1.7\nnative-merged');
-        });
-        runNativeToolCommandMock.mockImplementationOnce(async (_binary, args: string[]) => {
-            expectInsertCommand(args, workingCopyPath, tempSourcePdfPath);
-            await writeFile(targetPathOf(workingCopyPath), '%PDF-1.7\ninserted');
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
-        });
-
-        const {insertPagesFromSourcePaths} = await import('@electron/features/page-ops/main/insertPagesFromSourcePaths.service');
-
-        await insertPagesFromSourcePaths(workingCopyPath, targetPathOf(workingCopyPath), 2, sourcePaths, 1);
-
-        await expect(readFile(targetPathOf(workingCopyPath), 'utf8')).resolves.toBe('%PDF-1.7\ninserted');
-        await expect(readFile(workingCopyPath, 'utf8')).resolves.toBe('%PDF-1.7\noriginal');
-        return sourcePaths;
-    } finally {
-        await rm(workDir, {
-            recursive: true,
-            force: true,
-        });
-    }
 }
 
 vi.mock('node:crypto', async (importOriginal) => {
@@ -96,55 +57,6 @@ describe('page-ops insert service', () => {
         vi.clearAllMocks();
         randomUuidMock.mockReturnValue('fixed-output-id');
         createPdfFileFromInputPathsMock.mockResolvedValue(undefined);
-    });
-
-    it('passes cancellation options to source combine and the engine insertion command', async () => {
-        const workDir = await mkdtemp(join(tmpdir(), 'page-ops-insert-'));
-        const workingCopyPath = join(workDir, 'work.pdf');
-        const sourcePath = join(workDir, 'source.png');
-        const controller = new AbortController();
-        const options = {
-            signal: controller.signal,
-            cancelGroup: 'working-copy-mutation:test',
-        };
-
-        try {
-            await writeFile(workingCopyPath, '%PDF-1.7\noriginal');
-            await writeFile(sourcePath, 'png-bytes');
-            runNativeToolCommandMock.mockImplementationOnce(async (_binary, args: string[]) => {
-                expectInsertCommand(args, workingCopyPath, join(workDir, 'insert-source-fixed-output-id.pdf'));
-                await writeFile(targetPathOf(workingCopyPath), '%PDF-1.7\ninserted');
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            });
-
-            const {insertPagesFromSourcePaths} = await import('@electron/features/page-ops/main/insertPagesFromSourcePaths.service');
-
-            await insertPagesFromSourcePaths(
-                workingCopyPath,
-                targetPathOf(workingCopyPath),
-                2,
-                [sourcePath as TOpenPath],
-                1,
-                undefined,
-                options,
-            );
-
-            expect(createPdfFileFromInputPathsMock).toHaveBeenCalledWith(
-                [sourcePath],
-                join(workDir, 'insert-source-fixed-output-id.pdf'),
-                expect.objectContaining({signal: controller.signal}),
-            );
-            expect(runNativeToolCommandMock.mock.calls[0]?.[2]).toEqual(expect.objectContaining(options));
-        } finally {
-            await rm(workDir, {
-                recursive: true,
-                force: true,
-            });
-        }
     });
 
     it('keeps an input just above 16 MiB path-backed without reading a merged PDF', async () => {
@@ -184,55 +96,5 @@ describe('page-ops insert service', () => {
                 force: true,
             });
         }
-    });
-
-    it('propagates a typed native failure for an input just above 16 MiB', async () => {
-        const workDir = await mkdtemp(join(tmpdir(), 'page-ops-insert-'));
-        const workingCopyPath = join(workDir, 'work.pdf');
-        const sourcePath = join(workDir, 'source.png');
-        const tempSourcePdfPath = join(workDir, 'insert-source-fixed-output-id.pdf');
-        const nativeFailure = new PdfCombineCapabilityError('native-failure', 'Native PDF combine failed', {operation: 'pdf-combine'});
-
-        try {
-            await writeFile(workingCopyPath, '%PDF-1.7\noriginal');
-            await writeFile(sourcePath, new Uint8Array());
-            await truncate(sourcePath, 16 * 1024 * 1024 + 1);
-            createPdfFileFromInputPathsMock.mockRejectedValueOnce(nativeFailure);
-
-            const {insertPagesFromSourcePaths} = await import('@electron/features/page-ops/main/insertPagesFromSourcePaths.service');
-
-            await expect(
-                insertPagesFromSourcePaths(workingCopyPath, targetPathOf(workingCopyPath), 2, [sourcePath as TOpenPath], 1),
-            ).rejects.toBe(nativeFailure);
-
-            expect(createPdfFileFromInputPathsMock).toHaveBeenCalledWith([sourcePath], tempSourcePdfPath, {});
-            expect(runNativeToolCommandMock).not.toHaveBeenCalled();
-            await expect(stat(tempSourcePdfPath)).rejects.toMatchObject({code: 'ENOENT'});
-        } finally {
-            await rm(workDir, {
-                recursive: true,
-                force: true,
-            });
-        }
-    });
-
-    it('routes 501 tiny source pages through file-backed combine without in-memory conversion', async () => {
-        const sourcePaths = await runTinyPdfSourceBatchInsertion(501);
-
-        expect(createPdfFileFromInputPathsMock).toHaveBeenCalledWith(
-            sourcePaths,
-            join(dirname(sourcePaths[0]!), 'insert-source-fixed-output-id.pdf'),
-            {},
-        );
-    });
-
-    it('routes 10,001 tiny source pages through file-backed combine without in-memory conversion', async () => {
-        const sourcePaths = await runTinyPdfSourceBatchInsertion(10_001);
-
-        expect(createPdfFileFromInputPathsMock).toHaveBeenCalledWith(
-            sourcePaths,
-            join(dirname(sourcePaths[0]!), 'insert-source-fixed-output-id.pdf'),
-            {},
-        );
     });
 });

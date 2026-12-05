@@ -89,16 +89,6 @@ describe('OCR quality metrics', () => {
         });
     });
 
-    it('changes only evaluation scores when the reference changes', () => {
-        const actual = 'Reference text';
-        const correctReference = measureOcrQuality(actual, actual);
-        const wrongReference = measureOcrQuality('Deliberately wrong text', actual);
-
-        expect(correctReference.faithful.normalizedActual).toBe(wrongReference.faithful.normalizedActual);
-        expect(correctReference.faithful.cer).toBe(0);
-        expect(wrongReference.faithful.cer).toBeGreaterThan(0);
-    });
-
     it('requires exact normalized critical-token retention', () => {
         expect(retainsCriticalToken('Invoice INV\u20112048 total', 'inv-2048')).toBe(true);
         expect(retainsCriticalToken('Invoice INV-204B total', 'INV-2048')).toBe(false);

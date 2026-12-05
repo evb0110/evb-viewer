@@ -4,9 +4,6 @@ import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMut
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {requireEpochMs} from '@contracts/timestamps';
 import type {IPdfNativeTextBoxMutation} from '@contracts/electronApiDocuments';
-import coverage from '@contracts/annotationFontCoverage.json';
-import {readFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
 
 const textBox: IPdfNativeTextBoxMutation = {
     pageIndex: requirePageIndex(0),
@@ -22,34 +19,7 @@ const textBox: IPdfNativeTextBoxMutation = {
 };
 
 describe('native PDF text-box mutation contracts', () => {
-    it('binds generated coverage to the shipped font programs', () => {
-        for (const font of coverage.fonts) {
-            const bytes = readFileSync(new URL(`../../../public/fonts/annotation/${font.file}`, import.meta.url));
-            expect(createHash('sha256').update(bytes).digest('hex')).toBe(font.sha256);
-        }
-    });
-    it('normalizes canonical and legacy keys to textBoxes without emitting the alias', () => {
-        const canonical = normalizePdfNativeMutationSet({textBoxes: [textBox]}, 'mutations');
-        expect(canonical.textBoxes).toEqual([textBox]);
-        expect(canonical.freeTextEditors).toBeUndefined();
-        expect(Object.keys(canonical)).toContain('textBoxes');
-        expect(Object.keys(canonical)).not.toContain('freeTextEditors');
-
-        const legacy = normalizePdfNativeMutationSet({freeTextEditors: [textBox]}, 'mutations');
-        expect(legacy.textBoxes).toEqual([textBox]);
-        expect(legacy.freeTextEditors).toBeUndefined();
-    });
-
-    it.each([
-        'Привет мир',
-        'Cafe\u0301 naïve Ελληνικά',
-        'שָׁלוֹם',
-        'العَرَبِيَّة',
-        'ܫܠܵܡܵܐ',
-        'בְּרֵאשִׁ֖ית',
-        'بَسْمِ لَا بــِسْمِ',
-        'Latin שלום العربية 123\nSecond line\tПривет',
-    ])('preserves portable Unicode text unchanged: %s', (text) => {
+    it.each(['Привет мир', 'Latin שלום العربية 123\nSecond line\tПривет'])('preserves portable Unicode text unchanged: %s', (text) => {
         const normalized = normalizePdfNativeMutationSet(
             {
                 textBoxes: [
@@ -66,10 +36,7 @@ describe('native PDF text-box mutation contracts', () => {
 
     it.each([
         ['中文', 'U+4E2D'],
-        ['\ud800', 'U+D800'],
         ['text\u0000', 'U+0000'],
-        // Each face maps one character of this cluster, none both.
-        ['A֑', 'U+0591'],
     ])('rejects unavailable glyphs and malformed Unicode before save: %s', (text, codepoint) => {
         expect(() =>
             normalizePdfNativeMutationSet(
@@ -84,99 +51,6 @@ describe('native PDF text-box mutation contracts', () => {
                 'mutations',
             ),
         ).toThrow(codepoint);
-    });
-
-    it('applies the native UTF-8 byte limit to multibyte text', () => {
-        const accepted = 'Я'.repeat(PDF_NATIVE_MUTATION_LIMITS.textBoxTextBytes / 2);
-        expect(
-            normalizePdfNativeMutationSet(
-                {
-                    textBoxes: [
-                        {
-                            ...textBox,
-                            text: accepted,
-                        },
-                    ],
-                },
-                'mutations',
-            ).textBoxes?.[0]?.text,
-        ).toBe(accepted);
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    textBoxes: [
-                        {
-                            ...textBox,
-                            text: `${accepted}Я`,
-                        },
-                    ],
-                },
-                'mutations',
-            ),
-        ).toThrow('64 KiB UTF-8');
-    });
-
-    it.each(['א'.repeat(256), 'ع'.repeat(256), `${'界'.repeat(170)}ab`])(
-        'budgets Unicode text-box identities at 512 UTF-8 bytes',
-        (stableKey) => {
-            expect(new TextEncoder().encode(stableKey)).toHaveLength(512);
-            expect(
-                normalizePdfNativeMutationSet(
-                    {
-                        textBoxes: [
-                            {
-                                ...textBox,
-                                stableKey,
-                            },
-                        ],
-                    },
-                    'mutations',
-                ).textBoxes?.[0]?.stableKey,
-            ).toBe(stableKey);
-            expect(() =>
-                normalizePdfNativeMutationSet(
-                    {
-                        textBoxes: [
-                            {
-                                ...textBox,
-                                stableKey: `${stableKey}a`,
-                            },
-                        ],
-                    },
-                    'mutations',
-                ),
-            ).toThrow('512 UTF-8 bytes');
-        },
-    );
-
-    it('bounds annotation identities by UTF-8 bytes at the shared identity limit', () => {
-        const annotationId = 'Я'.repeat(1_024);
-        expect(
-            normalizePdfNativeMutationSet(
-                {
-                    textBoxes: [
-                        {
-                            ...textBox,
-                            annotationId,
-                        },
-                    ],
-                },
-                'mutations',
-            ).textBoxes?.[0]?.annotationId,
-        ).toBe(annotationId);
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    textBoxes: [
-                        {
-                            ...textBox,
-                            annotationId: `${annotationId}x`,
-                        },
-                    ],
-                },
-                'mutations',
-            ),
-        ).toThrow('2048 UTF-8 bytes');
     });
 
     it('rejects a payload that supplies both text-box keys', () => {

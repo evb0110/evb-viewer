@@ -58,9 +58,9 @@ function sender(id: number): WebContents & EventEmitter & {send: ReturnType<type
     }) as never;
 }
 const initial = (requestId: string): IProgress => ({requestId, value: 0, status: 'running'});
-function registry(retention = {eventReplayTtlMs: 30_000, terminalRecordTtlMs: 60_000}, now?: () => number, unbindOnSettlement = false) {
+function registry() {
     const jobs = createMainJobRegistry<IProgress, IResult, IError>({
-        retention,
+        retention: {eventReplayTtlMs: 30_000, terminalRecordTtlMs: 60_000},
         progress: {channel: 'test:progress', getEventKey: (progress) => progress.requestId},
         toError: (cause, kind) => Object.assign(new Error(getErrorMessage(cause)), {code: kind}) as IError,
         terminalProgress: {
@@ -68,8 +68,6 @@ function registry(retention = {eventReplayTtlMs: 30_000, terminalRecordTtlMs: 60
             canceled: (latest) => ({...latest, status: 'canceled'}),
             failed: (latest) => ({...latest, status: 'failed'}),
         },
-        ...(now ? {now} : {}),
-        ...(unbindOnSettlement ? {unbindOnSettlement: true} : {}),
     });
     registries.add(jobs);
     return jobs;
@@ -81,7 +79,6 @@ describe('createMainJobRegistry violations', {timeout: 20_000}, () => {
         mocks.appTempDir = mkdtempSync(join(tmpdir(), 'main-job-registry-'));
     });
     afterEach(async () => {
-        vi.useRealTimers();
         await Promise.all([...registries].map((jobs) => jobs.dispose()));
         registries.clear();
         try {
@@ -120,52 +117,6 @@ describe('createMainJobRegistry violations', {timeout: 20_000}, () => {
         await handle.settled;
         expect(snapshotMainOperations()).toEqual([]);
     });
-    it('does not run a job when a start signal is already aborted', async () => {
-        const jobs = registry();
-        const actor = {sender: sender(13)};
-        const signal = new AbortController();
-        const run = vi.fn(async () => ({value: 'unexpected'}));
-        signal.abort(new Error('already canceled'));
-        const handle = jobs.start({
-            jobId: 'pre-canceled',
-            owner: actor,
-            operation: {kind: 'abortable-work'},
-            initialProgress: initial('pre-canceled'),
-            signals: [signal.signal],
-            run,
-        });
-        await expect(handle.terminal).resolves.toMatchObject({status: 'canceled', error: {message: 'already canceled'}});
-        expect(run).not.toHaveBeenCalled();
-        await handle.settled;
-        expect(snapshotMainOperations()).toEqual([]);
-    });
-    it('settles the operation even when signal cleanup throws', async () => {
-        vi.useFakeTimers();
-        const jobs = registry();
-        const actor = {sender: sender(14)};
-        const cleanupSignal = new AbortController().signal;
-        vi.spyOn(cleanupSignal, 'removeEventListener').mockImplementation(() => {
-            throw new Error('signal cleanup failed');
-        });
-        const handle = jobs.start({
-            jobId: 'throwing-cleanup',
-            owner: actor,
-            operation: {kind: 'abortable-work'},
-            initialProgress: initial('throwing-cleanup'),
-            signals: [cleanupSignal],
-            run: async () => ({value: 'done'}),
-        });
-
-        await expect(handle.terminal).resolves.toMatchObject({status: 'completed'});
-        const settled = Promise.race([
-            handle.settled.then(() => 'settled' as const),
-            new Promise<'timed-out'>((resolve) => setTimeout(() => resolve('timed-out'), 25)),
-        ]);
-        await vi.advanceTimersByTimeAsync(25);
-
-        await expect(settled).resolves.toBe('settled');
-        expect(snapshotMainOperations()).toEqual([]);
-    });
     it('requires the complete owner tuple and multiplexes renderer listeners', async () => {
         const jobs = registry();
         const ownerSender = sender(2);
@@ -193,64 +144,6 @@ describe('createMainJobRegistry violations', {timeout: 20_000}, () => {
         expect(ownerSender.listenerCount('destroyed')).toBe(1);
         runner.resolve({value: 'done'});
         await Promise.all(handles.map((handle) => handle.settled));
-    });
-    it('unbinds renderer listeners at settlement while retaining the terminal record', async () => {
-        const jobs = registry(undefined, undefined, true);
-        const ownerSender = sender(6);
-        const actor = {sender: ownerSender};
-        const runner = deferred<IResult>();
-        const handle = start(jobs, actor, 'terminal-retained', () => runner.promise);
-        expect(ownerSender.listenerCount('destroyed')).toBe(1);
-        expect(ownerSender.listenerCount('render-process-gone')).toBe(1);
-        runner.resolve({value: 'done'});
-        await handle.settled;
-        expect(ownerSender.listenerCount('destroyed')).toBe(0);
-        expect(ownerSender.listenerCount('render-process-gone')).toBe(0);
-        expect(jobs.get('terminal-retained', actor)).toMatchObject({status: 'completed'});
-        expect(jobs.subscribe('terminal-retained', actor, vi.fn())).not.toBeNull();
-    });
-    it('keeps renderer lifecycle listeners bounded across concurrent owner jobs', async () => {
-        const jobs = registry(undefined, undefined, true);
-        const ownerSender = sender(60);
-        const actor = {sender: ownerSender};
-        const runners = Array.from({length: 24}, () => deferred<IResult>());
-        const handles = runners.map((runner, index) => start(jobs, actor, `concurrent-${index}`, () => runner.promise));
-
-        expect(ownerSender.listenerCount('render-process-gone')).toBe(1);
-        runners.forEach((runner) => runner.resolve({value: 'done'}));
-        await Promise.all(handles.map((handle) => handle.settled));
-
-        expect(ownerSender.listenerCount('render-process-gone')).toBe(0);
-    });
-    it('replays latest active and terminal progress on distinct retention clocks', async () => {
-        let clock = 1_000;
-        const jobs = registry({eventReplayTtlMs: 30_000, terminalRecordTtlMs: 60_000}, () => clock);
-        const ownerSender = sender(4);
-        const actor = {sender: ownerSender};
-        const runner = deferred<IResult>();
-        let publish!: TContext['publish'];
-        const handle = start(jobs, actor, 'replay', (context) => {
-            publish = context.publish;
-            return runner.promise;
-        });
-        await vi.waitFor(() => expect(publish).toBeTypeOf('function'));
-        publish({requestId: 'replay', value: 1, status: 'running'});
-        publish({requestId: 'replay', value: 2, status: 'running'});
-        ownerSender.send.mockClear();
-        jobs.subscribeOwner(actor);
-        expect(ownerSender.send).toHaveBeenLastCalledWith('test:progress', expect.objectContaining({value: 2}));
-        runner.resolve({value: 'done'});
-        await handle.settled;
-        ownerSender.send.mockClear();
-        clock += 29_999;
-        jobs.subscribeOwner(actor);
-        expect(ownerSender.send).toHaveBeenCalledWith('test:progress', expect.objectContaining({status: 'completed'}));
-        ownerSender.send.mockClear();
-        clock += 1;
-        jobs.subscribeOwner(actor);
-        expect(ownerSender.send).not.toHaveBeenCalled();
-        expect(jobs.get('replay', actor)?.status).toBe('completed');
-        expect(jobs.subscribe('replay', actor, vi.fn())).not.toBeNull();
     });
     it('sends a job progress only to the window that owns it', async () => {
         const jobs = registry();

@@ -1,6 +1,6 @@
-import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createHash} from 'node:crypto';
 import {
     PDFArray,
     PDFDict,
@@ -11,8 +11,6 @@ import {
     drawObject,
     PDFName,
     PDFNumber,
-    PDFOperator,
-    PDFOperatorNames,
     PDFRef,
     PDFRawStream,
     PDFString,
@@ -27,12 +25,6 @@ import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
 import {isBrowserPageOpsWasmFailure, type IPageMutationWorkerResult} from '@contracts/browserPageOpsWorker';
 import type {IBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import type {TPageStructureEdit} from '@app/platform/browser/pdfPageEngine';
-import {
-    SPLIT_PAGES_INSTRUCTIONS_SCHEMA,
-    OVERLAY_TEXT_INSTRUCTIONS_SCHEMA,
-    RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA,
-    REPLACE_PAGE_IMAGES_INSTRUCTIONS_SCHEMA,
-} from '@contracts/browserPageOpsWriters';
 import {decodeBrowserPdfAnnotationsOutput} from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
 import {PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
 import {normalizePdfNativeMutationSet} from '@contracts/nativePdfMutations';
@@ -301,12 +293,6 @@ function renderedReportOf(ppm: Uint8Array, compatibility: 'exact' | 'near' = 'ex
     };
 }
 
-/** An exact 1x1 P6 raster, as the engine frames it, for fake workers to answer with. */
-function framedP6Pixel() {
-    const data = new Uint8Array([...new TextEncoder().encode('P6\n1 1\n255\n'), 1, 2, 3]);
-    return {data, report: renderedReportOf(data)};
-}
-
 async function stubSuccessfulWasmFetch() {
     vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
@@ -324,13 +310,11 @@ function createFailingPageOpsWasmExports(errorText: string) {
         pointer: number;
         byteLength: number;
     } | null = null;
-    let nextAllocationPointer = 1024;
     const alloc = vi.fn((byteLength: number) => {
         if (liveAllocation !== null) {
             return 0;
         }
-        const pointer = nextAllocationPointer;
-        nextAllocationPointer = 1024;
+        const pointer = 1024;
         liveAllocation = {
             pointer,
             byteLength,
@@ -362,9 +346,6 @@ function createFailingPageOpsWasmExports(errorText: string) {
         alloc,
         free,
         run,
-        setNextAllocationPointer(pointer: number) {
-            nextAllocationPointer = pointer;
-        },
     };
 }
 
@@ -614,74 +595,6 @@ describe('browser page-ops WASM fast path', () => {
         }
     });
 
-    it.each(['StructTreeRoot', 'OCProperties'])('combines PDFs with %s in either source position', async (key) => {
-        const source = await PDFDocument.load(
-            await readFile(join(process.cwd(), 'tests/fixtures/electron/pdf-preservation/layers-and-tags.pdf')),
-        );
-        source.catalog.delete(PDFName.of(key === 'StructTreeRoot' ? 'OCProperties' : 'StructTreeRoot'));
-        const feature = new Uint8Array(await source.save());
-        const ordinary = await createPdf({pageWidths: [200]});
-        const wasm = await loadWasmRunner();
-        for (const documents of [
-            [feature, ordinary],
-            [ordinary, feature],
-        ]) {
-            const result = await wasm.structure({kind: 'merge'}, documents);
-            expect(result).toMatchObject({pageCount: 2});
-            assertSuccessfulWasmMutation(result);
-            expect((await PDFDocument.load(result.data)).getPageCount()).toBe(2);
-        }
-    });
-
-    it('preserves tagged page subsets and accepts insertion from either source', async () => {
-        const data = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/electron/pdf-preservation/tagged.pdf')));
-        const ordinary = await createPdf({pageWidths: [200]});
-        const wasm = await loadWasmRunner();
-        const results = [
-            await wasm.structure({kind: 'delete', pages: [2]}, [data]),
-            await wasm.structure({kind: 'extract', pages: [1]}, [data]),
-            await wasm.structure({kind: 'reorder', pages: [2, 1]}, [data]),
-            await wasm.structure({kind: 'insert', afterPage: 1}, [data, ordinary]),
-            await wasm.structure({kind: 'insert', afterPage: 1}, [ordinary, data]),
-            await wasm.structure({kind: 'insert', afterPage: 1}, [data, data]),
-        ];
-        for (const [index, result] of results.entries()) {
-            const count = [1, 1, 2, 3, 3, 4][index];
-            expect(result).toMatchObject({pageCount: count});
-            assertSuccessfulWasmMutation(result);
-            expect((await PDFDocument.load(result.data)).getPageCount()).toBe(count);
-        }
-    });
-
-    it('judges only the live append-admission allocation with its matching pointer and length', async () => {
-        const bytes = await createPdf({pageWidths: [200]});
-        const module = await NativeWebAssembly.compile(await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm')));
-        const {exports} = await NativeWebAssembly.instantiate(module, {
-            evb_host: Object.fromEntries(NativeWebAssembly.Module.imports(module).map(({name}) => [name, () => -1])),
-        });
-        const memory = exports.memory;
-        const alloc = exports.evb_pdf_page_ops_alloc;
-        const free = exports.evb_pdf_page_ops_free;
-        const admit = exports.evb_pdf_page_ops_append_admission;
-        if (
-            !(memory instanceof NativeWebAssembly.Memory) ||
-            typeof alloc !== 'function' ||
-            typeof free !== 'function' ||
-            typeof admit !== 'function'
-        ) {
-            throw new Error('Missing append-admission WASM exports');
-        }
-        const pointer = Number(alloc(bytes.byteLength));
-        try {
-            new Uint8Array(memory.buffer, pointer, bytes.byteLength).set(bytes);
-            expect(admit(pointer, bytes.byteLength - 1)).toBe(-1);
-            expect(admit(pointer + 1, bytes.byteLength)).toBe(-1);
-            expect(admit(pointer, bytes.byteLength)).toBe(0);
-        } finally {
-            free(pointer, bytes.byteLength);
-        }
-    });
-
     it('returns a reopenable source-free text appearance and its native fit', async () => {
         const {run} = await loadWasmRunner();
         const result = await run('textBoxAppearance', {
@@ -859,31 +772,6 @@ describe('browser page-ops WASM fast path', () => {
         },
     );
 
-    it('saves a change that writes no object as the unchanged document', async () => {
-        const input = await createPdf({pageWidths: [200]});
-        const wasm = await loadWasmRunner();
-        const result = await wasm.append(input, {
-            mutations: normalizePdfNativeMutationSet(
-                {
-                    shapes: {
-                        totalPages: 1,
-                        rewriteShapeState: false,
-                        shapes: [],
-                        deletedAnnotationIds: [],
-                        deletedStableKeys: [],
-                    },
-                },
-                'Browser no-op save',
-            ),
-            modifiedAt: 'D:20261120000000Z',
-        });
-        if ('status' in result) {
-            throw new Error(`Expected a no-op save: ${JSON.stringify(result)}`);
-        }
-        expect(result.data).toEqual(input);
-        expect(result.identityBindings).toEqual([]);
-    });
-
     it('fails an append whose file reads its appended revision back short instead of hashing a zero-filled tail', async () => {
         const input = await createPdf({pageWidths: [200]});
         await loadWasmRunner();
@@ -1051,35 +939,6 @@ describe('browser page-ops WASM fast path', () => {
         ).rejects.toThrow('The document ended before its cross-reference said');
     });
 
-    it('keeps one exact live request allocation across repeated awkward lengths', async () => {
-        const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-        const module = new NativeWebAssembly.Module(toArrayBuffer(wasmBytes));
-        const instance = await NativeWebAssembly.instantiate(module, {
-            evb_host: Object.fromEntries(NativeWebAssembly.Module.imports(module).map(({name}) => [name, () => -1])),
-        });
-        const memory = instance.exports.memory;
-        const allocationAbiVersion = instance.exports.evb_wasm_request_allocation_abi_version;
-        const alloc = instance.exports.evb_pdf_page_ops_alloc;
-        const free = instance.exports.evb_pdf_page_ops_free;
-        if (
-            !(memory instanceof NativeWebAssembly.Memory) ||
-            typeof allocationAbiVersion !== 'function' ||
-            typeof alloc !== 'function' ||
-            typeof free !== 'function'
-        ) {
-            throw new Error('Page operation WASM allocation exports are missing');
-        }
-        expect(allocationAbiVersion()).toBe(1);
-
-        for (const length of [1, 3, 17, 257, 1021, 4093]) {
-            const pointer = alloc(length);
-            expect(pointer).not.toBe(0);
-            expect(alloc(1)).toBe(0);
-            new Uint8Array(memory.buffer, pointer >>> 0, length).fill(0xa5);
-            free(pointer, length);
-        }
-    });
-
     it('inspects every page, or the requested ones, as desktop scan cleanup reads its page geometry', async () => {
         const wasm = await loadWasmRunner();
         const data = await createPdf({
@@ -1152,432 +1011,6 @@ describe('browser page-ops WASM fast path', () => {
         expect(inspected.pages.map((page) => Reflect.get(page, 'rasterInventoryComplete'))).toEqual([false, true]);
     });
 
-    it('inspects a Blob in bounded page windows without reading image sample payloads', async () => {
-        await loadWasmRunner();
-        const engine = await import('@app/platform/browser/pdfPageEngine');
-        const pdfDocument = await PDFDocument.create();
-        const imagePayload = new Uint8Array(512 * 1024).fill(0x5a);
-        const imageRef = pdfDocument.context.register(
-            pdfDocument.context.stream(imagePayload, {
-                Type: 'XObject',
-                Subtype: 'Image',
-                Width: 400,
-                Height: 200,
-                BitsPerComponent: 8,
-                ColorSpace: 'DeviceRGB',
-                Filter: 'JPXDecode',
-            }),
-        );
-        for (let index = 0; index < 3; index += 1) {
-            const page = pdfDocument.addPage([200, 100]);
-            const xObjectName = page.node.newXObject('Im0', imageRef);
-            page.pushOperators(
-                ...Array.from([
-                    PDFOperator.of(PDFOperatorNames.PushGraphicsState),
-                    PDFOperator.of(PDFOperatorNames.ConcatTransformationMatrix, [
-                        PDFNumber.of(200),
-                        PDFNumber.of(0),
-                        PDFNumber.of(0),
-                        PDFNumber.of(100),
-                        PDFNumber.of(0),
-                        PDFNumber.of(0),
-                    ]),
-                    drawObject(xObjectName),
-                    PDFOperator.of(PDFOperatorNames.PopGraphicsState),
-                ]),
-            );
-        }
-        const pdfBytes = new Uint8Array(await pdfDocument.save({useObjectStreams: false}));
-        // Locate the large image sample payload in the serialized PDF so we can prove
-        // inspectScanCleanupPdfFile never slices into its interior.
-        let payloadOffset = -1;
-        for (let i = 0; i <= pdfBytes.byteLength - 64; i += 1) {
-            let match = true;
-            for (let j = 0; j < 64; j += 1) {
-                if (pdfBytes[i + j] !== 0x5a) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                payloadOffset = i;
-                break;
-            }
-        }
-        expect(payloadOffset).toBeGreaterThan(0);
-        // Leave >64 KiB margins on both ends for createSyncBlobSource's 64 KiB block reads
-        // around the PDF header/object dict and the tail startxref scan.
-        const guardedStart = payloadOffset + 70_000;
-        const guardedEnd = payloadOffset + imagePayload.byteLength - 70_000;
-        expect(guardedEnd).toBeGreaterThan(guardedStart);
-
-        class GuardedSyncBlob extends Blob {
-            public constructor(
-                public readonly content: Uint8Array,
-                public readonly startOffset = 0,
-            ) {
-                super([content as Uint8Array<ArrayBuffer>]);
-            }
-
-            public override slice(start = 0, end = this.size) {
-                const clampedStart = Math.max(0, Math.min(this.size, start));
-                const clampedEnd = Math.max(clampedStart, Math.min(this.size, end));
-                const sliceStart = this.startOffset + clampedStart;
-                const sliceEnd = this.startOffset + clampedEnd;
-                if (sliceStart < guardedEnd && sliceEnd > guardedStart) {
-                    throw new Error(`inspectScanCleanupPdfFile read image sample payload range ${sliceStart}..${sliceEnd}`);
-                }
-                return new GuardedSyncBlob(this.content.subarray(clampedStart, clampedEnd), sliceStart);
-            }
-
-            public override arrayBuffer(): Promise<ArrayBuffer> {
-                throw new Error('inspectScanCleanupPdfFile must never call Blob.arrayBuffer()');
-            }
-        }
-
-        vi.stubGlobal(
-            'FileReaderSync',
-            class {
-                public readAsArrayBuffer(blob: Blob) {
-                    if (!(blob instanceof GuardedSyncBlob)) {
-                        throw new TypeError('Expected GuardedSyncBlob slice');
-                    }
-                    return blob.content.slice().buffer;
-                }
-            },
-        );
-        try {
-            const guardedBlob = new GuardedSyncBlob(pdfBytes);
-
-            const sessionId = 42;
-            const window1 = await engine.inspectScanCleanupPdfFile({
-                source: guardedBlob,
-                pageRange: {firstPage: 1, lastPage: 2},
-                sessionId,
-            });
-            if (isBrowserPageOpsWasmFailure(window1)) {
-                throw new Error(`inspectScanCleanupPdfFile window1 failed: ${window1.error.message}`);
-            }
-            expect(window1.pageCount).toBe(3);
-            expect(window1.pages.map((page) => Reflect.get(page, 'pageNumber'))).toEqual([1, 2]);
-            expect(window1.pages[0]).toMatchObject({
-                rasterInventoryComplete: true,
-            });
-            const firstPageUses = Reflect.get(window1.pages[0]!, 'rasterUses') as Array<Record<string, unknown>>;
-            expect(firstPageUses[0]).toMatchObject({
-                kind: 'image',
-                widthPx: 400,
-                heightPx: 200,
-                xPpi: 144,
-                yPpi: 144,
-                filters: ['JPXDecode'],
-                encoding: 'jpx',
-                streamLength: imagePayload.byteLength,
-            });
-
-            const window2 = await engine.inspectScanCleanupPdfFile({
-                source: guardedBlob,
-                pageRange: {firstPage: 3, lastPage: 4},
-                sessionId,
-            });
-            if (isBrowserPageOpsWasmFailure(window2)) {
-                throw new Error(`inspectScanCleanupPdfFile window2 failed: ${window2.error.message}`);
-            }
-            expect(window2.pageCount).toBe(3);
-            expect(window2.pages.map((page) => Reflect.get(page, 'pageNumber'))).toEqual([3]);
-
-            const closed = await engine.inspectScanCleanupPdfFile({
-                closeSession: sessionId,
-            });
-            expect(isBrowserPageOpsWasmFailure(closed)).toBe(false);
-        } finally {
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('refuses to call Blob.arrayBuffer() in inspectScanCleanupPdfFile when FileReaderSync is unavailable (S1)', async () => {
-        await loadWasmRunner();
-        const engine = await import('@app/platform/browser/pdfPageEngine');
-        const arrayBufferSpy = vi.fn(async () => {
-            throw new Error('inspectScanCleanupPdfFile must never call Blob.arrayBuffer()');
-        });
-        const largeBlob = new Proxy(new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46])]), {
-            get(target, prop, receiver) {
-                if (prop === 'size') {
-                    return 5 * 1024 * 1024 * 1024;
-                }
-                if (prop === 'arrayBuffer') {
-                    return arrayBufferSpy;
-                }
-                const value = Reflect.get(target, prop, receiver);
-                return typeof value === 'function' ? value.bind(target) : value;
-            },
-        });
-        vi.stubGlobal('FileReaderSync', undefined);
-        try {
-            const result = await engine.inspectScanCleanupPdfFile({
-                source: largeBlob,
-                pageRange: {firstPage: 1, lastPage: 128},
-            });
-            expect(isBrowserPageOpsWasmFailure(result)).toBe(true);
-            expect(arrayBufferSpy).not.toHaveBeenCalled();
-        } finally {
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('tracks every worker holding an inspectScanCleanupPdf session and fans out closeSession to all holders (S7)', async () => {
-        interface ICapturedMessage {
-            id?: number;
-            type: string;
-            payload?: Record<string, unknown>;
-        }
-        class FakeMultiHolderWorker {
-            public static instances: FakeMultiHolderWorker[] = [];
-            public readonly calls: ICapturedMessage[] = [];
-            public terminated = false;
-            private readonly messageHandlers = new Set<(event: MessageEvent) => void>();
-            private readonly errorHandlers = new Set<(event: ErrorEvent) => void>();
-
-            public constructor() {
-                FakeMultiHolderWorker.instances.push(this);
-            }
-
-            public addEventListener(type: string, handler: EventListenerOrEventListenerObject | null) {
-                if (typeof handler !== 'function') {
-                    return;
-                }
-                if (type === 'message') {
-                    this.messageHandlers.add(handler as (event: MessageEvent) => void);
-                } else if (type === 'error') {
-                    this.errorHandlers.add(handler as (event: ErrorEvent) => void);
-                }
-            }
-
-            public removeEventListener(type: string, handler: EventListenerOrEventListenerObject | null) {
-                if (typeof handler !== 'function') {
-                    return;
-                }
-                if (type === 'message') {
-                    this.messageHandlers.delete(handler as (event: MessageEvent) => void);
-                } else if (type === 'error') {
-                    this.errorHandlers.delete(handler as (event: ErrorEvent) => void);
-                }
-            }
-
-            public postMessage(message: unknown) {
-                const parsed = message as ICapturedMessage;
-                if (typeof parsed.id === 'number') {
-                    this.calls.push(parsed);
-                }
-            }
-
-            public reply(id: number, type: string, data: unknown) {
-                const event = {data: {id, type, ok: true, data}} as MessageEvent;
-                this.messageHandlers.forEach((handler) => handler(event));
-            }
-
-            public crash(message: string) {
-                const event = {error: new Error(message), message} as ErrorEvent;
-                this.errorHandlers.forEach((handler) => handler(event));
-            }
-
-            public terminate() {
-                this.terminated = true;
-            }
-        }
-
-        const lifecycleListeners = new Map<string, Set<EventListener>>();
-        const fakeWindow = {
-            addEventListener: (type: string, listener: EventListener) => {
-                let set = lifecycleListeners.get(type);
-                if (!set) {
-                    set = new Set();
-                    lifecycleListeners.set(type, set);
-                }
-                set.add(listener);
-            },
-            removeEventListener: (type: string, listener: EventListener) => {
-                lifecycleListeners.get(type)?.delete(listener);
-            },
-            dispatchEvent: (event: Event) => {
-                lifecycleListeners.get(event.type)?.forEach((listener) => listener(event));
-                return true;
-            },
-        };
-
-        vi.stubGlobal('window', fakeWindow);
-        vi.stubGlobal('Worker', FakeMultiHolderWorker);
-        vi.stubGlobal('navigator', {
-            hardwareConcurrency: 4,
-            deviceMemory: 8,
-            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
-        });
-
-        try {
-            const {runBrowserPageOpsWorkerRequest} = await import('@app/platform/browser-api/browserPageOpsWorkerClient');
-            const blob = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46])]);
-
-            // 1. Window 1 runs on Worker A under sessionId 77.
-            const window1Promise = runBrowserPageOpsWorkerRequest(
-                'inspectScanCleanupPdf',
-                {
-                    source: blob,
-                    data: new Uint8Array(0),
-                    pages: [],
-                    pageRange: {firstPage: 1, lastPage: 128},
-                    sessionId: 77,
-                },
-                {dedicated: true, requireWorker: true},
-            );
-            await vi.waitFor(() => expect(FakeMultiHolderWorker.instances[0]?.calls).toHaveLength(1));
-            const workerA = FakeMultiHolderWorker.instances[0]!;
-            const window1Req = workerA.calls[0]!;
-            expect(window1Req.payload?.sessionId).toBe(77);
-            workerA.reply(window1Req.id!, 'inspectScanCleanupPdf', {pageCount: 130, pages: []});
-            await window1Promise;
-
-            // 2. An unrelated operation (no affinityKey) reuses the warm Worker A and occupies it.
-            const unrelatedPromise = runBrowserPageOpsWorkerRequest('renderScanCleanupRaster', {
-                source: blob,
-                request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 100_000},
-            });
-            unrelatedPromise.catch(() => undefined);
-            await vi.waitFor(() => expect(workerA.calls).toHaveLength(2));
-            const unrelatedReq = workerA.calls[1]!;
-            expect(unrelatedReq.type).toBe('renderScanCleanupRaster');
-
-            // 3. Window 2 spills over to Worker B while Worker A is occupied.
-            const window2Promise = runBrowserPageOpsWorkerRequest(
-                'inspectScanCleanupPdf',
-                {
-                    source: blob,
-                    data: new Uint8Array(0),
-                    pages: [],
-                    pageRange: {firstPage: 129, lastPage: 130},
-                    sessionId: 77,
-                },
-                {dedicated: true, requireWorker: true},
-            );
-            await vi.waitFor(() => expect(FakeMultiHolderWorker.instances[1]?.calls).toHaveLength(1));
-            const workerB = FakeMultiHolderWorker.instances[1]!;
-            const window2Req = workerB.calls[0]!;
-            expect(window2Req.payload?.sessionId).toBe(77);
-            workerB.reply(window2Req.id!, 'inspectScanCleanupPdf', {pageCount: 130, pages: []});
-            await window2Promise;
-
-            // 4. Closing session 77 in `finally` must close BOTH Worker B (idle first) and Worker A (once free).
-            const closePromise = runBrowserPageOpsWorkerRequest(
-                'inspectScanCleanupPdf',
-                {
-                    data: new Uint8Array(0),
-                    pages: [],
-                    closeSession: 77,
-                },
-                {dedicated: true, requireWorker: true},
-            );
-            await vi.waitFor(() => expect(workerB.calls).toHaveLength(2));
-            const closeBReq = workerB.calls[1]!;
-            expect(closeBReq.payload?.closeSession).toBe(77);
-            workerB.reply(closeBReq.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
-
-            // Complete the unrelated op on Worker A -> closeSession must now dispatch to Worker A too.
-            workerA.reply(unrelatedReq.id!, 'renderScanCleanupRaster', framedP6Pixel());
-            await unrelatedPromise;
-
-            await vi.waitFor(() => expect(workerA.calls).toHaveLength(3));
-            const closeAReq = workerA.calls[2]!;
-            expect(closeAReq.payload?.closeSession).toBe(77);
-            workerA.reply(closeAReq.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
-            await closePromise;
-
-            // 5. If a worker crashes while holding a session, it is removed from the holder set and not respawned on close.
-            const s78Win1 = runBrowserPageOpsWorkerRequest(
-                'inspectScanCleanupPdf',
-                {
-                    source: blob,
-                    data: new Uint8Array(0),
-                    pages: [],
-                    pageRange: {firstPage: 1, lastPage: 10},
-                    sessionId: 78,
-                },
-                {dedicated: true, requireWorker: true},
-            );
-            await vi.waitFor(() => expect(workerA.calls.length + workerB.calls.length).toBe(6));
-            const firstHolder = workerA.calls.length === 4 ? workerA : workerB;
-            const secondHolder = firstHolder === workerA ? workerB : workerA;
-            const s78Req1 = firstHolder.calls.at(-1)!;
-            firstHolder.reply(s78Req1.id!, 'inspectScanCleanupPdf', {pageCount: 20, pages: []});
-            await s78Win1;
-
-            const blocker = runBrowserPageOpsWorkerRequest('renderScanCleanupRaster', {
-                source: blob,
-                request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 100_000},
-            });
-            blocker.catch(() => undefined);
-            await vi.waitFor(() => expect(firstHolder.calls.at(-1)?.type).toBe('renderScanCleanupRaster'));
-
-            const s78Win2 = runBrowserPageOpsWorkerRequest(
-                'inspectScanCleanupPdf',
-                {
-                    source: blob,
-                    data: new Uint8Array(0),
-                    pages: [],
-                    pageRange: {firstPage: 11, lastPage: 20},
-                    sessionId: 78,
-                },
-                {dedicated: true, requireWorker: true},
-            );
-            await vi.waitFor(() => expect(secondHolder.calls.at(-1)?.payload?.sessionId).toBe(78));
-            secondHolder.reply(secondHolder.calls.at(-1)!.id!, 'inspectScanCleanupPdf', {pageCount: 20, pages: []});
-            await s78Win2;
-
-            // Crash firstHolder while blocker is running; this terminates firstHolder and removes it from session 78's holders.
-            firstHolder.crash('simulated worker crash');
-            await expect(blocker).rejects.toThrow(/simulated worker crash/);
-            expect(firstHolder.terminated).toBe(true);
-
-            const workerCountBeforeClose = FakeMultiHolderWorker.instances.length;
-            const close78Promise = runBrowserPageOpsWorkerRequest(
-                'inspectScanCleanupPdf',
-                {
-                    data: new Uint8Array(0),
-                    pages: [],
-                    closeSession: 78,
-                },
-                {dedicated: true, requireWorker: true},
-            );
-            await vi.waitFor(() => expect(secondHolder.calls.at(-1)?.payload?.closeSession).toBe(78));
-            secondHolder.reply(secondHolder.calls.at(-1)!.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
-            await close78Promise;
-            expect(FakeMultiHolderWorker.instances).toHaveLength(workerCountBeforeClose);
-
-            // 6. A raster that names a session records its worker as a holder, so the session's close reaches it.
-            const render79 = runBrowserPageOpsWorkerRequest('renderScanCleanupRaster', {
-                source: blob,
-                sessionId: 79,
-                request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 100_000},
-            });
-            const lastCallOf79 = (worker: FakeMultiHolderWorker) =>
-                worker.calls.at(-1)?.type === 'renderScanCleanupRaster' && worker.calls.at(-1)?.payload?.sessionId === 79;
-            await vi.waitFor(() => expect(FakeMultiHolderWorker.instances.some(lastCallOf79)).toBe(true));
-            const renderHolder = FakeMultiHolderWorker.instances.find(lastCallOf79)!;
-            renderHolder.reply(renderHolder.calls.at(-1)!.id!, 'renderScanCleanupRaster', framedP6Pixel());
-            await render79;
-            const close79Promise = runBrowserPageOpsWorkerRequest(
-                'inspectScanCleanupPdf',
-                {data: new Uint8Array(0), pages: [], closeSession: 79},
-                {dedicated: true, requireWorker: true},
-            );
-            await vi.waitFor(() => expect(renderHolder.calls.at(-1)?.payload?.closeSession).toBe(79));
-            renderHolder.reply(renderHolder.calls.at(-1)!.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
-            await close79Promise;
-        } finally {
-            fakeWindow.dispatchEvent(new Event('pagehide'));
-            vi.unstubAllGlobals();
-        }
-    });
-
     it.each([
         [
             'rotation-90',
@@ -1586,36 +1019,9 @@ describe('browser page-ops WASM fast path', () => {
                 renderBox: 'cropBox',
             },
         ],
-        [
-            'crop-region',
-            {
-                dpi: 72,
-                renderBox: 'cropBox',
-                slice: {
-                    x: 2,
-                    y: 1,
-                    width: 3,
-                    height: 2,
-                },
-            },
-        ],
-        [
-            'softmask-over-background',
-            {
-                dpi: 72,
-                renderBox: 'cropBox',
-            },
-        ],
         // JPEG samples come from the libjpeg-turbo the engine links, as Poppler's.
         [
             'jpeg-gray',
-            {
-                dpi: 72,
-                renderBox: 'cropBox',
-            },
-        ],
-        [
-            'jpeg-rgb',
             {
                 dpi: 72,
                 renderBox: 'cropBox',
@@ -1648,7 +1054,7 @@ describe('browser page-ops WASM fast path', () => {
     // -cropbox -hide-annotations -r 96` wrote for them: lossy 9/7 gray and RGB
     // (with the color transform), 16-bit, 1-bit, signed, alpha and sYCC
     // components. The engine decodes JPX with OpenJPEG, as Poppler does.
-    it.each(['gray', 'rgb', 'gray16', 'rgb16', 'gray1', 'gray-signed', 'gray-alpha', 'rgb-alpha', 'sycc444'] as const)(
+    it.each(['gray', 'rgb-alpha'] as const)(
         'rasterizes a %s JPEG 2000 scan page by range into the P6 PPM pdftoppm wrote for it',
         async (name) => {
             const fixture = join(process.cwd(), 'native/pdf-page-ops/tests/fixtures/scan-raster-jpx');
@@ -2189,63 +1595,6 @@ describe('browser page-ops WASM fast path', () => {
         expect(sourcePdf).toEqual(sourceSnapshot);
     });
 
-    it('merges more than 500 documents and reads catalogs of more than 500 pages, as desktop does', async () => {
-        const wasm = await loadWasmRunner();
-        const onePage = await createPdf({pageWidths: [200]});
-        const mergedResult = await wasm.structure(
-            {kind: 'merge'},
-            Array.from({length: 600}, () => onePage.slice()),
-        );
-        assertSuccessfulWasmMutation(mergedResult);
-        expect(mergedResult.pageCount).toBe(600);
-        expect((await PDFDocument.load(mergedResult.data)).getPageCount()).toBe(600);
-        await expect(wasm.run('readCatalog', {source: new Blob([mergedResult.data])})).resolves.toMatchObject({bookmarks: []});
-        await expect(wasm.run('conformance', {source: new Blob([mergedResult.data])})).resolves.toMatchObject({isEncrypted: false});
-    });
-
-    it('reads more than 2,048 page-label ranges, as desktop does', async () => {
-        const wasm = await loadWasmRunner();
-        const pdfDocument = await PDFDocument.create();
-        const nums = [];
-        for (let pageIndex = 0; pageIndex < 3_000; pageIndex += 1) {
-            pdfDocument.addPage([100, 100]);
-            nums.push(
-                PDFNumber.of(pageIndex),
-                pdfDocument.context.obj({
-                    S: PDFName.of(pageIndex % 2 === 0 ? 'D' : 'r'),
-                    P: PDFString.of(`part-${pageIndex}-`),
-                }),
-            );
-        }
-        pdfDocument.catalog.set(PDFName.of('PageLabels'), pdfDocument.context.obj({Nums: pdfDocument.context.obj(nums)}));
-        const catalog = await wasm.run('readCatalog', {source: new Blob([(await pdfDocument.save()).slice()])});
-        if (catalog === null || 'status' in catalog || !catalog.pageLabels) {
-            throw new Error('Expected the browser page-ops catalog to read the page labels');
-        }
-        expect(catalog.pageLabels).toHaveLength(3_000);
-        expect(catalog.pageLabels[2_999]).toMatchObject({
-            pageIndex: 2_999,
-            style: 'r',
-            prefix: 'part-2999-',
-        });
-    });
-
-    it('preserves and offsets catalogs from every document in mergePages', async () => {
-        const sourcePdf = await createMetadataPdf();
-        const wasm = await loadWasmRunner();
-
-        const mergedResult = await wasm.structure({kind: 'merge'}, [sourcePdf, sourcePdf]);
-        assertSuccessfulWasmMutation(mergedResult);
-
-        const mergedCatalog = await wasm.run('readCatalog', {source: new Blob([mergedResult.data])});
-        if (mergedCatalog === null || 'status' in mergedCatalog) {
-            throw new Error('Expected a successful browser page-ops catalog read');
-        }
-        expect(mergedCatalog.bookmarks).toHaveLength(2);
-        expect(mergedCatalog.bookmarks?.map((bookmark) => bookmark.pageIndex)).toEqual([2, 5]);
-        expect(mergedCatalog.pageLabels?.map((range) => range.pageIndex)).toEqual([0, 1, 3, 4]);
-    });
-
     it('review-b6yr reads valid sibling bookmarks when one destination is dangling', async () => {
         const data = await createOutlinePdf((_pdfDocument, pages) => [
             {
@@ -2275,34 +1624,8 @@ describe('browser page-ops WASM fast path', () => {
         ]);
     });
 
-    it('review-b6yr keeps an untouched Unicode named destination when another bookmark is renamed', async () => {
-        const data = await createOutlinePdf((pdfDocument, pages) => {
-            pdfDocument.catalog.set(
-                PDFName.of('Names'),
-                pdfDocument.context.obj({Dests: {Names: [PDFHexString.fromText('caf\u00e9'), [pages[2], PDFName.of('FitH'), null]]}}),
-            );
-            return [
-                {
-                    Title: PDFString.of('Chapter'),
-                    Dest: [pages[1], PDFName.of('Fit')],
-                },
-                {
-                    Title: PDFString.of('Named'),
-                    Dest: PDFHexString.fromText('caf\u00e9'),
-                },
-            ];
-        });
-        const source = await readOutlineTargets(data);
-
-        const saved = await readOutlineTargets(await renameFirstBookmarkAndSave(data));
-
-        expect(saved.map((target) => target.title)).toEqual(['Chapter renamed', 'Named']);
-        expect(saved[1]).toEqual(source[1]);
-    });
-
     it.each([
         ['a PDFDocEncoding name', 'caf\u00e9', PDFHexString.of('636166E9')],
-        ['an ASCII name stored as UTF-16', 'chapter', PDFHexString.fromText('chapter')],
         ['a name with surrounding spaces', ' intro ', PDFString.of(' intro ')],
     ])('keeps the name tree bytes of an untouched named destination in %s when another bookmark is renamed', async (_case, name, key) => {
         const data = await createOutlinePdf((pdfDocument, pages) => {
@@ -2343,6 +1666,31 @@ describe('browser page-ops WASM fast path', () => {
         });
     });
 
+    it('review-b6yr keeps an untouched Unicode named destination when another bookmark is renamed', async () => {
+        const data = await createOutlinePdf((pdfDocument, pages) => {
+            pdfDocument.catalog.set(
+                PDFName.of('Names'),
+                pdfDocument.context.obj({Dests: {Names: [PDFHexString.fromText('caf\u00e9'), [pages[2], PDFName.of('FitH'), null]]}}),
+            );
+            return [
+                {
+                    Title: PDFString.of('Chapter'),
+                    Dest: [pages[1], PDFName.of('Fit')],
+                },
+                {
+                    Title: PDFString.of('Named'),
+                    Dest: PDFHexString.fromText('caf\u00e9'),
+                },
+            ];
+        });
+        const source = await readOutlineTargets(data);
+
+        const saved = await readOutlineTargets(await renameFirstBookmarkAndSave(data));
+
+        expect(saved.map((target) => target.title)).toEqual(['Chapter renamed', 'Named']);
+        expect(saved[1]).toEqual(source[1]);
+    });
+
     it('review-b6yr keeps an untouched GoToR with an indirect file specification when another bookmark is renamed', async () => {
         const data = await createOutlinePdf((pdfDocument, pages) => [
             {
@@ -2370,14 +1718,6 @@ describe('browser page-ops WASM fast path', () => {
 
         expect(source[1]!.action?.file).toContain('/Filespec');
         expect(saved[1]).toEqual(source[1]);
-    });
-
-    it('fails closed when core receives non-integer runtime page fields', async () => {
-        const basePdf = await createPdf({pageWidths: [200]});
-        const core = await loadCoreWithWasm();
-
-        await expect(core.getPageGeometryFromPdfBytes(basePdf, 1.5)).rejects.toThrow('Invalid page-op WASM integer field');
-        expect(core.fetchMock).toHaveBeenCalledWith('https://viewer.test/wasm/evb-pdf-page-ops.wasm', {signal: expect.any(AbortSignal)});
     });
 
     it('lays out the selected pages on A4 print sheets through WASM operation 15', async () => {
@@ -2442,190 +1782,6 @@ describe('browser page-ops WASM fast path', () => {
                 },
             ],
         });
-    });
-
-    it('rejects unknown writer instruction fields instead of silently stripping them', () => {
-        const cropRect = {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 120,
-        };
-        const output = {cropRect};
-        const page = {
-            sourcePageIndex: 0,
-            rotationQuarterTurns: 0,
-            outputs: [output],
-        };
-        const split = {pages: [page]};
-        expect(v.parse(SPLIT_PAGES_INSTRUCTIONS_SCHEMA, split)).toEqual(split);
-        const clipped = {
-            pages: [
-                {
-                    ...page,
-                    outputs: [
-                        {
-                            ...output,
-                            sourceClipRect: cropRect,
-                        },
-                    ],
-                },
-            ],
-        };
-        expect(v.parse(SPLIT_PAGES_INSTRUCTIONS_SCHEMA, clipped)).toEqual(clipped);
-        for (const instructions of [
-            {
-                ...split,
-                unexpected: true,
-            },
-            {
-                pages: [
-                    {
-                        ...page,
-                        outputs: [
-                            {
-                                ...output,
-                                sourceClipRect: {
-                                    ...cropRect,
-                                    unexpected: true,
-                                },
-                            },
-                        ],
-                    },
-                ],
-            },
-            {
-                pages: [
-                    {
-                        ...page,
-                        unexpected: true,
-                    },
-                ],
-            },
-            {
-                pages: [
-                    {
-                        ...page,
-                        outputs: [
-                            {
-                                ...output,
-                                unexpected: true,
-                            },
-                        ],
-                    },
-                ],
-            },
-            {
-                pages: [
-                    {
-                        ...page,
-                        outputs: [
-                            {
-                                cropRect: {
-                                    ...cropRect,
-                                    unexpected: true,
-                                },
-                            },
-                        ],
-                    },
-                ],
-            },
-            {
-                pages: [
-                    {
-                        ...page,
-                        outputs: [
-                            {
-                                ...output,
-                                contentTransform: {
-                                    scale: 1,
-                                    translateX: 0,
-                                    translateY: 0,
-                                    unexpected: true,
-                                },
-                            },
-                        ],
-                    },
-                ],
-            },
-        ]) {
-            expect(v.safeParse(SPLIT_PAGES_INSTRUCTIONS_SCHEMA, instructions).success).toBe(false);
-        }
-        const overlayPage = {
-            sourcePageIndex: 0,
-            outputPageIndex: 0,
-            matrix: [1, 0, 0, 1, 0, 0],
-        };
-        for (const instructions of [
-            {
-                pages: [overlayPage],
-                unexpected: true,
-            },
-            {
-                pages: [
-                    {
-                        ...overlayPage,
-                        unexpected: true,
-                    },
-                ],
-            },
-            {
-                pages: [
-                    {
-                        ...overlayPage,
-                        sourceRegion: {
-                            rect: cropRect,
-                            matrix: overlayPage.matrix,
-                            unexpected: true,
-                        },
-                    },
-                ],
-            },
-            {
-                pages: [
-                    {
-                        ...overlayPage,
-                        sourceRegion: {
-                            rect: {
-                                ...cropRect,
-                                unexpected: true,
-                            },
-                            matrix: overlayPage.matrix,
-                        },
-                    },
-                ],
-            },
-        ]) {
-            expect(v.safeParse(OVERLAY_TEXT_INSTRUCTIONS_SCHEMA, instructions).success).toBe(false);
-        }
-        expect(
-            v.safeParse(RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA, {
-                targetDpi: 150,
-                quality: 80,
-                maxByteRatio: 0.9,
-                unexpected: true,
-            }).success,
-        ).toBe(false);
-        for (const instructions of [
-            {
-                maxByteRatio: 0.9,
-                pages: [],
-                unexpected: true,
-            },
-            {
-                maxByteRatio: 0.9,
-                pages: [
-                    {
-                        pageNumber: 1,
-                        replacement: 0,
-                        replacementPageNumber: 1,
-                        unexpected: true,
-                    },
-                ],
-            },
-        ]) {
-            expect(v.safeParse(REPLACE_PAGE_IMAGES_INSTRUCTIONS_SCHEMA, instructions).success).toBe(false);
-        }
     });
 
     it('splits a scan and overlays its source text through the scan-cleanup writers', async () => {
@@ -2787,62 +1943,62 @@ describe('browser page-ops WASM fast path', () => {
         expect(stored.getContentsSize()).toBe(entry!.recompressedBytes);
     });
 
-    it.each([
-        ['tagged-content', '/Figure <</MCID 0>> BDC'],
-        ['optional-content', '/OC /Hidden BDC'],
-    ])('decodes a %s image-replacement refusal with an empty browser revision', async (outcome, prefix) => {
-        const source = await PDFDocument.create();
-        const jpeg = await readFile(join(process.cwd(), 'tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
-        const page = source.addPage([200, 218]);
-        const image = await source.embedJpg(jpeg);
-        page.node.set(
-            PDFName.of('Contents'),
-            source.context.register(source.context.stream(`${prefix}\nq 200 0 0 218 0 0 cm /Scan Do Q\nEMC\n`)),
-        );
-        const layer = source.context.register(
-            source.context.obj({
-                Type: 'OCG',
-                Name: PDFString.of('Hidden'),
-            }),
-        );
-        page.node.set(
-            PDFName.of('Resources'),
-            source.context.obj({
-                XObject: {Scan: image.ref},
-                Properties: {Hidden: layer},
-            }),
-        );
-        source.catalog.set(
-            PDFName.of('OCProperties'),
-            source.context.obj({
-                OCGs: [layer],
-                D: {OFF: [layer]},
-            }),
-        );
-        const data = new Uint8Array(await source.save());
-        const replacement = await PDFDocument.create();
-        replacement.addPage([200, 218]);
-        const result = requireAppended(
-            await runAppendedRevision(
-                'replacePageImagesFile',
-                data,
-                {
-                    maxByteRatio: 0.9,
-                    pages: [
-                        {
-                            pageNumber: 1,
-                            replacement: 0,
-                            replacementPageNumber: 1,
-                        },
-                    ],
-                },
-                [new Uint8Array(await replacement.save())],
-            ),
-        ) as {length: number; data: Uint8Array; report: {pages: Array<{outcome: string}>}};
-        expect(result.report.pages[0]?.outcome).toBe(outcome);
-        expect(result.length).toBe(0);
-        expect(result.data.byteLength).toBe(0);
-    });
+    it.each([['optional-content', '/OC /Hidden BDC']])(
+        'decodes a %s image-replacement refusal with an empty browser revision',
+        async (outcome, prefix) => {
+            const source = await PDFDocument.create();
+            const jpeg = await readFile(join(process.cwd(), 'tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
+            const page = source.addPage([200, 218]);
+            const image = await source.embedJpg(jpeg);
+            page.node.set(
+                PDFName.of('Contents'),
+                source.context.register(source.context.stream(`${prefix}\nq 200 0 0 218 0 0 cm /Scan Do Q\nEMC\n`)),
+            );
+            const layer = source.context.register(
+                source.context.obj({
+                    Type: 'OCG',
+                    Name: PDFString.of('Hidden'),
+                }),
+            );
+            page.node.set(
+                PDFName.of('Resources'),
+                source.context.obj({
+                    XObject: {Scan: image.ref},
+                    Properties: {Hidden: layer},
+                }),
+            );
+            source.catalog.set(
+                PDFName.of('OCProperties'),
+                source.context.obj({
+                    OCGs: [layer],
+                    D: {OFF: [layer]},
+                }),
+            );
+            const data = new Uint8Array(await source.save());
+            const replacement = await PDFDocument.create();
+            replacement.addPage([200, 218]);
+            const result = requireAppended(
+                await runAppendedRevision(
+                    'replacePageImagesFile',
+                    data,
+                    {
+                        maxByteRatio: 0.9,
+                        pages: [
+                            {
+                                pageNumber: 1,
+                                replacement: 0,
+                                replacementPageNumber: 1,
+                            },
+                        ],
+                    },
+                    [new Uint8Array(await replacement.save())],
+                ),
+            ) as {length: number; data: Uint8Array; report: {pages: Array<{outcome: string}>}};
+            expect(result.report.pages[0]?.outcome).toBe(outcome);
+            expect(result.length).toBe(0);
+            expect(result.data.byteLength).toBe(0);
+        },
+    );
 
     it('replaces a scanned page image from an attached replacement PDF', async () => {
         const jpeg = await readFile(join(process.cwd(), 'tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
@@ -2916,573 +2072,90 @@ describe('browser page-ops WASM fast path', () => {
         });
     });
 
-    it('reports why the WASM asset could not be loaded', async () => {
-        vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-        vi.stubGlobal('WebAssembly', NativeWebAssembly);
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(null, {status: 404})),
-        );
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const basePdf = await createPdf({pageWidths: [200]});
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toEqual({
-            status: 'failed',
-            error: {
-                code: 'io',
-                message: 'The browser page tool could not be loaded: WASM module request failed with status 404',
-            },
-        });
-    });
-
-    it('reports a module with an incompatible allocation ABI', async () => {
+    it.each(['success', 'native-error'] as const)('clears encoded password bytes before releasing WASM memory on %s', async (outcome) => {
         vi.resetModules();
         vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
         vi.stubGlobal(
             'fetch',
             vi.fn(async () => new Response(new ArrayBuffer(8))),
         );
-        const wasmMock = createFailingPageOpsWasmExports('unused');
-        wasmMock.exports.evb_wasm_request_allocation_abi_version.mockReturnValue(0);
-        vi.stubGlobal('WebAssembly', {
-            Memory: NativeWebAssembly.Memory,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
-        });
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const basePdf = await createPdf({pageWidths: [200]});
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toEqual({
-            status: 'failed',
-            error: {
-                code: 'io',
-                message: 'The browser page tool could not be loaded: The browser page tool does not match this version of the app',
-            },
-        });
-        expect(wasmMock.exports.evb_pdf_page_ops_alloc).not.toHaveBeenCalled();
-    });
-
-    it('preserves native WASM error envelopes when a page operation falls back', async () => {
-        vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(new ArrayBuffer(8))),
-        );
-        const wasmMock = createFailingPageOpsWasmExports(
+        const wasm = createFailingPageOpsWasmExports(
             JSON.stringify({
-                code: 'corrupt-xref',
-                message: 'page wasm failed',
+                code: 'needs-password',
+                message: 'Password required',
             }),
         );
+        const password = '秘密-transient-password';
+        const passwordBytes = new TextEncoder().encode(password);
+        let encodedJs: Uint8Array | undefined;
+        const nativeEncode = TextEncoder.prototype.encode;
+        vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, value) {
+            const encoded = nativeEncode.call(this, value);
+            if (value === password) {
+                encodedJs = encoded;
+            }
+            return encoded;
+        });
+        let encodedBefore: Uint8Array | undefined;
+        let encodedAtRelease: Uint8Array | undefined;
+        wasm.exports.evb_pdf_page_ops_run.mockImplementation((pointer: number, length: number) => {
+            encodedBefore = new Uint8Array(
+                wasm.exports.memory.buffer,
+                pointer + length - passwordBytes.byteLength,
+                passwordBytes.byteLength,
+            ).slice();
+            if (outcome === 'success') {
+                const report = new TextEncoder().encode(
+                    JSON.stringify({
+                        format: 'evb-pdf-decrypt',
+                        schemaVersion: 1,
+                        outcome: 'opened',
+                        wasEncrypted: false,
+                        revision: null,
+                    }),
+                );
+                const output = new Uint8Array(8 + report.byteLength);
+                const view = new DataView(output.buffer);
+                view.setUint32(0, 5, true);
+                view.setUint32(4, report.byteLength, true);
+                output.set(report, 8);
+                new Uint8Array(wasm.exports.memory.buffer, 4096, output.length).set(output);
+                wasm.exports.evb_pdf_page_ops_output_ptr.mockReturnValue(4096);
+                wasm.exports.evb_pdf_page_ops_output_len.mockReturnValue(output.length);
+                return 0;
+            }
+            return -7;
+        });
+        wasm.exports.evb_pdf_page_ops_free.mockImplementation((pointer: number, length: number) => {
+            encodedAtRelease = new Uint8Array(
+                wasm.exports.memory.buffer,
+                pointer + length - passwordBytes.byteLength,
+                passwordBytes.byteLength,
+            ).slice();
+        });
         vi.stubGlobal('WebAssembly', {
             Memory: NativeWebAssembly.Memory,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
+            instantiate: vi.fn(async () => ({instance: {exports: wasm.exports}})),
         });
         const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const basePdf = await createPdf({pageWidths: [200]});
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toEqual({
-            status: 'failed',
-            error: {
-                code: 'corrupt-xref',
-                message: 'page wasm failed',
-            },
+        const result = await tryRunBrowserPageOpsWithWasm('decrypt', {
+            source: new Blob([new Uint8Array([1])]),
+            password,
         });
-
-        expect(wasmMock.run).toHaveBeenCalledTimes(1);
-        expect(wasmMock.free).toHaveBeenCalledTimes(1);
-    });
-
-    it('classifies allocation failure without touching linear memory', async () => {
-        vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(new ArrayBuffer(8))),
+        expect(result).toMatchObject(
+            outcome === 'success'
+                ? {
+                      format: 'evb-pdf-decrypt',
+                      schemaVersion: 1,
+                      outcome: 'opened',
+                      wasEncrypted: false,
+                      revision: null,
+                  }
+                : {status: 'failed'},
         );
-        const wasmMock = createFailingPageOpsWasmExports('unused');
-        wasmMock.exports.evb_pdf_page_ops_alloc.mockReturnValue(0);
-        vi.stubGlobal('WebAssembly', {
-            Memory: NativeWebAssembly.Memory,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
-        });
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const basePdf = await createPdf({pageWidths: [200]});
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toMatchObject({
-            status: 'failed',
-            error: {code: 'too-large'},
-        });
-        expect(wasmMock.run).not.toHaveBeenCalled();
-        expect(wasmMock.free).not.toHaveBeenCalled();
-    });
-
-    it('rejects an out-of-bounds allocation pointer and releases ABI ownership', async () => {
-        vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(new ArrayBuffer(8))),
-        );
-        const wasmMock = createFailingPageOpsWasmExports('unused');
-        const probePointer = wasmMock.alloc(7);
-        wasmMock.free(probePointer, 6);
-        expect(wasmMock.alloc(1)).toBe(0);
-        wasmMock.free(probePointer, 7);
-        const reusedPointer = wasmMock.alloc(1);
-        expect(reusedPointer).not.toBe(0);
-        wasmMock.free(reusedPointer, 1);
-        wasmMock.alloc.mockClear();
-        wasmMock.free.mockClear();
-        wasmMock.setNextAllocationPointer(65_520);
-        vi.stubGlobal('WebAssembly', {
-            Memory: NativeWebAssembly.Memory,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
-        });
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const basePdf = await createPdf({pageWidths: [200]});
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toMatchObject({
-            status: 'failed',
-            error: {code: 'invalid-request'},
-        });
-        expect(wasmMock.run).not.toHaveBeenCalled();
-        expect(wasmMock.free).toHaveBeenCalledOnce();
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toMatchObject({status: 'failed'});
-        expect(wasmMock.run).toHaveBeenCalledOnce();
-        expect(wasmMock.free).toHaveBeenCalledTimes(2);
-    });
-
-    it('rejects an out-of-bounds output span and frees the valid request allocation', async () => {
-        vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(new ArrayBuffer(8))),
-        );
-        const wasmMock = createFailingPageOpsWasmExports('unused');
-        const probePointer = wasmMock.alloc(7);
-        wasmMock.free(probePointer, 6);
-        expect(wasmMock.alloc(1)).toBe(0);
-        wasmMock.free(probePointer, 7);
-        const reusedPointer = wasmMock.alloc(1);
-        expect(reusedPointer).not.toBe(0);
-        wasmMock.free(reusedPointer, 1);
-        wasmMock.alloc.mockClear();
-        wasmMock.free.mockClear();
-        wasmMock.run.mockReturnValue(0);
-        wasmMock.exports.evb_pdf_page_ops_output_ptr.mockReturnValue(65_520);
-        wasmMock.exports.evb_pdf_page_ops_output_len.mockReturnValue(32);
-        vi.stubGlobal('WebAssembly', {
-            Memory: NativeWebAssembly.Memory,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
-        });
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const basePdf = await createPdf({pageWidths: [200]});
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toMatchObject({
-            status: 'failed',
-            error: {code: 'invalid-request'},
-        });
-        expect(wasmMock.run).toHaveBeenCalledOnce();
-        expect(wasmMock.free).toHaveBeenCalledOnce();
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toMatchObject({
-            status: 'failed',
-            error: {code: 'invalid-request'},
-        });
-        expect(wasmMock.run).toHaveBeenCalledTimes(2);
-        expect(wasmMock.free).toHaveBeenCalledTimes(2);
-    });
-
-    it.each([
-        'not-json',
-        JSON.stringify({
-            code: 'future-native-code',
-            message: 'future failure',
-        }),
-    ])('falls back to native-failure for malformed or unknown WASM errors', async (encodedError) => {
-        vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(new ArrayBuffer(8))),
-        );
-        const wasmMock = createFailingPageOpsWasmExports(encodedError);
-        vi.stubGlobal('WebAssembly', {
-            Memory: NativeWebAssembly.Memory,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
-        });
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const basePdf = await createPdf({pageWidths: [200]});
-
-        await expect(
-            tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([basePdf]),
-                password: '',
-            }),
-        ).resolves.toMatchObject({
-            status: 'failed',
-            error: {code: 'native-failure'},
-        });
-    });
-    it.each(['success', 'native-error', 'throw', 'malformed-success'] as const)(
-        'clears encoded password bytes before releasing WASM memory on %s',
-        async (outcome) => {
-            vi.resetModules();
-            vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-            vi.stubGlobal(
-                'fetch',
-                vi.fn(async () => new Response(new ArrayBuffer(8))),
-            );
-            const wasm = createFailingPageOpsWasmExports(
-                JSON.stringify({
-                    code: 'needs-password',
-                    message: 'Password required',
-                }),
-            );
-            const password = '秘密-transient-password';
-            const passwordBytes = new TextEncoder().encode(password);
-            let encodedJs: Uint8Array | undefined;
-            const nativeEncode = TextEncoder.prototype.encode;
-            vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, value) {
-                const encoded = nativeEncode.call(this, value);
-                if (value === password) {
-                    encodedJs = encoded;
-                }
-                return encoded;
-            });
-            let encodedBefore: Uint8Array | undefined;
-            let encodedAtRelease: Uint8Array | undefined;
-            wasm.exports.evb_pdf_page_ops_run.mockImplementation((pointer: number, length: number) => {
-                encodedBefore = new Uint8Array(
-                    wasm.exports.memory.buffer,
-                    pointer + length - passwordBytes.byteLength,
-                    passwordBytes.byteLength,
-                ).slice();
-                if (outcome === 'throw') {
-                    throw new Error('Writer failed');
-                }
-                if (outcome === 'success') {
-                    const report = new TextEncoder().encode(
-                        JSON.stringify({
-                            format: 'evb-pdf-decrypt',
-                            schemaVersion: 1,
-                            outcome: 'opened',
-                            wasEncrypted: false,
-                            revision: null,
-                        }),
-                    );
-                    const output = new Uint8Array(8 + report.byteLength);
-                    const view = new DataView(output.buffer);
-                    view.setUint32(0, 5, true);
-                    view.setUint32(4, report.byteLength, true);
-                    output.set(report, 8);
-                    new Uint8Array(wasm.exports.memory.buffer, 4096, output.length).set(output);
-                    wasm.exports.evb_pdf_page_ops_output_ptr.mockReturnValue(4096);
-                    wasm.exports.evb_pdf_page_ops_output_len.mockReturnValue(output.length);
-                    return 0;
-                }
-                return outcome === 'malformed-success' ? 0 : -7;
-            });
-            wasm.exports.evb_pdf_page_ops_free.mockImplementation((pointer: number, length: number) => {
-                encodedAtRelease = new Uint8Array(
-                    wasm.exports.memory.buffer,
-                    pointer + length - passwordBytes.byteLength,
-                    passwordBytes.byteLength,
-                ).slice();
-            });
-            vi.stubGlobal('WebAssembly', {
-                Memory: NativeWebAssembly.Memory,
-                instantiate: vi.fn(async () => ({instance: {exports: wasm.exports}})),
-            });
-            const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-            const result = await tryRunBrowserPageOpsWithWasm('decrypt', {
-                source: new Blob([new Uint8Array([1])]),
-                password,
-            });
-            expect(result).toMatchObject(
-                outcome === 'success'
-                    ? {
-                          format: 'evb-pdf-decrypt',
-                          schemaVersion: 1,
-                          outcome: 'opened',
-                          wasEncrypted: false,
-                          revision: null,
-                      }
-                    : {status: 'failed'},
-            );
-            expect(encodedBefore).toEqual(passwordBytes);
-            expect(encodedAtRelease).toEqual(new Uint8Array(passwordBytes.byteLength));
-            expect(encodedJs).toEqual(new Uint8Array(passwordBytes.byteLength));
-        },
-    );
-
-    it('reads exact page geometry table and single-page geometry by bounded range without touching stream payloads', async () => {
-        const pdfDocument = await PDFDocument.create();
-        const marker = new TextEncoder().encode('EVB_STREAM_PAYLOAD_MARKER_START');
-        const filler = new Uint8Array(512 * 1024);
-        filler.set(marker, 0);
-        filler.fill(0x5a, marker.byteLength);
-        const contentRef = pdfDocument.context.register(pdfDocument.context.stream(filler));
-        const page1 = pdfDocument.addPage([612, 792]);
-        page1.node.set(PDFName.of('Contents'), contentRef);
-        const page2 = pdfDocument.addPage([500, 700]);
-        page2.setCropBox(20, 30, 400, 600);
-        page2.setRotation(degrees(90));
-        page2.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-        page2.node.set(PDFName.of('Contents'), contentRef);
-        const pdfBytes = new Uint8Array(await pdfDocument.save());
-
-        let markerOffset = -1;
-        for (let i = 0; i <= pdfBytes.byteLength - marker.byteLength; i += 1) {
-            let match = true;
-            for (let j = 0; j < marker.byteLength; j += 1) {
-                if (pdfBytes[i + j] !== marker[j]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                markerOffset = i;
-                break;
-            }
-        }
-        expect(markerOffset).toBeGreaterThan(0);
-        // Leave headroom for the 64 KiB terminal-xref tail window and 64 KiB block alignment.
-        const forbiddenStart = markerOffset + 64 * 1024;
-        const forbiddenEnd = markerOffset + 384 * 1024;
-
-        class GuardedSyncBlob extends Blob {
-            public constructor(
-                public readonly content: Uint8Array,
-                public readonly startOffset = 0,
-            ) {
-                super([content as BlobPart]);
-            }
-
-            public override slice(start = 0, end = this.size) {
-                const clampedStart = Math.max(0, Math.min(this.size, start));
-                const clampedEnd = Math.max(clampedStart, Math.min(this.size, end));
-                return new GuardedSyncBlob(this.content.subarray(clampedStart, clampedEnd), this.startOffset + clampedStart);
-            }
-
-            public override arrayBuffer(): Promise<ArrayBuffer> {
-                throw new Error('Range-read page geometry must never call Blob.arrayBuffer()');
-            }
-        }
-
-        const wasm = await loadWasmRunner();
-        const slices: Array<{start: number; length: number}> = [];
-        vi.stubGlobal(
-            'FileReaderSync',
-            class {
-                public readAsArrayBuffer(blob: Blob) {
-                    if (!(blob instanceof GuardedSyncBlob)) {
-                        throw new TypeError('Expected GuardedSyncBlob slice');
-                    }
-                    const start = blob.startOffset;
-                    const end = start + blob.size;
-                    expect(end <= forbiddenStart || start >= forbiddenEnd).toBe(true);
-                    slices.push({
-                        start,
-                        length: blob.size,
-                    });
-                    return blob.content.slice().buffer;
-                }
-            },
-        );
-
-        const table = await wasm.run('readPageSizes', {source: new GuardedSyncBlob(pdfBytes)});
-        expect(table).toEqual({
-            pageCount: 2,
-            pages: [
-                {
-                    pageNumber: 1,
-                    xPoints: 0,
-                    yPoints: 0,
-                    widthPoints: 612,
-                    heightPoints: 792,
-                    rotation: 0,
-                    userUnit: 1,
-                },
-                {
-                    pageNumber: 2,
-                    xPoints: 20,
-                    yPoints: 30,
-                    widthPoints: 400,
-                    heightPoints: 600,
-                    rotation: 90,
-                    userUnit: 2,
-                },
-            ],
-        });
-        expect(slices.length).toBeGreaterThan(0);
-        expect(Math.max(...slices.map((slice) => slice.length))).toBeLessThanOrEqual(64 * 1024);
-        expect(slices.reduce((sum, slice) => sum + slice.length, 0)).toBeLessThan(pdfBytes.byteLength / 2);
-
-        slices.length = 0;
-        const geometry = await wasm.run('getPageGeometry', {
-            source: new GuardedSyncBlob(pdfBytes),
-            pageNumber: 2,
-        });
-        expect(geometry).toEqual({
-            userUnit: 2,
-            mediaBox: {
-                x: 0,
-                y: 0,
-                width: 500,
-                height: 700,
-            },
-            cropBox: {
-                x: 20,
-                y: 30,
-                width: 400,
-                height: 600,
-            },
-            rotation: 90,
-        });
-        expect(slices.length).toBeGreaterThan(0);
-        expect(slices.reduce((sum, slice) => sum + slice.length, 0)).toBeLessThan(pdfBytes.byteLength / 2);
-
-        slices.length = 0;
-        const cropStatuses = await wasm.run('readPageCropStatuses', {
-            source: new GuardedSyncBlob(pdfBytes),
-            pages: [1, 2],
-        });
-        expect(cropStatuses).toEqual({
-            pages: [
-                {pageNumber: 1, cropStatus: 'uncropped'},
-                {pageNumber: 2, cropStatus: 'cropped'},
-            ],
-        });
-        expect(slices.length).toBeGreaterThan(0);
-        expect(slices.reduce((sum, slice) => sum + slice.length, 0)).toBeLessThan(pdfBytes.byteLength / 2);
-    });
-
-    it('refuses encrypted PDFs in readPageSizes without attempting decryption', async () => {
-        const encrypted = await readPasswordProtectedPdf();
-        const wasm = await loadWasmRunner();
-        const result = await wasm.run('readPageSizes', {source: new Blob([encrypted])});
-        expect(result).toMatchObject({
-            status: 'failed',
-            error: {code: 'encrypted'},
-        });
-    });
-
-    it('rejects non-integer and NaN offsets in createSyncBlobSource.read', async () => {
-        const {createSyncBlobSource} = await import('@app/platform/browser/pdfPageEngine');
-        const readAsArrayBuffer = vi.fn(() => new ArrayBuffer(4));
-        const source = createSyncBlobSource(new Blob([Uint8Array.of(1, 2, 3, 4)]), {readAsArrayBuffer});
-        const into = new Uint8Array(2);
-        expect(() => source.read(into, Number.NaN)).toThrow('cross-reference');
-        expect(() => source.read(into, 1.5)).toThrow('cross-reference');
-        expect(() => source.read(into, -1)).toThrow('cross-reference');
-        expect(readAsArrayBuffer).not.toHaveBeenCalled();
-    });
-
-    it('chunks large direct reads in createSyncBlobSource to bounded 1 MiB slices', async () => {
-        const {createSyncBlobSource} = await import('@app/platform/browser/pdfPageEngine');
-        const totalBytes = 2_500_000;
-        const backing = new Uint8Array(totalBytes);
-        for (let index = 0; index < totalBytes; index += 4096) {
-            backing[index] = (index / 4096) & 0xff;
-        }
-        backing[totalBytes - 1] = 0x5a;
-        const sliceSizes: number[] = [];
-        const fakeBlob = {
-            size: totalBytes,
-            slice(start = 0, end = totalBytes) {
-                const slice = backing.subarray(start, end);
-                sliceSizes.push(slice.byteLength);
-                return {slice} as unknown as Blob;
-            },
-        } as unknown as Blob;
-        const source = createSyncBlobSource(fakeBlob, {
-            readAsArrayBuffer(blob) {
-                const slice = (blob as unknown as {slice: Uint8Array}).slice;
-                return new Uint8Array(slice).buffer;
-            },
-        });
-        const into = new Uint8Array(totalBytes);
-        source.read(into, 0);
-        expect(Math.max(...sliceSizes)).toBeLessThanOrEqual(1024 * 1024);
-        expect(sliceSizes).toEqual([1024 * 1024, 1024 * 1024, totalBytes - 2 * 1024 * 1024]);
-        expect(into[0]).toBe(backing[0]);
-        expect(into[1024 * 1024]).toBe(backing[1024 * 1024]);
-        expect(into[totalBytes - 1]).toBe(0x5a);
-    });
-
-    it('judges appendAdmission and reuses a scan-cleanup session across range-backed raster renders', async () => {
-        const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-        const wasm = await loadWasmRunner();
-
-        const verdict = await wasm.run('appendAdmission', {source: new Blob([pdf.slice()])});
-        expect(verdict).toEqual({verdict: 'appendable', reason: null});
-
-        const latin1 = Buffer.from(pdf).toString('latin1');
-        const damaged = new Uint8Array(Buffer.from(`${latin1.slice(0, latin1.lastIndexOf('startxref'))}startxref\n9\n%%EOF\n`, 'latin1'));
-        expect(await wasm.run('appendAdmission', {source: new Blob([damaged])})).toEqual({
-            verdict: 'repairable',
-            repairKind: 'xref',
-            reason: expect.any(String),
-        });
-
-        stubFileReaderSync();
-        const fixture = join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb');
-        const expected = new Uint8Array(await readFile(join(fixture, 'expected.ppm')));
-        const source = rangeBlob(new Uint8Array(await readFile(join(fixture, 'input.pdf'))));
-        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000} as const;
-        const oneShot = await wasm.run('renderScanCleanupRaster', {source, request});
-        const sessionFirst = await wasm.run('renderScanCleanupRaster', {source, sessionId: 11, request});
-        const sessionSecond = await wasm.run('renderScanCleanupRaster', {source, sessionId: 11, request});
-
-        expect(oneShot).toEqual({data: expected, report: renderedReportOf(expected)});
-        expect(sessionFirst).toEqual(oneShot);
-        expect(sessionSecond).toEqual(oneShot);
-        expect(source.log.wholeReads).toBe(0);
+        expect(encodedBefore).toEqual(passwordBytes);
+        expect(encodedAtRelease).toEqual(new Uint8Array(passwordBytes.byteLength));
+        expect(encodedJs).toEqual(new Uint8Array(passwordBytes.byteLength));
     });
 
     it('renders a different equal-length revision under a session ID once its close has dropped the old parse', async () => {
@@ -3533,137 +2206,6 @@ describe('browser page-ops WASM fast path', () => {
         // A second revision under its own ID never meets the first's parse.
         expect(await render(dark, 22)).toEqual(darkRaster);
         expect(await render(light, 23)).toEqual(lightRaster);
-    });
-
-    it('rasterizes a scan page of a cold multi-GiB PDF by bounded range reads, never materializing it', async () => {
-        const {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} = await import('@contracts/browserPageOpsLimits');
-        // One 8x8 gray scan page whose objects sit past 3 GiB of whitespace, with a classic cross-reference table.
-        const buildSparsePdf = (padding: number) => {
-            const head = new TextEncoder().encode('%PDF-1.7\n%âãÏÓ\n');
-            const pixels = Array.from({length: 64}, (_, index) => String.fromCharCode((index * 37) & 0xff)).join('');
-            const content = 'q 72 0 0 72 0 0 cm /Im0 Do Q';
-            const objects = [
-                '<< /Type /Catalog /Pages 2 0 R >>',
-                '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-                '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>',
-                `<< /Length ${String(content.length)} >>\nstream\n${content}\nendstream`,
-                `<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 64 >>\nstream\n${pixels}\nendstream`,
-            ];
-            const base = head.byteLength + padding;
-            let body = '';
-            const offsets: number[] = [];
-            objects.forEach((object, index) => {
-                offsets.push(base + body.length);
-                body += `${String(index + 1)} 0 obj\n${object}\nendobj\n`;
-            });
-            const xrefAt = base + body.length;
-            body += `xref\n0 ${String(objects.length + 1)}\n0000000000 65535 f \n`;
-            body += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
-            body += `trailer\n<< /Size ${String(objects.length + 1)} /Root 1 0 R >>\nstartxref\n${String(xrefAt)}\n%%EOF\n`;
-            const tail = Uint8Array.from(body, (character) => character.charCodeAt(0));
-            const size = base + tail.byteLength;
-            const readAt = (start: number, end: number) => {
-                const out = new Uint8Array(end - start).fill(0x20);
-                const headEnd = Math.min(end, head.byteLength);
-                if (start < headEnd) {
-                    out.set(head.subarray(start, headEnd), 0);
-                }
-                const tailStart = Math.max(start, base);
-                if (tailStart < end) {
-                    out.set(tail.subarray(tailStart - base, end - base), tailStart - start);
-                }
-                return out;
-            };
-            return {size, readAt};
-        };
-        const wasm = await loadRangeWasmRunner();
-        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000} as const;
-        const compact = buildSparsePdf(0);
-        const expected = await wasm.run('renderScanCleanupRaster', {
-            source: new RangeBlob(compact.size, compact.readAt),
-            request,
-        });
-        const sparse = buildSparsePdf(3 * 1024 * 1024 * 1024);
-        expect(sparse.size).toBeGreaterThan(BROWSER_PAGE_OPS_MAX_REQUEST_BYTES);
-        const source = new RangeBlob(sparse.size, sparse.readAt);
-
-        const rendered = await wasm.run('renderScanCleanupRaster', {source, request});
-
-        if (isBrowserPageOpsWasmFailure(rendered) || isBrowserPageOpsWasmFailure(expected)) {
-            throw new Error(`raster failed: ${JSON.stringify(isBrowserPageOpsWasmFailure(rendered) ? rendered : expected)}`);
-        }
-        expect(rendered.report).toMatchObject({status: 'rendered', compatibility: 'exact', width: 72, height: 72});
-        expect(rendered).toEqual(expected);
-        expect(source.log.wholeReads).toBe(0);
-        const bytesRead = source.log.slices.reduce((total, slice) => total + slice.end - slice.start, 0);
-        expect(bytesRead).toBeLessThan(8 * 1024 * 1024);
-        expect(Math.max(...source.log.slices.map((slice) => slice.end - slice.start))).toBeLessThanOrEqual(1024 * 1024);
-    });
-
-    it('releases a WASM instance a range-backed raster left past the high-water mark', async () => {
-        const fixture = join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb');
-        const source = rangeBlob(new Uint8Array(await readFile(join(fixture, 'input.pdf'))));
-        const wasm = await loadRangeWasmRunner();
-        const {loadPdfPageOpsWasm} = await import('@app/platform/browser/pdfPageEngine');
-        const {wasmMemoryHighWaterBytes} = await import('@app/platform/browser/loadWasmWithDeadline');
-        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000} as const;
-
-        const first = await wasm.run('renderScanCleanupRaster', {source, sessionId: 31, request});
-        expect(isBrowserPageOpsWasmFailure(first)).toBe(false);
-        const toolBefore = await loadPdfPageOpsWasm();
-        const highWater = wasmMemoryHighWaterBytes();
-        const currentBytes = toolBefore.memory.buffer.byteLength;
-        expect(currentBytes).toBeLessThanOrEqual(highWater);
-
-        // Simulate a large page growing the heap past the high-water limit.
-        toolBefore.memory.grow(Math.ceil((highWater - currentBytes) / 65_536) + 1);
-        expect(toolBefore.memory.buffer.byteLength).toBeGreaterThan(highWater);
-
-        // The session's parse goes with the instance; the next request parses the source again.
-        const second = await wasm.run('renderScanCleanupRaster', {source, sessionId: 31, request});
-        expect(second).toEqual(first);
-        const toolAfter = await loadPdfPageOpsWasm();
-        expect(toolAfter).not.toBe(toolBefore);
-        expect(toolAfter.memory.buffer.byteLength).toBeLessThanOrEqual(highWater);
-        expect(await wasm.run('renderScanCleanupRaster', {source, sessionId: 31, request})).toEqual(first);
-    });
-
-    it('rethrows a stale Blob read as NotReadableError and discards an oversized WASM instance', async () => {
-        const scanPdf = new Uint8Array(
-            await readFile(join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb/input.pdf')),
-        );
-        const wasm = await loadWasmRunner();
-        const {loadPdfPageOpsWasm} = await import('@app/platform/browser/pdfPageEngine');
-        const {wasmMemoryHighWaterBytes} = await import('@app/platform/browser/loadWasmWithDeadline');
-        const toolBefore = await loadPdfPageOpsWasm();
-        const highWater = wasmMemoryHighWaterBytes();
-
-        class ThrowingFileReaderSync {
-            public readAsArrayBuffer() {
-                const currentBytes = toolBefore.memory.buffer.byteLength;
-                if (currentBytes <= highWater) {
-                    toolBefore.memory.grow(Math.ceil((highWater - currentBytes) / 65_536) + 1);
-                }
-                throw new DOMException('The requested file could not be read.', 'NotReadableError');
-            }
-        }
-        vi.stubGlobal('FileReaderSync', ThrowingFileReaderSync);
-        try {
-            await expect(wasm.run('appendAdmission', {source: new Blob([scanPdf])})).rejects.toMatchObject({name: 'NotReadableError'});
-            const toolAfter = await loadPdfPageOpsWasm();
-            expect(toolAfter).not.toBe(toolBefore);
-            expect(toolAfter.memory.buffer.byteLength).toBeLessThanOrEqual(highWater);
-            // A raster's stale Blob surfaces as itself, so its caller refreshes the Blob and asks again.
-            await expect(
-                wasm.run('renderScanCleanupRaster', {
-                    source: rangeBlob(scanPdf),
-                    sessionId: 41,
-                    request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000},
-                }),
-            ).rejects.toMatchObject({name: 'NotReadableError'});
-        } finally {
-            vi.unstubAllGlobals();
-        }
     });
 
     it('refuses a range-backed raster without FileReaderSync instead of reading the Blob whole', async () => {

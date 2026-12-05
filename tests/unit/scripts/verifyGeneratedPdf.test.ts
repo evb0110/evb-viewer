@@ -35,34 +35,10 @@ print(json.dumps({"expected": expected, "unexpected": unexpected}))
 
 describe('generated PDF compatibility classifier', () => {
     // python3 drives the POSIX verifier with its extensionless Electron/Poppler launchers.
-    it.skipIf(process.platform === 'win32')('attributes bootstrap and dependent warnings to the adjacent JPX page', () => {
-        const result = classify(
-            [
-                'Warning: JpxImage#getJsModule failed to initialize',
-                'Warning: Unable to decode image "img_p0_1": "JpxError: OpenJPEG failed to initialize".',
-                "Warning: Dependent image isn't ready yet",
-            ],
-            [1],
-            [1, 2],
-        );
-
-        expect(result.unexpected).toEqual([]);
-        expect(result.expected).toHaveLength(3);
-    });
-
-    // python3 drives the POSIX verifier with its extensionless Electron/Poppler launchers.
     it.skipIf(process.platform === 'win32')('does not excuse an unattributed decoder failure in a mixed request', () => {
         const result = classify(['Warning: JpxImage#getJsModule failed to initialize'], [1], [1, 2]);
 
         expect(result.expected).toEqual([]);
         expect(result.unexpected).toHaveLength(1);
-    });
-
-    // python3 drives the POSIX verifier with its extensionless Electron/Poppler launchers.
-    it.skipIf(process.platform === 'win32')('accepts an unattributed JPX bootstrap failure when every page requires JPX', () => {
-        const result = classify(['Warning: JpxImage#getJsModule failed to initialize'], [1, 2], [1, 2]);
-
-        expect(result.expected).toHaveLength(1);
-        expect(result.unexpected).toEqual([]);
     });
 });

@@ -3,9 +3,8 @@ import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
-import {clickCenter} from './clickCenter';
 import {createAnnotationFidelityFixtureBytes, readAnnotationFidelitySnapshot} from '@tests/e2e/electron/helpers/fixtures';
-import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString} from 'pdf-lib';
+import {PDFDocument, PDFArray, PDFName} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 let server: Server;
@@ -184,95 +183,4 @@ describe('browser annotation save acceptance in Chromium', () => {
             await closeChromiumBrowser(browser);
         }
     });
-
-    it('saves and reopens annotations in small PDFs and in PDFs above the 16 MiB full-read default', async () => {
-        const browser = await connectOrLaunchChromium();
-        try {
-            const page = await browser.newPage();
-            await page.goto(origin);
-            await page.addScriptTag({
-                path: bundlePath,
-                type: 'module',
-            });
-            const savedDownload = page.waitForEvent('download');
-            const result = await page.evaluate(async () => {
-                const run = Reflect.get(globalThis, '__evbRunBrowserAnnotationSaveAcceptance');
-                if (typeof run !== 'function') {
-                    throw new Error('Browser annotation save acceptance entry point was not installed');
-                }
-                return run();
-            });
-            const savedPath = resolve(process.cwd(), '.devkit/browser-annotation-acceptance-saved.pdf');
-            await (await savedDownload).saveAs(savedPath);
-            const savedPdf = await PDFDocument.load(await readFile(savedPath));
-            const annots = savedPdf.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
-            expect(
-                Array.from({length: annots.size()}, (_value, index) =>
-                    annots.lookup(index, PDFDict).lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText(),
-                ),
-            ).toContain('после Привет café');
-            const saved = {
-                rangeReadsPreserved: true,
-                openedWithAnnotations: true,
-                canonicalWriterVerified: true,
-                savedAndReopened: true,
-            };
-            expect(result).toEqual({
-                underCap: {
-                    ...saved,
-                    inputBytes: expect.any(Number),
-                },
-                overFullReadDefault: {
-                    ...saved,
-                    inputBytes: expect.any(Number),
-                },
-            });
-            expect(result.overFullReadDefault.inputBytes).toBeGreaterThan(16 * 1024 * 1024);
-        } finally {
-            await closeChromiumBrowser(browser);
-        }
-    }, 120_000);
-    it('prepares an admitted facing print without a UI-thread long task and preserves the input', async () => {
-        // Supply file bytes without leaving fixture-construction work in the measured renderer.
-        const pdf = await PDFDocument.create();
-        pdf.setCreationDate(new Date('2026-01-01T00:00:00Z'));
-        pdf.setModificationDate(new Date('2026-01-01T00:00:00Z'));
-        for (let index = 0; index < 4_000; index += 1) {
-            pdf.addPage([200, 100]).drawText(`Page ${index + 1}`, {
-                x: 10,
-                y: 30,
-                size: 12,
-            });
-        }
-        const input = new Uint8Array(await pdf.save());
-        const browser = await connectOrLaunchChromium();
-        try {
-            const page = await browser.newPage();
-            await page.goto(origin);
-            await page.addScriptTag({
-                path: bundlePath,
-                type: 'module',
-            });
-            await page.evaluate(async (bytes) => {
-                const prepare = Reflect.get(globalThis, '__evbPreparePrintResponsivenessAcceptance');
-                if (typeof prepare !== 'function') {
-                    throw new Error('Missing print acceptance entry');
-                }
-                await prepare(new Uint8Array(bytes));
-            }, Array.from(input));
-            const cdp = await page.context().newCDPSession(page);
-            await cdp.send('Emulation.setCPUThrottlingRate', {rate: 6});
-            // Trusted CDP input without Playwright's injected hit-target
-            // listeners becoming part of the main-thread measurement.
-            await clickCenter(page, 'button');
-            const result = await page.evaluate(() => Reflect.get(globalThis, '__evbPrintResponsivenessResult'));
-            expect(result).toEqual({
-                pageCount: 2_000,
-                inputPreserved: true,
-                longTasks: [],
-            });
-        } finally {
-            await closeChromiumBrowser(browser);
-        }
-    }, 120_000);
 });

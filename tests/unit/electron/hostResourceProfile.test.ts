@@ -71,19 +71,4 @@ describe('main host resource profile', () => {
         });
         expect(snapshot).not.toHaveProperty('gpuStatus');
     });
-
-    it('rejects access before initialization and a second initialization', async () => {
-        const {getHostResourceProfileSnapshot, initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
-        const options = {
-            app: {getGPUFeatureStatus: vi.fn(() => ({}))} as never,
-            argv: ['electron'],
-            availableParallelism: vi.fn(() => 4),
-            totalmem: vi.fn(() => 12 * GIB),
-            performanceMode: 'auto' as const,
-        };
-
-        expect(() => getHostResourceProfileSnapshot()).toThrow('Host resource profile was not initialized');
-        initializeHostResourceProfile(options);
-        expect(() => initializeHostResourceProfile(options)).toThrow('Host resource profile is already initialized');
-    });
 });

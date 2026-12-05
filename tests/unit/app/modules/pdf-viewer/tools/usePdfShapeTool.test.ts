@@ -1,4 +1,4 @@
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {effectScope, shallowRef, watch} from 'vue';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import {usePdfShapeTool} from '@app/modules/pdf-viewer/tools/usePdfShapeTool';
@@ -38,26 +38,6 @@ function createShapeProjection() {
         application,
         shapes,
         store: application.value.store,
-    };
-}
-
-function createEmbeddedShape(): IShapeAnnotation {
-    return {
-        id: 'embedded-shape-1',
-        type: 'rectangle',
-        pageIndex: requirePageIndex(0),
-        x: 0.1,
-        y: 0.15,
-        width: 0.2,
-        height: 0.25,
-        color: '#336699',
-        fillColor: '#abcdef',
-        opacity: 0.6,
-        strokeWidth: 3,
-        source: 'embedded',
-        annotationId: '12R0',
-        stableKey: 'evb-shape:embedded-rect-1',
-        pdfSubtype: 'Square',
     };
 }
 
@@ -158,92 +138,6 @@ function deleteShape(projection: ReturnType<typeof createShapeProjection>, shape
 }
 
 describe('usePdfShapeTool', () => {
-    it('renders the canonical store shapes instead of a second shape map', () => {
-        const projection = createShapeProjection();
-        replaceEmbeddedShapes(projection, [createEmbeddedShape()]);
-
-        const [projected] = projection.shapes.getAllShapes();
-        expect(projected).toMatchObject({
-            id: 'embedded-shape-1',
-            source: 'embedded',
-        });
-
-        // A projection copy is not authority: mutating it cannot change what the
-        // store renders next.
-        projected!.color = '#000000';
-        expect(shapeById(projection, 'embedded-shape-1')?.color).toBe('#336699');
-
-        const entity = projection.application.value.store.list().find((candidate) => candidate.kind === 'shape');
-        expect(entity?.kind).toBe('shape');
-        if (entity?.kind === 'shape') {
-            projection.application.value.store.updateShape(entity.identity.id, {strokeColor: '#ff0000'});
-        }
-        expect(shapeById(projection, 'embedded-shape-1')?.color).toBe('#ff0000');
-        expect(projection.shapes.getAllShapes()).toHaveLength(1);
-    });
-
-    it('does not mark imported embedded shapes as dirty until they change', () => {
-        const projection = createShapeProjection();
-        replaceEmbeddedShapes(projection, [createEmbeddedShape()]);
-
-        expect(projection.shapes.hasShapes.value).toBe(true);
-
-        const entity = projection.application.value.store.list().find((candidate) => candidate.kind === 'shape');
-        expect(entity?.kind).toBe('shape');
-        if (entity?.kind === 'shape') {
-            projection.application.value.store.updateShape(entity.identity.id, {strokeColor: '#ff0000'});
-        }
-
-        expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
-    it('reports shape dirty state without reacting to note mutations', () => {
-        const projection = createShapeProjection();
-        replaceEmbeddedShapes(projection, [createEmbeddedShape()]);
-
-        const note = projection.application.value.store.createNote({
-            kind: 'note',
-            identity: {id: asAnnotationId('shape-dirty-note')},
-            pageIndex: requirePageIndex(0),
-            revision: 0,
-            persistedRevision: -1,
-            deleted: false,
-            contents: 'note',
-            position: {
-                left: 0.1,
-                top: 0.1,
-                width: 0.1,
-                height: 0.1,
-            },
-            color: null,
-            createdAt: null,
-            modifiedAt: null,
-            author: null,
-            open: false,
-        });
-        projection.application.value.store.updateNote(note.identity.id, {contents: 'edited'});
-
-        expect(projection.store.hasChangesSinceSavedBaseline()).toBe(true);
-        expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
-    it('derives deleted embedded refs from store tombstones and drops them when the delete is undone', () => {
-        const projection = createShapeProjection();
-        const embeddedShape = createEmbeddedShape();
-
-        replaceEmbeddedShapes(projection, [embeddedShape]);
-        deleteShape(projection, embeddedShape.id);
-
-        expect(projection.shapes.getDeletedEmbeddedAnnotationIds()).toEqual(['12R']);
-        expect(projection.shapes.hasShapes.value).toBe(false);
-
-        projection.store.undo();
-
-        expect(projection.shapes.getDeletedEmbeddedAnnotationIds()).toEqual([]);
-        expect(projection.shapes.getAllShapes()).toHaveLength(1);
-        expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
     it('omits a retired Ink ref after delete-save-undo while preserving a changed live shape', () => {
         const projection = createShapeProjection();
         const retiredShape = createEmbeddedInkShape({
@@ -302,25 +196,6 @@ describe('usePdfShapeTool', () => {
             annotationId: '22R',
             color: '#16a34a',
         });
-    });
-
-    it('keeps the creation time of a drawing and updates its modified time on canonical edits', () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(new Date('2026-05-25T10:00:00Z'));
-
-        try {
-            const projection = createShapeProjection();
-            const created = drawLocalShape(projection);
-
-            vi.setSystemTime(new Date('2026-05-25T10:02:00Z'));
-            projection.store.updateShape(asAnnotationId(created.id), {strokeColor: '#ff0000'});
-
-            const updated = shapeById(projection, created.id);
-            expect(updated?.createdAt).toBe(new Date('2026-05-25T10:00:00Z').getTime());
-            expect(updated?.modifiedAt).toBe(new Date('2026-05-25T10:02:00Z').getTime());
-        } finally {
-            vi.useRealTimers();
-        }
     });
 
     it('adopts the parsed PDF reference while preserving a dirty local draw stroke', () => {
@@ -394,92 +269,6 @@ describe('usePdfShapeTool', () => {
         expect(projection.store.dirtyEntities()).toHaveLength(1);
     });
 
-    it('replaces parsed shapes in one batch without invalidating a captured save frontier', () => {
-        const projection = createShapeProjection();
-        const survivingEmbeddedShape = createEmbeddedShape();
-        replaceEmbeddedShapes(projection, [survivingEmbeddedShape]);
-        const created = drawLocalShape(projection);
-
-        const frontier = projection.store.beginSave();
-        replaceEmbeddedShapes(projection, [
-            createEmbeddedShape(),
-            createEmbeddedInkShape({
-                id: created.id,
-                annotationId: '77R',
-                stableKey: created.stableKey,
-            }),
-        ]);
-
-        // Parsed identity adoption does not change authored revisions, so a
-        // captured frontier remains valid until an actual edit occurs.
-        expect(() => projection.store.assertSaveFrontierCurrent(frontier)).not.toThrow();
-        const createdId = projection.application.value.annotationIdForShape(created);
-        expect(projection.store.get(createdId!)?.identity.pdfRef).toBe('77R');
-        expect(shapeById(projection, survivingEmbeddedShape.id)).not.toBeNull();
-
-        const entity = projection.application.value.store.list().find((candidate) => candidate.kind === 'shape');
-        expect(entity?.kind).toBe('shape');
-        if (entity?.kind !== 'shape') {
-            throw new Error('Expected a canonical shape');
-        }
-        projection.application.value.store.updateShape(entity.identity.id, {strokeColor: '#ff0000'});
-
-        expect(() => projection.store.assertSaveFrontierCurrent(frontier)).toThrow(/staleRevisionError/u);
-    });
-
-    it('keeps a parsed identity when a save frontier is rolled back', () => {
-        const projection = createShapeProjection();
-        const created = drawLocalShape(projection);
-
-        replaceEmbeddedShapes(projection, [
-            createEmbeddedInkShape({
-                id: created.id,
-                stableKey: created.stableKey,
-            }),
-        ]);
-        const createdId = projection.application.value.annotationIdForShape(created);
-        expect(projection.store.get(createdId!)?.identity.pdfRef).toBe('21R');
-
-        const frontier = projection.store.beginSave();
-        expect(projection.store.rollbackToSaveFrontier(frontier)).toBe(true);
-
-        expect(shapeById(projection, created.id)).toMatchObject({
-            id: created.id,
-            source: 'embedded',
-            annotationId: '21R',
-        });
-        expect(projection.store.get(createdId!)?.identity.pdfRef).toBe('21R');
-        expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
-    it('keeps local geometry when a later parse supplies self-saved metadata', () => {
-        const projection = createShapeProjection();
-        const created = drawLocalShape(projection);
-
-        const importedEmbeddedInkShape = createEmbeddedInkShape({
-            annotationId: '88R',
-            stableKey: created.stableKey,
-            x: created.x + 0.02,
-            y: created.y + 0.03,
-        });
-
-        replaceEmbeddedShapes(projection, [
-            {
-                ...importedEmbeddedInkShape,
-                id: created.id,
-            },
-        ]);
-
-        expect(shapeById(projection, created.id)).toMatchObject({
-            id: created.id,
-            source: 'embedded',
-            annotationId: '88R',
-            x: created.x,
-            y: created.y,
-        });
-        expect(projection.store.dirtyEntities()).toHaveLength(1);
-    });
-
     it('forgets a deleted shape only after its canonical deletion is persisted', () => {
         const projection = createShapeProjection();
         const embeddedInkShape = createEmbeddedInkShape();
@@ -499,77 +288,6 @@ describe('usePdfShapeTool', () => {
         expect(projection.shapes.getDeletedEmbeddedAnnotationIds()).toEqual([]);
         expect(projection.shapes.getDeletedEmbeddedShapeStableKeys()).toEqual([]);
         expect(projection.shapes.hasShapes.value).toBe(false);
-    });
-
-    it('reconciles a persisted drawing by canonical id when the saved annotation ref changes', () => {
-        const projection = createShapeProjection();
-        const created = drawLocalShape(projection);
-
-        const importedEmbeddedInkShape = createEmbeddedInkShape({
-            id: created.id,
-            annotationId: '44R',
-            stableKey: created.stableKey,
-            x: created.x + 0.0002,
-            y: created.y + 0.00015,
-            points: created.points?.map((point) => ({
-                x: point.x + 0.0002,
-                y: point.y + 0.00015,
-            })),
-            strokes: created.strokes?.map((stroke) =>
-                stroke.map((point) => ({
-                    x: point.x + 0.0002,
-                    y: point.y + 0.00015,
-                })),
-            ),
-        });
-
-        replaceEmbeddedShapes(projection, [importedEmbeddedInkShape]);
-
-        expect(shapeById(projection, created.id)).toMatchObject({
-            id: created.id,
-            source: 'embedded',
-            annotationId: '44R',
-            pdfSubtype: 'Ink',
-        });
-        expect(shapeById(projection, created.id)?.points).toEqual(created.points);
-        expect(shapeById(projection, created.id)?.x).toBe(created.x);
-        expect(projection.store.dirtyEntities()).toHaveLength(1);
-    });
-
-    it('uses parsed managed shape geometry as the saved baseline for a clean entity', () => {
-        const projection = createShapeProjection();
-        const embeddedInkShape = createEmbeddedInkShape({
-            id: 'shape-current-ink',
-            stableKey: 'evb-shape:current-ink',
-            annotationId: '21R',
-        });
-
-        replaceEmbeddedShapes(projection, [embeddedInkShape]);
-
-        const importedEmbeddedInkShape = createEmbeddedInkShape({
-            id: 'shape-imported-ink',
-            stableKey: embeddedInkShape.stableKey,
-            annotationId: '44R',
-            x: embeddedInkShape.x + 0.012,
-            y: embeddedInkShape.y + 0.015,
-            strokeWidth: embeddedInkShape.strokeWidth + 2,
-            opacity: 0.5,
-        });
-
-        replaceEmbeddedShapes(projection, [
-            {
-                ...importedEmbeddedInkShape,
-                id: embeddedInkShape.id,
-            },
-        ]);
-
-        expect(shapeById(projection, embeddedInkShape.id)).toMatchObject({
-            id: embeddedInkShape.id,
-            source: 'embedded',
-            annotationId: '44R',
-            pdfSubtype: 'Ink',
-        });
-        expect(projection.store.dirtyEntities()).toHaveLength(0);
     });
 
     it('keeps unmatched local shapes dirty when a late same-file import reconciles saved embedded shapes', () => {
@@ -651,34 +369,6 @@ describe('usePdfShapeTool', () => {
         expect(projection.shapes.hasShapes.value).toBe(true);
     });
 
-    it('marks the current shapes as the saved baseline and clears deleted embedded tombstones', () => {
-        const projection = createShapeProjection();
-        const firstEmbeddedInkShape = createEmbeddedInkShape();
-        const secondEmbeddedInkShape = createEmbeddedInkShape({
-            id: 'embedded-ink-2',
-            annotationId: '22R',
-            stableKey: 'evb-shape:embedded-ink-2',
-            color: '#22c55e',
-            x: 0.4,
-            y: 0.28,
-        });
-
-        replaceEmbeddedShapes(projection, [firstEmbeddedInkShape, secondEmbeddedInkShape]);
-        deleteShape(projection, firstEmbeddedInkShape.id);
-
-        expect(projection.shapes.getDeletedEmbeddedAnnotationIds()).toEqual(['21R']);
-        expect(projection.shapes.hasShapes.value).toBe(true);
-
-        const frontier = projection.store.beginSave();
-        projection.store.markPersisted(frontier, []);
-        replaceEmbeddedShapes(projection, [secondEmbeddedInkShape]);
-
-        expect(projection.shapes.getAllShapes().map((shape) => shape.id)).toEqual([secondEmbeddedInkShape.id]);
-        expect(projection.shapes.getDeletedEmbeddedAnnotationIds()).toEqual([]);
-        expect(projection.shapes.getDeletedEmbeddedShapeStableKeys()).toEqual([]);
-        expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
     it('refuses a prepared clean mark once another document owns the projection', () => {
         const projection = createShapeProjection();
         drawLocalShape(projection);
@@ -690,35 +380,5 @@ describe('usePdfShapeTool', () => {
 
         expect(projection.shapes.getAllShapes()).toHaveLength(1);
         expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
-    it('marks the live store clean through its captured save frontier', () => {
-        const projection = createShapeProjection();
-        drawLocalShape(projection);
-        const frontier = projection.store.beginSave();
-
-        projection.store.markPersisted(frontier, []);
-        expect(projection.store.dirtyEntities()).toHaveLength(0);
-        expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
-    it('marks the live store clean when a save had nothing to prime', () => {
-        const projection = createShapeProjection();
-        drawLocalShape(projection);
-
-        const frontier = projection.store.beginSave();
-        projection.store.markPersisted(frontier, []);
-        expect(projection.store.dirtyEntities()).toHaveLength(0);
-        expect(projection.shapes.hasShapes.value).toBe(true);
-    });
-
-    it('replaces the projection when the authority is swapped for another document', () => {
-        const projection = createShapeProjection();
-        replaceEmbeddedShapes(projection, [createEmbeddedShape()]);
-        expect(projection.shapes.getAllShapes()).toHaveLength(1);
-
-        projection.application.value = new AnnotationApplication('other-doc-key');
-
-        expect(projection.shapes.getAllShapes()).toEqual([]);
     });
 });

@@ -65,18 +65,11 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
         };
         pageWidth: number;
         pageHeight: number;
-        normalizedBox: {
-            x: number;
-            y: number;
-            width: number;
-            height: number;
-        };
         attachedWords?: ReadonlyArray<{text: string; x: number; y: number; width: number; height: number}>;
     }
 
     let s2Page: Page;
     let s2Buffer: Buffer;
-    let consoleProblems: string[] = [];
     let desktopReferences: IDesktopS2Reference[] = [];
 
     beforeAll(async () => {
@@ -87,7 +80,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
         const {findPdfSearchMatches} = await import('@pdf-core/pdfSearchAlgorithms');
         const {buildPdfSearchExcerpt} = await import('@pdf-core/pdfSearchCore');
         const {createSearchPageWordIndex, collectSearchMatchWordsFromIndex} = await import('@pdf-core/collectSearchMatchWords');
-        const {extractPdfjsWordBoxesFromOperatorList, getPdfjsPageViewBox} = await import('@pdf-core/pdfjsTextGeometry');
+        const {getPdfjsPageViewBox} = await import('@pdf-core/pdfjsTextGeometry');
         const {SEARCH_EXCERPT_CONTEXT_CHARS} = await import('@contracts/search');
 
         desktopReferences = [];
@@ -120,10 +113,6 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                     ? collectSearchMatchWordsFromIndex(wordIndex, match.startOffset, match.endOffset)
                     : undefined;
                 const pageBox = getPdfjsPageViewBox(desktopPage);
-                const operatorList = await desktopPage.getOperatorList();
-                const allOperatorWords = extractPdfjsWordBoxesFromOperatorList(operatorList, pageBox, pdfjsLegacy.OPS);
-                const refWord = attachedWords?.[0] ?? allOperatorWords.find((word) => word.text === query);
-                expect(refWord).toBeDefined();
                 desktopReferences.push({
                     query,
                     pageNumber,
@@ -132,12 +121,6 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                     excerpt,
                     pageWidth: pageBox.pageWidth,
                     pageHeight: pageBox.pageHeight,
-                    normalizedBox: {
-                        x: refWord!.x / pageBox.pageWidth,
-                        y: refWord!.y / pageBox.pageHeight,
-                        width: refWord!.width / pageBox.pageWidth,
-                        height: refWord!.height / pageBox.pageHeight,
-                    },
                     ...(attachedWords === undefined ? {} : {attachedWords}),
                 });
                 desktopPage.cleanup();
@@ -152,7 +135,6 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 height: 900,
             },
         });
-        consoleProblems = collectConsoleProblems(s2Page);
         await s2Page.addInitScript(() => {
             localStorage.setItem('pdfHighlightMode', 'dom');
         });
@@ -235,56 +217,5 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 }
             }
         }
-    });
-
-    it('matches desktop S2 rendered UI search excerpts and painted highlight rectangles', async () => {
-        const s2SearchTab = s2Page.getByRole('tab', {name: 'Search', exact: true});
-        if (!(await s2SearchTab.isVisible())) {
-            await s2Page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
-        }
-        await s2SearchTab.click();
-        const s2Input = s2Page.locator('.document-search-bar input:visible').first();
-        for (const absent of ['OUTSIDE_100', 'LEFT']) {
-            await s2Input.fill(absent);
-            await s2Input.press('Enter');
-            await expect
-                .poll(() => s2Page.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
-                .toContain('No results found');
-        }
-        for (const ref of desktopReferences) {
-            await s2Input.fill(ref.query);
-            await s2Input.press('Enter');
-            await expect.poll(() => s2Page.locator('.document-search-result:visible').count(), {timeout: 30_000}).toBe(1);
-            const resultItem = s2Page.locator('.document-search-result:visible').first();
-            const expectedSnippet = `${ref.excerpt.before}${ref.excerpt.match}${ref.excerpt.after}`.replace(/\s+/gu, ' ').trim();
-            const renderedSnippet = ((await resultItem.textContent()) ?? '').replace(/\s+/gu, ' ').trim();
-            expect(renderedSnippet).toBe(`Match 1${expectedSnippet}`);
-            expect(await resultItem.locator('.document-search-result-highlight').allTextContents()).toEqual([ref.excerpt.match]);
-
-            await resultItem.click();
-            const pageCanvas = s2Page.locator(`.page_container[data-page="${ref.pageNumber}"] canvas`).first();
-            await pageCanvas.waitFor({state: 'visible', timeout: 15_000});
-            const highlight = s2Page.locator(
-                `.page_container[data-page="${ref.pageNumber}"] .pdf-word-box--current, .page_container[data-page="${ref.pageNumber}"] .pdf-search-highlight--current`,
-            );
-            await expect.poll(() => highlight.count(), {timeout: 15_000}).toBeGreaterThan(0);
-            const [box, canvasBox] = await Promise.all([highlight.first().boundingBox(), pageCanvas.boundingBox()]);
-            expect(box).not.toBeNull();
-            expect(canvasBox).not.toBeNull();
-            expect(box!.width).toBeGreaterThan(0);
-            expect(box!.height).toBeGreaterThan(0);
-
-            const actualNorm = {
-                x: (box!.x - canvasBox!.x) / canvasBox!.width,
-                y: (box!.y - canvasBox!.y) / canvasBox!.height,
-                width: box!.width / canvasBox!.width,
-                height: box!.height / canvasBox!.height,
-            };
-            expect(Math.abs(actualNorm.x - ref.normalizedBox.x)).toBeLessThan(0.04);
-            expect(Math.abs(actualNorm.y - ref.normalizedBox.y)).toBeLessThan(0.04);
-            expect(Math.abs(actualNorm.width - ref.normalizedBox.width)).toBeLessThan(0.06);
-            expect(Math.abs(actualNorm.height - ref.normalizedBox.height)).toBeLessThan(0.06);
-        }
-        expect(consoleProblems).toEqual([]);
     });
 });

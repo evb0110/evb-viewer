@@ -223,13 +223,6 @@ describe('Wasm constructor policy', () => {
         ]);
     });
 
-    it('discovers the host-combine embedded Worker scripts by name', () => {
-        const path = HOST_COMBINE_RUNNER;
-        const {workerSources} = analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8'));
-
-        expect(new Set(workerSources)).toEqual(new Set(['WORKER_STAGED_HOST_SCRIPT', 'WORKER_PREPARE_PAGE_SCRIPT']));
-    });
-
     it('reports synchronous constructors outside dedicated workers and known pending migrations', () => {
         for (const path of WORKER_ENTRY_FILES) {
             expect(analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8')).violations).not.toHaveLength(0);

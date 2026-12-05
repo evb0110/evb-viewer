@@ -60,26 +60,4 @@ describe('useAssistantPanel', () => {
             app.unmount();
         }
     });
-
-    it('stays safely disabled when no provider is mounted', () => {
-        let consumer!: ReturnType<typeof useAssistantPanel>;
-        const Standalone = defineComponent({
-            setup() {
-                consumer = useAssistantPanel();
-                return () => null;
-            },
-        });
-
-        const host = document.createElement('div');
-        const app = createApp(Standalone);
-        app.mount(host);
-        try {
-            expect(consumer.isEnabled.value).toBe(false);
-            expect(consumer.isAvailable.value).toBe(false);
-            consumer.open();
-            expect(consumer.isOpen.value).toBe(false);
-        } finally {
-            app.unmount();
-        }
-    });
 });

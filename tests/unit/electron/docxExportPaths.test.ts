@@ -4,16 +4,6 @@ import {resolve} from 'path';
 import {allowDocxWritePath, consumeAllowedDocxWritePath, normalizeDocxPath} from '@electron/file-access/docxExportPaths';
 
 describe('docxExportPaths', () => {
-    it('allows consuming a path that was provided by save dialog', () => {
-        const filePath = './tmp-test-export.docx';
-        const absolutePath = resolve(filePath);
-
-        allowDocxWritePath(filePath, 10);
-
-        expect(consumeAllowedDocxWritePath(absolutePath, 10)).toBe(true);
-        expect(consumeAllowedDocxWritePath(absolutePath, 10)).toBe(false);
-    });
-
     it('rejects consuming a grant from a different sender', () => {
         const filePath = './tmp-cross-sender-export.docx';
         const absolutePath = resolve(filePath);

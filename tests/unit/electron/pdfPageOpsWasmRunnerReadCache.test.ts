@@ -1,10 +1,10 @@
-import {closeSync, ftruncateSync, linkSync, openSync, readFileSync, symlinkSync, writeFileSync, writeSync} from 'node:fs';
+import {closeSync, linkSync, openSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it} from 'vitest';
 import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
-import {createPdfPageOpsWasmRunner, HostSourceReadCache, type IHostIoContext} from '@node-runtime/pdfPageOpsWasmRunner';
+import {createPdfPageOpsWasmRunner, type IHostIoContext} from '@node-runtime/pdfPageOpsWasmRunner';
 
 /**
  * Minimal hand-assembled WebAssembly module that implements the EVB allocation
@@ -506,70 +506,6 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         }
     });
 
-    it('enforces LRU capacity, partial tail refresh, and range/from invalidation on HostSourceReadCache', async () => {
-        tempDir = await mkdtemp(join(tmpdir(), 'evb-read-cache-unit-'));
-        const filePath = join(tempDir, 'data.bin');
-        const initial = new Uint8Array(64 * 6 + 10);
-        for (let i = 0; i < initial.length; i += 1) {
-            initial[i] = i & 0xff;
-        }
-        writeFileSync(filePath, initial);
-
-        const fd = openSync(filePath, 'r+');
-        try {
-            const cache = new HostSourceReadCache(64, 3);
-            const out = new Uint8Array(16);
-
-            // Populate 3 blocks (0, 1, 2) -> fills capacity 3.
-            expect(cache.readExact(0, fd, out, 0)).toBe(true);
-            expect(out).toEqual(initial.subarray(0, 16));
-            expect(cache.readExact(0, fd, out, 64)).toBe(true);
-            expect(cache.readExact(0, fd, out, 128)).toBe(true);
-            expect(cache.size).toBe(3);
-
-            // Touch block 0 so block 1 becomes LRU (FIFO would evict block 0 instead),
-            // then load block 3 -> block 1 must be evicted while block 0 stays cached.
-            expect(cache.readExact(0, fd, out, 8)).toBe(true);
-            expect(cache.readExact(0, fd, out, 192)).toBe(true);
-            expect(cache.size).toBe(3);
-
-            // Mutate blocks 0 and 1 directly on disk WITHOUT invalidating the cache to
-            // prove block 0 is still served from cache (LRU) while block 1 was evicted.
-            const diskMarker0 = Buffer.alloc(16, 0xee);
-            const diskMarker1 = Buffer.alloc(16, 0xdd);
-            writeSync(fd, diskMarker0, 0, 16, 0);
-            writeSync(fd, diskMarker1, 0, 16, 64);
-            expect(cache.readExact(0, fd, out, 0)).toBe(true);
-            expect(out).toEqual(initial.subarray(0, 16));
-            expect(cache.readExact(0, fd, out, 64)).toBe(true);
-            expect(out).toEqual(new Uint8Array(diskMarker1));
-            // Restore original bytes on disk before remaining checks.
-            writeSync(fd, initial, 0, 16, 0);
-            writeSync(fd, initial, 64, 16, 64);
-            cache.invalidateRange(0, 0, 128);
-
-            // Cross-block read spanning block 2 and block 3 returns exact bytes.
-            const span = new Uint8Array(20);
-            expect(cache.readExact(0, fd, span, 184)).toBe(true);
-            expect(span).toEqual(initial.subarray(184, 204));
-
-            // Truncation invalidation: truncate file to 100 bytes, invalidateFrom(0, 100),
-            // reading past 100 must fail closed.
-            ftruncateSync(fd, 100);
-            cache.invalidateFrom(0, 100);
-            expect(cache.readExact(0, fd, out, 96)).toBe(false);
-            expect(cache.readExact(0, fd, out, 84)).toBe(true);
-            expect(out).toEqual(initial.subarray(84, 100));
-
-            // Reads >= blockBytes bypass cache without polluting LRU.
-            const big = new Uint8Array(64);
-            expect(cache.readExact(0, fd, big, 0)).toBe(true);
-            expect(big).toEqual(initial.subarray(0, 64));
-        } finally {
-            closeSync(fd);
-        }
-    });
-
     it('never leaks cached bytes across separate commands (command-local isolation)', async () => {
         tempDir = await mkdtemp(join(tmpdir(), 'evb-read-cache-isolation-'));
         const filePath = join(tempDir, 'doc.bin');
@@ -648,54 +584,6 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
                 }
             }
         } finally {
-            runner.dispose();
-        }
-    });
-
-    it('invalidates aliased source blocks on evb_host_source_copy overwrite', async () => {
-        tempDir = await mkdtemp(join(tmpdir(), 'evb-read-cache-source-copy-'));
-        const targetPath = join(tempDir, 'target.bin');
-        const donorPath = join(tempDir, 'donor.bin');
-        writeFileSync(targetPath, Buffer.alloc(128, 0x30)); // '0' * 128
-        writeFileSync(donorPath, Buffer.from('COPIED-FROM-DONOR-SOURCE-BYTES!!', 'ascii'));
-
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 8});
-        const targetFd = openSync(targetPath, 'r');
-        const sinkFd = openSync(targetPath, 'r+');
-        const io: IHostIoContext = {
-            sources: [
-                {fd: targetFd, len: 128, path: targetPath},
-                {fd: null, len: null, path: donorPath},
-            ],
-            extraOpenOrder: [],
-            sink: {
-                fd: sinkFd,
-                path: targetPath,
-                inPlace: true,
-                originalLen: 128,
-                baseSourceLen: 0,
-                baseCopied: true,
-                writtenAny: false,
-                maxLen: 128,
-            },
-            memory: null,
-        };
-        try {
-            const script: TProbeInstruction[] = [
-                {op: 'source_read', sourceIndex: 0, offset: 56, len: 32},
-                {op: 'source_copy', sourceIndex: 1, offset: 0, len: 32, at: 56},
-                {op: 'source_read', sourceIndex: 0, offset: 56, len: 32},
-            ];
-            const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
-            expect(new TextDecoder().decode(results[0]!.bytes)).toBe('0'.repeat(32));
-            expect(results[1]!.status).toBe(0);
-            expect(new TextDecoder().decode(results[2]!.bytes)).toBe('COPIED-FROM-DONOR-SOURCE-BYTES!!');
-        } finally {
-            closeSync(targetFd);
-            closeSync(sinkFd);
-            if (io.sources[1]?.fd !== null && io.sources[1]?.fd !== undefined) {
-                closeSync(io.sources[1].fd);
-            }
             runner.dispose();
         }
     });

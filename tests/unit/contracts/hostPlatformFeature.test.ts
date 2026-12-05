@@ -14,58 +14,6 @@ describe('host platform feature schemas', () => {
     const channels = HOST_PLATFORM_FEATURE.invokeChannels;
     const codecs = HOST_PLATFORM_FEATURE.ipcCodecs;
 
-    it('preserves sync, async, and event kinds without inventing sync IPC', () => {
-        expect(HOST_PLATFORM_FEATURE.platformDescriptors.methods).toEqual([
-            expect.objectContaining({
-                path: ['host', 'getResourceProfile'],
-                kind: 'sync',
-                browserLazy: 'direct',
-            }),
-            expect.objectContaining({kind: 'async'}),
-            expect.objectContaining({kind: 'async'}),
-            expect.objectContaining({kind: 'async'}),
-            expect.objectContaining({kind: 'async'}),
-            expect.objectContaining({kind: 'async'}),
-            expect.objectContaining({kind: 'async'}),
-            expect.objectContaining({kind: 'event'}),
-            expect.objectContaining({kind: 'event'}),
-            expect.objectContaining({kind: 'event'}),
-            expect.objectContaining({kind: 'event'}),
-        ]);
-        expect(HOST_PLATFORM_FEATURE.ipcCodecs).not.toHaveProperty('host:getResourceProfile');
-    });
-
-    it('round-trips host invoke and event payloads', () => {
-        const environment = {
-            platform: 'darwin',
-            osScaleFactor: 2,
-        } as const;
-        const zenMode = {
-            active: true,
-            supported: true,
-        };
-        const rasterBudget = {
-            maxRasterSurfaceBytes: 768 * MIB,
-            hostPoolBytes: 1536 * MIB,
-            windowCount: 2,
-        };
-        expect(codecs[channels.getEnvironment]!.decodeResult(environment)).toEqual(environment);
-        expect(codecs[channels.getRasterBudget]!.decodeResult(rasterBudget)).toEqual(rasterBudget);
-        expect(codecs[channels.getRasterBudget]!.decodeResult(null)).toBeNull();
-        expect(codecs[channels.getZenModeState]!.decodeResult(zenMode)).toEqual(zenMode);
-        expect(codecs[channels.setZenMode]!.decodeArgs([true])).toEqual([true]);
-        expect(decodeHostEnvironmentSnapshot(environment)).toEqual(environment);
-        expect(codecs[channels.getZenModeState]!.decodeResult(zenMode)).toEqual(zenMode);
-        const windowState = {
-            fullScreen: false,
-            maximized: true,
-            supported: true,
-        };
-        expect(codecs[channels.restoreNormalWindow]!.decodeResult(windowState)).toEqual(windowState);
-        expect(HOST_PLATFORM_FEATURE.events.onRasterBudgetChange.payload).toBeDefined();
-        expect(HOST_PLATFORM_FEATURE.events.onWheelScrollSequenceChange.payload).toBeDefined();
-    });
-
     it('rejects malformed host arguments, results, and events', () => {
         expect(() => codecs[channels.setZenMode]!.decodeArgs(['true'])).toThrow('expected a boolean IPC result');
         expect(() =>

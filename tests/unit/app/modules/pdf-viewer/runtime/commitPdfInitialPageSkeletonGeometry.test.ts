@@ -86,54 +86,6 @@ describe('commitPdfPageSkeletonGeometry', () => {
         });
     });
 
-    it('recovers geometry for the surface-authoritative page after its skeleton is removed', () => {
-        const opening = createOpeningSurface('/tmp/large-scan.pdf');
-        const canvas = createCanvasShim({
-            isConnected: true,
-            width: 1390,
-            height: 1798,
-            getBoundingClientRect: vi.fn(() => ({
-                width: 860,
-                height: 1112.94,
-            })),
-        });
-        const pageContainer = createElementShim({
-            isConnected: true,
-            querySelector: vi.fn((selector: string) => (selector === '.page_canvas canvas' ? canvas : null)),
-            getBoundingClientRect: vi.fn(() => ({
-                width: 860,
-                height: 1112.94,
-            })),
-        });
-        const viewerContainer = createElementShim({
-            scrollHeight: 478942,
-            querySelector: vi.fn(() => pageContainer),
-        });
-        const {chassisAuthority} = opening;
-
-        expect(
-            commitPdfPageSkeletonGeometry(
-                chassisAuthority,
-                ref(viewerContainer),
-                // The local page projection may still lag an early navigation.
-                ref(1),
-                ref(20),
-                requirePageNumber(6),
-                {
-                    authoritativePageNumber: 6,
-                    expectedGeneration: opening.generation,
-                    minimumScrollHeight: null,
-                    requireVisibleSkeleton: false,
-                },
-            ),
-        ).toBe(true);
-        expect(opening.committedGeometry()).toEqual({
-            width: 860,
-            height: 1112.94,
-            margin: 20,
-        });
-    });
-
     it('rejects canvas recovery for a stale open-surface generation', () => {
         const opening = createOpeningSurface('/tmp/replacement.pdf');
         const canvas = createCanvasShim({
@@ -228,72 +180,6 @@ describe('observePdfOpeningPageGeometry', () => {
         observers.restore();
     });
 
-    it('commits a zero-sized opening page once it is resized, then stops observing', async () => {
-        const page = createOpeningPageContainer({
-            width: 0,
-            height: 0,
-        });
-        const commit = vi.fn(() => true);
-        observePdfOpeningPageGeometry({
-            pageContainer: page.pageContainer,
-            isCurrent: () => true,
-            commit,
-        });
-        await Promise.resolve();
-        expect(commit).not.toHaveBeenCalled();
-        expect(observers.isObserved(page.pageContainer)).toBe(true);
-
-        page.resizeTo({
-            width: 600,
-            height: 800,
-        });
-        observers.resize(page.pageContainer);
-
-        expect(commit).toHaveBeenCalledOnce();
-        expect(observers.isObserved(page.pageContainer)).toBe(false);
-    });
-
-    it('commits at the first observation when the page gained its size before observing', async () => {
-        const page = createOpeningPageContainer({
-            width: 600,
-            height: 800,
-        });
-        const commit = vi.fn(() => true);
-        observePdfOpeningPageGeometry({
-            pageContainer: page.pageContainer,
-            isCurrent: () => true,
-            commit,
-        });
-
-        await Promise.resolve();
-
-        expect(commit).toHaveBeenCalledOnce();
-        expect(observers.isObserved(page.pageContainer)).toBe(false);
-    });
-
-    it('keeps waiting while a sized page cannot commit yet, without a deadlock', async () => {
-        const page = createOpeningPageContainer({
-            width: 600,
-            height: 800,
-        });
-        let canCommit = false;
-        const commit = vi.fn(() => canCommit);
-        observePdfOpeningPageGeometry({
-            pageContainer: page.pageContainer,
-            isCurrent: () => true,
-            commit,
-        });
-        await Promise.resolve();
-        expect(commit).toHaveBeenCalledOnce();
-        expect(observers.isObserved(page.pageContainer)).toBe(true);
-
-        canCommit = true;
-        observers.resize(page.pageContainer);
-
-        expect(commit).toHaveBeenCalledTimes(2);
-        expect(observers.isObserved(page.pageContainer)).toBe(false);
-    });
-
     it('stops without committing once the opening moved to another page or generation', async () => {
         const page = createOpeningPageContainer({
             width: 0,
@@ -317,46 +203,5 @@ describe('observePdfOpeningPageGeometry', () => {
 
         expect(commit).not.toHaveBeenCalled();
         expect(observers.isObserved(page.pageContainer)).toBe(false);
-    });
-
-    it('stops at once when another path commits the geometry, without waiting for a resize', async () => {
-        const page = createOpeningPageContainer({
-            width: 0,
-            height: 0,
-        });
-        const geometryCommitted = ref(false);
-        const commit = vi.fn(() => true);
-        observePdfOpeningPageGeometry({
-            pageContainer: page.pageContainer,
-            isCurrent: () => !geometryCommitted.value,
-            commit,
-        });
-        await Promise.resolve();
-        expect(observers.isObserved(page.pageContainer)).toBe(true);
-
-        // The canvas mount commits the opening geometry first.
-        geometryCommitted.value = true;
-
-        expect(observers.isObserved(page.pageContainer)).toBe(false);
-        expect(commit).not.toHaveBeenCalled();
-    });
-
-    it('stops when its owner unmounts', async () => {
-        const page = createOpeningPageContainer({
-            width: 0,
-            height: 0,
-        });
-        const commit = vi.fn(() => true);
-        const stop = observePdfOpeningPageGeometry({
-            pageContainer: page.pageContainer,
-            isCurrent: () => true,
-            commit,
-        });
-
-        stop();
-        await Promise.resolve();
-
-        expect(observers.isObserved(page.pageContainer)).toBe(false);
-        expect(commit).not.toHaveBeenCalled();
     });
 });

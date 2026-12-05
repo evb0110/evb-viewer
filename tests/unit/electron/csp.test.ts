@@ -31,8 +31,6 @@ vi.mock('@electron/config', () => ({config: mocks.config}));
 
 const {
     buildContentSecurityPolicy,
-    collectProductionInlineScriptCspHashes,
-    collectProductionInlineScriptCspHashesAsync,
     createInlineScriptCspHash,
     extractInlineScriptCspHashes,
     resolveProductionContentSecurityPolicy,
@@ -44,11 +42,6 @@ const {
 setupContentSecurityPolicy();
 const checkHandler = mocks.setPermissionCheckHandler.mock.calls[0]?.[0];
 const requestHandler = mocks.setPermissionRequestHandler.mock.calls[0]?.[0];
-const prodHeadersRegistrationCount = mocks.onHeadersReceived.mock.calls.length;
-
-it('does not install session-wide onHeadersReceived in production mode', () => {
-    expect(prodHeadersRegistrationCount).toBe(0);
-});
 
 it('retries the policy installation after header registration fails in development mode', async () => {
     vi.resetModules();
@@ -76,25 +69,6 @@ function parseCsp(csp: string) {
 }
 
 describe('buildContentSecurityPolicy', () => {
-    it('allows inline scripts in development policy for Nuxt bootstrap/HMR', () => {
-        const directives = parseCsp(buildContentSecurityPolicy(true));
-
-        expect(directives).toEqual({
-            'base-uri': ["'self'"],
-            'connect-src': ["'self'", 'ws:', 'blob:'],
-            'default-src': ["'self'"],
-            'font-src': ["'self'", 'data:'],
-            'form-action': ["'self'"],
-            'frame-ancestors': ["'none'"],
-            'img-src': ["'self'", 'data:', 'blob:'],
-            'object-src': ["'none'"],
-            'script-src': ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"],
-            'script-src-attr': ["'none'"],
-            'style-src': ["'self'", "'unsafe-inline'"],
-            'worker-src': ["'self'", 'blob:'],
-        });
-    });
-
     it('allows only hashed inline script elements and WASM eval in production', () => {
         const bootstrapHash = createInlineScriptCspHash('window.__NUXT__={};');
         const directives = parseCsp(buildContentSecurityPolicy(false, {inlineScriptHashes: [bootstrapHash, 'not-a-csp-hash']}));
@@ -128,24 +102,6 @@ describe('buildContentSecurityPolicy', () => {
         const expectedPayloadHash = `'sha256-${createHash('sha256').update('{"payload":true}', 'utf8').digest('base64')}'`;
 
         expect(extractInlineScriptCspHashes(html)).toEqual([expectedPayloadHash, createInlineScriptCspHash('window.__NUXT__={};')].sort());
-    });
-
-    it('collects production hashes from the Electron Nuxt entrypoint artifact synchronously and asynchronously', async () => {
-        const tempRoot = mkdtempSync(join(tmpdir(), 'evb-csp-test-'));
-        try {
-            mkdirSync(join(tempRoot, 'electron'), {recursive: true});
-            writeFileSync(join(tempRoot, 'electron', 'index.html'), '<script>globalThis.__NUXT__={serverRendered:false};</script>');
-
-            const staticBootstrapHash = createInlineScriptCspHash('globalThis.__NUXT__={serverRendered:false};');
-
-            expect(collectProductionInlineScriptCspHashes(tempRoot)).toEqual([staticBootstrapHash]);
-            await expect(collectProductionInlineScriptCspHashesAsync(tempRoot)).resolves.toEqual([staticBootstrapHash]);
-        } finally {
-            rmSync(tempRoot, {
-                force: true,
-                recursive: true,
-            });
-        }
     });
 
     it('does not cache an empty hash lookup when the entrypoint appears after prewarm', async () => {

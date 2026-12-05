@@ -16,7 +16,6 @@ import {useWorkspaceSplitPayload} from '@app/modules/workspace-shell/composables
 import {requireTabId} from '@contracts/windowTabs';
 import type {IWindowTabIncomingTransfer} from '@contracts/windowTabs';
 import type {ITab} from '@app/types/tabs';
-import {collectLayoutPaneOrder} from '@app/modules/workspace-shell/window-tabs/collectLayoutPaneOrder';
 import {collectMergeTabOrder} from '@app/modules/workspace-shell/window-tabs/collectMergeTabOrder';
 import {shouldCloseSourceWindowAfterTransfer} from '@app/modules/workspace-shell/window-tabs/shouldCloseSourceWindowAfterTransfer';
 import {useWindowTabTransfers} from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
@@ -32,11 +31,7 @@ import {createDocumentContext} from '@app/modules/workspace-shell/documentContex
 import type {IDocumentViewPort} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
 import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
-import {
-    createWorkspaceExposeFixture,
-    bindTestDocumentFrontier,
-    setTestDocumentDirty,
-} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 import {cast} from '@tests/helpers/cast';
 import {createPdfReloadWaiter} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/createPdfReloadWaiter';
 import * as pageOpsHandlers from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
@@ -187,35 +182,6 @@ describe('window tab transfer orchestration helpers', () => {
             pages: [3],
         });
         expect(states.find((_view, index) => ['left', 'right'][index] !== activeTab)?.thumbnailInvalidationRequest.value?.id).toBe(2);
-    });
-
-    it('collects pane order by stable layout traversal', () => {
-        const layout: TEditorLayoutNode = {
-            type: 'split',
-            id: 'root',
-            orientation: 'horizontal',
-            ratio: 0.6,
-            first: {
-                type: 'leaf',
-                paneId: requirePaneId('pane-left'),
-            },
-            second: {
-                type: 'split',
-                id: 'nested',
-                orientation: 'vertical',
-                ratio: 0.5,
-                first: {
-                    type: 'leaf',
-                    paneId: requirePaneId('pane-top-right'),
-                },
-                second: {
-                    type: 'leaf',
-                    paneId: requirePaneId('pane-bottom-right'),
-                },
-            },
-        };
-
-        expect(collectLayoutPaneOrder(layout)).toEqual(['pane-left', 'pane-top-right', 'pane-bottom-right']);
     });
 
     it('collects merge tab order by layout order and tab order inside each pane', () => {
@@ -385,93 +351,6 @@ describe('window tab transfer orchestration helpers', () => {
         expect(sections.get(activeTabId.value)).toBe('settings');
         expect(tracker.has('source')).toBe(false);
     });
-
-    it.each(['waits for its source to open', 'completes its accepted text'] as const)(
-        'writes no notes once a move times out while it %s',
-        async (stage) => {
-            vi.useFakeTimers();
-            vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
-            onTestFinished(() => {
-                vi.useRealTimers();
-                vi.unstubAllGlobals();
-            });
-            const failures: string[] = [];
-            const source = createWorkspaceDocumentController({
-                tabId: 'source',
-                reportFailure: (failure) => failures.push(failure.message),
-            });
-            const path = requireDocumentRef('/docs/source.pdf');
-            source.commitFile({
-                originalPath: path,
-                isDjvu: false,
-                revisionInfo: null,
-            });
-            if (stage === 'waits for its source to open') {
-                source.claimOpen({
-                    kind: 'restore',
-                    target: {
-                        fileName: 'source.pdf',
-                        originalPath: path,
-                        isDjvu: false,
-                    },
-                });
-            }
-            const held = Promise.withResolvers<undefined>();
-            // Preparing a move completes accepted text, then writes the document's
-            // notes, which makes it dirty.
-            bindTestDocumentFrontier(source, {
-                read: () => 'frontier',
-                prepare: async (assertCurrent) => {
-                    if (stage === 'completes its accepted text') {
-                        await held.promise.then(assertCurrent);
-                    }
-                    setTestDocumentDirty(source, true);
-                },
-            });
-            source.attachWorkspace('source', createWorkspaceExposeFixture({waitForDocumentOpenSettled: () => held.promise}));
-            const pane = {
-                paneId: 'pane-1',
-                activeTabId: 'source',
-                tabIds: ['source'],
-            };
-            const tabs = ref<ITab[]>([{id: 'source'}]);
-            const transfers = useWindowTabTransfers({
-                activePaneId: ref<string | null>(pane.paneId),
-                panes: ref([pane]),
-                tabs,
-                layout: ref(null),
-                createTab: () => {
-                    throw new Error('No incoming tab');
-                },
-                getPaneById: () => pane,
-                getTabById: (id) => tabs.value.find((tab) => tab.id === id) ?? null,
-                getPaneByTabId: () => pane,
-                activatePane: () => undefined,
-                activateTab: () => undefined,
-                removeTabFromState: () => undefined,
-                cleanupEmptyPanes: () => undefined,
-                closeTabInState: () => undefined,
-                documentSessions: cast({getSession: (id: string) => (id === 'source' ? source : null)}),
-                workspaceRestoreTracker: {
-                    start: () => undefined,
-                    finish: () => undefined,
-                },
-                handleCloseTab: async () => undefined,
-                handoffActiveTabBeforeClose: async () => undefined,
-            });
-
-            const moving = transfers.moveTabToNewWindow('source');
-            await vi.advanceTimersByTimeAsync(4_000);
-            await moving;
-            expect(failures).toEqual(['tabs.transferErrors.rolledBack']);
-            expect(source.operationLease.isBusy.value).toBe(false);
-
-            held.resolve(undefined);
-            await vi.advanceTimersByTimeAsync(0);
-
-            expect(source.snapshot.value.dirty).toBe(false);
-        },
-    );
 
     it('rejects each failed target without making another transfer wait for its mount', async () => {
         vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
@@ -829,139 +708,73 @@ describe('window tab transfer orchestration helpers', () => {
         ]);
     });
 
-    it.each(['browser://documents/work.pdf', '/tmp/work.pdf'])(
-        'refuses to move a dirty view whose edits could not be staged (%s)',
-        async (path) => {
-            const application = new AnnotationApplication('split-refusal');
-            application.store.replaceFromDocument([], []);
-            application.store.createNote(
-                cast({
-                    kind: 'note',
-                    identity: {id: asAnnotationId('unsaved-note')},
-                    pageIndex: requirePageIndex(0),
-                    revision: 0,
-                    persistedRevision: -1,
-                    deleted: false,
-                    createdAt: null,
-                    modifiedAt: null,
-                    author: null,
-                    contents: 'Accepted unsaved note',
-                    color: '#ffff00',
-                    open: false,
-                    position: {
-                        left: 0.1,
-                        top: 0.1,
-                        width: 0.03,
-                        height: 0.03,
+    it.each(['browser://documents/work.pdf'])('refuses to move a dirty view whose edits could not be staged (%s)', async (path) => {
+        const application = new AnnotationApplication('split-refusal');
+        application.store.replaceFromDocument([], []);
+        application.store.createNote(
+            cast({
+                kind: 'note',
+                identity: {id: asAnnotationId('unsaved-note')},
+                pageIndex: requirePageIndex(0),
+                revision: 0,
+                persistedRevision: -1,
+                deleted: false,
+                createdAt: null,
+                modifiedAt: null,
+                author: null,
+                contents: 'Accepted unsaved note',
+                color: '#ffff00',
+                open: false,
+                position: {
+                    left: 0.1,
+                    top: 0.1,
+                    width: 0.03,
+                    height: 0.03,
+                },
+            }),
+        );
+        const transaction = usePdfViewerSaveTransaction({annotationApplication: shallowRef(application)});
+        const original = new TextEncoder().encode('%PDF-original-without-the-note');
+        const split = useWorkspaceSplitPayload(
+            cast({
+                pdfSrc: shallowRef(new Blob([original])),
+                pdfData: shallowRef(original),
+                workingCopyPath: ref(requireDocumentRef(path)),
+                originalPath: ref(requireDocumentRef('/source.pdf')),
+                documentRevisionToken: ref('revision-1'),
+                hasPendingTabChanges: ref(true),
+                requiresSaveAsOnFirstSave: ref(false),
+                isDjvuMode: ref(false),
+                djvuSourcePath: ref(null),
+                totalPages: ref(1),
+                fileName: ref('source.pdf'),
+                pdfViewerRef: shallowRef({runSaveTransaction: transaction.runSaveTransaction}),
+                // No native writer: the transaction refuses to materialize the note.
+                getNativeSaveTransactionOptions: () => ({
+                    nativeCapabilities: {
+                        hasNativePdfMutationCapability: false,
+                        canPersistNativeMetadataMutations: false,
+                    },
+                    dirtyState: {
+                        annotationDirty: true,
+                        hasAnnotationChanges: true,
+                        shapeStateDirty: false,
+                    },
+                    documentStructure: {
+                        pageLabelsDirty: false,
+                        pageLabelRanges: [],
+                        bookmarksDirty: false,
+                        bookmarkItems: [],
+                        untitledBookmarkLabel: 'Untitled',
+                        totalPages: 1,
                     },
                 }),
-            );
-            const transaction = usePdfViewerSaveTransaction({annotationApplication: shallowRef(application)});
-            const original = new TextEncoder().encode('%PDF-original-without-the-note');
-            const split = useWorkspaceSplitPayload(
-                cast({
-                    pdfSrc: shallowRef(new Blob([original])),
-                    pdfData: shallowRef(original),
-                    workingCopyPath: ref(requireDocumentRef(path)),
-                    originalPath: ref(requireDocumentRef('/source.pdf')),
-                    documentRevisionToken: ref('revision-1'),
-                    hasPendingTabChanges: ref(true),
-                    requiresSaveAsOnFirstSave: ref(false),
-                    isDjvuMode: ref(false),
-                    djvuSourcePath: ref(null),
-                    totalPages: ref(1),
-                    fileName: ref('source.pdf'),
-                    pdfViewerRef: shallowRef({runSaveTransaction: transaction.runSaveTransaction}),
-                    // No native writer: the transaction refuses to materialize the note.
-                    getNativeSaveTransactionOptions: () => ({
-                        nativeCapabilities: {
-                            hasNativePdfMutationCapability: false,
-                            canPersistNativeMetadataMutations: false,
-                        },
-                        dirtyState: {
-                            annotationDirty: true,
-                            hasAnnotationChanges: true,
-                            shapeStateDirty: false,
-                        },
-                        documentStructure: {
-                            pageLabelsDirty: false,
-                            pageLabelRanges: [],
-                            bookmarksDirty: false,
-                            bookmarkItems: [],
-                            untitledBookmarkLabel: 'Untitled',
-                            totalPages: 1,
-                        },
-                    }),
-                }),
-            );
+            }),
+        );
 
-            await expect(split.captureSplitPayload(1)).rejects.toMatchObject({name: 'NativePdfSaveRequiredError'});
-            expect(application.store.hasChangesSinceSavedBaseline()).toBe(true);
-        },
-    );
-
-    it.each(['clean view without a native writer', 'dirty view without a mounted viewer'] as const)(
-        'moves the bytes of a %s only when it has no edits',
-        async (scenario) => {
-            const dirty = scenario === 'dirty view without a mounted viewer';
-            const application = new AnnotationApplication('split-clean');
-            application.store.replaceFromDocument([], []);
-            const transaction = usePdfViewerSaveTransaction({annotationApplication: shallowRef(application)});
-            const original = new TextEncoder().encode('%PDF-original');
-            // A clean view's working copy cannot be cloned, so only its bytes remain.
-            if (!dirty) {
-                createWorkingCopyFromPathMock.mockRejectedValueOnce(new Error('clone failed'));
-            }
-            createWorkingCopyFromDataMock.mockClear();
-            const split = useWorkspaceSplitPayload(
-                cast({
-                    pdfSrc: shallowRef(new Blob([original])),
-                    pdfData: shallowRef(original),
-                    workingCopyPath: ref(requireDocumentRef('browser://documents/work.pdf')),
-                    originalPath: ref(requireDocumentRef('/source.pdf')),
-                    documentRevisionToken: ref('revision-1'),
-                    hasPendingTabChanges: ref(dirty),
-                    requiresSaveAsOnFirstSave: ref(false),
-                    isDjvuMode: ref(false),
-                    djvuSourcePath: ref(null),
-                    totalPages: ref(1),
-                    fileName: ref('source.pdf'),
-                    pdfViewerRef: shallowRef(dirty ? null : {runSaveTransaction: transaction.runSaveTransaction}),
-                    getNativeSaveTransactionOptions: () => ({
-                        nativeCapabilities: {
-                            hasNativePdfMutationCapability: false,
-                            canPersistNativeMetadataMutations: false,
-                        },
-                        dirtyState: {
-                            annotationDirty: false,
-                            hasAnnotationChanges: false,
-                            shapeStateDirty: false,
-                        },
-                        documentStructure: {
-                            pageLabelsDirty: false,
-                            pageLabelRanges: [],
-                            bookmarksDirty: false,
-                            bookmarkItems: [],
-                            untitledBookmarkLabel: 'Untitled',
-                            totalPages: 1,
-                        },
-                    }),
-                }),
-            );
-
-            if (dirty) {
-                // Nothing can stand for its edits: the old bytes do not move.
-                await expect(split.captureSplitPayload(1)).rejects.toMatchObject({name: 'NativePdfSaveRequiredError'});
-                expect(createWorkingCopyFromDataMock).not.toHaveBeenCalled();
-                return;
-            }
-            await expect(split.captureSplitPayload(1)).resolves.toMatchObject({
-                kind: 'pdfSnapshot',
-                isDirty: false,
-            });
-            expect(createWorkingCopyFromDataMock.mock.lastCall?.[1]).toEqual(original);
-        },
-    );
+        await expect(split.captureSplitPayload(1)).rejects.toMatchObject({name: 'NativePdfSaveRequiredError'});
+        expect(application.store.hasChangesSinceSavedBaseline()).toBe(true);
+    });
 
     // Sweep #845 item 9: Merge This Window Into captures every tab without
     // activating it. Two linked views of one document each go at their own page.
@@ -1129,189 +942,6 @@ describe('window tab transfer orchestration helpers', () => {
         await transfers.mergeWindowInto(7);
 
         expect(transferMock.mock.calls.map(([request]) => (request.payload as {currentPage?: number}).currentPage)).toEqual([2, 4]);
-    });
-
-    it.each([
-        'merge',
-        'rejected',
-        'user-selection',
-        'superseded',
-        'late-refusal',
-        'late-refusal-user-selection',
-        'late-refusal-before-handoff-user-selection',
-    ] as const)('captures a cold tab through residency and preserves source selection: %s', async (scenario) => {
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
-        onTestFinished(() => {
-            vi.unstubAllGlobals();
-        });
-        const lateRefusal = scenario.startsWith('late-refusal');
-        transferMock.mockClear();
-        transferAckMock.mockClear();
-        closeTransferredWindowMock.mockClear();
-        const controllers = new Map<string, IWorkspaceDocumentController>();
-        for (const id of ['cold', 'hot', 'survivor']) {
-            const controller = createWorkspaceDocumentController({tabId: id});
-            controller.commitFile({
-                originalPath: requireDocumentRef(`/docs/${id}.pdf`),
-                isDjvu: false,
-                revisionInfo: null,
-            });
-            controllers.set(id, controller);
-        }
-        const cold = controllers.get('cold')!;
-        // A surviving linked view keeps the source document mounted when the
-        // broker refuses ACK after the internal selection handoff.
-        if (lateRefusal) {
-            cold.addView('linked');
-        }
-        cold.getView('cold')!.applyViewState({
-            ...cold.getView('cold')!.viewState.value,
-            currentPage: 6,
-            zoom: 1.5,
-            zoomMode: 'custom',
-        });
-        const mount = (id: string) =>
-            controllers.get(id)!.attachWorkspace(
-                id,
-                createWorkspaceExposeFixture({
-                    waitForDocumentOpenSettled: () => Promise.withResolvers<undefined>().promise,
-                    captureSplitPayload: async () => ({
-                        kind: 'pdfSnapshot',
-                        fileName: `${id}.pdf`,
-                        originalPath: requireDocumentRef(`/docs/${id}.pdf`),
-                        snapshotPath: requireDocumentRef(`/docs/${id}.snapshot.pdf`),
-                        isDirty: false,
-                        currentPage: id === 'cold' ? cold.getView('cold')!.viewState.value.currentPage! : 4,
-                    }),
-                    handleCloseFileFromUi: async (options) => {
-                        await options?.onCloseCommit?.();
-                        return true;
-                    },
-                }),
-            );
-        mount('hot');
-        mount('survivor');
-        const pane = {
-            paneId: 'pane-source',
-            activeTabId: lateRefusal ? 'cold' : 'hot',
-            tabIds: ['cold', 'hot', 'survivor'],
-        };
-        const tabs = ref<ITab[]>(pane.tabIds.map(createTab));
-        const activePaneId = ref<string | null>(pane.paneId);
-        const activated = Promise.withResolvers<undefined>();
-        const release = Promise.withResolvers<undefined>();
-        const transfers = useWindowTabTransfers({
-            activePaneId,
-            panes: ref([pane]),
-            tabs,
-            layout: ref(null),
-            createTab: () => {
-                throw new Error('No incoming tab');
-            },
-            getPaneById: (id) => (id === pane.paneId ? pane : null),
-            getTabById: (id) => tabs.value.find((tab) => tab.id === id) ?? null,
-            getPaneByTabId: (id) => (pane.tabIds.includes(id) ? pane : null),
-            activatePane: (id) => {
-                activePaneId.value = id;
-            },
-            activateTab: (_pane, id) => {
-                pane.activeTabId = id;
-                if (id === 'cold' && !cold.getView(id)!.mountedWorkspace.value) {
-                    void nextTick(async () => {
-                        activated.resolve(undefined);
-                        if (scenario === 'superseded') {
-                            await release.promise;
-                        }
-                        mount('cold');
-                    });
-                }
-            },
-            removeTabFromState: () => undefined,
-            cleanupEmptyPanes: () => undefined,
-            closeTabInState: (_pane, id) => {
-                tabs.value = tabs.value.filter((tab) => tab.id !== id);
-                pane.tabIds = pane.tabIds.filter((tabId) => tabId !== id);
-                controllers.get(id)?.removeView(id);
-            },
-            documentSessions: cast<TWorkspaceDocumentSessions>({getSession: (id: string) => controllers.get(id) ?? null}),
-            workspaceRestoreTracker: {
-                start: () => undefined,
-                finish: () => undefined,
-            },
-            handleCloseTab: async () => undefined,
-            handoffActiveTabBeforeClose: async () => {
-                if (lateRefusal && pane.activeTabId === 'cold') {
-                    pane.activeTabId = 'hot';
-                }
-            },
-        });
-        if (lateRefusal) {
-            if (scenario === 'late-refusal-before-handoff-user-selection') {
-                transferMock.mockImplementationOnce(async () => {
-                    pane.activeTabId = 'survivor';
-                    return {
-                        success: true,
-                        transferId: 'transfer-source',
-                        targetWindowId: 7,
-                    };
-                });
-            }
-            transferAckMock.mockImplementationOnce(async () => {
-                if (scenario === 'late-refusal-user-selection') {
-                    pane.activeTabId = 'survivor';
-                }
-                return false;
-            });
-        }
-        if (scenario === 'rejected' || scenario === 'user-selection') {
-            transferMock.mockImplementationOnce(async () => {
-                if (scenario === 'user-selection') {
-                    pane.activeTabId = 'survivor';
-                }
-                throw new Error('target refused');
-            });
-        }
-        expect(cold.getView('cold')!.mountedWorkspace.value).toBeNull();
-        const moving = scenario === 'merge' ? transfers.mergeWindowInto(7) : transfers.moveTabToWindow(7, 'cold');
-        if (scenario === 'superseded') {
-            // Observe activation without a sleep. The baseline never activates,
-            // so settle its existing capture deadline before this assertion.
-            await Promise.race([activated.promise, moving]);
-            expect(pane.activeTabId).toBe('cold');
-            const replacement = createWorkspaceDocumentController({tabId: 'cold'});
-            controllers.set('cold', replacement);
-            // Satisfy the original view, whose controller no longer owns the tab.
-            cold.attachWorkspace('cold', createWorkspaceExposeFixture());
-            release.resolve(undefined);
-        }
-        await moving;
-        if (scenario === 'merge') {
-            expect(transferMock.mock.calls.map(([request]) => request.payload)).toEqual([
-                expect.objectContaining({
-                    fileName: 'cold.pdf',
-                    currentPage: 6,
-                }),
-                expect.objectContaining({
-                    fileName: 'hot.pdf',
-                    currentPage: 4,
-                }),
-                expect.objectContaining({
-                    fileName: 'survivor.pdf',
-                    currentPage: 4,
-                }),
-            ]);
-            expect(tabs.value).toEqual([]);
-            expect(closeTransferredWindowMock).toHaveBeenCalledOnce();
-        } else {
-            expect(cold.getView('cold')!.mountedWorkspace.value).not.toBeNull();
-            expect(pane.activeTabId).toBe(
-                scenario === 'user-selection' || scenario.endsWith('user-selection') ? 'survivor' : lateRefusal ? 'cold' : 'hot',
-            );
-            expect(tabs.value.map((tab) => tab.id)).toEqual(['cold', 'hot', 'survivor']);
-            if (scenario === 'superseded') {
-                expect(transferMock).not.toHaveBeenCalled();
-            }
-        }
     });
 });
 

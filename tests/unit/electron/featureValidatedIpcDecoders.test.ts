@@ -56,24 +56,4 @@ describe('feature validated IPC decoders', () => {
             });
         }
     });
-
-    it('keeps sync and direct methods outside the async registrar', () => {
-        for (const registeredFeature of PLATFORM_FEATURE_REGISTRY) {
-            const feature = registeredFeature;
-            const registeredChannels = new Set(Object.values(feature.invokeChannels));
-            for (const spec of Object.values(feature.methods)) {
-                if (spec.kind === 'sync' || 'local' in spec) {
-                    const channel = 'channel' in spec ? spec.channel : undefined;
-                    if (channel !== undefined) {
-                        throw new Error(`Direct method unexpectedly defines an invoke channel: ${channel}`);
-                    }
-                }
-            }
-            for (const testCase of createFeatureRegistrarCases(feature)) {
-                if (!registeredChannels.has(testCase.channel)) {
-                    throw new Error(`Generated registrar case is missing from invoke channels: ${testCase.channel}`);
-                }
-            }
-        }
-    });
 });

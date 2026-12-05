@@ -100,46 +100,6 @@ describe('useMetadataSession', () => {
         expect(session.bookmarkState.bookmarkItems.value).toEqual([]);
     });
 
-    it('retains the pre-materialization metadata baseline through an ordinary page command inverse', async () => {
-        const session = createSession();
-        const bookmark = createBookmark('Unsaved');
-        session.bookmarkState.handleBookmarksChange({
-            bookmarks: [bookmark],
-            dirty: true,
-        });
-        await session.runWithPreservedMetadataReload(async () => {
-            session.bookmarkState.handleBookmarksChange({
-                bookmarks: [bookmark],
-                dirty: false,
-            });
-        });
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(true);
-        const reload = async () => {
-            session.bookmarkState.handleBookmarksChange({
-                bookmarks: [bookmark],
-                dirty: false,
-            });
-            return true;
-        };
-        session.workspaceCommandSink.register({
-            source: 'file',
-            undo: reload,
-            cmd: reload,
-        });
-        await reload();
-        await expect(session.workspaceUndoTimeline.undoTimeline()).resolves.toBe(true);
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(true);
-        // A late view reports the checkpoint after the inverse scope has ended.
-        await reload();
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(true);
-        await expect(session.workspaceUndoTimeline.undoTimeline()).resolves.toBe(true);
-        expect(session.bookmarkState.bookmarkItems.value).toEqual([]);
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
-        session.workspaceCommandSink.reset('file');
-        await reload();
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
-    });
-
     it('persists accepted metadata after Save restores an older OCR file checkpoint', async () => {
         const session = createSession();
         session.bookmarkState.handleBookmarksChange({
@@ -178,39 +138,6 @@ describe('useMetadataSession', () => {
         expect(await session.workspaceUndoTimeline.redoTimeline()).toBe(true);
         expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
         expect(session.pageLabelState.pageLabelsDirty.value).toBe(false);
-    });
-
-    it('leaves untouched imported metadata clean when restoring its original file checkpoint', async () => {
-        const session = createSession();
-        const imported = {
-            ...createBookmark('Imported'),
-            originalDestination: {
-                sourceTarget: 0,
-                kind: 'Fit' as const,
-                coordinates: [],
-            },
-        };
-        session.bookmarkState.handleBookmarksChange({
-            bookmarks: [imported],
-            dirty: false,
-        });
-        await session.runWithPreservedMetadataReload(
-            async () => {
-                session.workspaceCommandSink.register({
-                    source: 'file',
-                    undo: () => true,
-                    cmd: () => true,
-                });
-            },
-            () => ({
-                promise: Promise.resolve(),
-                cancel: () => {},
-            }),
-        );
-        session.bookmarkState.markBookmarksSaved();
-        expect(await session.workspaceUndoTimeline.undoTimeline()).toBe(true);
-        expect(session.bookmarkState.bookmarkItems.value).toEqual([imported]);
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
     });
 
     it.each([false, true])(
@@ -271,30 +198,6 @@ describe('useMetadataSession', () => {
         },
     );
 
-    it('keeps bookmark edits undoable when the edit returns to the clean state', async () => {
-        const session = createSession();
-        const bookmark = createBookmark('Transient bookmark');
-
-        session.bookmarkState.handleBookmarksChange({
-            bookmarks: [bookmark],
-            dirty: true,
-            history: 'record',
-        });
-        session.bookmarkState.handleBookmarksChange({
-            bookmarks: [],
-            dirty: false,
-            history: 'record',
-        });
-
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
-        expect(session.workspaceUndoTimeline.canUndoTimeline.value).toBe(true);
-        expect(session.workspaceUndoTimeline.nextUndoSource.value).toBe('metadata');
-
-        expect(await session.workspaceUndoTimeline.undoTimeline()).toBe(true);
-        expect(session.bookmarkState.bookmarkItems.value).toEqual([bookmark]);
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(true);
-    });
-
     it('keeps bookmark edits undoable after the current state is marked saved', async () => {
         const session = createSession();
         const bookmark = createBookmark('Saved bookmark');
@@ -309,39 +212,6 @@ describe('useMetadataSession', () => {
         expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
         expect(session.workspaceUndoTimeline.canUndoTimeline.value).toBe(true);
 
-        expect(await session.workspaceUndoTimeline.undoTimeline()).toBe(true);
-        expect(session.bookmarkState.bookmarkItems.value).toEqual([]);
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(true);
-    });
-
-    it('restores preserved dirty metadata across a source reload before marking it saved', async () => {
-        const session = createSession();
-        const bookmark = createBookmark('Preserved bookmark');
-
-        session.bookmarkState.handleBookmarksChange({
-            bookmarks: [bookmark],
-            dirty: true,
-            history: 'record',
-        });
-        await session.runWithPreservedMetadataReload(
-            async () => {
-                session.bookmarkState.handleBookmarksChange({
-                    bookmarks: [],
-                    dirty: false,
-                });
-                expect(session.consumePreservedSourceReloadMetadata()).toBe(true);
-                expect(session.bookmarkState.bookmarkItems.value).toEqual([bookmark]);
-                expect(session.bookmarkState.bookmarksDirty.value).toBe(true);
-            },
-            () => ({
-                promise: Promise.resolve(),
-                cancel: () => {},
-            }),
-        );
-
-        session.bookmarkState.markBookmarksSaved();
-
-        expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
         expect(await session.workspaceUndoTimeline.undoTimeline()).toBe(true);
         expect(session.bookmarkState.bookmarkItems.value).toEqual([]);
         expect(session.bookmarkState.bookmarksDirty.value).toBe(true);

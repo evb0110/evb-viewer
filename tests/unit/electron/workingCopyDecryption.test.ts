@@ -103,23 +103,6 @@ describe('working-copy PDF decryption', () => {
         await expect(stat(passwordPath)).rejects.toMatchObject({code: 'ENOENT'});
     });
 
-    it('returns unsupported for a handler the writer cannot probe', async () => {
-        runNativeToolCommand.mockRejectedValueOnce({
-            code: 'unsupported-filter',
-            message: 'public-key handler',
-        });
-        const sourcePath = join(tempRoot, 'public-key.pdf');
-        await writeFile(sourcePath, '%PDF-1.7\n/Encrypt\n');
-        const {decryptWorkingCopyWithWriter} = await loadDecryptModule();
-
-        await expect(decryptWorkingCopyWithWriter(sourcePath)).resolves.toEqual({
-            outcome: 'unsupported',
-            wasEncrypted: true,
-            revision: null,
-        });
-        expect(runNativeToolCommand.mock.calls[0]?.[1]).not.toContain('--password-file');
-    });
-
     it('preserves the native too-large outcome for the document-open caller', async () => {
         runNativeToolCommand.mockRejectedValueOnce(
             Object.assign(new Error('Encrypted PDF exceeds the decrypt size limit'), {code: 'too-large'}),

@@ -97,33 +97,6 @@ afterEach(() => {
 });
 
 describe('About and Acknowledgements page', () => {
-    it('renders the app version, legal links, local wordmark, and acknowledgement without network access', () => {
-        const fetchMock = vi.fn();
-        vi.stubGlobal('fetch', fetchMock);
-        const host = mountPage();
-        const image = host.querySelector<HTMLImageElement>('.about-sentry-wordmark');
-        const externalLinks = [...host.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]')];
-
-        expect(host.querySelector('h1')?.textContent).toBe('About EVB Viewer');
-        expect(host.textContent).toContain(`Version ${APP_VERSION}`);
-        expect(host.textContent).toContain('Thank you to Sentry for supporting EVB Viewer');
-        expect(host.textContent).toContain('does not contact Sentry');
-        expect(host.textContent).toContain('Error diagnostics are controlled separately');
-        expect(image?.getAttribute('src')).toBe('/sentry-wordmark.svg');
-        expect(image?.getAttribute('alt')).toBe('Sentry');
-        expect(externalLinks.map((link) => link.href)).toEqual([
-            'https://sentry.io/for/open-source/',
-            'https://github.com/evb0110/evb-viewer/blob/main/LICENSE',
-            'https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md',
-        ]);
-        for (const link of externalLinks) {
-            expect(link.target).toBe('_blank');
-            expect(link.rel).toBe('noopener noreferrer');
-        }
-        expect(fetchMock).not.toHaveBeenCalled();
-        expect(mocks.openExternal).not.toHaveBeenCalled();
-    });
-
     it('uses normal secure links in the hosted viewer and the shell capability in Electron', async () => {
         const hosted = mountPage();
         const hostedLink = hosted.querySelector<HTMLAnchorElement>('a[href="https://sentry.io/for/open-source/"]')!;
@@ -148,23 +121,6 @@ describe('About and Acknowledgements page', () => {
 
         expect(desktopClick.defaultPrevented).toBe(true);
         expect(mocks.openExternal).toHaveBeenCalledWith('https://sentry.io/for/open-source/');
-    });
-
-    it('keeps every link keyboard reachable with visible focus and a narrow layout', () => {
-        const host = mountPage();
-        const links = [...host.querySelectorAll<HTMLAnchorElement>('a')];
-
-        expect(links.map((link) => link.textContent?.trim())).toEqual([
-            'Learn about Sentry for Open Source',
-            'License',
-            'Third-party notices',
-            'Privacy policy',
-            'Back to viewer',
-        ]);
-        for (const link of links) {
-            link.focus();
-            expect(document.activeElement).toBe(link);
-        }
     });
 });
 

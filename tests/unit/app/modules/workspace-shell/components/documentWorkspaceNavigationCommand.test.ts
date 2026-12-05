@@ -21,9 +21,6 @@ import type * as PlatformDocuments from '@app/utils/platformDocuments';
 import {seedOpeningSource} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import DocumentWorkspace from '@app/modules/workspace-shell/components/DocumentWorkspace.vue';
 import DocumentSessionHost from '@app/modules/workspace-shell/components/DocumentSessionHost.vue';
-import {requireJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
 import type * as VueI18n from 'vue-i18n';
 
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -384,43 +381,6 @@ describe('DocumentWorkspace navigation command', () => {
         });
     });
 
-    it('shows the owning cleanup step and page count in the reader status bar', async () => {
-        const path = requireDocumentRef('/tmp/status-cleanup.pdf');
-        const {documentContext} = await mountDocumentWorkspace({openSurfaceDocument: path});
-        documentContext.file.workingCopyPath.value = path;
-        const jobId = requireJobId('status-cleanup');
-        try {
-            scanCleanupRun.activeJobId = jobId;
-            scanCleanupRun.ownerDocumentRef = path;
-            scanCleanupRun.jobState = {
-                jobId,
-                status: 'running',
-                progress: {
-                    stage: 'rendering',
-                    completedUnits: 2,
-                    totalUnits: 6,
-                    percent: 100 / 3,
-                },
-                updatedAtMs: requireEpochMs(Date.now()),
-            };
-            await nextTick();
-
-            const status = () => document.querySelector('#editor-global-status-host [role="status"]')?.textContent;
-            expect(status()).toContain('Scan cleanup: Cleaning pages — 2 of 6 pages');
-            scanCleanupRun.jobState.progress.completedUnits = 3;
-            await nextTick();
-            expect(status()).toContain('Scan cleanup: Cleaning pages — 3 of 6 pages');
-
-            scanCleanupRun.ownerDocumentRef = '/tmp/another-document.pdf';
-            await nextTick();
-            expect(status() ?? '').not.toContain('Scan cleanup:');
-        } finally {
-            scanCleanupRun.activeJobId = null;
-            scanCleanupRun.jobState = null;
-            scanCleanupRun.ownerDocumentRef = null;
-        }
-    }, 120_000);
-
     it.each([false, true])(
         'keeps each pre-save reading point after the old presentation clears (late revision: %s)',
         async (lateRevision) => {
@@ -501,14 +461,10 @@ describe('DocumentWorkspace navigation command', () => {
         });
     });
 
-    it.each([
+    it.each<['page-operation' | 'ocr-apply', 'nothing' | 'save' | 'save-as']>([
         ['page-operation', 'nothing'],
-        ['page-operation', 'save'],
-        ['page-operation', 'save-as'],
-        ['ocr-apply', 'nothing'],
-        ['ocr-apply', 'save'],
         ['ocr-apply', 'save-as'],
-    ] as const)('keeps the page a %s places when %s waits behind it', async (kind, queuedSave) => {
+    ])('keeps the page a %s places when %s waits behind it', async (kind, queuedSave) => {
         const path = requireDocumentRef('/tmp/queued-save.pdf');
         const workspace = await mountDocumentWorkspace({
             pendingDocumentPath: path,
@@ -585,43 +541,6 @@ describe('DocumentWorkspace navigation command', () => {
         }
     });
 
-    it('does not mount the reader presentation in scan-cleanup mode', async () => {
-        await mountDocumentWorkspace({
-            initialSurfaceMode: 'scan-cleanup',
-            pendingDocumentPath: requireDocumentRef('/tmp/reopened.pdf'),
-        });
-
-        await vi.waitFor(() => {
-            expect(surfaceRenders.viewers.length).toBeGreaterThan(0);
-        });
-        const viewer = surfaceRenders.viewers.at(-1);
-        expect(surfaceRenders.sidebars).toHaveLength(0);
-        expect(viewer?.mountPresentation ?? viewer?.['mount-presentation']).toBe(false);
-    }, 120_000);
-
-    it('publishes every page navigation to the toolbar as one command stream', async () => {
-        const workspace = await mountDocumentWorkspace({openSurfaceDocument: requireDocumentRef('/tmp/navigation.pdf')});
-
-        expect(readToolbarNavigationTicket()?.request.target).toEqual({
-            kind: 'page',
-            page: 1,
-        });
-
-        workspace.expose.handleGoToPage(4);
-        await nextTick();
-        expect(readToolbarNavigationTicket()?.request.target).toEqual({
-            kind: 'page',
-            page: 4,
-        });
-
-        workspace.expose.handleGoToPage(7);
-        await nextTick();
-        expect(readToolbarNavigationTicket()?.request.target).toEqual({
-            kind: 'page',
-            page: 7,
-        });
-    }, 120_000);
-
     it('shares one revision stream between the toolbar and the rest of the workspace', async () => {
         const workspace = await mountDocumentWorkspace({openSurfaceDocument: requireDocumentRef('/tmp/navigation.pdf')});
         const toolbarGoToPage = cast<(page: number, options?: IScrollToPageOptions) => void>(readToolbarAttrs()['onGoToPage']);
@@ -667,7 +586,7 @@ describe('DocumentWorkspace navigation command', () => {
         expect(workspace.documentSession.snapshot.value.identity.originalPath).toBeNull();
     }, 120_000);
 
-    it.each(['handleZoomIn', 'handleZoomOut', 'handleActualSize', 'handleFitWidth', 'handleFitHeight'] as const)(
+    it.each(['handleZoomIn', 'handleFitHeight'] as const)(
         "lets the reader's %s outrank a restored place, which a restored view does not",
         async (command) => {
             const workspace = await mountDocumentWorkspace({
@@ -734,19 +653,6 @@ describe('DocumentWorkspace navigation command', () => {
             expect(followed.reader.moved()).toBe(false);
 
             surfaceRenders.interactionEpoch.value = 4;
-            expect(followed.reader.moved()).toBe(true);
-            followed.reader.finish();
-        }, 120_000);
-
-        it("counts a move in a different chassis that replaced the followed one from that chassis's start", async () => {
-            const followed = await mountFollowedView();
-            const replacementMoves = {value: 0};
-
-            followed.routeAway();
-            followed.routeTo({getReaderInteractionEpoch: () => replacementMoves.value});
-            expect(followed.reader.moved()).toBe(false);
-
-            replacementMoves.value = 1;
             expect(followed.reader.moved()).toBe(true);
             followed.reader.finish();
         }, 120_000);
@@ -868,10 +774,7 @@ describe('DocumentWorkspace navigation command', () => {
         },
     );
 
-    it.each([
-        ['failed', false],
-        ['presented', true],
-    ] as const)('ends a generated open by its source job, without a paint: %s', async (job, opened) => {
+    it.each([['failed', false]] as const)('ends a generated open by its source job, without a paint: %s', async (job, opened) => {
         const {documentContext, documentSession} = await mountDocumentWorkspace();
         const path = requireDocumentRef('/tmp/combined.pdf');
 

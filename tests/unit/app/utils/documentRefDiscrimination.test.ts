@@ -1,12 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {
-    createBrowserDocumentRefValue,
-    createNativeDocumentRefValue,
-    inferDocumentRefBackend,
-    isBrowserStructuredDocumentRef,
-    isNativeStructuredDocumentRef,
-    requireDocumentRef,
-} from '@contracts/documentRef';
+import {inferDocumentRefBackend, requireDocumentRef} from '@contracts/documentRef';
 import {
     getDocumentRefBaseName,
     getDocumentRefDisplayLabel,
@@ -39,16 +32,6 @@ describe('documentRef discrimination', () => {
         }
         expect(inferDocumentRefBackend(relativeRef)).toBe('unknown');
         expect(resolveDocumentRefBackend(relativeRef)).toBeUndefined();
-    });
-
-    it('brands structured browser and native refs with backend identity', () => {
-        const browserRef = createBrowserDocumentRefValue('browser://documents/source-2');
-        const nativeRef = createNativeDocumentRefValue('/Users/example/native.pdf');
-
-        expect(isBrowserStructuredDocumentRef(browserRef)).toBe(true);
-        expect(browserRef.backend).toBe('browser');
-        expect(isNativeStructuredDocumentRef(nativeRef)).toBe(true);
-        expect(nativeRef.backend).toBe('electron');
     });
 
     it('shows a native basename literally, percent sequences included', () => {

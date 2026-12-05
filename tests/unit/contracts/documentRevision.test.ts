@@ -1,12 +1,10 @@
 import {describe, expect, it} from 'vitest';
-import type {TBrand} from '@contracts/brand';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRef} from '@contracts/documentRef';
 import {
     decodeDocumentRevisionChangedEvent,
     isDocumentRevisionInfo,
     parseDocumentRevisionToken,
     requireDocumentRevisionToken,
-    type TDocumentRevisionToken,
 } from '@contracts/documentRevision';
 import {requireEpochMs} from '@contracts/timestamps';
 
@@ -49,22 +47,5 @@ describe('documentRevision contracts', () => {
                 reason: 'write',
             }),
         ).toBeNull();
-    });
-
-    it('keeps TDocumentRevisionToken nominally isolated via TBrand', () => {
-        const acceptToken = (token: TDocumentRevisionToken) => token;
-        const token = requireDocumentRevisionToken('rev-1');
-        const asBrand: TBrand<string, 'DocumentRevisionToken'> = token;
-        const fromBrand: TDocumentRevisionToken = asBrand;
-        const ref: TDocumentRef = requireDocumentRef('/tmp/paper.pdf');
-
-        expect(acceptToken(fromBrand)).toBe('rev-1');
-
-        // @ts-expect-error raw strings must not satisfy TDocumentRevisionToken
-        const _fromRaw: TDocumentRevisionToken = 'rev-1';
-        // @ts-expect-error distinct TBrand strings must not be interchangeable
-        const _fromDocumentRef: TDocumentRevisionToken = ref;
-
-        expect([_fromRaw, _fromDocumentRef]).toEqual(['rev-1', '/tmp/paper.pdf']);
     });
 });

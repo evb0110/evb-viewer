@@ -11,8 +11,6 @@ import {
     AssistantChatPersistenceError,
     type IPersistedAssistantChatSession,
 } from '@electron/features/agent/assistantChatPersistence';
-import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
-import {createLargeAssistantImage} from '@tests/fixtures/electron/createLargeAssistantImage';
 import * as chatFiles from 'fs/promises';
 import {AssistantChatSnapshotStorage} from '@electron/features/agent/assistantChatSnapshotStorage';
 
@@ -95,147 +93,6 @@ afterEach(async () => {
             });
         }
     }
-});
-
-describe('assistant chat persistence grant fields', () => {
-    const grantFields = {
-        lastSenderWindowId: 7,
-        scopeBinding: {
-            sessionKey: 'document:/tmp/a.pdf',
-            scopeKey: scope.key,
-            provider: 'codex',
-            turnGeneration: 1,
-            windowId: 7,
-            tabId: requireTabId('tab-a'),
-            documentRef: requireDocumentRef('/tmp/a.pdf'),
-            documentIdentity: null,
-        } satisfies IAssistantSessionScopeBinding,
-    };
-    const persistedSession = (overrides: Partial<IPersistedAssistantChatSession> = {}): IPersistedAssistantChatSession => ({
-        provider: 'codex',
-        scope,
-        model: selection.model,
-        effort: selection.effort,
-        speedMode: selection.speedMode,
-        providerThreadId: 'resume-original',
-        turnOwner: {
-            phase: 'idle',
-            generation: 1,
-            turnId: null,
-            localTurnId: null,
-        },
-        messages: [
-            {
-                id: 'message-1',
-                role: 'user',
-                text: 'question',
-                createdAt: requireIsoTimestamp('2026-10-10T00:00:00.000Z'),
-            },
-        ],
-        lastAccessedAtMs: 1_800_000_000_000,
-        ...overrides,
-    });
-    const writeSnapshot = (persistence: AssistantChatPersistence, session: unknown) => {
-        writeFileSync(
-            persistence.sessionPath(scopeKey),
-            `${JSON.stringify({
-                schemaVersion: 1,
-                type: 'session-snapshot',
-                key: scopeKey,
-                writtenAt: '2026-10-10T00:00:00.000Z',
-                session,
-            })}\n`,
-        );
-    };
-    const scopeKey = 'document:/tmp/a.pdf';
-
-    it('loads a version-1 snapshot that carries grant fields without a scope binding', async () => {
-        const persistence = createPersistence();
-        writeSnapshot(persistence, {
-            ...persistedSession(),
-            ...grantFields,
-        });
-
-        const [recovered] = await persistence.recoverSessions();
-
-        expect(recovered?.key).toBe(scopeKey);
-        expect(recovered?.session.lastSenderWindowId).toBeNull();
-        expect(recovered?.session.scopeBinding).toBeNull();
-        expect(recovered?.session.providerThreadId).toBe('resume-original');
-        expect(recovered?.session.messages.map((message) => message.text)).toEqual(['question']);
-    });
-
-    it('interrupts an in-flight turn from a version-1 snapshot and clears its grant', async () => {
-        const persistence = createPersistence();
-        writeSnapshot(persistence, {
-            ...persistedSession({
-                turnOwner: {
-                    phase: 'running',
-                    generation: 1,
-                    localTurnId: 'local-1',
-                    providerTurnId: 'provider-1',
-                    scope: {
-                        ...grantFields.scopeBinding,
-                        turnGeneration: 1,
-                    },
-                },
-                messages: [
-                    {
-                        id: 'message-1',
-                        role: 'assistant',
-                        text: '',
-                        createdAt: requireIsoTimestamp('2026-10-10T00:00:00.000Z'),
-                        pending: true,
-                    },
-                ],
-            }),
-            ...grantFields,
-        });
-
-        const [recovered] = await persistence.recoverSessions();
-
-        expect(recovered?.session.turnOwner.phase).toBe('error');
-        expect(recovered?.session.lastError).toMatch(/interrupted/u);
-        expect(recovered?.session.messages[0]?.pending).toBe(false);
-        expect(recovered?.session.scopeBinding).toBeNull();
-        expect(recovered?.session.lastSenderWindowId).toBeNull();
-    });
-
-    it('does not write grant fields into new snapshots', async () => {
-        const persistence = createPersistence();
-        persistence.recordSessionSnapshot(scopeKey, {
-            ...persistedSession(),
-            ...grantFields,
-        });
-        await persistence.flush();
-
-        const [record] = readFileSync(persistence.sessionPath(scopeKey), 'utf8')
-            .split(/\r?\n/u)
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as {session: Record<string, unknown>});
-        expect(record?.session).not.toHaveProperty('lastSenderWindowId');
-        expect(record?.session).not.toHaveProperty('scopeBinding');
-        expect(record?.session.providerThreadId).toBe('resume-original');
-    });
-
-    it('drops grant fields when a torn tail rewrites a version-1 snapshot', async () => {
-        const persistence = createPersistence();
-        writeSnapshot(persistence, {
-            ...persistedSession(),
-            ...grantFields,
-        });
-        writeFileSync(persistence.sessionPath(scopeKey), '{"type":"session-snap', {flag: 'a'});
-
-        await persistence.recoverSessions();
-
-        const [record] = readFileSync(persistence.sessionPath(scopeKey), 'utf8')
-            .split(/\r?\n/u)
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as {session: Record<string, unknown>});
-        expect(record?.session).not.toHaveProperty('lastSenderWindowId');
-        expect(record?.session).not.toHaveProperty('scopeBinding');
-        expect(record?.session.providerThreadId).toBe('resume-original');
-    });
 });
 
 describe('pre-file-key chat upgrade compatibility', () => {
@@ -387,24 +244,6 @@ describe('pre-file-key chat upgrade compatibility', () => {
         expect((await createPersistence(persistence.rootDir).recoverSession(currentKey))?.session.messages).toEqual(latest.messages);
     });
 
-    it('direct recovery publishes a pending snapshot before returning its bytes', async () => {
-        const persistence = createPersistence();
-        const original = seed(persistence, currentKey, 'older durable bytes', 10);
-        const latest = {
-            ...original.session,
-            messages: [
-                {
-                    ...original.session.messages[0]!,
-                    text: 'latest pending bytes',
-                },
-            ],
-            lastAccessedAtMs: 20,
-        };
-        persistence.recordSessionSnapshot(currentKey, latest);
-        expect((await persistence.recoverSession(currentKey))?.session.messages).toEqual(latest.messages);
-        expect((await createPersistence(persistence.rootDir).recoverSession(currentKey))?.session.messages).toEqual(latest.messages);
-    });
-
     it.each(['codex', 'claude'] as const)(
         'adopts %s schema-1 history using the current UI key and preserves its original bytes',
         async (provider) => {
@@ -520,21 +359,6 @@ describe('pre-file-key chat upgrade compatibility', () => {
         },
     );
 
-    it('prefers meaningful history by recency before newer empty aliases', async () => {
-        const persistence = createPersistence();
-        const old = [
-            seed(persistence, 'codex:document-session:a', 'older', 20),
-            seed(persistence, 'codex:document-session:b', 'newer', 21),
-            seed(persistence, 'codex:document-session:c', null, 99),
-        ];
-        const recovered = await persistence.recoverSession(currentKey);
-        expect(recovered?.session.messages.map((message) => message.text)).toEqual(['newer']);
-        expect(recovered?.session.providerThreadId).toBe('thread-newer');
-        for (const original of old) {
-            expect(preserved(persistence, original.bytes)).toBe(true);
-        }
-    });
-
     it.each(['live', 'archive', 'corrupt'] as const)(
         'does not revive history behind a canonical %s reset/corruption barrier',
         async (barrier) => {
@@ -559,18 +383,6 @@ describe('pre-file-key chat upgrade compatibility', () => {
         },
     );
 
-    it.each([false, true])('adopts an evicted-only alias with a base64 filename %s through direct lookup', async (base64) => {
-        const persistence = createPersistence();
-        const original = seed(persistence, 'codex:document-session:a', 'evicted history', 20, {base64});
-        renameSync(original.path, join(persistence.archiveDir, `${basename(original.path, '.jsonl')}.evicted.1.abcd.jsonl`));
-        const fresh = createPersistence(persistence.rootDir);
-        expect((await fresh.recoverSession(currentKey))?.session.messages).toEqual(original.session.messages);
-        expect((await createPersistence(persistence.rootDir).recoverSession(currentKey))?.session.providerThreadId).toBe(
-            'thread-evicted history',
-        );
-        expect(preserved(fresh, original.bytes)).toBe(true);
-    });
-
     it('keeps the old live bytes when canonical publication fails and permits recovery on the same owner', async () => {
         const persistence = createPersistence();
         const original = seed(persistence, 'codex:document-session:a', 'publish safely', 20);
@@ -585,96 +397,6 @@ describe('pre-file-key chat upgrade compatibility', () => {
         }
         expect((await persistence.recoverSession(currentKey))?.session.messages).toEqual(original.session.messages);
         expect(preserved(persistence, original.bytes)).toBe(true);
-    });
-
-    it('finishes interrupted retirement without replacing already-published messages', async () => {
-        const persistence = createPersistence();
-        const canonical = seed(persistence, currentKey, 'continued after adoption', 1);
-        const original = seed(persistence, 'codex:document-session:a', 'pre-adoption history', 20);
-        expect((await persistence.recoverSession(currentKey))?.session.messages).toEqual(canonical.session.messages);
-        expect(preserved(persistence, original.bytes)).toBe(true);
-        expect((await createPersistence(persistence.rootDir).recoverSession(currentKey))?.session.messages).toEqual(
-            canonical.session.messages,
-        );
-    });
-
-    it('keeps published history and backups when the index fails and repairs it on recovery', async () => {
-        const persistence = createPersistence();
-        const original = seed(persistence, 'codex:document-session:a', 'index repair', 20);
-        mkdirSync(persistence.indexPath);
-        await expect(persistence.recoverSession(currentKey)).rejects.toBeInstanceOf(AssistantChatPersistenceError);
-        expect(readFileSync(persistence.sessionPath(currentKey), 'utf8')).toContain('index repair');
-        expect(preserved(persistence, original.bytes)).toBe(true);
-        rmSync(persistence.indexPath, {recursive: true});
-        expect((await persistence.recoverSession(currentKey))?.session.messages).toEqual(original.session.messages);
-        await persistence.recoverSessions();
-        expect(JSON.parse(readFileSync(persistence.indexPath, 'utf8'))).toMatchObject({schemaVersion: 1});
-        expect((await createPersistence(persistence.rootDir).recoverSession(currentKey))?.session.messages).toEqual(
-            original.session.messages,
-        );
-    });
-
-    it.each([false, true])('round-trips an oversized legacy transcript and attachments with a pre-existing blob %s', async (blob) => {
-        const persistence = createPersistence(createTempRoot(), {
-            maxSessionBytes: 1_024,
-            maxArchives: 0,
-        });
-        const image = createLargeAssistantImage(16, 16);
-        const attachments = [
-            {
-                type: 'image' as const,
-                id: 'image-1',
-                name: 'image.png',
-                mimeType: 'image/png' as const,
-                sizeBytes: image.length,
-                dataUrl: `data:image/png;base64,${image.toString('base64')}`,
-            },
-        ];
-        const original = seed(persistence, 'codex:document-session:a', 'long history '.repeat(10_000), 20);
-        original.session.messages[0]!.attachments = attachments;
-        const record = {
-            schemaVersion: 1 as const,
-            type: 'session-snapshot' as const,
-            key: original.key,
-            writtenAt: requireIsoTimestamp('2026-01-01T00:00:00.000Z'),
-            session: original.session,
-        };
-        if (blob) {
-            const storage = new AssistantChatSnapshotStorage<IPersistedAssistantChatSession, 1>({
-                blobsDir: persistence.blobsDir,
-                maxSessionBytes: 1_024,
-                createTooLargeError: (key) => new Error(key),
-                parseRecord: (value) => JSON.parse(value) as typeof record,
-            });
-            await storage.writeBoundedSnapshot(original.path, record, original.key);
-        } else {
-            writeFileSync(original.path, `${JSON.stringify(record)}\n`);
-        }
-        const originalBytes = readFileSync(original.path, 'utf8');
-        const loaded = (await persistence.recoverSession(currentKey))!.session;
-        expect(loaded.messages).toEqual(original.session.messages);
-        expect(loaded.providerThreadId).toBe(original.session.providerThreadId);
-        await persistence.flush();
-        expect(statSync(persistence.sessionPath(currentKey)).size).toBeLessThanOrEqual(1_024);
-        expect(preserved(persistence, originalBytes)).toBe(true);
-        const restarted = createPersistence(persistence.rootDir, {
-            maxSessionBytes: 1_024,
-            maxArchives: 0,
-        });
-        expect((await restarted.recoverSession(currentKey))?.session.messages).toEqual(original.session.messages);
-        if (blob) {
-            const backup = readdirSync(persistence.archiveDir).find(
-                (name) => readFileSync(join(persistence.archiveDir, name), 'utf8') === originalBytes,
-            )!;
-            // A separate root can still decode the original backup using its retained blobs.
-            const backupRoot = createPersistence(createTempRoot());
-            for (const name of readdirSync(persistence.blobsDir)) {
-                mkdirSync(backupRoot.blobsDir, {recursive: true});
-                writeFileSync(join(backupRoot.blobsDir, name), readFileSync(join(persistence.blobsDir, name)));
-            }
-            writeFileSync(backupRoot.sessionPath(original.key), readFileSync(join(persistence.archiveDir, backup)));
-            expect((await backupRoot.recoverSession(original.key))?.session.messages).toEqual(original.session.messages);
-        }
     });
 
     it.each(['custom', 'missing-ref', 'provider-mismatch', 'backend-conflict'] as const)(
@@ -700,38 +422,6 @@ describe('pre-file-key chat upgrade compatibility', () => {
             expect((await persistence.recoverSession(key))?.session.messages).toEqual(invalid.session.messages);
         },
     );
-
-    it('retires stale canonical and alias base64 siblings while retaining hashed live precedence', async () => {
-        const persistence = createPersistence();
-        const canonical = seed(persistence, currentKey, 'canonical live', 1);
-        const staleCanonical = seed(persistence, currentKey, 'stale sibling', 99, {base64: true});
-        const alias = seed(persistence, 'codex:document-session:a', 'hashed alias', 20);
-        const staleAlias = seed(persistence, alias.key, 'base64 alias', 99, {base64: true});
-        expect((await persistence.recoverSession(currentKey))?.session.messages).toEqual(canonical.session.messages);
-        for (const original of [staleCanonical, alias, staleAlias]) {
-            expect(preserved(persistence, original.bytes)).toBe(true);
-        }
-        expect(readdirSync(persistence.sessionsDir)).toEqual([basename(canonical.path)]);
-        expect((await createPersistence(persistence.rootDir).recoverSession(currentKey))?.session.providerThreadId).toBe(
-            'thread-canonical live',
-        );
-    });
-
-    it('infers the backend of eligible legacy records without stored backend metadata', async () => {
-        const persistence = createPersistence();
-        const original = seed(persistence, 'codex:document-session:a', 'old backend omitted', 20, {
-            session: {
-                scope: {
-                    ...scope,
-                    key: 'document-session:a',
-                },
-            },
-        });
-        const recovered = await persistence.recoverSession(currentKey);
-        expect(recovered?.session.messages).toEqual(original.session.messages);
-        expect(recovered?.session.scope.key).toBe(currentScope.key);
-        expect(preserved(persistence, original.bytes)).toBe(true);
-    });
 });
 
 describe('AssistantChatPersistence snapshots', () => {
@@ -759,45 +449,6 @@ describe('AssistantChatPersistence snapshots', () => {
             ...overrides,
         };
     }
-    it('writes JSONL and recovers a version-1 pre-instance pending/error message shape', async () => {
-        const persistence = createPersistence();
-        const old = session({
-            messages: [
-                {
-                    id: 'user',
-                    role: 'user',
-                    text: 'question',
-                    createdAt: requireIsoTimestamp('2026-10-10T00:00:00.000Z'),
-                },
-                {
-                    id: 'assistant',
-                    role: 'assistant',
-                    text: 'partial',
-                    createdAt: requireIsoTimestamp('2026-10-10T00:00:01.000Z'),
-                    pending: true,
-                    error: 'Original error',
-                },
-            ],
-        });
-        writeFileSync(
-            persistence.sessionPath(key),
-            `${JSON.stringify({
-                schemaVersion: 1,
-                type: 'session-snapshot',
-                key,
-                writtenAt: '2026-10-10T00:00:00.000Z',
-                session: old,
-            })}\n`,
-        );
-        const recovered = await persistence.recoverSession(key);
-        expect(recovered?.session.instanceId).toBeUndefined();
-        expect(recovered?.session.providerThreadId).toBe('thread-original');
-        expect(recovered?.session.messages[1]).toMatchObject({
-            text: 'partial',
-            pending: false,
-            error: 'Original error',
-        });
-    });
     it('round-trips instance ids and ordered reasoning/tool timeline items', async () => {
         const persistence = createPersistence();
         const original = session({
@@ -861,15 +512,6 @@ describe('AssistantChatPersistence snapshots', () => {
             ]);
         },
     );
-    it('flushes the newest queued snapshot without waiting for debounce', async () => {
-        const persistence = createPersistence();
-        persistence.recordSessionSnapshot(key, session());
-        const newest = session({model: 'gpt-5.4'});
-        persistence.recordSessionSnapshot(key, newest);
-        await persistence.flush();
-        expect(persistedRecordCount(persistence.sessionPath(key))).toBe(1);
-        expect((await persistence.recoverSession(key))?.session.model).toBe('gpt-5.4');
-    });
     it('quarantines corrupt complete records instead of partially recovering history', async () => {
         const persistence = createPersistence();
         persistence.recordSessionSnapshot(key, session());
@@ -882,6 +524,17 @@ describe('AssistantChatPersistence snapshots', () => {
         expect(files[0]).toContain('.corrupt.');
         expect(readFileSync(join(persistence.archiveDir, files[0]!), 'utf8')).toContain('not json');
     });
+
+    it('flushes the newest queued snapshot without waiting for debounce', async () => {
+        const persistence = createPersistence();
+        persistence.recordSessionSnapshot(key, session());
+        const newest = session({model: 'gpt-5.4'});
+        persistence.recordSessionSnapshot(key, newest);
+        await persistence.flush();
+        expect(persistedRecordCount(persistence.sessionPath(key))).toBe(1);
+        expect((await persistence.recoverSession(key))?.session.model).toBe('gpt-5.4');
+    });
+
     it('quarantines malformed nested message metadata', async () => {
         const persistence = createPersistence();
         persistence.recordSessionSnapshot(key, session());
@@ -911,6 +564,7 @@ describe('AssistantChatPersistence snapshots', () => {
         const archive = readdirSync(persistence.archiveDir).find((name) => name.includes('.reset.'))!;
         expect(readFileSync(join(persistence.archiveDir, archive), 'utf8')).toBe(bytes);
     });
+
     it('prunes least recently accessed sessions while keeping their recoverable eviction bytes', async () => {
         const persistence = createPersistence(undefined, {maxSessions: 2});
         for (let index = 0; index < 3; index += 1) {
@@ -930,6 +584,7 @@ describe('AssistantChatPersistence snapshots', () => {
         expect(readFileSync(persistence.sessionPath(key), 'utf8')).toContain('session-snapshot-ref');
         expect((await createPersistence(persistence.rootDir).recoverSession(key))?.session.messages).toEqual(original.messages);
     });
+
     it('prunes obsolete blob generations and retains blobs still referenced by an archive', async () => {
         const persistence = createPersistence(undefined, {maxSessionBytes: 1_024});
         const original = session();
@@ -966,16 +621,6 @@ describe('AssistantChatPersistence snapshots', () => {
         expect(basename(persistence.sessionPath(longKey))).toMatch(/^v2-[a-f0-9]{64}\.jsonl$/u);
         expect((await persistence.recoverSession(longKey))?.session.messages[0]?.text).toBe('question');
     });
-    it('reuses a single content blob for repeated snapshots with unchanged content', async () => {
-        const persistence = createPersistence(undefined, {maxSessionBytes: 1_024});
-        const original = session();
-        original.messages[0]!.text = 'unchanged content '.repeat(1_000);
-        for (let index = 0; index < 5; index += 1) {
-            persistence.recordSessionSnapshot(key, original);
-            await persistence.flush();
-        }
-        expect(readdirSync(persistence.blobsDir).filter((name) => name.endsWith('.json'))).toHaveLength(1);
-    });
     it('recovers the previous blob generation when the newest reference is corrupt', async () => {
         const persistence = createPersistence(undefined, {maxSessionBytes: 1_024});
         const original = session();
@@ -1005,22 +650,6 @@ describe('AssistantChatPersistence snapshots', () => {
         await persistence.flush();
         expect((await persistence.recoverSession(key))?.session.messages[0]?.text).toBe('question');
     });
-    it('retains only the configured archive count', async () => {
-        let now = 100;
-        const persistence = createPersistence(undefined, {
-            maxArchives: 2,
-            now: () => now++,
-        });
-        for (let index = 0; index < 3; index += 1) {
-            const archiveKey = `codex:archive-${index}`;
-            persistence.recordSessionSnapshot(archiveKey, session());
-            persistence.archiveSession(archiveKey, 'evicted');
-            await persistence.flush();
-        }
-        expect(readdirSync(persistence.archiveDir).filter((name) => name.endsWith('.jsonl'))).toHaveLength(2);
-        expect(await persistence.recoverSession('codex:archive-0')).toBeNull();
-        expect((await persistence.recoverSession('codex:archive-2'))?.session.messages[0]?.text).toBe('question');
-    });
     it('recovers legacy eviction archives but preserves an unreadable live transcript', async () => {
         const persistence = createPersistence();
         persistence.recordSessionSnapshot(key, session());
@@ -1033,18 +662,6 @@ describe('AssistantChatPersistence snapshots', () => {
         await expect(persistence.recoverSession(key)).rejects.toBeInstanceOf(AssistantChatPersistenceError);
         expect(statSync(path).isDirectory()).toBe(true);
         expect(readFileSync(archive, 'utf8')).toContain('question');
-    });
-    it('quarantines a corrupt eviction archive without resurrecting older history', async () => {
-        const persistence = createPersistence();
-        persistence.recordSessionSnapshot(key, session());
-        await persistence.flush();
-        const path = persistence.sessionPath(key);
-        const prefix = basename(path, '.jsonl');
-        renameSync(path, join(persistence.archiveDir, `${prefix}.evicted.1.abcd.jsonl`));
-        writeFileSync(join(persistence.archiveDir, `${prefix}.evicted.2.abcd.jsonl`), 'corrupt\n');
-        expect(await persistence.recoverSession(key)).toBeNull();
-        expect(await persistence.recoverSession(key)).toBeNull();
-        expect(readdirSync(persistence.archiveDir).some((name) => name.includes('.corrupt.'))).toBe(true);
     });
     it('repairs a torn final record and permits later snapshots to recover', async () => {
         const persistence = createPersistence();

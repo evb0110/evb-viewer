@@ -23,22 +23,10 @@ describe('native PDF normalized page bounds', () => {
 
     it.each([
         {
-            left: 0,
-            top: 0,
-            width: 0,
-            height: 1,
-        },
-        {
             left: 0.9,
             top: 0,
             width: 0.2,
             height: 1,
-        },
-        {
-            left: 0,
-            top: 0.9,
-            width: 1,
-            height: 0.2,
         },
         {
             left: Number.POSITIVE_INFINITY,

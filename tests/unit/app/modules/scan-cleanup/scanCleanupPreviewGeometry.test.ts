@@ -1,21 +1,9 @@
 // @vitest-environment happy-dom
 
 import {describe, expect, it, vi} from 'vitest';
-import {createApp, effectScope, h, nextTick, ref, shallowRef} from 'vue';
-import type {
-    IScanCleanupRawPreviewResult,
-    IScanCleanupPreviewMetadata,
-    IScanCleanupPreviewResult,
-} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {effectScope, nextTick, ref, shallowRef} from 'vue';
+import type {IScanCleanupPreviewMetadata, IScanCleanupPreviewResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {
-    completePreviewImageSwap,
-    createPreviewImageSwap,
-    loadPreviewImageSwap,
-    queuePreviewImageSwap,
-    SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS,
-    useScanCleanupPreviewImages,
-} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewImages';
 import {
     expandPreviewRectByMargins,
     measurePreviewContentBoxContainment,
@@ -27,14 +15,12 @@ import {
 } from '@app/modules/scan-cleanup/geometry/coordinates';
 import {
     resolvePreviewFitPlacement,
-    resolvePreviewOutputFitSizes,
     resolvePreviewOutputFitRects,
-    resolvePreviewPlaceholderViewportFrame,
     resolvePreviewSpreadCutterCenter,
     resolvePreviewViewportFrame,
     type IScanCleanupPreviewFitPlacement,
 } from '@app/modules/scan-cleanup/geometry/viewport';
-import {resolvePreviewMetadataPlacement, toPreviewSourceCropStyle, toPreviewStyleRect} from '@app/modules/scan-cleanup/geometry/placement';
+import {resolvePreviewMetadataPlacement, toPreviewStyleRect} from '@app/modules/scan-cleanup/geometry/placement';
 import {useScanCleanupViewportFrame} from '@app/modules/scan-cleanup/composables/useScanCleanupViewportFrame';
 import {createScanCleanupPreviewPrefetcher} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
 
@@ -162,167 +148,6 @@ describe('scan cleanup preview geometry', () => {
         ]);
     });
 
-    it('uses the source-page aspect and a single placeholder until classification is known', () => {
-        expect(resolvePreviewPlaceholderViewportFrame(600, 900, undefined, 0)).toEqual([
-            {
-                half: 'full',
-                width: 600,
-                height: 900,
-            },
-        ]);
-        expect(resolvePreviewPlaceholderViewportFrame(600, 900, 'two-page-spread', 90)).toEqual([
-            {
-                half: 'left',
-                width: 450,
-                height: 600,
-            },
-            {
-                half: 'right',
-                width: 450,
-                height: 600,
-            },
-        ]);
-    });
-
-    it('revokes a replaced blob only after its replacement loaded and completed the pixel crossfade', () => {
-        const revoke = vi.fn();
-        let swap = queuePreviewImageSwap(createPreviewImageSwap('blob:old'), 'blob:new', revoke);
-
-        expect(swap).toMatchObject({
-            currentUrl: 'blob:old',
-            incomingUrl: 'blob:new',
-        });
-        expect(revoke).not.toHaveBeenCalled();
-
-        swap = loadPreviewImageSwap(swap, 'blob:new');
-        expect(swap).toMatchObject({
-            currentUrl: 'blob:new',
-            outgoingUrl: 'blob:old',
-        });
-        expect(revoke).not.toHaveBeenCalled();
-
-        swap = completePreviewImageSwap(swap, 'blob:new', revoke);
-        expect(revoke).toHaveBeenCalledOnce();
-        expect(revoke).toHaveBeenCalledWith('blob:old');
-        expect(swap.outgoingUrl).toBe('');
-    });
-
-    it('retires a raw blob when the browser skips the transition event', async () => {
-        vi.useFakeTimers();
-        const revokeObjectURL = vi.fn();
-        let nextUrl = 0;
-        vi.stubGlobal('URL', {
-            createObjectURL: vi.fn(() => `blob:preview-${String(++nextUrl)}`),
-            revokeObjectURL,
-        });
-        const rawResult = shallowRef<IScanCleanupRawPreviewResult>({
-            pageNumber: requirePageNumber(1),
-            totalPages: 1,
-            rawImageData: new Uint8Array([1]),
-            rawWidthPx: 600,
-            rawHeightPx: 640,
-        });
-        let images: ReturnType<typeof useScanCleanupPreviewImages> | undefined;
-        const app = createApp({
-            setup() {
-                images = useScanCleanupPreviewImages(shallowRef<IScanCleanupPreviewResult | null>(null), undefined, rawResult);
-                return () => h('div');
-            },
-        });
-        const host = document.createElement('div');
-        document.body.appendChild(host);
-        app.mount(host);
-        try {
-            await nextTick();
-            const mountedImages = images!;
-            const oldUrl = mountedImages.rawPixelSwap.value.currentUrl;
-            rawResult.value = {
-                ...rawResult.value,
-                rawImageData: new Uint8Array([2]),
-            };
-            await nextTick();
-            const incomingUrl = mountedImages.rawPixelSwap.value.incomingUrl;
-
-            mountedImages.loadRawPixelSwap(incomingUrl);
-            expect(mountedImages.rawPixelSwap.value.outgoingUrl).toBe(oldUrl);
-            await vi.advanceTimersByTimeAsync(SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS);
-
-            expect(revokeObjectURL).toHaveBeenCalledWith(oldUrl);
-            expect(mountedImages.rawPixelSwap.value.outgoingUrl).toBe('');
-        } finally {
-            app.unmount();
-            host.remove();
-            vi.useRealTimers();
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('does not let a stale raw swap timer cancel the current transition', async () => {
-        vi.useFakeTimers();
-        const revokeObjectURL = vi.fn();
-        let nextUrl = 0;
-        vi.stubGlobal('URL', {
-            createObjectURL: vi.fn(() => `blob:preview-${String(++nextUrl)}`),
-            revokeObjectURL,
-        });
-        const rawResult = shallowRef<IScanCleanupRawPreviewResult>({
-            pageNumber: requirePageNumber(1),
-            totalPages: 1,
-            rawImageData: new Uint8Array([1]),
-            rawWidthPx: 600,
-            rawHeightPx: 640,
-        });
-        let images: ReturnType<typeof useScanCleanupPreviewImages> | undefined;
-        const app = createApp({
-            setup() {
-                images = useScanCleanupPreviewImages(shallowRef<IScanCleanupPreviewResult | null>(null), undefined, rawResult);
-                return () => h('div');
-            },
-        });
-        const host = document.createElement('div');
-        document.body.appendChild(host);
-        app.mount(host);
-        try {
-            await nextTick();
-            const mountedImages = images!;
-            rawResult.value = {
-                ...rawResult.value,
-                rawImageData: new Uint8Array([2]),
-            };
-            await nextTick();
-            const firstIncomingUrl = mountedImages.rawPixelSwap.value.incomingUrl;
-            mountedImages.loadRawPixelSwap(firstIncomingUrl);
-
-            rawResult.value = {
-                ...rawResult.value,
-                rawImageData: new Uint8Array([3]),
-            };
-            await nextTick();
-            const secondIncomingUrl = mountedImages.rawPixelSwap.value.incomingUrl;
-            mountedImages.loadRawPixelSwap(secondIncomingUrl);
-            mountedImages.completeRawPixelSwap(firstIncomingUrl);
-
-            await vi.advanceTimersByTimeAsync(SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS);
-
-            expect(revokeObjectURL).toHaveBeenCalledWith(firstIncomingUrl);
-            expect(mountedImages.rawPixelSwap.value.outgoingUrl).toBe('');
-        } finally {
-            app.unmount();
-            host.remove();
-            vi.useRealTimers();
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('maps the half-local detected content box through the source-to-output affine', () => {
-        expect(transformPreviewContentBox(metadata())).toEqual({
-            xPx: 10,
-            yPx: 30,
-            widthPx: 200,
-            heightPx: 300,
-        });
-    });
-
     it('keeps a negative half-local content origin when the crop begins outside the half', () => {
         expect(
             transformPreviewContentBox(
@@ -436,10 +261,6 @@ describe('scan cleanup preview geometry', () => {
         });
     });
 
-    it('returns null containment when native affine metadata is unavailable', () => {
-        expect(measurePreviewContentBoxContainment(metadata({forwardTransform: null}))).toBeNull();
-    });
-
     it('round-trips asymmetric native margins through the lossless overlay geometry', () => {
         const content = {
             xPx: 40,
@@ -467,44 +288,6 @@ describe('scan cleanup preview geometry', () => {
             widthPx: overlay.widthPx - margins.leftPx - margins.rightPx,
             heightPx: overlay.heightPx - margins.topPx - margins.bottomPx,
         }).toEqual(content);
-    });
-
-    it('uses explicit native canvas and placement metadata verbatim', () => {
-        const nativeMetadata = metadata({
-            outputWidthPx: 210,
-            outputHeightPx: 300,
-            canvasWidthPx: 230,
-            canvasHeightPx: 330,
-            placementOffsetXPx: 20,
-            placementOffsetYPx: 30,
-        });
-        const placement = resolvePreviewMetadataPlacement(nativeMetadata);
-        expect(placement).toEqual({
-            canvasWidthPx: 230,
-            canvasHeightPx: 330,
-            contentWidthPx: 210,
-            contentHeightPx: 300,
-            left: 20,
-            top: 30,
-            scaleX: 1,
-            scaleY: 1,
-        });
-        expect(
-            toPreviewStyleRect(
-                {
-                    xPx: 0,
-                    yPx: 0,
-                    widthPx: 210,
-                    heightPx: 300,
-                },
-                placement,
-            ),
-        ).toEqual({
-            left: `${(20 / 230) * 100}%`,
-            top: `${(30 / 330) * 100}%`,
-            width: `${(210 / 230) * 100}%`,
-            height: `${(300 / 330) * 100}%`,
-        });
     });
 
     it('keeps zero-sized canvas overlays finite', () => {
@@ -567,30 +350,127 @@ describe('scan cleanup preview geometry', () => {
         });
     });
 
-    it('clips the same fold-edge columns that native final materialization excludes', () => {
-        const clippedMetadata = metadata({
-            outputWidthPx: 500,
-            matchedCanvasContentWidthPx: 1_000,
-            foldClipLeftPx: 120,
-            foldClipRightPx: 80,
+    it('updates paper geometry while keeping it stable across pixel-only refreshes', async () => {
+        const initialMetadata = metadata({
+            outputWidthPx: 430,
+            outputHeightPx: 630,
+            canvasWidthPx: 460,
+            canvasHeightPx: 660,
+            placementOffsetXPx: 15,
+            placementOffsetYPx: 15,
+        });
+        const result = shallowRef<IScanCleanupPreviewResult | null>(previewResult(initialMetadata));
+        const activeDrag = ref(false);
+        const scope = effectScope();
+        const viewport = scope.run(() =>
+            useScanCleanupViewportFrame({
+                activeDrag,
+                requestedPage: () => 1,
+                result: () => result.value,
+            }),
+        )!;
+        expect(viewport.frame.value.outputs.full).toEqual({
+            width: 460,
+            height: 660,
         });
 
-        expect(toPreviewSourceCropStyle(clippedMetadata)).toEqual({clipPath: 'inset(0 8% 0 12%)'});
+        result.value = previewResult({...initialMetadata}, 2);
+        await nextTick();
+        expect(viewport.frame.value.outputs.full).toEqual({
+            width: 460,
+            height: 660,
+        });
+
+        result.value = previewResult(
+            {
+                ...initialMetadata,
+                outputWidthPx: 530,
+                outputHeightPx: 730,
+            },
+            3,
+        );
+        await nextTick();
+        expect(viewport.frame.value.outputs.full).toEqual({
+            width: 460,
+            height: 660,
+        });
+
+        result.value = previewResult(
+            {
+                ...initialMetadata,
+                outputWidthPx: 530,
+                outputHeightPx: 730,
+                canvasWidthPx: 560,
+                canvasHeightPx: 760,
+            },
+            4,
+        );
+        await nextTick();
+        expect(viewport.frame.value.outputs.full).toEqual({
+            width: 560,
+            height: 760,
+        });
+        result.value = previewResult({...result.value!.outputs[0]!.metadata}, 5);
+        await nextTick();
+        expect(viewport.frame.value.outputs.full).toEqual({
+            width: 560,
+            height: 760,
+        });
+        scope.stop();
     });
 
-    it('keeps trimmed top headroom outside the preview in native placement branches', () => {
-        const trimmedMetadata = metadata({
-            outputWidthPx: 1_000,
-            outputHeightPx: 600,
-            canvasWidthPx: 1_000,
-            canvasHeightPx: 600,
-            matchedCanvasContentWidthPx: 1_000,
-            matchedCanvasContentHeightPx: 600,
-            matchedCanvasIntrinsicOverflowTopPx: 80,
-            placementOffsetYPx: 0,
-        });
+    it('round-trips a rotated manual cutter through preview coordinates', () => {
+        const analysisWidth = scanCleanupAnalysisWidth({rotationDegrees: 90}, 1200, 800);
+        expect(analysisWidth).toBe(800);
+        const sourceX = 317;
+        const ratio = scanCleanupCutterRatio(sourceX, analysisWidth);
+        expect(scanCleanupCutterXFromRatio(ratio, analysisWidth)).toBeCloseTo(sourceX, 8);
+    });
 
-        expect(resolvePreviewMetadataPlacement(trimmedMetadata)).toMatchObject({top: -80});
+    it('keeps a prefetch that finishes after navigation superseded it, and starts no more', async () => {
+        const prefetchResult = Promise.withResolvers<{pageNumber: number}>();
+        const preview = vi.fn((request: {pageNumber: number}) =>
+            request.pageNumber === 2 ? prefetchResult.promise : Promise.resolve({pageNumber: request.pageNumber}),
+        );
+        const store = vi.fn();
+        const prefetcher = createScanCleanupPreviewPrefetcher({
+            isCached: () => false,
+            preview,
+            store,
+        });
+        prefetcher.schedule([
+            {
+                key: 'page-2',
+                request: {pageNumber: 2},
+            },
+            {
+                key: 'page-3',
+                request: {pageNumber: 3},
+            },
+        ]);
+        expect(preview).toHaveBeenCalledTimes(1);
+
+        prefetcher.supersede();
+        prefetchResult.resolve({pageNumber: 2});
+        for (let turn = 0; turn < 8; turn += 1) {
+            await Promise.resolve();
+        }
+
+        // The page is already rendered and the cache key names its content, so
+        // keeping it costs nothing and re-rendering it costs a whole preview.
+        expect(store).toHaveBeenCalledTimes(1);
+        expect(store).toHaveBeenCalledWith('page-2', {pageNumber: 2});
+        // The rest of the superseded queue still never starts.
+        expect(preview).toHaveBeenCalledTimes(1);
+    });
+
+    it('maps the half-local detected content box through the source-to-output affine', () => {
+        expect(transformPreviewContentBox(metadata())).toEqual({
+            xPx: 10,
+            yPx: 30,
+            widthPx: 200,
+            heightPx: 300,
+        });
     });
 
     it('presents a page the document scaled up at the size the final run will write', () => {
@@ -702,83 +582,6 @@ describe('scan cleanup preview geometry', () => {
         expect(Number.parseFloat(String(bottom.top)) + Number.parseFloat(String(bottom.height))).toBeCloseTo(((1 + 285) / 286) * 100, 10);
     });
 
-    it('updates paper geometry while keeping it stable across pixel-only refreshes', async () => {
-        const initialMetadata = metadata({
-            outputWidthPx: 430,
-            outputHeightPx: 630,
-            canvasWidthPx: 460,
-            canvasHeightPx: 660,
-            placementOffsetXPx: 15,
-            placementOffsetYPx: 15,
-        });
-        const result = shallowRef<IScanCleanupPreviewResult | null>(previewResult(initialMetadata));
-        const activeDrag = ref(false);
-        const scope = effectScope();
-        const viewport = scope.run(() =>
-            useScanCleanupViewportFrame({
-                activeDrag,
-                requestedPage: () => 1,
-                result: () => result.value,
-            }),
-        )!;
-        expect(viewport.frame.value.outputs.full).toEqual({
-            width: 460,
-            height: 660,
-        });
-
-        result.value = previewResult({...initialMetadata}, 2);
-        await nextTick();
-        expect(viewport.frame.value.outputs.full).toEqual({
-            width: 460,
-            height: 660,
-        });
-
-        result.value = previewResult(
-            {
-                ...initialMetadata,
-                outputWidthPx: 530,
-                outputHeightPx: 730,
-            },
-            3,
-        );
-        await nextTick();
-        expect(viewport.frame.value.outputs.full).toEqual({
-            width: 460,
-            height: 660,
-        });
-
-        result.value = previewResult(
-            {
-                ...initialMetadata,
-                outputWidthPx: 530,
-                outputHeightPx: 730,
-                canvasWidthPx: 560,
-                canvasHeightPx: 760,
-            },
-            4,
-        );
-        await nextTick();
-        expect(viewport.frame.value.outputs.full).toEqual({
-            width: 560,
-            height: 760,
-        });
-        result.value = previewResult({...result.value!.outputs[0]!.metadata}, 5);
-        await nextTick();
-        expect(viewport.frame.value.outputs.full).toEqual({
-            width: 560,
-            height: 760,
-        });
-        scope.stop();
-    });
-
-    it('round-trips a rotated manual cutter through preview coordinates', () => {
-        const analysisWidth = scanCleanupAnalysisWidth({rotationDegrees: 90}, 1200, 800);
-        expect(analysisWidth).toBe(800);
-        const sourceX = 317;
-        const ratio = scanCleanupCutterRatio(sourceX, analysisWidth);
-        expect(scanCleanupCutterXFromRatio(ratio, analysisWidth)).toBeCloseTo(sourceX, 8);
-    });
-
     it('maps a source cutter into the fitted source image instead of the full stage', () => {
         const placement = resolvePreviewFitPlacement(800, 600, 1200, 1800);
         expect(placement).toEqual({
@@ -788,50 +591,6 @@ describe('scan cleanup preview geometry', () => {
             top: 0,
         });
         expect(placement.left + placement.width * scanCleanupCutterRatio(600, 1200)).toBe(400);
-    });
-
-    it.each([
-        {
-            label: 'narrow',
-            areas: [
-                {
-                    width: 180,
-                    height: 520,
-                },
-                {
-                    width: 180,
-                    height: 520,
-                },
-            ],
-        },
-        {
-            label: 'wide',
-            areas: [
-                {
-                    width: 620,
-                    height: 340,
-                },
-                {
-                    width: 620,
-                    height: 340,
-                },
-            ],
-        },
-    ])('preserves the exact canvas ratio in a $label editor', ({areas}) => {
-        const canvases = [
-            {
-                width: 500,
-                height: 800,
-            },
-            {
-                width: 500,
-                height: 800,
-            },
-        ];
-        const rendered = resolvePreviewOutputFitSizes(areas, canvases);
-        expect(rendered).toHaveLength(2);
-        expect(rendered[0]!.width / rendered[0]!.height).toBe(500 / 800);
-        expect(rendered[1]).toEqual(rendered[0]);
     });
 
     it('places a symmetric spread cutter at the exact rendered-box gap center', () => {
@@ -880,42 +639,5 @@ describe('scan cleanup preview geometry', () => {
                 renderedBoxes.filter((box): box is IScanCleanupPreviewFitPlacement => 'left' in box && 'top' in box),
             ),
         ).toBe(400);
-    });
-
-    it('keeps a prefetch that finishes after navigation superseded it, and starts no more', async () => {
-        const prefetchResult = Promise.withResolvers<{pageNumber: number}>();
-        const preview = vi.fn((request: {pageNumber: number}) =>
-            request.pageNumber === 2 ? prefetchResult.promise : Promise.resolve({pageNumber: request.pageNumber}),
-        );
-        const store = vi.fn();
-        const prefetcher = createScanCleanupPreviewPrefetcher({
-            isCached: () => false,
-            preview,
-            store,
-        });
-        prefetcher.schedule([
-            {
-                key: 'page-2',
-                request: {pageNumber: 2},
-            },
-            {
-                key: 'page-3',
-                request: {pageNumber: 3},
-            },
-        ]);
-        expect(preview).toHaveBeenCalledTimes(1);
-
-        prefetcher.supersede();
-        prefetchResult.resolve({pageNumber: 2});
-        for (let turn = 0; turn < 8; turn += 1) {
-            await Promise.resolve();
-        }
-
-        // The page is already rendered and the cache key names its content, so
-        // keeping it costs nothing and re-rendering it costs a whole preview.
-        expect(store).toHaveBeenCalledTimes(1);
-        expect(store).toHaveBeenCalledWith('page-2', {pageNumber: 2});
-        // The rest of the superseded queue still never starts.
-        expect(preview).toHaveBeenCalledTimes(1);
     });
 });

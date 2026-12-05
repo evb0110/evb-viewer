@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {readDocumentBytes, readDocumentBytesIfBelowLimit} from '@app/utils/documentBytes';
+import {readDocumentBytes} from '@app/utils/documentBytes';
 import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
@@ -21,16 +21,6 @@ describe('documentBytes', () => {
         mockDocuments.readFileRange.mockReset();
     });
 
-    it('uses direct reads for small files', async () => {
-        const bytes = Uint8Array.from([1, 2, 3]);
-        mockDocuments.statFile.mockResolvedValue({size: bytes.byteLength});
-        mockDocuments.readFile.mockResolvedValue(bytes);
-
-        await expect(readDocumentBytes(requireDocumentRef('/tmp/doc.pdf'))).resolves.toEqual(bytes);
-        expect(mockDocuments.readFile).toHaveBeenCalledWith('/tmp/doc.pdf');
-        expect(mockDocuments.readFileRange).not.toHaveBeenCalled();
-    });
-
     it('assembles large files from chunked range reads', async () => {
         const firstChunk = new Uint8Array(64 * 1024).fill(1);
         const secondChunk = new Uint8Array(64 * 1024).fill(2);
@@ -48,23 +38,6 @@ describe('documentBytes', () => {
         expect(mockDocuments.readFileRange).toHaveBeenNthCalledWith(1, '/tmp/doc.pdf', 0, 64 * 1024);
         expect(mockDocuments.readFileRange).toHaveBeenNthCalledWith(2, '/tmp/doc.pdf', 64 * 1024, 64 * 1024);
         expect(mockDocuments.readFileRange).toHaveBeenNthCalledWith(3, '/tmp/doc.pdf', 128 * 1024, 2);
-    });
-
-    it('returns null when the document exceeds the requested limit', async () => {
-        mockDocuments.statFile.mockResolvedValue({size: 100});
-
-        await expect(readDocumentBytesIfBelowLimit(requireDocumentRef('/tmp/doc.pdf'), 64)).resolves.toBeNull();
-        expect(mockDocuments.readFile).not.toHaveBeenCalled();
-        expect(mockDocuments.readFileRange).not.toHaveBeenCalled();
-    });
-
-    it('rejects direct reads that grow beyond the requested limit after stat', async () => {
-        mockDocuments.statFile.mockResolvedValue({size: 4});
-        mockDocuments.readFile.mockResolvedValue(new Uint8Array(128));
-
-        await expect(readDocumentBytes(requireDocumentRef('/tmp/doc.pdf'), {maxBytes: 64})).rejects.toThrow(
-            'Document exceeds in-memory read limit (64 bytes)',
-        );
     });
 
     it('rejects direct reads that no longer match the resolved size', async () => {

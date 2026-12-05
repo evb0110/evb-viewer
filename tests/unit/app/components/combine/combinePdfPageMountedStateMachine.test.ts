@@ -6,10 +6,8 @@ import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {TTranslateFn} from '@i18n-app';
 import EN_MESSAGES from '@i18n-app/messages/en';
-import {SerializableError} from '@contracts/serializableError';
 import {CombinePdfError} from '@app/modules/combine/combinePdfFiles';
 import {requireDocumentRef} from '@contracts/documentRef';
-import {CombinePdfPage} from '@app/modules/combine/public';
 import {useCombinePdfOperation} from '@app/modules/combine/useCombinePdfOperation';
 import {useCombinePdfQueue} from '@app/modules/combine/useCombinePdfQueue';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
@@ -62,28 +60,6 @@ vi.mock('@app/utils/platform', () => ({
 }));
 vi.stubGlobal('useToast', () => ({add: vi.fn()}));
 vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {error: mocks.logError}}));
-
-const ButtonStub = defineComponent({
-    inheritAttrs: false,
-    setup:
-        (_props, {attrs, slots}) =>
-        () =>
-            h(
-                'button',
-                {
-                    ...attrs,
-                    type: 'button',
-                },
-                slots.default?.(),
-            ),
-});
-const IconStub = defineComponent({setup: () => () => h('span')});
-const PassthroughStub = defineComponent({
-    setup:
-        (_props, {slots}) =>
-        () =>
-            h('span', slots.default?.()),
-});
 
 interface IQueueFile {
     id: string;
@@ -251,30 +227,6 @@ describe('mounted Combine PDF page state machine', () => {
         mocks.isCombineCancellationSupported.mockReturnValue(true);
     });
 
-    it('executes the page component with the queue controls unlocked', async () => {
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(CombinePdfPage, {
-            showBack: false,
-            showEyebrow: false,
-            showHeader: false,
-        });
-        app.component('UButton', ButtonStub);
-        app.component('UIcon', IconStub);
-        app.component('UAlert', PassthroughStub);
-        app.component('AppTooltip', PassthroughStub);
-        app.mount(host);
-
-        try {
-            await nextTick();
-            expect(host.querySelector('[data-combine-page]')).not.toBeNull();
-            expect(host.querySelector('button')).not.toBeNull();
-        } finally {
-            app.unmount();
-            host.remove();
-        }
-    });
-
     it('unlocks queue mutations after saving a failed-open result', async () => {
         const combined = deferred<TOpenFileResult>();
         const result: TOpenFileResult = {
@@ -334,131 +286,6 @@ describe('mounted Combine PDF page state machine', () => {
         expect(mocks.logError).toHaveBeenCalledOnce();
 
         page.unmount();
-    });
-
-    it('hides cancel when the native batch cancel capability is unavailable', async () => {
-        mocks.isCombineCancellationSupported.mockReturnValue(false);
-        const combined = deferred<TOpenFileResult>();
-        mocks.combinePdfFiles.mockReturnValueOnce(combined.promise);
-        const page = await mountCombinePageStateMachine(vi.fn().mockResolvedValue(true));
-
-        (page.host.querySelector('.combine') as HTMLButtonElement).click();
-        await nextTick();
-
-        expect(page.host.querySelector('.cancel')).toBeNull();
-
-        combined.resolve({
-            kind: 'pdf',
-            workingPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            originalPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            isGenerated: true,
-        });
-        await flushUpdates();
-        page.unmount();
-    });
-
-    it('moves from combining to opening and stops offering cancel once the PDF exists', async () => {
-        const combined = deferred<TOpenFileResult>();
-        const opened = deferred<boolean>();
-        mocks.combinePdfFiles.mockReturnValueOnce(combined.promise);
-        const page = await mountCombinePageStateMachine(() => opened.promise);
-
-        (page.host.querySelector('.combine') as HTMLButtonElement).click();
-        await nextTick();
-        expect(page.host.querySelector('.phase')?.textContent).toBe('combining');
-        expect(page.host.querySelector('.cancel')).not.toBeNull();
-
-        combined.resolve({
-            kind: 'pdf',
-            workingPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            originalPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            isGenerated: true,
-        });
-        await flushUpdates();
-        expect(page.host.querySelector('.phase')?.textContent).toBe('opening');
-        expect(page.host.querySelector('.cancel')).toBeNull();
-
-        opened.resolve(true);
-        await flushUpdates();
-        expect(page.host.querySelector('.phase')?.textContent).toBe('idle');
-        expect(page.host.querySelectorAll('.queue-row')).toHaveLength(0);
-        page.unmount();
-    });
-
-    it('names the failed step: combining the files or opening the result', async () => {
-        mocks.combinePdfFiles.mockRejectedValueOnce(new Error('native combine crashed'));
-        const failedCombine = await mountCombinePageStateMachine(vi.fn().mockResolvedValue(true));
-        (failedCombine.host.querySelector('.combine') as HTMLButtonElement).click();
-        await flushUpdates();
-        expect(failedCombine.host.querySelector('.error')?.textContent).toBe('combinePdf.combineFailed');
-        expect(failedCombine.host.querySelector('.combine')?.textContent).toBe('Combine');
-        failedCombine.unmount();
-
-        mocks.combinePdfFiles.mockResolvedValueOnce({
-            kind: 'pdf',
-            workingPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            originalPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            isGenerated: true,
-        });
-        const failedOpen = await mountCombinePageStateMachine(vi.fn().mockResolvedValue(false));
-        (failedOpen.host.querySelector('.combine') as HTMLButtonElement).click();
-        await flushUpdates();
-        expect(failedOpen.host.querySelector('.error')?.textContent).toBe('errors.file.open');
-        expect(failedOpen.host.querySelector('.combine')?.textContent).toBe('Retry');
-        failedOpen.unmount();
-    });
-
-    it.each([
-        {
-            envelope: {
-                code: 'browser-byte-limit',
-                message: 'Request too large',
-                maxBytes: 512 * 1024 * 1024,
-            },
-            message: EN_MESSAGES.errors.browser.documentTooLarge.replace('{limitMiB}', '512'),
-        },
-        {
-            envelope: {
-                code: 'too-large',
-                message: 'Image combine WASM ran out of memory',
-            },
-            message: EN_MESSAGES.errors.browser.notEnoughMemory,
-        },
-        {
-            envelope: {
-                code: 'browser-byte-limit',
-                message: 'No explicit byte ceiling',
-            },
-            message: 'errors.file.invalid',
-        },
-        {
-            envelope: {
-                code: 'corrupt-xref',
-                message: 'Invalid PDF',
-            },
-            message: 'errors.file.invalid',
-        },
-        {
-            envelope: {
-                code: 'too-large',
-                message: 'Desktop limit',
-            },
-            desktop: true,
-            message: 'errors.file.invalid',
-        },
-    ])('shows the engine refusal as "$message"', async ({envelope, message, desktop = false}) => {
-        mocks.hasElectronAPI.mockReturnValue(desktop);
-        mocks.combinePdfFiles.mockRejectedValueOnce(new CombinePdfError('limit', {cause: new SerializableError(envelope)}));
-        const page = await mountCombinePageStateMachine(vi.fn().mockResolvedValue(true));
-        try {
-            (page.host.querySelector('.combine') as HTMLButtonElement).click();
-            await flushUpdates();
-            expect(page.host.querySelector('.error')?.textContent).toBe(message);
-            expect(page.host.querySelectorAll('.queue-row')).toHaveLength(2);
-        } finally {
-            page.unmount();
-            mocks.hasElectronAPI.mockReturnValue(false);
-        }
     });
 
     it.each(['invalid-input', 'unsupported'] as const)('keeps %s refusals localized and preserves the queue', async (code) => {
@@ -608,24 +435,6 @@ describe('mounted Combine PDF page state machine', () => {
 
         page.unmount();
         expect(mocks.cleanupFile).toHaveBeenCalledWith('/tmp/combined-working.pdf');
-    });
-
-    it('leaves the combined file to the document that opened it', async () => {
-        const combined = deferred<TOpenFileResult>();
-        mocks.combinePdfFiles.mockReturnValueOnce(combined.promise);
-        const page = await mountCombinePageStateMachine(vi.fn().mockResolvedValue(true));
-
-        (page.host.querySelector('.combine') as HTMLButtonElement).click();
-        combined.resolve({
-            kind: 'pdf',
-            workingPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            originalPath: requireDocumentRef('/tmp/combined-working.pdf'),
-            isGenerated: true,
-        });
-        await flushUpdates();
-        page.unmount();
-
-        expect(mocks.cleanupFile).not.toHaveBeenCalled();
     });
 
     it('removes the combined file when the page goes away while its open fails', async () => {

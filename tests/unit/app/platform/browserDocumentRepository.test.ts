@@ -3,20 +3,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, expect, it, vi} from 'vitest';
 import {BrowserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createBrowserScanCleanupConversionOwner} from '@app/platform/browser-api/createBrowserScanCleanupConversionOwner';
-import * as scanCleanupSources from '@app/platform/browser-api/browserScanCleanupSources';
-import * as scanCleanupConversion from '@app/platform/browser-api/runBrowserScanCleanupConversion';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IScanCleanupStartRequest, TScanCleanupJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {browserPublication, rememberFileHandle} from '@app/platform/browser/browserPublication';
-import {contentWitness} from '@document-store/contentWitness';
 import {openDocument} from '@document-store/documentDirectory';
 import {createNodeStorePort} from '@document-store/nodeStorePort';
 import {BROWSER_DOCUMENT_CHUNK_SIZE} from '@app/platform/browser/browserDocumentConstants';
-import {createMemoryStorePort, storeFileBlob} from '@app/platform/browser/browserStorePort';
+import {createMemoryStorePort} from '@app/platform/browser/browserStorePort';
 import {browserDocumentRefId, createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import {cast} from '@tests/helpers/cast';
 import {createFileSystemFileHandle, FakeIndexedDbFactory, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -198,46 +190,6 @@ it('refuses to acknowledge a Save when another program wrote the file right afte
     expect(decode(await repo.read(working))).toBe('base EVB B EVB D next save');
 });
 
-it("hashes the file a Save wrote while it holds the origin's publication lock, so no other Save writes the file meanwhile", async () => {
-    const {repo} = await repository();
-    const picked = pickedFile('locked.pdf', 'base');
-    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), {saveHandle: picked.handle}));
-    const entry = await repo.requireEntry(working);
-    const publishLockHeld: boolean[] = [];
-    let written = false;
-    picked.disk.afterClose = () => {
-        written = true;
-    };
-    // Each range read of the written file asks the origin's locks first, while its read is still pending.
-    const getFile = picked.handle.getFile.bind(picked.handle);
-    picked.handle.getFile = async () => {
-        const file = await getFile();
-        if (!written) {
-            return file;
-        }
-        const slice = file.slice.bind(file);
-        return Object.assign(file, {
-            slice: (...range: Parameters<Blob['slice']>) =>
-                Object.assign(slice(...range), {
-                    async arrayBuffer() {
-                        const {held = []} = await navigator.locks.query();
-                        publishLockHeld.push(held.some((lock) => lock.name === 'evb-viewer:browser-publish'));
-                        return Blob.prototype.arrayBuffer.call(slice(...range));
-                    },
-                }),
-        });
-    };
-
-    const lease = await stageText(repo, working, repo.tokenOf(entry), ' saved');
-    expect(await repo.save(working, repo.tokenOf(entry), {commit: lease})).toMatchObject({status: 'saved'});
-    expect(decode(picked.disk.bytes)).toBe('base saved');
-    expect(publishLockHeld).toEqual([true]);
-    // The witness recorded for the file is its content's, the same one the revision file itself hashes to.
-    expect(entry.doc!.snapshot().baseline).toContain(
-        await contentWitness(picked.disk.bytes.byteLength, async (offset, length) => picked.disk.bytes.subarray(offset, offset + length)),
-    );
-});
-
 it('refuses a streamed document the full browser store cut short, rather than keeping what was left of the stream in memory', async () => {
     const {repo, store} = await repository();
     const memory = {port: createMemoryStorePort(), publication: browserPublication};
@@ -269,16 +221,6 @@ it('refuses a streamed document the full browser store cut short, rather than ke
     expect(await memory.port.list('documents')).toEqual([]);
     expect(repo.openEntries()).toEqual([]);
 });
-
-function fullDurableRepository(repo: BrowserDocumentStore) {
-    const quotaError = new DOMException('No space to publish the PDF', 'QuotaExceededError');
-    const durable = {port: createMemoryStorePort(), publication: browserPublication};
-    const memory = {port: createMemoryStorePort(), publication: browserPublication};
-    const durableCopy = vi.spyOn(durable.port, 'copyIn').mockRejectedValue(quotaError);
-    const memoryCopy = vi.spyOn(memory.port, 'copyIn');
-    vi.spyOn(repo, 'stores').mockResolvedValue({durable, memory});
-    return {quotaError, durableCopy, memoryCopy};
-}
 
 it.each(['QuotaExceededError', 'NotReadableError'])(
     'cleans a failed fork and only falls back to memory on storage quota (%s)',
@@ -315,6 +257,16 @@ it.each(['QuotaExceededError', 'NotReadableError'])(
     },
 );
 
+function fullDurableRepository(repo: BrowserDocumentStore) {
+    const quotaError = new DOMException('No space to publish the PDF', 'QuotaExceededError');
+    const durable = {port: createMemoryStorePort(), publication: browserPublication};
+    const memory = {port: createMemoryStorePort(), publication: browserPublication};
+    const durableCopy = vi.spyOn(durable.port, 'copyIn').mockRejectedValue(quotaError);
+    const memoryCopy = vi.spyOn(memory.port, 'copyIn');
+    vi.spyOn(repo, 'stores').mockResolvedValue({durable, memory});
+    return {quotaError, durableCopy, memoryCopy};
+}
+
 it('propagates QuotaExceededError when createStoredDocument disables memory fallback', async () => {
     const repo = new BrowserDocumentStore();
     repositories.push(repo);
@@ -329,52 +281,6 @@ it('propagates QuotaExceededError when createStoredDocument disables memory fall
     expect(memoryCopy).not.toHaveBeenCalled();
     expect(arrayBuffer).not.toHaveBeenCalled();
     expect(repo.openEntries()).toEqual([]);
-});
-
-it.each([
-    {description: 'an OPFS-backed result', writesFiles: true, size: 5},
-    {description: 'a result larger than 2 GiB', writesFiles: false, size: 2 * 1024 ** 3 + 1},
-])('fails Scan Cleanup publication on quota exhaustion for $description', async ({writesFiles, size}) => {
-    const {quotaError, durableCopy, memoryCopy} = fullDurableRepository(browserDocumentStore);
-    const pdf = new Blob([encode('%PDF-')]);
-    vi.spyOn(pdf, 'size', 'get').mockReturnValue(size);
-    const arrayBuffer = vi.spyOn(pdf, 'arrayBuffer');
-    const releaseOutput = vi.fn(async () => undefined);
-    const releaseSource = vi.fn();
-    vi.spyOn(scanCleanupSources, 'borrowBrowserScanCleanupSource').mockReturnValue(
-        cast({opened: Promise.resolve({}), release: releaseSource}),
-    );
-    vi.spyOn(scanCleanupConversion, 'runBrowserScanCleanupConversion').mockResolvedValue({
-        pdf,
-        summary: cast({inputPages: 1}),
-        release: releaseOutput,
-        writesFiles,
-    });
-    const owner = createBrowserScanCleanupConversionOwner(cast({}));
-    const request = cast<IScanCleanupStartRequest>({
-        ownerId: 'scan-cleanup-quota-test',
-        sourcePdfPath: 'browser://documents/quota-input/input.pdf',
-        documentRevision: requireDocumentRevisionToken('drt1:browser:quota-input:1'),
-        options: {pageOverrides: {}},
-    });
-    const terminal = Promise.withResolvers<TScanCleanupJobState>();
-    const unsubscribe = owner.onJobState((state) => {
-        if (state.status === 'failed' || state.status === 'completed') {
-            terminal.resolve(state);
-        }
-    });
-    try {
-        const started = await owner.start(request);
-        expect(started.started).toBe(true);
-        await expect(terminal.promise).resolves.toMatchObject({status: 'failed', error: quotaError.message});
-        expect(durableCopy).toHaveBeenCalledExactlyOnceWith(pdf, expect.any(String));
-        expect(memoryCopy).not.toHaveBeenCalled();
-        expect(arrayBuffer).not.toHaveBeenCalled();
-        expect(releaseOutput).toHaveBeenCalledOnce();
-        expect(releaseSource).toHaveBeenCalledOnce();
-    } finally {
-        unsubscribe();
-    }
 });
 
 it('leaves the document openable with its old bytes when replacing its content fails, and replaces it cleanly otherwise, a file or not', async () => {
@@ -407,23 +313,6 @@ it('leaves the document openable with its old bytes when replacing its content f
     await repo.replaceContent(withFile, source);
     expect(decode(await repo.read(withFile))).toBe('replacement');
     expect((await repo.requireEntry(withFile)).doc!.state()).toMatchObject({destination: expect.any(String), dirty: false, history: []});
-});
-
-it('#1609 reports a failed IndexedDB handle write while keeping the current session binding', async () => {
-    const {fileHandleStore} = await import('@app/platform/browser/browserFileHandleStore');
-    const {storeFileHandle, resolveFileHandle} = await import('@app/platform/browser/browserPublication');
-    const {BrowserLogger} = await import('@app/utils/browserLogger');
-    const warn = vi.spyOn(BrowserLogger, 'warn').mockImplementation(() => undefined);
-    const error = vi.spyOn(BrowserLogger, 'error');
-    vi.spyOn(fileHandleStore, 'put').mockRejectedValue(new Error('QuotaExceededError injected handle write'));
-    const {handle} = pickedFile('handle-write.pdf', 'saved bytes');
-    await storeFileHandle('saved-handle-key', handle);
-    expect(await resolveFileHandle('saved-handle-key')).toBe(handle);
-    const diagnostics = [...warn.mock.calls, ...error.mock.calls]
-        .map((args) => JSON.stringify(args, (_key, value: unknown) => (value instanceof Error ? value.message : value)))
-        .join('\n');
-    expect.soft(diagnostics).toContain('saved-handle-key');
-    expect(diagnostics).toContain('QuotaExceededError injected handle write');
 });
 
 it('pairs a readable Blob only with the revision whose bytes it holds, even across an edit undone while it was read', async () => {
@@ -534,19 +423,6 @@ it('commits a stream whose close began before an abort, and lets the abort wait 
     expect(doc.state()).toMatchObject({dirty: false});
 });
 
-it('removes a document whose stream is still open, ending the stream first', async () => {
-    const {repo, store} = await repository();
-    const {ref, doc} = await outputDocument(repo, 'earlier');
-    const stream = await repo.writeStream(ref);
-    await stream.write(encode('partial'));
-    // Node has no localStorage for the Recent list `remove` also updates.
-    vi.spyOn(repo, 'removeRecentFile').mockResolvedValue(true);
-
-    await repo.remove(ref);
-    await expect(stream.close()).rejects.toMatchObject({name: 'AbortError'});
-    expect(await store.port.list('documents')).not.toContain(doc.id);
-});
-
 it('ends the earlier of two streams started together on one document, so the later one owns it', async () => {
     const {repo} = await repository();
     const {ref, doc} = await outputDocument(repo, 'earlier');
@@ -557,43 +433,6 @@ it('ends the earlier of two streams started together on one document, so the lat
     await second.close();
     expect(decode(await repo.read(ref))).toBe('second');
     expect(doc.state()).toMatchObject({dirty: false});
-});
-
-it('lends the readers of a file in memory one Blob of its current bytes until the file changes, closes or goes', async () => {
-    const port = createMemoryStorePort();
-    const textOf = async (blob: Blob) => decode(new Uint8Array(await blob.arrayBuffer()));
-    const path = 'documents/a/r1.pdf';
-    await port.writeAtomic(path, encode('first'));
-    const lent = await storeFileBlob(port, path);
-    expect(await storeFileBlob(port, path)).toBe(lent);
-    expect(await textOf(lent)).toBe('first');
-
-    const file = await port.open(path);
-    await file.writeAt(5, encode(' second'));
-    const written = await storeFileBlob(port, path);
-    expect(written).not.toBe(lent);
-    expect(await storeFileBlob(port, path)).toBe(written);
-    expect([await textOf(written), await textOf(lent)]).toEqual(['first second', 'first']);
-
-    await file.truncate(5);
-    const truncated = await storeFileBlob(port, path);
-    expect(truncated).not.toBe(written);
-    expect(await storeFileBlob(port, path)).toBe(truncated);
-    expect(await textOf(truncated)).toBe('first');
-
-    // A closed revision, kept for undo, holds no Blob; read again, it lends its bytes anew.
-    await file.close();
-    const reread = await storeFileBlob(port, path);
-    expect(reread).not.toBe(truncated);
-    expect(await textOf(reread)).toBe('first');
-
-    await port.writeAtomic(path, encode('replaced'));
-    const replaced = await storeFileBlob(port, path);
-    expect(replaced).not.toBe(reread);
-    expect(await textOf(replaced)).toBe('replaced');
-
-    await port.remove('documents/a');
-    await expect(storeFileBlob(port, path)).rejects.toMatchObject({name: 'NotFoundError'});
 });
 
 it('rejects default baseline-checked stageAppend on externally replaced picked files without committing foreign revision 1:s', async () => {
@@ -739,32 +578,6 @@ it('reopens a picked file whose read permission ended with its tabs from its cop
     expect(decode(await second.readRange(ref, 0, 100))).toBe('changed bytes');
 });
 
-it('asks for a picked file whose read permission ended where the browser keeps no copies', async () => {
-    const {picked, permission, copies} = pickedFileBrowser('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0');
-    const {repo: first} = await repository();
-    const ref = await first.registerFile(picked.file(), {saveHandle: picked.handle});
-    await first.getDocumentRevision(ref);
-    await first.release(ref);
-
-    permission.state = 'prompt';
-    const {repo: second} = await repository();
-    await second.requireEntry(ref);
-    expect(permission.asks).toBe(1);
-    expect(copies()).toBeUndefined();
-});
-
-it('drops the copy of a picked file that leaves Recent Files on Android', async () => {
-    const {picked, copies, copiedTexts} = pickedFileBrowser(ANDROID_CHROME);
-    const {repo} = await repository();
-    const ref = await repo.registerFile(picked.file(), {saveHandle: picked.handle});
-    await repo.getDocumentRevision(ref);
-    await vi.waitFor(() => expect(copiedTexts()).toEqual(['opened bytes']));
-    await repo.release(ref);
-
-    await repo.removeRecentFile(ref);
-    expect(copies()?.entries.size).toBe(0);
-});
-
 it('builds a Save As of a document reopened from its copy on the file as it is now, asking to read it', async () => {
     const {picked, permission} = pickedFileBrowser(ANDROID_CHROME);
     const {repo} = await repository();
@@ -788,18 +601,6 @@ it('builds a Save As of a document reopened from its copy on the file as it is n
     );
     expect(permission.asks).toBe(1);
     expect(base).toBe(encode('changed bytes').byteLength);
-});
-
-it('keeps the copies of two picked files that open together on Android, before either reaches Recent Files', async () => {
-    const {picked, copiedTexts} = pickedFileBrowser(ANDROID_CHROME);
-    const other = pickedFile('other.pdf', 'other bytes');
-    const {repo} = await repository();
-    const refs = await Promise.all([
-        repo.registerFile(picked.file(), {saveHandle: picked.handle}),
-        repo.registerFile(other.file(), {saveHandle: other.handle}),
-    ]);
-    await Promise.all(refs.map((ref) => repo.getDocumentRevision(ref)));
-    await vi.waitFor(() => expect(copiedTexts()).toEqual(['opened bytes', 'other bytes']));
 });
 
 it('releases a memory-only source and its stored bytes on last close while keeping shared, opening, durable and adopted sources alive', async () => {

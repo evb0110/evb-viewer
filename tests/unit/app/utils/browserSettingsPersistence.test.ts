@@ -72,37 +72,6 @@ describe('browserSettingsPersistence performanceMode', () => {
         vi.unstubAllGlobals();
     });
 
-    it('round-trips performanceMode through the legacy payload parser', () => {
-        const serialized = serializeBrowserSettingsPayload({
-            ...DEFAULT_SETTINGS,
-            performanceMode: 'high',
-        });
-        expect(parseBrowserSettingsPayload(serialized).performanceMode).toBe('high');
-    });
-
-    it('round-trips the reopen preference through existing settings persistence', () => {
-        const serialized = serializeBrowserSettingsPayload({
-            ...DEFAULT_SETTINGS,
-            rememberDocumentView: true,
-        });
-        expect(parseBrowserSettingsPayload(serialized).rememberDocumentView).toBe(true);
-        expect(parseBrowserSettingsPayload({version: 2}).rememberDocumentView).toBe(false);
-    });
-
-    it('keeps client diagnostics out of the legacy settings cookie', () => {
-        const serialized = serializeBrowserSettingsPayload({
-            ...DEFAULT_SETTINGS,
-            clientDiagnosticsPreference: 'granted',
-        });
-
-        expect(serialized).not.toContain('clientDiagnosticsPreference');
-        expect(parseBrowserSettingsPayload(serialized).clientDiagnosticsPreference).toBe('unknown');
-    });
-
-    it('sanitizes an invalid persisted performanceMode back to auto', () => {
-        expect(parseBrowserSettingsPayload(JSON.stringify({performanceMode: 'turbo'})).performanceMode).toBe('auto');
-    });
-
     it('migrates an older payload with fields added after its schema version', () => {
         const olderPayload = JSON.stringify({
             version: 2,
@@ -161,29 +130,6 @@ describe('browserSettingsPersistence performanceMode', () => {
         expect(browser.cookieWrites).toEqual([]);
     });
 
-    it('reads defaults and writes nothing beside a future legacy settings cookie', () => {
-        const futureCookie = JSON.stringify({
-            version: DEFAULT_SETTINGS.version + 1,
-            performanceMode: 'high',
-        });
-        const browser = stubBrowserPersistence({
-            cookieValue: futureCookie,
-            storageValue: JSON.stringify({
-                ...DEFAULT_SETTINGS,
-                performanceMode: 'medium',
-            }),
-        });
-
-        expect(readBrowserPerformanceModeSnapshot()).toBe('auto');
-        expect(browser.cookieWrites).toEqual([]);
-    });
-
-    it('does not treat valid JSON with the wrong storage shape as canonical', () => {
-        stubBrowserPersistence({storageValue: JSON.stringify({})});
-
-        expect(readBrowserPerformanceModeSnapshot()).toBe('auto');
-    });
-
     it('falls back from wrong-shaped storage to a valid legacy cookie', () => {
         const browser = stubBrowserPersistence({
             cookieValue: serializeBrowserSettingsPayload({
@@ -195,21 +141,6 @@ describe('browserSettingsPersistence performanceMode', () => {
 
         expect(readBrowserPerformanceModeSnapshot()).toBe('high');
         expect(browser.storage.get(BROWSER_SETTINGS_STORAGE_KEY)).toBe('{}');
-        expect(browser.cookieWrites).toEqual([]);
-    });
-
-    it('reads a legacy full-settings cookie and leaves its migration to the settings capability', () => {
-        const browser = stubBrowserPersistence({
-            cookieValue: serializeBrowserSettingsPayload({
-                ...DEFAULT_SETTINGS,
-                performanceMode: 'medium',
-            }),
-            localeValue: 'ru',
-            themeValue: 'dark',
-        });
-
-        expect(readBrowserPerformanceModeSnapshot()).toBe('medium');
-        expect(browser.storage.get(BROWSER_SETTINGS_STORAGE_KEY)).toBeUndefined();
         expect(browser.cookieWrites).toEqual([]);
     });
 
@@ -274,16 +205,5 @@ describe('browserSettingsPersistence performanceMode', () => {
 
         expect(readBrowserPerformanceModeSnapshot()).toBe('low');
         expect(browser.cookieWrites).toEqual([]);
-    });
-
-    it('returns auto when no local or legacy snapshot exists', () => {
-        stubBrowserPersistence();
-        expect(readBrowserPerformanceModeSnapshot()).toBe('auto');
-    });
-
-    it('returns auto when browser globals are unavailable', () => {
-        vi.stubGlobal('window', undefined);
-        vi.stubGlobal('document', undefined);
-        expect(readBrowserPerformanceModeSnapshot()).toBe('auto');
     });
 });

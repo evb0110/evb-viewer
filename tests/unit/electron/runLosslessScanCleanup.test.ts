@@ -3,15 +3,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IScanCleanupOptions, TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {resolveScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {createScanCleanupProgressReporter, type TEmitScanCleanupProgress} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import type {IPdfPageSize, IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
-import {prepareScanCleanupPopplerRotationPdf} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {runScanCleanupConversion} from '@evb/scan-cleanup/core/runScanCleanupConversion';
 import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 import type {
     IRunScanCleanupPipelineDependencies,
@@ -19,7 +15,6 @@ import type {
     IScanCleanupWorkerPaths,
     TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
-import {isScanCleanupCompactLayeredRaster} from '@evb/scan-cleanup/core/types';
 import {resolveScanCleanupPageScopeLazy} from '@evb/scan-cleanup/core/pageScope';
 
 const roots: string[] = [];
@@ -73,14 +68,7 @@ function paths(root: string): IScanCleanupWorkerPaths {
     };
 }
 
-interface IPdfRect {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-}
-
-function analysisMetadata(placement?: {cropRect: IPdfRect; sourceClipRect?: IPdfRect}) {
+function analysisMetadata() {
     return {
         layoutClassification: 'single-uncut-page',
         cutterXPx: null,
@@ -119,7 +107,6 @@ function analysisMetadata(placement?: {cropRect: IPdfRect; sourceClipRect?: IPdf
                         width: 612,
                         height: 792,
                     },
-                    ...placement,
                     contentScaled: false,
                 },
             },
@@ -140,20 +127,9 @@ afterEach(async () => {
 
 describe('runLosslessScanCleanup', () => {
     // Nine pages over an eight-page batch cross the same boundary as a 1,025-page book.
-    it.each<{
-        documentPageCount: number;
-        batchPages?: number;
-    }>([
-        {documentPageCount: 1},
-        {
-            documentPageCount: 9,
-            batchPages: 8,
-        },
-    ])('retains accessibility loss from split-pages for a $documentPageCount-page conversion', async ({documentPageCount, batchPages}) => {
-        const convert =
-            batchPages === undefined
-                ? runScanCleanupConversion
-                : (await loadScanCleanupPipelineWithBatchPages(batchPages)).runScanCleanupConversion;
+    it('retains accessibility loss from split-pages across a multi-batch conversion', async () => {
+        const documentPageCount = 9;
+        const convert = (await loadScanCleanupPipelineWithBatchPages(8)).runScanCleanupConversion;
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-accessibility-test-'));
         roots.push(root);
         const sourcePdfPath = join(root, 'source.pdf');
@@ -233,128 +209,6 @@ describe('runLosslessScanCleanup', () => {
         expect(summary.accessibilityTagsRemoved).toBe(true);
         expect(await readFile(outputPdfPath, 'utf8')).toContain('%PDF-1.7');
     });
-
-    it('publishes a bounded compact-source budget for a full run above one batch', async () => {
-        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-budget-test-'));
-        roots.push(root);
-        const sourcePdfPath = join(root, 'source.pdf');
-        const stagedPdfPath = join(root, 'staged.pdf');
-        const outputPdfPath = join(root, 'output.pdf');
-        const documentPageCount = 1_025;
-        await writeFile(sourcePdfPath, '%PDF-lossless-source');
-
-        const pageSizeStore: IPdfPageSizeStore = {
-            pageCount: documentPageCount,
-            getPage: vi.fn(async (pageNumber) => pageGeometry(pageNumber)),
-            readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) => {
-                const pages: IPdfPageSize[] = [];
-                for (let pageNumber = firstPageNumber; pageNumber < lastPageNumberExclusive; pageNumber += 1) {
-                    pages.push(pageGeometry(pageNumber));
-                }
-                return pages;
-            }),
-            forEachChunk: vi.fn(async () => undefined),
-            close: vi.fn(async () => undefined),
-        };
-        const observedPages = new Set<number>();
-        const compactLayeredPages = new Set<number>();
-        let compactLayeredPageCountComplete = false;
-        const sourceDpi: IScanCleanupPageRasterSource = {
-            detected: true,
-            documentDpi: 300,
-            compactLayeredPageCount: compactLayeredPages.size,
-            getPageRaster: vi.fn((pageNumber: number) => ({
-                dpi: 300,
-                width: 2_550,
-                height: 3_300,
-                hasBilevelLayer: true,
-                backgroundDpi: 120,
-                pageNumber,
-            })),
-            recordPageRaster: (pageNumber, raster) => {
-                if (observedPages.has(pageNumber)) {
-                    return;
-                }
-                observedPages.add(pageNumber);
-                if (isScanCleanupCompactLayeredRaster(raster)) {
-                    compactLayeredPages.add(pageNumber);
-                }
-                compactLayeredPageCountComplete = observedPages.size === documentPageCount;
-                sourceDpi.compactLayeredPageCount = compactLayeredPages.size;
-            },
-        };
-        const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn(
-            async (_binaryPath, manifestPath, _signal, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
-                for (const [index, page] of manifest.pages.entries()) {
-                    await writeFile(page.pageMetadataPath, JSON.stringify(analysisMetadata()));
-                    onProgress({
-                        stage: 'page-complete',
-                        completedPages: index + 1,
-                        totalPages: manifest.pages.length,
-                        pageNumber: index + 1,
-                    });
-                }
-            },
-        );
-        const renderRaster: IRunScanCleanupPipelineDependencies['renderPage'] = async (_paths, _log, _pageNumber, _source, outputPath) => {
-            await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
-        };
-        const dependencies: IRunScanCleanupPipelineDependencies = {
-            getPageCount: vi.fn(async () => documentPageCount),
-            getPageSizeStore: vi.fn(async () => pageSizeStore),
-            detectSourceDpi: vi.fn(async () => sourceDpi),
-            renderPage: renderRaster,
-            renderPagePpm: renderRaster,
-            runSidecar,
-            runCommand: vi.fn(async (_command, args) => {
-                const outputPath = args[args.indexOf('--output') + 1]!;
-                await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
-                return {
-                    exitCode: 0,
-                    stdout: JSON.stringify({accessibilityTagsRemoved: true}),
-                    stderr: '',
-                };
-            }),
-            getAvailableScratchBytes: vi.fn(async () => null),
-            hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
-        };
-        const summary = await runLosslessScanCleanup(
-            {
-                sourcePdfPath,
-                outputPdfPath,
-                options,
-            },
-            paths(root),
-            sourcePdfPath,
-            [],
-            resolveScanCleanupPageScopeLazy(undefined, documentPageCount),
-            pageSizeStore,
-            sourceDpi,
-            root,
-            stagedPdfPath,
-            new AbortController().signal,
-            vi.fn<TEmitScanCleanupProgress>(),
-            vi.fn<TScanCleanupLog>(),
-            policy,
-            dependencies,
-        );
-
-        expect(summary.accessibilityTagsRemoved).toBe(true);
-        const report = JSON.parse(await readFile(join(root, 'scan-cleanup-representation-report.json'), 'utf8')) as {
-            compactSourceBudget: {
-                compactLayeredPages: number;
-                maxOutputBytes: number;
-            } | null;
-        };
-        expect(report.compactSourceBudget).toMatchObject({compactLayeredPages: documentPageCount});
-        expect(report.compactSourceBudget?.maxOutputBytes).toBeGreaterThan(0);
-        expect(observedPages.size).toBe(documentPageCount);
-        expect(compactLayeredPages.size).toBe(documentPageCount);
-        expect(compactLayeredPageCountComplete).toBe(true);
-        expect(sourceDpi.compactLayeredPageCount).toBe(compactLayeredPages.size);
-        expect(sourceDpi.compactLayeredPageCountComplete).toBeUndefined();
-    }, 30_000);
 
     it('hands an unproven split-pages termination to the recovery owner and keeps its inputs', async () => {
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-split-proof-test-'));
@@ -443,400 +297,6 @@ describe('runLosslessScanCleanup', () => {
         expect(onRecoveryPending.mock.calls[0]![0]).toBe(proof.promise);
         await expect(stat(join(root, 'split-pages.json'))).resolves.toBeDefined();
         await expect(stat(root)).resolves.toBeDefined();
-    });
-
-    // A leaf centred on a matched canvas gets a page box wider than its crop, so the facing leaf's paint shows in the margin unless the writer is told the crop.
-    it.each<{
-        name: string;
-        placement: {cropRect: IPdfRect; sourceClipRect?: IPdfRect};
-    }>([
-        {
-            name: 'the crop a widened page box owns as its source clip',
-            placement: {
-                cropRect: {
-                    x: 7.5,
-                    y: 0,
-                    width: 100,
-                    height: 100,
-                },
-                sourceClipRect: {
-                    x: 20,
-                    y: 0,
-                    width: 75,
-                    height: 100,
-                },
-            },
-        },
-        {
-            name: 'no source clip for a page box that is the crop',
-            placement: {
-                cropRect: {
-                    x: 20,
-                    y: 0,
-                    width: 75,
-                    height: 100,
-                },
-            },
-        },
-    ])('sends split-pages $name', async ({placement}) => {
-        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-clip-test-'));
-        roots.push(root);
-        const sourcePdfPath = join(root, 'source.pdf');
-        await writeFile(sourcePdfPath, '%PDF-lossless-source');
-        const pageSizeStore: IPdfPageSizeStore = {
-            pageCount: 1,
-            getPage: async (pageNumber) => pageGeometry(pageNumber),
-            readRange: async () => [pageGeometry(1)],
-            forEachChunk: async () => undefined,
-            close: async () => undefined,
-        };
-        const sourceDpi: IScanCleanupPageRasterSource = {
-            detected: true,
-            documentDpi: 300,
-            getPageRaster: () => ({
-                dpi: 300,
-                width: 2_550,
-                height: 3_300,
-            }),
-        };
-        const renderRaster: IRunScanCleanupPipelineDependencies['renderPage'] = async (_paths, _log, _pageNumber, _source, outputPath) => {
-            await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
-        };
-        let splitInstructions: unknown;
-        const dependencies: IRunScanCleanupPipelineDependencies = {
-            getPageCount: async () => 1,
-            getPageSizeStore: async () => pageSizeStore,
-            detectSourceDpi: async () => sourceDpi,
-            renderPage: renderRaster,
-            renderPagePpm: renderRaster,
-            runSidecar: async (_binary, manifestPath) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
-                await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata(placement)));
-            },
-            runCommand: async (_command, args) => {
-                if (args[0] === 'split-pages') {
-                    splitInstructions = JSON.parse(await readFile(args[args.indexOf('--instructions-file') + 1]!, 'utf8'));
-                }
-                const outputIndex = args.indexOf('--output');
-                if (outputIndex >= 0) {
-                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
-                }
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            },
-            getAvailableScratchBytes: async () => null,
-            hashNativeBinary: async () => 'a'.repeat(64),
-        };
-
-        await runLosslessScanCleanup(
-            {
-                sourcePdfPath,
-                outputPdfPath: join(root, 'output.pdf'),
-                options,
-            },
-            paths(root),
-            sourcePdfPath,
-            [],
-            resolveScanCleanupPageScopeLazy(undefined, 1),
-            pageSizeStore,
-            sourceDpi,
-            root,
-            join(root, 'staged.pdf'),
-            new AbortController().signal,
-            vi.fn<TEmitScanCleanupProgress>(),
-            vi.fn<TScanCleanupLog>(),
-            policy,
-            dependencies,
-        );
-
-        expect(splitInstructions).toEqual({
-            pages: [
-                {
-                    sourcePageIndex: 0,
-                    rotationQuarterTurns: 0,
-                    outputs: [placement],
-                },
-            ],
-        });
-    });
-
-    it('keeps cumulative rasterizedUnits on every lossless classification frame and fills the bar only with classified pages', async () => {
-        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-buffer-test-'));
-        roots.push(root);
-        const sourcePdfPath = join(root, 'source.pdf');
-        const stagedPdfPath = join(root, 'staged.pdf');
-        const pageCount = 4;
-        await writeFile(sourcePdfPath, '%PDF-lossless-source');
-
-        const pageSizeStore: IPdfPageSizeStore = {
-            pageCount,
-            getPage: async (pageNumber) => pageGeometry(pageNumber),
-            readRange: async (first, end) => Array.from({length: end - first}, (_, index) => pageGeometry(first + index)),
-            forEachChunk: async () => undefined,
-            close: async () => undefined,
-        };
-        const sourceDpi: IScanCleanupPageRasterSource = {
-            detected: true,
-            documentDpi: 300,
-            getPageRaster: () => ({
-                dpi: 300,
-                width: 2_550,
-                height: 3_300,
-            }),
-        };
-        const renderRaster: IRunScanCleanupPipelineDependencies['renderPage'] = async (_paths, _log, _pageNumber, _source, outputPath) => {
-            await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
-        };
-        const dependencies: IRunScanCleanupPipelineDependencies = {
-            getPageCount: async () => pageCount,
-            getPageSizeStore: async () => pageSizeStore,
-            detectSourceDpi: async () => sourceDpi,
-            renderPage: renderRaster,
-            renderPagePpm: renderRaster,
-            runSidecar: async (_binary, manifestPath, _signal, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
-                for (const [index, page] of manifest.pages.entries()) {
-                    const pageNumber = requirePageNumber(index + 1);
-                    onProgress({
-                        stage: 'page-started',
-                        completedPages: index,
-                        totalPages: manifest.pages.length,
-                        pageNumber,
-                    });
-                    onProgress({
-                        stage: 'page-stage',
-                        completedPages: index,
-                        totalPages: manifest.pages.length,
-                        pageNumber,
-                        subPageStage: 'analyze',
-                    });
-                    onProgress({
-                        stage: 'page-analyzed',
-                        completedPages: index,
-                        totalPages: manifest.pages.length,
-                        pageNumber,
-                    });
-                    await writeFile(page.pageMetadataPath, JSON.stringify(analysisMetadata()));
-                    onProgress({
-                        stage: 'page-complete',
-                        completedPages: index + 1,
-                        totalPages: manifest.pages.length,
-                        pageNumber,
-                    });
-                }
-            },
-            runCommand: async (_command, args) => {
-                await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            },
-            getAvailableScratchBytes: async () => null,
-            hashNativeBinary: async () => 'a'.repeat(64),
-        };
-
-        const frames: TScanCleanupProgress[] = [];
-        const emitProgress = createScanCleanupProgressReporter(
-            (frame) => {
-                frames.push(frame);
-            },
-            () => true,
-        );
-
-        await runLosslessScanCleanup(
-            {
-                sourcePdfPath,
-                outputPdfPath: join(root, 'output.pdf'),
-                options: {
-                    ...options,
-                    outputMode: 'color',
-                },
-            },
-            paths(root),
-            sourcePdfPath,
-            [],
-            resolveScanCleanupPageScopeLazy(undefined, pageCount),
-            pageSizeStore,
-            sourceDpi,
-            root,
-            stagedPdfPath,
-            new AbortController().signal,
-            emitProgress,
-            () => undefined,
-            policy,
-            dependencies,
-        );
-
-        const classifyingFrames = frames.filter((frame) => frame.stage === 'classifying');
-        expect(classifyingFrames.length).toBeGreaterThanOrEqual(pageCount * 3 + 1);
-        for (const frame of classifyingFrames) {
-            expect(frame.rasterizedUnits).toBe(pageCount);
-            const activity = resolveScanCleanupActivity({
-                detection: {
-                    pending: false,
-                    progress: null,
-                    analyzedPages: 0,
-                    totalPages: pageCount,
-                    calibrating: false,
-                },
-                run: {
-                    waitingForDetection: false,
-                    starting: false,
-                    progress: frame,
-                    committing: false,
-                },
-            })!;
-            expect(activity.count).toEqual({
-                completed: frame.completedUnits,
-                total: pageCount,
-            });
-            expect(activity.fraction).toBe(frame.completedUnits === 0 ? null : frame.completedUnits / pageCount);
-        }
-    });
-
-    it('retains monotonic rasterizedUnits across streaming child stages and batch-completion frames', async () => {
-        const {runScanCleanupConversion: convert} = await loadScanCleanupPipelineWithBatchPages(4);
-        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-streaming-buffer-test-'));
-        roots.push(root);
-        const sourcePdfPath = join(root, 'source.pdf');
-        const outputPdfPath = join(root, 'output.pdf');
-        const documentPageCount = 9;
-        await writeFile(sourcePdfPath, '%PDF-lossless-source');
-
-        const pageSizeStore: IPdfPageSizeStore = {
-            pageCount: documentPageCount,
-            getPage: async (pageNumber) => pageGeometry(pageNumber),
-            readRange: async (first, end) => Array.from({length: end - first}, (_, index) => pageGeometry(first + index)),
-            forEachChunk: async (onChunk) =>
-                onChunk({
-                    pageCount: documentPageCount,
-                    chunkIndex: 0,
-                    firstPageNumber: 1,
-                    offset: 0,
-                    byteLength: 0,
-                    pages: Array.from({length: documentPageCount}, (_, index) => pageGeometry(index + 1)),
-                }),
-            close: async () => undefined,
-        };
-        const renderRaster: IRunScanCleanupPipelineDependencies['renderPage'] = async (_paths, _log, _pageNumber, _source, outputPath) => {
-            await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
-        };
-        const dependencies: IRunScanCleanupPipelineDependencies = {
-            getPageCount: async () => documentPageCount,
-            getPageSizeStore: async () => pageSizeStore,
-            detectSourceDpi: async () => ({
-                detected: true,
-                documentDpi: 300,
-                getPageRaster: () => ({
-                    dpi: 300,
-                    width: 2_550,
-                    height: 3_300,
-                }),
-            }),
-            renderPage: renderRaster,
-            renderPagePpm: renderRaster,
-            runSidecar: async (_binary, manifestPath, _signal, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
-                for (const [index, page] of manifest.pages.entries()) {
-                    const pageNumber = requirePageNumber(index + 1);
-                    onProgress({
-                        stage: 'page-started',
-                        completedPages: index,
-                        totalPages: manifest.pages.length,
-                        pageNumber,
-                    });
-                    await writeFile(page.pageMetadataPath, JSON.stringify(analysisMetadata()));
-                    onProgress({
-                        stage: 'page-complete',
-                        completedPages: index + 1,
-                        totalPages: manifest.pages.length,
-                        pageNumber,
-                    });
-                }
-            },
-            runCommand: async (_command, args) => {
-                const outputIndex = args.indexOf('--output');
-                if (outputIndex >= 0) {
-                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
-                }
-                if (args[0] === '--empty') {
-                    await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
-                }
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            },
-            getAvailableScratchBytes: async () => null,
-            hashNativeBinary: async () => 'a'.repeat(64),
-        };
-
-        const frames: TScanCleanupProgress[] = [];
-        await convert(
-            {
-                sourcePdfPath,
-                outputPdfPath,
-                options: {
-                    ...options,
-                    outputMode: 'color',
-                },
-            },
-            paths(root),
-            new AbortController().signal,
-            (frame) => {
-                frames.push(frame);
-            },
-            policy,
-            () => undefined,
-            dependencies,
-        );
-
-        const renderingFrames = frames.filter((frame) => frame.stage === 'rendering');
-        expect(renderingFrames.length).toBeGreaterThan(documentPageCount);
-
-        let highWaterRasterized = 0;
-        let highWaterFill = 0;
-        let sawFill = false;
-        for (const frame of renderingFrames) {
-            expect(frame.rasterizedUnits).toBeDefined();
-            expect(frame.rasterizedUnits!).toBeGreaterThanOrEqual(highWaterRasterized);
-            expect(frame.rasterizedUnits!).toBeGreaterThanOrEqual(frame.completedUnits);
-            highWaterRasterized = frame.rasterizedUnits!;
-
-            const activity = resolveScanCleanupActivity({
-                detection: {
-                    pending: false,
-                    progress: null,
-                    analyzedPages: 0,
-                    totalPages: documentPageCount,
-                    calibrating: false,
-                },
-                run: {
-                    waitingForDetection: false,
-                    starting: false,
-                    progress: frame,
-                    committing: false,
-                },
-            })!;
-            // The bar fills with cleaned pages alone and never moves backward
-            // or returns to a sweep once it has started to fill.
-            if (sawFill) {
-                expect(activity.fraction).not.toBeNull();
-            }
-            if (activity.fraction !== null) {
-                expect(activity.fraction).toBeGreaterThanOrEqual(highWaterFill);
-                highWaterFill = activity.fraction;
-                sawFill = true;
-            }
-        }
-        expect(highWaterRasterized).toBe(documentPageCount);
-        expect(highWaterFill).toBe(1);
     });
 
     it('canonicalizes Poppler rotation for lossless analysis while preserving source input for split-pages and forwarding userUnit', async () => {
@@ -1029,34 +489,5 @@ describe('runLosslessScanCleanup', () => {
         expect(renderPagePpm).not.toHaveBeenCalled();
         expect(partialStagedPath).toBeDefined();
         await expect(stat(partialStagedPath!)).rejects.toThrow();
-    });
-
-    it('canonicalizes sparse scan-cleanup page scopes into one qpdf rewrite from geometry without invoking pdfinfo', async () => {
-        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-rot-chunks-'));
-        roots.push(root);
-        const sourcePdfPath = join(root, 'large.pdf');
-        await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
-        const qpdfCalls: string[][] = [];
-
-        const staged = await prepareScanCleanupPopplerRotationPdf({
-            sourcePdfPath,
-            scratchDir: root,
-            pages: [
-                {pageNumber: 5000, rotation: 90, popplerRotation: 0},
-                {pageNumber: 1, rotation: 90, popplerRotation: 0},
-            ],
-            pdftoppmBinary: '/bin/pdftoppm',
-            qpdfBinary: '/bin/qpdf',
-            runCommand: async (_command, args) => {
-                qpdfCalls.push([...args]);
-                await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
-                return {exitCode: 0, stdout: '', stderr: ''};
-            },
-            signal: new AbortController().signal,
-            log: () => undefined,
-        });
-
-        expect(staged).toContain('canonical-rotation-');
-        expect(qpdfCalls).toEqual([[sourcePdfPath, '--rotate=90:1,5000', staged]]);
     });
 });

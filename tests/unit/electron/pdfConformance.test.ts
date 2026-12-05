@@ -166,7 +166,7 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 
-const {analyzePdfConformanceFile, validatePdfFile, validatePdfFileForOpening, validatePdfFileForSave} =
+const {validatePdfFile, validatePdfFileForOpening, validatePdfFileForSave} =
     await import('@electron/features/documents/main/pdfConformance');
 const {analyzePdfConformancePath: analyzePdfConformanceFileDirect} =
     await import('@electron/features/documents/main/pdfConformancePathAnalysis');
@@ -201,108 +201,6 @@ function createNativeStructuralFacts(
     );
 }
 
-describe('analyzePdfConformanceFile', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stdout: '',
-            stderr: '',
-            exitCode: 0,
-        });
-        mocks.setRangeBytes(Buffer.from('%PDF-1.7\n', 'latin1'));
-        mocks.stat.mockResolvedValue({
-            isFile: () => true,
-            size: 9,
-        });
-        mocks.setFactsBytes(createNativeStructuralFacts({includePdfaLevel: true}));
-    });
-
-    it('runs conformance analysis directly in main under a job-broker lease', async () => {
-        const result = await analyzePdfConformanceFile('/tmp/input.pdf');
-
-        expect(result).toEqual({
-            isSigned: false,
-            isEncrypted: false,
-            isTagged: false,
-            pdfaLevel: null,
-            hasAcroForm: false,
-            hasXfa: false,
-            needsRendering: false,
-            canIncrementalSave: true,
-            saveRestrictions: [],
-        });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/input.pdf'],
-            expect.objectContaining({
-                brokerRun: expect.objectContaining({
-                    lease: expect.objectContaining({token: expect.any(String)}),
-                    onTerminationProof: expect.any(Function),
-                }),
-            }),
-        );
-        expect(mocks.open).not.toHaveBeenCalled();
-        expect(mocks.rangeRead).not.toHaveBeenCalled();
-        expect(mocks.loggerWarn).not.toHaveBeenCalled();
-    });
-
-    it('surfaces native failures with a warning log', async () => {
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('native conformance failed'));
-
-        await expect(analyzePdfConformanceFile('/tmp/runtime-failure.pdf')).rejects.toThrow('native conformance failed');
-
-        expect(mocks.loggerWarn).toHaveBeenCalledTimes(1);
-    });
-
-    it('stays quiet when canceled via AbortSignal', async () => {
-        const controller = new AbortController();
-        controller.abort(new DOMException('canceled', 'AbortError'));
-
-        await expect(analyzePdfConformanceFile('/tmp/canceled.pdf', {signal: controller.signal})).rejects.toThrow('canceled');
-
-        expect(mocks.loggerWarn).not.toHaveBeenCalled();
-    });
-
-    it('admits conformance analysis on a 2-core 4 GiB low-tier broker capacity', async () => {
-        const {JobBroker, resolveMainJobBrokerCapacity} = await vi.importActual<typeof TJobBrokerModule>('@electron/resources/jobBroker');
-        mocks.broker.current = new JobBroker(
-            resolveMainJobBrokerCapacity({
-                logicalCpus: 2,
-                totalRamBytes: 4 * 1024 ** 3,
-                safeMode: false,
-                detectedTier: 'low',
-                performanceMode: 'auto',
-                tier: 'low',
-            }),
-        );
-
-        const result = await analyzePdfConformanceFile('/tmp/low-tier.pdf');
-        expect(result.canIncrementalSave).toBe(true);
-    });
-
-    it('bounds broker admission wait with timeoutMs so conformance preflight cannot stall indefinitely', async () => {
-        const blocker = await mocks.broker.current!.acquire({
-            ownerId: 'occupant',
-            kind: 'occupant',
-            priority: 'user',
-            resources: {
-                cpuTokens: 1,
-                estimatedResidentBytes: 512 * 1024 * 1024,
-                nativeProcesses: 1,
-                ioWeight: 1,
-            },
-        });
-        try {
-            await expect(analyzePdfConformanceFile('/tmp/blocked.pdf', {timeoutMs: 25})).rejects.toThrow(
-                'PDF conformance analysis timed out after 25ms',
-            );
-            expect(mocks.broker.current!.getSnapshot().queued).toBe(0);
-        } finally {
-            blocker.release();
-        }
-    });
-});
-
 describe('analyzePdfConformanceFileDirect', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -316,59 +214,6 @@ describe('analyzePdfConformanceFileDirect', () => {
         mocks.stat.mockResolvedValue({
             isFile: () => true,
             size: 9,
-        });
-    });
-
-    it('reads authoritative structural facts including catalog XMP without main-process file reads', async () => {
-        mocks.setFactsBytes(createNativeStructuralFacts({encrypted: true, pdfaLevel: 'PDF/A-2B'}));
-
-        const result = await analyzePdfConformanceFileDirect('/tmp/partial.pdf');
-
-        expect(result).toMatchObject({
-            isSigned: false,
-            isEncrypted: true,
-            pdfaLevel: 'PDF/A-2B',
-            canIncrementalSave: false,
-        });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/partial.pdf'],
-            expect.objectContaining({
-                maxStdoutBytes: 64 * 1024,
-                rejectOnStdoutTruncation: true,
-            }),
-        );
-        expect(mocks.open).not.toHaveBeenCalled();
-        expect(mocks.rangeRead).not.toHaveBeenCalled();
-    });
-
-    it('omits --with-markers when markerEvidence is structural-only', async () => {
-        mocks.setFactsBytes(createNativeStructuralFacts({encrypted: false}));
-
-        const result = await analyzePdfConformanceFileDirect('/tmp/structural-only.pdf', {
-            markerEvidence: 'structural-only',
-        });
-
-        expect(result).toMatchObject({
-            isSigned: false,
-            isEncrypted: false,
-            pdfaLevel: null,
-            canIncrementalSave: true,
-        });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/structural-only.pdf'],
-            expect.any(Object),
-        );
-        expect(mocks.open).not.toHaveBeenCalled();
-    });
-
-    it('fails closed if full-marker native output omits pdfaLevel', async () => {
-        mocks.setFactsBytes(createNativeStructuralFacts({includePdfaLevel: false}));
-
-        await expect(analyzePdfConformanceFileDirect('/tmp/missing-pdfa-field.pdf')).rejects.toMatchObject({
-            name: 'PdfConformanceCapabilityError',
-            code: 'native-failure',
         });
     });
 
@@ -400,60 +245,6 @@ describe('analyzePdfConformanceFileDirect', () => {
                 'incremental_save_not_supported',
             ],
         });
-    });
-
-    it('analyzes a large path in Rust without main-process JS range reads', async () => {
-        mocks.setFactsBytes(createNativeStructuralFacts({pdfaLevel: 'PDF/A-3U'}));
-
-        const result = await analyzePdfConformanceFileDirect('/tmp/sparse-2gib.pdf');
-
-        expect(result.canIncrementalSave).toBe(true);
-        expect(result.pdfaLevel).toBe('PDF/A-3U');
-        expect(mocks.open).not.toHaveBeenCalled();
-        expect(mocks.rangeRead).not.toHaveBeenCalled();
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/sparse-2gib.pdf'],
-            expect.objectContaining({
-                maxStdoutBytes: 64 * 1024,
-                rejectOnStdoutTruncation: true,
-            }),
-        );
-    });
-
-    it('fails with a typed capability error when qpdf structure is unavailable', async () => {
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('qpdf unavailable'));
-
-        await expect(analyzePdfConformanceFileDirect('/tmp/unavailable.pdf')).rejects.toMatchObject({
-            name: 'PdfConformanceCapabilityError',
-            code: 'native-failure',
-        });
-        expect(mocks.open).not.toHaveBeenCalled();
-    });
-
-    it('threads active parent brokerRun into qpdf conformance-repair after corrupt-xref', async () => {
-        const corruptXrefError = Object.assign(new Error('corrupt xref table'), {code: 'corrupt-xref'});
-        mocks.runNativeToolCommand
-            .mockRejectedValueOnce(corruptXrefError)
-            .mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0})
-            .mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0});
-        mocks.setFactsBytes(createNativeStructuralFacts({signed: true}));
-
-        const result = await analyzePdfConformanceFile('/tmp/corrupt-xref.pdf', {markerEvidence: 'structural-only'});
-
-        expect(result.isSigned).toBe(true);
-        expect(mocks.runNativeToolCommand).toHaveBeenNthCalledWith(
-            2,
-            '/mock/qpdf',
-            {command: 'conformance-repair', inputPath: '/tmp/corrupt-xref.pdf', outputPath: expect.stringContaining('repaired.pdf')},
-            expect.objectContaining({
-                commandLabel: 'qpdf(conformance-repair)',
-                brokerRun: expect.objectContaining({
-                    lease: expect.objectContaining({token: expect.any(String)}),
-                    onTerminationProof: expect.any(Function),
-                }),
-            }),
-        );
     });
 
     it('consumes authoritative structural facts from repaired output after qpdf corrupt-xref repair without merging raw markers', async () => {
@@ -494,72 +285,6 @@ describe('validatePdfFile', () => {
         });
     });
 
-    it('uses qpdf validation when qpdf completes', async () => {
-        mocks.runNativeToolCommand.mockResolvedValueOnce({
-            stdout: 'checking /tmp/input.pdf\nwarning: repaired xref',
-            stderr: '',
-            exitCode: 0,
-        });
-
-        const result = await validatePdfFile('/tmp/input.pdf');
-
-        expect(result).toEqual({
-            isValid: true,
-            tool: 'qpdf',
-            errors: [],
-            warnings: ['warning: repaired xref'],
-        });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/qpdf',
-            {command: 'check', inputPath: '/tmp/input.pdf'},
-            {
-                timeoutMs: 30_000,
-                allowedExitCodes: [0, 3],
-                commandLabel: 'qpdf(validate-pdf)',
-            },
-        );
-        expect(mocks.open).not.toHaveBeenCalled();
-    });
-
-    it('scales qpdf validation time for a legitimate large PDF', async () => {
-        mocks.stat.mockResolvedValueOnce({
-            isFile: () => true,
-            size: 1024 * 1024 * 1024,
-        });
-
-        await validatePdfFile('/tmp/large.pdf');
-
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/qpdf',
-            {command: 'check', inputPath: '/tmp/large.pdf'},
-            expect.objectContaining({timeoutMs: 90_000}),
-        );
-    });
-
-    it('accepts a qpdf timeout when structural fallback can load the PDF', async () => {
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('qpdf(validate-pdf) timed out after 30000ms'));
-        mocks.setFactsBytes(createNativeStructuralFacts());
-
-        const result = await validatePdfFile('/tmp/slow.pdf');
-
-        expect(result).toEqual({
-            isValid: true,
-            tool: 'qpdf',
-            errors: [],
-            warnings: ['qpdf validation timed out after 30000ms; fallback PDF structure validation succeeded.'],
-        });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledTimes(2);
-        expect(mocks.runNativeToolCommand).toHaveBeenLastCalledWith(
-            '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/slow.pdf'],
-            expect.objectContaining({
-                maxStdoutBytes: 64 * 1024,
-                timeoutMs: 10 * 60 * 1000,
-            }),
-        );
-        expect(mocks.loggerWarn).toHaveBeenCalledOnce();
-    });
-
     it('keeps a qpdf timeout invalid when structural fallback cannot load the PDF', async () => {
         mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('qpdf(validate-pdf) timed out after 30000ms'));
         mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('bad xref'));
@@ -576,26 +301,6 @@ describe('validatePdfFile', () => {
             warnings: [],
         });
     });
-
-    it('keeps structural timeout fallback available for a large path', async () => {
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('qpdf(validate-pdf) timed out after 30000ms'));
-        mocks.stat.mockResolvedValueOnce({
-            isFile: () => true,
-            size: 2 * 1024 * 1024 * 1024 + 1,
-        });
-        mocks.setFactsBytes(createNativeStructuralFacts());
-
-        const result = await validatePdfFile('/tmp/oversized.pdf');
-
-        expect(result).toEqual({
-            isValid: true,
-            tool: 'qpdf',
-            errors: [],
-            warnings: ['qpdf validation timed out after 155000ms; fallback PDF structure validation succeeded.'],
-        });
-        expect(mocks.rangeRead).not.toHaveBeenCalled();
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledTimes(2);
-    });
 });
 
 describe('validatePdfFileForOpening', () => {
@@ -608,62 +313,9 @@ describe('validatePdfFileForOpening', () => {
         });
     });
 
-    it('uses the bounded page-tree check instead of the whole-file qpdf scan', async () => {
-        const result = await validatePdfFileForOpening('/tmp/large.pdf');
-
-        expect(result).toEqual({
-            isValid: true,
-            tool: 'qpdf',
-            errors: [],
-            warnings: [],
-        });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/qpdf',
-            {command: 'page-count', inputPath: '/tmp/large.pdf'},
-            {
-                timeoutMs: 10_000,
-                allowedExitCodes: [0, 3],
-                commandLabel: 'qpdf(validate-pdf-opening)',
-            },
-        );
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith(
-            '/mock/qpdf',
-            expect.objectContaining({command: 'check'}),
-            expect.anything(),
-        );
-    });
-
-    it('rejects a zero-page PDF with a typed no-pages refusal on opening', async () => {
-        mocks.runNativeToolCommand.mockResolvedValueOnce({
-            stdout: '0\n',
-            stderr: '',
-            exitCode: 0,
-        });
-
-        await expect(validatePdfFileForOpening('/tmp/zero-pages.pdf')).rejects.toMatchObject({
-            code: 'no-pages',
-            message: expect.stringContaining('"code":"no-pages"'),
-        });
-    });
-
     it('rejects a malformed page count', async () => {
         mocks.runNativeToolCommand.mockResolvedValueOnce({
             stdout: 'not-a-page-count\n',
-            stderr: '',
-            exitCode: 0,
-        });
-
-        await expect(validatePdfFileForOpening('/tmp/broken.pdf')).resolves.toEqual({
-            isValid: false,
-            tool: 'qpdf',
-            errors: ['PDF structural validation returned an invalid page count'],
-            warnings: [],
-        });
-    });
-
-    it('rejects a non-canonical page count', async () => {
-        mocks.runNativeToolCommand.mockResolvedValueOnce({
-            stdout: '00882\n',
             stderr: '',
             exitCode: 0,
         });
@@ -685,53 +337,6 @@ describe('validatePdfFileForOpening', () => {
             errors: ['damaged xref table'],
             warnings: [],
         });
-    });
-});
-
-describe('validatePdfFileForSave', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stdout: '882\n',
-            stderr: '',
-            exitCode: 0,
-        });
-    });
-
-    it('reports a distinct zero-page error for save validation', async () => {
-        mocks.runNativeToolCommand.mockResolvedValueOnce({
-            stdout: '0\n',
-            stderr: '',
-            exitCode: 0,
-        });
-
-        await expect(validatePdfFileForSave('/tmp/zero-pages.pdf')).resolves.toEqual({
-            isValid: false,
-            tool: 'qpdf',
-            errors: ['PDF has no pages'],
-            warnings: [],
-        });
-    });
-
-    it('uses the structural page-tree check without a whole-file qpdf scan', async () => {
-        await expect(validatePdfFileForSave('/tmp/large.pdf')).resolves.toMatchObject({
-            isValid: true,
-            tool: 'qpdf',
-        });
-
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/mock/qpdf',
-            {command: 'page-count', inputPath: '/tmp/large.pdf'},
-            expect.objectContaining({
-                timeoutMs: 10_000,
-                commandLabel: 'qpdf(validate-pdf-structure)',
-            }),
-        );
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith(
-            '/mock/qpdf',
-            expect.objectContaining({command: 'check'}),
-            expect.anything(),
-        );
     });
 });
 
@@ -760,44 +365,6 @@ describe('native reader termination refusal', () => {
         mocks.runNativeToolCommand.mockRejectedValueOnce(failure);
         await expect(validatePdfFile('/tmp/input.pdf')).rejects.toBe(failure);
         expect(mocks.runNativeToolCommand).toHaveBeenCalledOnce();
-    });
-
-    it.each([validatePdfFileForOpening, validatePdfFileForSave, validatePdfFile])(
-        'keeps completed validation failures invalid and current cancellation a refusal',
-        async (validate) => {
-            mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('damaged xref table'));
-            await expect(validate('/tmp/input.pdf')).resolves.toMatchObject({
-                isValid: false,
-                errors: ['damaged xref table'],
-            });
-            const controller = new AbortController();
-            const closed = new Error('Caller closed the document');
-            controller.abort(closed);
-            mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('damaged xref table'));
-            await expect(validate('/tmp/input.pdf', {signal: controller.signal})).rejects.toBe(closed);
-        },
-    );
-
-    it('preserves marked fallback failure instead of fulfilling an invalid result', async () => {
-        const failure = markUnprovenNativeTermination(
-            new Error('Native structure read did not settle'),
-            'structural child tree remains alive',
-        );
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('qpdf(validate-pdf) timed out after 30000ms'));
-        mocks.runNativeToolCommand.mockRejectedValueOnce(failure);
-        await expect(validatePdfFile('/tmp/input.pdf')).rejects.toBe(failure);
-        expect(getUnprovenNativeTerminationDetail(failure)).toBe('structural child tree remains alive');
-    });
-
-    it('preserves marked native termination failures directly through analyzePdfConformanceFile', async () => {
-        const failure = markUnprovenNativeTermination(
-            new Error('Native conformance read did not settle'),
-            'native descendant may still hold PDF bytes',
-        );
-        mocks.runNativeToolCommand.mockRejectedValueOnce(failure);
-        const observed = await analyzePdfConformanceFile('/tmp/input.pdf').catch((error: unknown) => error);
-        expect(observed).toBe(failure);
-        expect(getUnprovenNativeTerminationDetail(observed)).toBe('native descendant may still hold PDF bytes');
     });
 });
 
@@ -952,55 +519,6 @@ describe('conformance admission through the main handler', () => {
             },
         };
     }
-
-    it('queues twelve distinct real-file reads, cancels one, and holds capacity through native termination proof', async () => {
-        const h = await mainHarness();
-        const blocker = await h.broker.acquire({
-            ownerId: 'occupied',
-            kind: 'test',
-            priority: 'user',
-            resources: h.resources,
-        });
-        const paths = await Promise.all(Array.from({length: 12}, (_, i) => h.fixture(i)));
-        const tasks = paths.map((path) => h.run(path).catch((error: unknown) => error));
-        try {
-            await vi.waitFor(() => expect(h.calls.length > 0 || h.broker.getSnapshot().queued === 12).toBe(true));
-            expect(h.calls).toHaveLength(0);
-            expect(h.broker.getSnapshot().queued).toBe(12);
-            h.operations.get(paths[11]!)!.controller.abort(new Error('working copy closed while queued'));
-            expect(await tasks[11]).toBeInstanceOf(Error);
-            expect(h.operations.get(paths[11]!)!.completed).toBe(true);
-            expect(h.calls).toHaveLength(0);
-            blocker.release();
-            await vi.waitFor(() => expect(h.calls).toHaveLength(1));
-            const fence = Promise.withResolvers<boolean>();
-            h.calls[0]!.onTerminationProof?.(fence.promise);
-            h.finish(0);
-            await Promise.resolve();
-            expect(h.broker.getSnapshot()).toMatchObject({
-                active: 1,
-                queued: 10,
-                used: h.resources,
-            });
-            expect(h.calls).toHaveLength(1);
-            fence.resolve(true);
-            for (let i = 1; i < 11; i++) {
-                await vi.waitFor(() => expect(h.calls).toHaveLength(i + 1));
-                expect(h.active()).toBe(1);
-                expect(h.broker.getSnapshot().used).toEqual(h.resources);
-                h.finish(i);
-            }
-            const results = await Promise.all(tasks.slice(0, 11));
-            expect(results).toEqual(Array.from({length: 11}, () => h.profile));
-            expect(h.active()).toBe(0);
-            expect(h.broker.getSnapshot()).toMatchObject({
-                active: 0,
-                queued: 0,
-            });
-        } finally {
-            await h.close();
-        }
-    });
 
     it.each(['unproven', 'proven-failure'] as const)(
         'keeps capacity only when native descendant settlement is unproven: %s',

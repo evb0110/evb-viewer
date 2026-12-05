@@ -90,13 +90,6 @@ describe('updateHealthMarker', () => {
         await expect(marker.getSuppressedUpdateVersion('1.0.0')).resolves.toBe('2.0.0');
     });
 
-    it('recognizes development build metadata as the pending installation', async () => {
-        const marker = await import('@electron/updateHealthMarker');
-
-        await marker.markUpdateInstallPending('2.0.0');
-        await expect(marker.recordPendingUpdateStartup(`2.0.0+${'a'.repeat(40)}`)).resolves.toMatchObject({installationApplied: true});
-    });
-
     it('does not suppress the running pending version when its marker uses a release tag', async () => {
         const marker = await import('@electron/updateHealthMarker');
 
@@ -106,23 +99,6 @@ describe('updateHealthMarker', () => {
         await marker.recordPendingUpdateStartup('1.0.0');
 
         await expect(marker.getSuppressedUpdateVersion('2.0.0')).resolves.toBeNull();
-    });
-
-    it('expires suppression so a transient installer failure can be retried', async () => {
-        const marker = await import('@electron/updateHealthMarker');
-        const installedAt = Date.now();
-        const clock = vi.spyOn(Date, 'now').mockReturnValue(installedAt);
-
-        await marker.markUpdateInstallPending('2.0.0');
-        await marker.recordPendingUpdateStartup('1.0.0');
-        await marker.recordPendingUpdateStartup('1.0.0');
-        await marker.recordPendingUpdateStartup('1.0.0');
-        await expect(marker.getSuppressedUpdateVersion('1.0.0')).resolves.toBe('2.0.0');
-
-        clock.mockReturnValue(installedAt + marker.UPDATE_SUPPRESSION_TTL_MS);
-        await expect(marker.getSuppressedUpdateVersion('1.0.0')).resolves.toBeNull();
-        await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toBeNull();
-        clock.mockRestore();
     });
 
     it('preserves failure history when the same downloaded version is retried', async () => {

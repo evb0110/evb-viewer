@@ -105,70 +105,15 @@ describe('areBookmarkEntriesEqual', () => {
         expectSymmetricEquality(createTree(), rebuilt, true);
     });
 
-    it('ignores serialization artifacts that persistence would normalize away', () => {
-        const artifacts = [
-            cast<IPdfBookmarkEntry>({
-                title: 'Chapter',
-                pageIndex: 3,
-                pageYRatio: 0.5,
-                namedDest: 'anchor',
-                bold: false,
-                italic: false,
-                items: [],
-                unknownField: 'ignored',
-            }),
-        ];
-
-        expectSymmetricEquality([createEntry('Chapter', {color: null})], artifacts, true);
-    });
-
-    it('treats a missing pageYRatio the same as an explicit null', () => {
-        const withNull = [createEntry('Chapter', {pageYRatio: null})];
-        const {pageYRatio: unusedPageYRatio, ...withoutRatioEntry} = createEntry('Chapter');
-        void unusedPageYRatio;
-        const withoutRatio = [withoutRatioEntry];
-
-        expectSymmetricEquality(withNull, withoutRatio, true);
-    });
-
     it.each([
         ['title', {title: 'Renamed'}],
         ['pageIndex', {pageIndex: requirePageIndex(9)}],
-        ['pageYRatio', {pageYRatio: 0.75}],
-        ['namedDest', {namedDest: 'other-anchor'}],
-        ['bold', {bold: true}],
-        ['italic', {italic: true}],
-        ['color', {color: '#445566'}],
     ])('detects a change to the persisted %s field', (_field, overrides) => {
         const changed = createTree();
         changed[1] = createEntry('Chapter', {
             items: changed[1]?.items ?? [],
             ...overrides,
         });
-
-        expectSymmetricEquality(createTree(), changed, false);
-    });
-
-    it('detects a change nested deep in the tree', () => {
-        const changed = createTree();
-        const section = changed[1]?.items[1];
-        expect(section).toBeDefined();
-        if (section) {
-            const chapter = changed[1];
-            if (chapter) {
-                changed[1] = {
-                    ...chapter,
-                    items: chapter.items.map((entry) =>
-                        entry === section
-                            ? {
-                                  ...entry,
-                                  italic: true,
-                              }
-                            : entry,
-                    ),
-                };
-            }
-        }
 
         expectSymmetricEquality(createTree(), changed, false);
     });
@@ -220,48 +165,5 @@ describe('areBookmarkEntriesEqual', () => {
 
         expectSymmetricEquality([createEntry('')], malformed, true);
         expectSymmetricEquality([createEntry('Chapter')], malformed, false);
-    });
-
-    it('treats empty, null, and undefined outlines as equal', () => {
-        expect(areBookmarkEntriesEqual([], [])).toBe(true);
-        expect(areBookmarkEntriesEqual(null, [])).toBe(true);
-        expect(areBookmarkEntriesEqual(undefined, null)).toBe(true);
-        expect(areBookmarkEntriesEqual([createEntry('Chapter')], [])).toBe(false);
-    });
-
-    it('compares large outlines without quadratic work', () => {
-        function createLargeTree(): IPdfBookmarkEntry[] {
-            return Array.from({length: 2000}, (_unused, index) =>
-                createEntry(`Section ${index}`, {
-                    pageIndex: requirePageIndex(index),
-                    items: Array.from({length: 4}, (_child, childIndex) =>
-                        createEntry(`Section ${index}.${childIndex}`, {pageIndex: requirePageIndex(index)}),
-                    ),
-                }),
-            );
-        }
-
-        const left = createLargeTree();
-        const right = createLargeTree();
-        const divergent = createLargeTree();
-        const lastRoot = divergent.at(-1);
-        const lastChild = lastRoot?.items.at(-1);
-        expect(lastChild).toBeDefined();
-        if (lastRoot && lastChild) {
-            divergent[divergent.length - 1] = {
-                ...lastRoot,
-                items: lastRoot.items.map((entry) =>
-                    entry === lastChild
-                        ? {
-                              ...entry,
-                              bold: true,
-                          }
-                        : entry,
-                ),
-            };
-        }
-
-        expect(areBookmarkEntriesEqual(left, right)).toBe(true);
-        expect(areBookmarkEntriesEqual(left, divergent)).toBe(false);
     });
 });

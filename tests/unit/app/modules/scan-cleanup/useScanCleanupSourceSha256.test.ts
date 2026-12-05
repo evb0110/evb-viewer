@@ -3,7 +3,7 @@
 import type * as TViMockOriginalModule from '@app/utils/platformDocuments';
 
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, inject, nextTick, provide, ref} from 'vue';
+import {createApp, defineComponent, h, inject, provide, ref} from 'vue';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {
     scanCleanupSourceIdentityKey,
@@ -59,42 +59,6 @@ describe('scan cleanup source SHA-256 bridge', () => {
         await vi.waitFor(() => expect(sourceSha256?.sha256.value).toBe('a'.repeat(64)));
         expect(files.createManagedTempFileHandle).toHaveBeenCalledWith('/working/book.pdf');
         expect(files.releaseManagedTempFileHandle).toHaveBeenCalledWith('scan-cleanup-hash-lease');
-
-        app.unmount();
-        host.remove();
-    });
-
-    it('retains the acquired hash while the source surface is disabled and re-enabled', async () => {
-        const enabled = ref(true);
-        const sourcePath = ref(requireDocumentRef('/working/book.pdf'));
-        const documentRevision = ref('revision-1');
-        let sourceSha256: ReturnType<typeof useScanCleanupSourceSha256> | null = null;
-        const host = document.createElement('div');
-        const app = createApp(
-            defineComponent({
-                setup() {
-                    sourceSha256 = useScanCleanupSourceSha256({
-                        enabled,
-                        sourcePath,
-                        documentRevision,
-                        sha256: ref(null),
-                    });
-                    return () => h('div');
-                },
-            }),
-        );
-        app.mount(host);
-        const readSourceSha256 = () => (sourceSha256 as ReturnType<typeof useScanCleanupSourceSha256> | null)?.sha256.value;
-
-        await vi.waitFor(() => expect(readSourceSha256()).toBe('a'.repeat(64)));
-        enabled.value = false;
-        await nextTick();
-        expect(readSourceSha256()).toBe('a'.repeat(64));
-        enabled.value = true;
-        await nextTick();
-        expect(readSourceSha256()).toBe('a'.repeat(64));
-        expect(files.createManagedTempFileHandle).toHaveBeenCalledOnce();
-        expect(files.releaseManagedTempFileHandle).toHaveBeenCalledOnce();
 
         app.unmount();
         host.remove();

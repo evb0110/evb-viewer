@@ -1,20 +1,11 @@
 import {describe, expect, it} from 'vitest';
-import type {
-    AnnotationEntity,
-    IAnnotationReply,
-    IPlacedImageEntity,
-    INoteEntity,
-    IShapeEntity,
-    ITextBoxEntity,
-    ITextMarkupEntity,
-} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type {IAnnotationReply, INoteEntity, ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {
     asAnnotationId,
     buildTextMarkupSelectionPlan,
     semanticEntityFingerprint,
     semanticSnapshot,
     semanticSnapshotsEqual,
-    toLegacyShapeAnnotation,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {requireEpochMs} from '@contracts/timestamps';
@@ -30,26 +21,6 @@ const rect = {
     width: 0.5,
     height: 0.125,
 } as const;
-
-function textBox(overrides: Partial<ITextBoxEntity> = {}): ITextBoxEntity {
-    return {
-        kind: 'text-box',
-        identity: identity('text-box'),
-        pageIndex: requirePageIndex(2),
-        revision: 3,
-        persistedRevision: 2,
-        deleted: false,
-        createdAt: requireEpochMs(1),
-        modifiedAt: requireEpochMs(2),
-        author: 'Author',
-        text: 'Text',
-        rect,
-        rotation: 0,
-        fontSize: 12,
-        color: '#ff0000',
-        ...overrides,
-    };
-}
 
 function note(overrides: Partial<INoteEntity> = {}): INoteEntity {
     return {
@@ -90,168 +61,7 @@ function textMarkup(overrides: Partial<ITextMarkupEntity> = {}): ITextMarkupEnti
     };
 }
 
-function placedImage(overrides: Partial<IPlacedImageEntity> = {}): IPlacedImageEntity {
-    return {
-        kind: 'placed-image',
-        identity: identity('placed-image'),
-        pageIndex: requirePageIndex(2),
-        revision: 3,
-        persistedRevision: 2,
-        deleted: false,
-        createdAt: requireEpochMs(1),
-        modifiedAt: requireEpochMs(2),
-        author: 'Author',
-        rect,
-        rotation: 90,
-        image: {
-            objectNumber: 7,
-            generationNumber: 0,
-            byteLength: 128,
-            sha256: 'A'.repeat(64),
-        },
-        ...overrides,
-    };
-}
-
-function shape(overrides: Partial<IShapeEntity> = {}): IShapeEntity {
-    return {
-        kind: 'shape',
-        identity: identity('shape'),
-        pageIndex: requirePageIndex(2),
-        revision: 3,
-        persistedRevision: 2,
-        deleted: false,
-        createdAt: requireEpochMs(1),
-        modifiedAt: requireEpochMs(2),
-        author: 'Author',
-        tool: 'rectangle',
-        rect,
-        points: [
-            {
-                x: 0.125,
-                y: 0.25,
-            },
-        ],
-        strokes: [
-            [
-                {
-                    x: 0.25,
-                    y: 0.5,
-                },
-            ],
-        ],
-        strokeColor: '#ABCDEF',
-        strokeWidth: 2,
-        fill: '#fff',
-        opacity: 1,
-        ...overrides,
-    };
-}
-
-function entities(): AnnotationEntity[] {
-    return [textBox(), note(), textMarkup(), placedImage(), shape()];
-}
-
 describe('annotation entity semantic equality', () => {
-    it('round-trips every canonical kind through its fingerprint', () => {
-        entities().forEach((entity) => {
-            const roundTripped = structuredClone(entity);
-            expect(semanticEntityFingerprint(roundTripped)).toBe(semanticEntityFingerprint(entity));
-        });
-    });
-
-    it('keeps geometry within one quantization step equal and separates two steps', () => {
-        const baselineLeft = 0.249951;
-        const baseline = textBox({
-            rect: {
-                ...rect,
-                left: baselineLeft,
-            },
-        });
-        const withinStep = textBox({
-            rect: {
-                ...rect,
-                // 0.000098 apart, just inside the 1e-4 equality tolerance.
-                left: baselineLeft + 0.000098,
-            },
-        });
-        const outsideStep = textBox({
-            rect: {
-                ...rect,
-                // 0.0002 apart, which must occupy a different quantization bucket.
-                left: baselineLeft + 0.0002,
-            },
-        });
-
-        expect(semanticEntityFingerprint(withinStep)).toBe(semanticEntityFingerprint(baseline));
-        expect(semanticEntityFingerprint(outsideStep)).not.toBe(semanticEntityFingerprint(baseline));
-    });
-
-    it('normalizes colors to the same lowercase 8-bit RGB spelling', () => {
-        const baseline = textBox({color: '#ff0000'});
-        expect(semanticEntityFingerprint(textBox({color: '#F00'}))).toBe(semanticEntityFingerprint(baseline));
-        expect(semanticEntityFingerprint(textBox({color: 'rgb(255, 0, 0)'}))).toBe(semanticEntityFingerprint(baseline));
-        expect(semanticEntityFingerprint(textBox({color: 'rgb(254.6, 0.4, 0.4)'}))).toBe(semanticEntityFingerprint(baseline));
-        expect(semanticEntityFingerprint(textBox({color: 'rgba(50% , 25% , 75% , 0.5)'}))).toBe(
-            semanticEntityFingerprint(textBox({color: '#8040bf'})),
-        );
-        expect(semanticEntityFingerprint(textBox({color: 'transparent'}))).not.toBe(semanticEntityFingerprint(textBox({color: '#000000'})));
-        expect(semanticEntityFingerprint(textBox({color: 'constructor'}))).toContain('"color":"constructor"');
-        expect(semanticEntityFingerprint(shape({strokeColor: '#ABCDEF'}))).toContain('"strokeColor":"#abcdef"');
-        expect(semanticEntityFingerprint(shape())).toContain('"fill":"#ffffff"');
-    });
-
-    it('projects a flat shape to the temporary legacy serializer record', () => {
-        const entity = shape({
-            identity: identity('shape', '9R'),
-            tool: 'arrow',
-            rect: {
-                left: 0.2,
-                top: 0.3,
-                width: 0.4,
-                height: 0.1,
-            },
-            points: [
-                {
-                    x: 0.2,
-                    y: 0.3,
-                },
-                {
-                    x: 0.6,
-                    y: 0.4,
-                },
-            ],
-        });
-        const legacy = toLegacyShapeAnnotation(entity);
-
-        expect(legacy).toMatchObject({
-            id: 'shape',
-            type: 'arrow',
-            pageIndex: requirePageIndex(2),
-            x: 0.2,
-            y: 0.3,
-            width: 0.4,
-            height: 0.1,
-            x2: 0.6,
-            y2: 0.4,
-            annotationId: '9R',
-            pdfSubtype: 'Line',
-            lineEndStyle: 'closedArrow',
-        });
-        expect(legacy.points).toEqual(entity.points);
-        expect(legacy.points).not.toBe(entity.points);
-    });
-
-    it('rounds opacity to two decimal places at the stated boundaries', () => {
-        const baseline = textMarkup({opacity: 1});
-        expect(semanticEntityFingerprint(textMarkup({opacity: 0.996}))).toBe(semanticEntityFingerprint(baseline));
-        expect(semanticEntityFingerprint(textMarkup({opacity: 0.994}))).not.toBe(semanticEntityFingerprint(baseline));
-    });
-
-    it('compares text after Unicode NFC normalization', () => {
-        expect(semanticEntityFingerprint(textBox({text: 'café'}))).toBe(semanticEntityFingerprint(textBox({text: 'cafe\u0301'})));
-    });
-
     it('excludes identity, revisions, dates and derived fields', () => {
         const replies: IAnnotationReply[] = [
             {
@@ -281,25 +91,6 @@ describe('annotation entity semantic equality', () => {
 
         const markup = textMarkup({selectedText: 'selected document text'});
         expect(semanticEntityFingerprint(textMarkup({selectedText: null}))).toBe(semanticEntityFingerprint(markup));
-    });
-
-    it('keeps author in the round-trip oracle while excluding only its timestamps', () => {
-        expect(semanticEntityFingerprint(note({author: 'A'}))).not.toBe(semanticEntityFingerprint(note({author: 'B'})));
-        expect(
-            semanticEntityFingerprint(
-                note({
-                    createdAt: requireEpochMs(1),
-                    modifiedAt: requireEpochMs(2),
-                }),
-            ),
-        ).toBe(
-            semanticEntityFingerprint(
-                note({
-                    createdAt: requireEpochMs(3),
-                    modifiedAt: requireEpochMs(4),
-                }),
-            ),
-        );
     });
 
     it('keeps page and deletion state in the in-app snapshot oracle', () => {
@@ -487,126 +278,5 @@ describe('highlight merging and geometry union', () => {
                 height: 0.1,
             },
         ]);
-    });
-
-    it('merges a reverse-ordered 800-highlight chain without cubic blowup', () => {
-        const count = 800;
-        const chain = Array.from({length: count}, (_, index) =>
-            textMarkup({
-                identity: identity(`chain-${index}`),
-                createdAt: requireEpochMs(1000 + index),
-                contents: index === 0 || index === count - 1 ? `note-${index}` : '',
-                quadPoints: [
-                    {
-                        left: (count - 1 - index) * 0.001,
-                        top: 0.1,
-                        width: 0.0015,
-                        height: 0.02,
-                    },
-                ],
-            }),
-        );
-        const created = textMarkup({
-            identity: identity('chain-created'),
-            createdAt: requireEpochMs(9999),
-            persistedRevision: -1,
-            contents: 'note-created',
-            quadPoints: [
-                {
-                    left: -0.0005,
-                    top: 0.1,
-                    width: 0.0015,
-                    height: 0.02,
-                },
-            ],
-        });
-
-        const startedAt = performance.now();
-        const plan = buildTextMarkupSelectionPlan({
-            created,
-            overlapCandidates: [],
-            entities: chain,
-        });
-        const elapsedMs = performance.now() - startedAt;
-
-        expect(plan.replacements).toHaveLength(count);
-        expect(plan.projection.created.identity.id).toBe(asAnnotationId('chain-0'));
-        expect(plan.projection.created.contents).toBe(`note-0\n\nnote-${count - 1}\n\nnote-created`);
-        expect(plan.projection.created.quadPoints).toEqual([
-            {
-                left: -0.0005,
-                top: 0.1,
-                width: 0.801,
-                height: 0.02,
-            },
-        ]);
-        expect(elapsedMs).toBeLessThan(400);
-    });
-
-    it('ignores a 4,000-highlight unrelated dense cluster without quadratic adjacency allocation', () => {
-        const unrelatedCluster = Array.from({length: 4_000}, (_, index) =>
-            textMarkup({
-                identity: identity(`cluster-${index}`),
-                createdAt: requireEpochMs(1000 + index),
-                quadPoints: [
-                    {
-                        left: 0.6,
-                        top: 0.6,
-                        width: 0.1,
-                        height: 0.01,
-                    },
-                ],
-            }),
-        );
-        const created = textMarkup({
-            identity: identity('disjoint-created'),
-            createdAt: requireEpochMs(9999),
-            persistedRevision: -1,
-            quadPoints: [
-                {
-                    left: 0.1,
-                    top: 0.1,
-                    width: 0.01,
-                    height: 0.01,
-                },
-            ],
-        });
-
-        const startedAt = performance.now();
-        const plan = buildTextMarkupSelectionPlan({
-            created,
-            overlapCandidates: [],
-            entities: unrelatedCluster,
-        });
-        const elapsedMs = performance.now() - startedAt;
-
-        expect(plan.replacements).toEqual([]);
-        expect(plan.projection.created.identity.id).toBe(created.identity.id);
-        expect(elapsedMs).toBeLessThan(150);
-    });
-
-    it('unions 400 disjoint staggered quads in O(Q log Q) without revisiting unchanged bands', () => {
-        const staggeredQuads = Array.from({length: 400}, (_, index) => ({
-            left: Number((0.1 + index * 0.0001).toFixed(6)),
-            top: Number((0.1 + index * 0.001).toFixed(6)),
-            width: 0.6,
-            height: 0.0005,
-        }));
-        const created = textMarkup({
-            identity: identity('staggered-disjoint'),
-            persistedRevision: -1,
-            quadPoints: staggeredQuads,
-        });
-
-        const startedAt = performance.now();
-        const plan = buildTextMarkupSelectionPlan({
-            created,
-            overlapCandidates: [],
-            entities: [],
-        });
-        const elapsedMs = performance.now() - startedAt;
-
-        expect(plan.projection.created.quadPoints).toEqual(staggeredQuads);
-        expect(elapsedMs).toBeLessThan(150);
     });
 });

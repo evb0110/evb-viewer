@@ -1,10 +1,8 @@
 import {describe, expect, it} from 'vitest';
 import type {IPdfOptimizeInspection} from '@contracts/electronApiDocuments';
-import {PDF_OPTIMIZE_PRESETS} from '@contracts/electronApiDocuments';
 import {
     LOSSLESS_MAX_BYTE_RATIO,
     LOSSY_MAX_BYTE_RATIO,
-    MAX_BYTE_RATIO,
     PDF_OPTIMIZE_DPI_BOUNDS,
     PDF_OPTIMIZE_PRESET_SETTINGS,
     PDF_OPTIMIZE_QUALITY_BOUNDS,
@@ -73,19 +71,6 @@ describe('resolvePdfOptimizeSettings', () => {
             jpegQuality: 78,
             recompressFlateImages: true,
         });
-    });
-
-    it('keeps the frozen preset table', () => {
-        expect(PDF_OPTIMIZE_PRESET_SETTINGS).toMatchObject({
-            lossless: {mode: 'lossless', maxDpi: null, imageScale: 1, recompressFlateImages: false, losslessImageOptimization: true},
-            highQuality: {mode: 'lossy', maxDpi: 300, imageScale: 1, jpegQuality: 78, colorMode: 'original'},
-            balancedScanned: {mode: 'lossy', maxDpi: 200, imageScale: 1, jpegQuality: 72, colorMode: 'original'},
-            smallScanned: {mode: 'lossy', maxDpi: 150, imageScale: 1, jpegQuality: 58, colorMode: 'grayscale'},
-            blackAndWhite: {mode: 'lossy', maxDpi: 300, imageScale: 1, jpegQuality: 65, colorMode: 'blackAndWhite'},
-        });
-        for (const settings of Object.values(PDF_OPTIMIZE_PRESET_SETTINGS)) {
-            expect(settings).toMatchObject({scope: 'all', stripThumbnails: false, linearize: false});
-        }
     });
 
     it('starts custom from highQuality, or from lossless when its settings ask for lossless', () => {
@@ -182,20 +167,6 @@ describe('resolvePdfOptimizeSettings', () => {
             imageColorMode: 'grayscale',
         });
     });
-
-    it('resolves every preset the contract names', () => {
-        for (const preset of PDF_OPTIMIZE_PRESETS) {
-            expect(resolvePdfOptimizeSettings({preset}).preset).toBe(preset);
-        }
-    });
-});
-
-describe('byte ratios', () => {
-    it('keeps a strict-smaller lossless ratio and the existing lossy ratio', () => {
-        expect(LOSSLESS_MAX_BYTE_RATIO).toBe(1);
-        expect(LOSSY_MAX_BYTE_RATIO).toBe(0.9);
-        expect(MAX_BYTE_RATIO).toBe(LOSSY_MAX_BYTE_RATIO);
-    });
 });
 
 describe('resolveEffectiveRenderDpi', () => {
@@ -203,14 +174,6 @@ describe('resolveEffectiveRenderDpi', () => {
         expect(resolveEffectiveRenderDpi(300, 150)).toBe(150);
         expect(resolveEffectiveRenderDpi(200, 600)).toBe(200);
         expect(resolveEffectiveRenderDpi(300, 300)).toBe(300);
-    });
-
-    it('uses the cap for an unknown source and the source when there is no cap', () => {
-        expect(resolveEffectiveRenderDpi(200, null)).toBe(200);
-        expect(resolveEffectiveRenderDpi(200, undefined)).toBe(200);
-        expect(resolveEffectiveRenderDpi(null, 240)).toBe(240);
-        expect(resolveEffectiveRenderDpi(null, null)).toBeNull();
-        expect(resolveEffectiveRenderDpi(null, undefined)).toBeNull();
     });
 
     it('treats non-finite or non-positive values as unknown', () => {

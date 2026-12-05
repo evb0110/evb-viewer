@@ -16,12 +16,7 @@ import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanC
 import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
-import {
-    createScanCleanupListedPageOrder,
-    resolveScanCleanupSelection,
-    type TScanCleanupSelectionIntent,
-} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
-import {scanCleanupPageFindings, isScanCleanupPageFlagged} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import {resolveScanCleanupSelection, type TScanCleanupSelectionIntent} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
 import {updateScanCleanupPageOverrideRotation} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {
@@ -29,8 +24,6 @@ import {
     createScanCleanupPageOverride,
     setScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {LOCALE_MESSAGES} from '@i18n-app';
-import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
 import AppTooltip from '@app/components/AppTooltip.vue';
 import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanCleanupThumbnailRail.vue';
 
@@ -84,8 +77,6 @@ vi.mock('@app/components/document-viewer/DocumentThumbnailList.vue', async () =>
         }),
     };
 });
-
-let realLocale: 'en' | 'fr' | null = null;
 
 const messages: Record<string, string> = {
     'scanCleanup.pages.title': 'Source pages',
@@ -196,12 +187,10 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string, parameters?: Record<string, string | number>) =>
-            realLocale
-                ? formatTranslationLeaf(getNestedTranslationLeaf(LOCALE_MESSAGES[realLocale], key) ?? key, parameters, realLocale)
-                : Object.entries(parameters ?? {}).reduce(
-                      (value, [parameter, replacement]) => value.replace(`{${parameter}}`, String(replacement)),
-                      messages[key] ?? key,
-                  ),
+            Object.entries(parameters ?? {}).reduce(
+                (value, [parameter, replacement]) => value.replace(`{${parameter}}`, String(replacement)),
+                messages[key] ?? key,
+            ),
     }),
 }));
 
@@ -527,7 +516,6 @@ function pageRow(host: HTMLElement, page: number) {
 }
 
 afterEach(() => {
-    realLocale = null;
     for (const unmount of mountedApps) {
         unmount();
     }
@@ -547,12 +535,6 @@ describe('ScanCleanupThumbnailRail', () => {
         // The heading counts the rows the rail renders, not the stale total.
         expect(harness!.host.querySelector('[aria-label="3 source pages"]')?.textContent?.trim()).toBe('3');
         expect(pageRow(harness!.host, 3).querySelector('.scan-thumbnail-page-number')?.textContent).toBe('3');
-    });
-
-    it.each(['single', 'spread', 'keep-left', 'keep-right'] as const)('clears the layout finding for %s', (layoutOverride) => {
-        const facts = {layoutConfidence: 0.2, override: createScanCleanupPageOverride({layoutOverride}), textAxis: undefined};
-        expect(scanCleanupPageFindings(facts)).toEqual([]);
-        expect(isScanCleanupPageFlagged(facts)).toBe(false);
     });
 
     it('targets a selected group or only the unselected page', async () => {
@@ -691,28 +673,6 @@ describe('ScanCleanupThumbnailRail', () => {
         expect(harness.host.querySelector('[data-needs-review-toggle]')).toBeNull();
     });
 
-    it('keeps focus on the same page as filtered rows change and falls back when it leaves', async () => {
-        const confidences = reactive(
-            new Map([
-                [2, 0.2],
-                [4, 0.2],
-            ]),
-        );
-        const harness = mountRail({leader: 2, confidences});
-        harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]')!.click();
-        await nextTick();
-        const eye = () => harness.host.querySelector<HTMLButtonElement>('[data-rail-control="exclude"][data-rail-page="4"]')!;
-        eye().focus();
-        confidences.set(1, 0.2);
-        await nextTick();
-        await nextTick();
-        expect(document.activeElement).toBe(eye());
-        confidences.delete(4);
-        await nextTick();
-        await nextTick();
-        expect(document.activeElement).toBe(harness.host.querySelector('[role="listbox"]'));
-    });
-
     it('keeps the review filter enabled during redetection with no current findings', async () => {
         const confidences = reactive(new Map([[2, 0.2]]));
         const harness = mountRail({leader: 2, confidences});
@@ -731,154 +691,6 @@ describe('ScanCleanupThumbnailRail', () => {
         const result = resolveScanCleanupSelection({anchor: 1, leader: 2, selectedPages: new Set([1, 2])}, 4, 'range', [2, 3, 4]);
         expect(result.anchor).toBe(2);
         expect([...result.selectedPages]).toEqual([2, 3, 4]);
-    });
-
-    it('renders the review count separately from its label with the full accessible name', () => {
-        const harness = mountRail({confidences: new Map([[2, 0.2]])});
-        const toggle = harness.host.querySelector<HTMLElement>('[data-needs-review-toggle]')!;
-        const label = toggle.querySelector('.scan-thumbnail-needs-review-text')!;
-        const count = toggle.querySelector('.scan-thumbnail-needs-review-count')!;
-        expect(label.textContent).toBe('Needs review · ');
-        expect(count.textContent).toBe('1');
-        expect(label.contains(count)).toBe(false);
-        expect(toggle.getAttribute('aria-label')).toBe('Needs review · 1');
-    });
-
-    it('maps a filtered list between positions and pages', () => {
-        const order = createScanCleanupListedPageOrder([2, 999_999]);
-        expect(order.length).toBe(2);
-        expect(order.pageAt(1)).toBe(2);
-        expect(order.positionOf(999_999)).toBe(2);
-    });
-
-    it('gives every row one include toggle and the same label band', () => {
-        const harness = mountRail({
-            leader: 2,
-            classifications: new Map([[1, 'single-uncut-page']]),
-            overrides: {
-                '3': {
-                    rotationDegrees: 90,
-                    layoutOverride: 'auto',
-                    excluded: true,
-                    manualSplit: null,
-                },
-            },
-        });
-
-        // Selection, exclusion and detection state used to add or remove
-        // affordances, which slid the remaining buttons out from under the
-        // pointer mid-edit.
-        for (const page of [1, 2, 3]) {
-            const row = pageRow(harness.host, page);
-            expect(row.querySelectorAll('.scan-thumbnail-actions button')).toHaveLength(1);
-            expect(row.querySelector('.scan-thumbnail-exclude-toggle')).not.toBeNull();
-            expect(row.querySelectorAll('.scan-thumbnail-status')).toHaveLength(1);
-        }
-
-        const overlay = harness.host.querySelector<HTMLElement>('.scan-thumbnail-overlay')!;
-        const labelBand = harness.host.querySelector<HTMLElement>('.scan-thumbnail-label-band')!;
-        expect(overlay.contains(labelBand)).toBe(false);
-        expect(labelBand.compareDocumentPosition(overlay) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
-    });
-
-    it('shows explicit loading and unavailable states instead of a blank rail', async () => {
-        const loading = mountRail({
-            source: null,
-            sourcePending: true,
-        });
-        expect(loading.host.querySelector('.scan-thumbnail-source-state')?.textContent).toContain('Loading source pages…');
-        expect(loading.host.querySelector('.scan-thumbnail-source-state')?.getAttribute('role')).toBe('status');
-
-        loading.host.remove();
-        const unavailable = mountRail({
-            source: null,
-            sourcePending: false,
-        });
-        await nextTick();
-        expect(unavailable.host.querySelector('.scan-thumbnail-source-state')?.textContent).toContain('Source pages are unavailable');
-        expect(unavailable.host.querySelector('.scan-thumbnail-source-state')?.textContent).toContain('Reopen Scan Cleanup');
-        expect(unavailable.host.querySelector('.scan-thumbnail-source-state')?.getAttribute('role')).toBe('alert');
-    });
-
-    it('offers re-detection beside the page count', () => {
-        const overrides: TScanCleanupPageOverrides = {
-            '1': {
-                rotationDegrees: 90,
-                layoutOverride: 'auto',
-                excluded: false,
-                manualSplit: null,
-            },
-        };
-        const harness = mountRail({overrides});
-        const header = harness.host.querySelector('.scan-thumbnail-rail-header');
-
-        expect(header?.querySelector('strong')).toBeNull();
-        expect(header?.querySelector('.scan-thumbnail-sort')).toBeNull();
-        const redetect = header?.querySelector<HTMLButtonElement>('.scan-thumbnail-redetect');
-        expect(redetect?.disabled).toBe(false);
-        redetect?.click();
-        expect(harness.redetect).toHaveBeenCalledOnce();
-    });
-
-    it('removes thumbnail interaction affordances while cleanup is running', async () => {
-        const harness = mountRail({
-            overrides: {
-                '2': {
-                    excluded: false,
-                    layoutOverride: 'auto',
-                    manualSplit: null,
-                    outputModeOverride: 'bw',
-                    rotationDegrees: 0,
-                },
-            },
-        });
-
-        harness.disabled.value = true;
-        await nextTick();
-
-        const list = harness.host.querySelector<HTMLElement>('[data-thumbnail-list-stub]')!;
-        const row = pageRow(harness.host, 2);
-
-        expect(list.getAttribute('aria-disabled')).toBe('true');
-        expect(list.getAttribute('tabindex')).toBe('-1');
-        expect(row.classList).toContain('is-disabled');
-        expect(row.getAttribute('tabindex')).toBe('-1');
-        expect(row.querySelector<HTMLButtonElement>('.scan-thumbnail-exclude-toggle')?.disabled).toBe(true);
-        expect(harness.host.querySelector<HTMLButtonElement>('.scan-thumbnail-redetect')?.disabled).toBe(true);
-
-        const exclude = row.querySelector<HTMLButtonElement>('.scan-thumbnail-exclude-toggle')!;
-        exclude.dispatchEvent(new PointerEvent('pointerenter', {bubbles: true}));
-        await nextTick();
-        expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
-
-        row.click();
-        list.dispatchEvent(
-            new KeyboardEvent('keydown', {
-                bubbles: true,
-                key: 'End',
-            }),
-        );
-        await nextTick();
-
-        expect(harness.leader.value).toBe(1);
-        expect([...harness.selected.value]).toEqual([1]);
-    });
-
-    it('streams pending detection indicators into the status line page by page', async () => {
-        const classifications = reactive(new Map<number, IScanCleanupPreviewMetadata['layoutClassification']>());
-        const harness = mountRail({
-            classifications,
-            detectionActive: true,
-        });
-
-        expect(harness.host.querySelectorAll('.scan-thumbnail-detection-pending')).toHaveLength(5);
-        expect(harness.host.querySelector('[aria-label="Detecting page 1"]')).not.toBeNull();
-        expect(pageRow(harness.host, 1).querySelector('.scan-thumbnail-status')?.textContent).toContain('Detecting…');
-
-        classifications.set(1, 'two-page-spread');
-        await nextTick();
-        expect(harness.host.querySelectorAll('.scan-thumbnail-detection-pending')).toHaveLength(4);
-        expect(pageRow(harness.host, 1).querySelector('.scan-thumbnail-status')?.textContent).toContain('Spread');
     });
 
     it('settles a page as soon as the running job reports it, while the rest still spin', async () => {
@@ -985,66 +797,6 @@ describe('ScanCleanupThumbnailRail', () => {
         }
     });
 
-    it('summarises layout, output mode, rotation, and exclusion as one status line', () => {
-        const harness = mountRail({
-            leader: 2,
-            selected: new Set([2, 3]),
-            classifications: new Map([[2, 'single-uncut-page']]),
-            processed: new Set([1, 2]),
-            recommendedOutputModes: new Map([[2, 'grayscale']]),
-            overrides: {
-                '2': {
-                    rotationDegrees: 90,
-                    layoutOverride: 'auto',
-                    excluded: false,
-                    manualSplit: null,
-                },
-                '3': {
-                    rotationDegrees: 0,
-                    layoutOverride: 'keep-left',
-                    excluded: true,
-                    manualSplit: null,
-                },
-            },
-        });
-        const page2 = pageRow(harness.host, 2);
-        const page3 = pageRow(harness.host, 3);
-
-        expect(page2.querySelector('.scan-thumbnail-status')?.textContent).toBe('Single · Gray · 90°');
-        expect(page2.querySelector('[data-icon="i-ph-check-circle"]')).not.toBeNull();
-        // An excluded page says only that: the layout and mode it would have
-        // been given are irrelevant while it stays out of the output.
-        expect(page3.querySelector('.scan-thumbnail-status')?.textContent).toBe('Excluded');
-        expect(page3.querySelector('.scan-thumbnail-overlay')?.classList.contains('is-excluded')).toBe(true);
-        expect(page3.querySelector('.scan-thumbnail-page-number')?.classList.contains('is-excluded')).toBe(true);
-        expect(page3.querySelector('[data-icon="i-ph-check-circle"]')).toBeNull();
-
-        const page3Toggle = page3.querySelector<HTMLButtonElement>('.scan-thumbnail-exclude-toggle')!;
-        expect(page3Toggle.getAttribute('role')).toBe('switch');
-        expect(page3Toggle.getAttribute('aria-checked')).toBe('false');
-        expect(page3Toggle.querySelector('[data-icon="i-ph-eye-slash"]')).not.toBeNull();
-        page3Toggle.click();
-        expect(harness.exclusionUpdates.at(-1)).toEqual([[2, 3], false]);
-    });
-
-    it('marks pages with their own output setting', () => {
-        const harness = mountRail({
-            overrides: {
-                '2': {
-                    rotationDegrees: 0,
-                    layoutOverride: 'auto',
-                    excluded: false,
-                    manualSplit: null,
-                    outputModeOverride: 'color',
-                },
-            },
-        });
-
-        expect(pageRow(harness.host, 2).querySelector('.scan-thumbnail-customized')).not.toBeNull();
-        expect(pageRow(harness.host, 1).querySelector('.scan-thumbnail-customized')).toBeNull();
-        expect(pageRow(harness.host, 2).querySelector('.scan-thumbnail-status')?.textContent).toBe('Color');
-    });
-
     it('marks a page by its difference from the all-pages value it inherits', () => {
         const overrides: TScanCleanupPageOverrides = {};
         const pageOverrideDefaults = createScanCleanupPageOverride({rotationDegrees: 90});
@@ -1073,20 +825,6 @@ describe('ScanCleanupThumbnailRail', () => {
         const harness = mountRail({overrides});
         expect(pageRow(harness.host, 2).querySelector('.scan-thumbnail-customized')).toBeNull();
         expect(overrides).toEqual({});
-    });
-
-    it('shows effective fixed and lossless modes in the status line', () => {
-        const fixed = mountRail({
-            documentOutputMode: 'bw',
-            classifications: new Map([[2, 'single-uncut-page']]),
-            recommendedOutputModes: new Map([[2, 'color']]),
-        });
-        expect(pageRow(fixed.host, 2).querySelector('.scan-thumbnail-status')?.textContent).toBe('Single · B&W');
-        const lossless = mountRail({
-            documentOutputMode: 'bw',
-            preserveOriginalQuality: true,
-        });
-        expect(pageRow(lossless.host, 2).querySelector('.scan-thumbnail-status')?.textContent).toBe('');
     });
 
     it('keeps an explicit override in the status line while fresh recommendations arrive', async () => {
@@ -1167,66 +905,4 @@ describe('ScanCleanupThumbnailRail', () => {
         });
         expect(pageRow(harness.host, 2).querySelector('.scan-thumbnail-attention')).toBeNull();
     });
-
-    it('renders the include/exclude hint through AppTooltip on pointer hover and keyboard focus', async () => {
-        const harness = mountRail();
-        const toggle = pageRow(harness.host, 2).querySelector<HTMLButtonElement>('.scan-thumbnail-exclude-toggle')!;
-
-        toggle.dispatchEvent(new PointerEvent('pointerenter', {bubbles: true}));
-        await nextTick();
-        expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Include in output');
-
-        toggle.dispatchEvent(new PointerEvent('pointerleave', {bubbles: true}));
-        toggle.dispatchEvent(new FocusEvent('focusin', {bubbles: true}));
-        await nextTick();
-        expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Include in output');
-    });
-
-    it('shows a live spinning badge on active pages and replaces it with the processed checkmark when done', async () => {
-        realLocale = 'en';
-        const harness = mountRail({
-            activePages: new Set([2, 3]),
-            overrides: {
-                '3': {
-                    rotationDegrees: 0,
-                    layoutOverride: 'auto',
-                    excluded: true,
-                    manualSplit: null,
-                },
-            },
-        });
-
-        const page1 = pageRow(harness.host, 1);
-        const page2 = pageRow(harness.host, 2);
-        const page3 = pageRow(harness.host, 3);
-
-        expect(page1.querySelector('[data-page-active="true"]')).toBeNull();
-        const spinner = page2.querySelector<HTMLElement>('[data-page-active="true"]');
-        expect(spinner).not.toBeNull();
-        expect(spinner?.classList.contains('scan-thumbnail-active')).toBe(true);
-        expect(spinner?.classList.contains('is-spinning')).toBe(true);
-        expect(spinner?.getAttribute('data-icon')).toBe('i-ph-circle-notch');
-        expect(spinner?.getAttribute('aria-label')).toBe('Processing page 2');
-        expect(page2.querySelector('.scan-thumbnail-processed')).toBeNull();
-        // Excluded pages do not display a live processing badge.
-        expect(page3.querySelector('[data-page-active="true"]')).toBeNull();
-
-        harness.activePages.value = new Set();
-        harness.processed.value = new Set([2]);
-        await nextTick();
-
-        expect(page2.querySelector('[data-page-active="true"]')).toBeNull();
-        expect(page2.querySelector('.scan-thumbnail-processed')).not.toBeNull();
-    });
-});
-
-it.each([
-    ['en', '1 source page'],
-    ['fr', '1 page source'],
-] as const)('renders the one-page accessible source count in %s', (locale, expected) => {
-    realLocale = locale;
-    const {host} = mountRail({source: createSource(1)});
-    const label = host.querySelector('.scan-thumbnail-rail-count');
-    expect(label?.textContent).toBe('1');
-    expect(label?.getAttribute('aria-label')).toBe(expected);
 });

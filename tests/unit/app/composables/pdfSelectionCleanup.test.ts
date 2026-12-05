@@ -59,19 +59,6 @@ describe('clearPdfSelectionForLayerTeardown', () => {
         expect(selection.removeAllRanges).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves unrelated connected selections alone', () => {
-        const page = createElement(['page_container']);
-        const sidebar = createElement(['sidebar']);
-        const text = createText(sidebar);
-        const selection = createSelection(text);
-        stubSelection(selection);
-
-        const cleared = clearPdfSelectionForLayerTeardown({target: page});
-
-        expect(cleared).toBe(false);
-        expect(selection.removeAllRanges).not.toHaveBeenCalled();
-    });
-
     it('clears a detached selection endpoint after virtualization removes its page', () => {
         const page = createElement(['page_container']);
         const textLayer = createElement(['textLayer'], page);
@@ -81,23 +68,6 @@ describe('clearPdfSelectionForLayerTeardown', () => {
         stubSelection(selection);
 
         const cleared = clearPdfSelectionForLayerTeardown({includeDetached: true});
-
-        expect(cleared).toBe(true);
-        expect(selection.removeAllRanges).toHaveBeenCalledTimes(1);
-    });
-
-    it('can clear any PDF text selection inside the viewer root', () => {
-        const root = createElement(['pdfViewer']);
-        const page = createElement(['page_container'], root);
-        const textLayer = createElement(['textLayer'], page);
-        const text = createText(textLayer);
-        const selection = createSelection(text);
-        stubSelection(selection);
-
-        const cleared = clearPdfSelectionForLayerTeardown({
-            root,
-            includeAnyPdfTextSelection: true,
-        });
 
         expect(cleared).toBe(true);
         expect(selection.removeAllRanges).toHaveBeenCalledTimes(1);

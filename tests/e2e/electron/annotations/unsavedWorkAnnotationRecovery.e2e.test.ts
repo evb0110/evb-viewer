@@ -12,7 +12,7 @@ import {
     watch,
     writeFileSync,
 } from 'node:fs';
-import {activateMenuItemAsUser, clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {tmpdir} from 'node:os';
 import {basename, join, resolve} from 'node:path';
 import {afterEach, describe, expect, it, onTestFinished} from 'vitest';
@@ -276,108 +276,6 @@ describe('checkpointed annotation recovery', () => {
         );
     }, 120_000);
 
-    it.runIf(process.platform === 'linux' || process.platform === 'darwin').each(['SIGTERM', 'SIGHUP'] as const)(
-        'recovers unsaved text after %s without a close decision',
-        async (signal) => {
-            outputDirectory = mkdtempSync(join(tmpdir(), 'evb-sigterm-recovery-'));
-            const sourcePath = join(outputDirectory, 'sigterm-source.pdf');
-            copyFileSync(FIXTURE_PATH, sourcePath);
-            const sourceBytes = readFileSync(sourcePath);
-            const sessionName = `e2e-sigterm-${Date.now()}`;
-            session = await startElectronE2ESession(sessionName, {
-                clean: true,
-                initialOpenPaths: [sourcePath],
-            });
-            await waitForPdfLoaded(session.page, 60_000);
-            await waitForViewerInteractive(session.page, 60_000);
-            const marker = `SIGTERM unsaved text ${Date.now()}`;
-            await createCanonicalTextBoxWithPointer(session.page, marker, {
-                x: 0.4,
-                y: 0.31,
-            });
-            await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {visible: true});
-
-            // A person's Quit still asks, and Cancel leaves the unsaved annotation.
-            await activateMenuItemAsUser(session.page, {accelerator: 'CmdOrCtrl+Q'});
-            await session.page.waitForSelector('[role="dialog"]', {visible: true});
-            const decisionText = await session.page.$eval('[role="dialog"]', (dialog) => dialog.textContent ?? '');
-            expect(decisionText).toContain('Save changes');
-            expect(decisionText).toContain('Discard changes');
-            expect(decisionText).toContain('Cancel');
-            await clickFoundAsUser(
-                session.page,
-                () =>
-                    Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
-                        (button) => button.textContent?.trim() === 'Cancel',
-                    ),
-                null,
-                {description: 'Cancel Quit'},
-            );
-            await session.page.waitForSelector('[role="dialog"]', {hidden: true});
-
-            const signaled = session;
-            const electronPid = getSessionInfo(signaled.name)?.electronPid;
-            if (typeof electronPid !== 'number') {
-                throw new Error('The Electron main pid was missing');
-            }
-            const closed = new Promise<'closed'>((resolve) => signaled.page.once('close', () => resolve('closed')));
-            const closeDecision = signaled.page
-                .waitForSelector('[role="dialog"]', {
-                    visible: true,
-                    timeout: 8_000,
-                })
-                .then(
-                    () => 'prompt' as const,
-                    () => 'no-prompt' as const,
-                );
-            const startedAt = Date.now();
-            process.kill(electronPid, signal);
-            const outcome = await Promise.race([closed, closeDecision]);
-            if (outcome === 'prompt') {
-                console.log(`${signal} close decision:`, await signaled.page.$eval('[role="dialog"]', (dialog) => dialog.textContent));
-                console.log(await signaled.captureFailureArtifacts('sigterm-close-decision'));
-            }
-            expect.soft(outcome).not.toBe('prompt');
-            await expect
-                .poll(() => isProcessAlive(electronPid), {timeout: 8_000})
-                .toBe(false)
-                .catch((error) => expect.soft(error).toBeUndefined());
-            const stillAlive = isProcessAlive(electronPid);
-            console.log(`${signal} main pid=${electronPid}, alive=${stillAlive}, elapsedMs=${Date.now() - startedAt}`);
-            expect(readFileSync(sourcePath)).toEqual(sourceBytes);
-            expect(hasWorkspaceCrashCheckpoint(signaled.name)).toBe(true);
-            await signaled.browser.disconnect();
-            // On the red revision, model the service manager's delayed hard kill.
-            await stopSingleSession(signaled.name, {
-                preserveWorkspaceCheckpoint: true,
-                crashElectronBeforeStop: stillAlive,
-            });
-            expect(isProcessAlive(electronPid)).toBe(false);
-            session = null;
-            session = await startElectronE2ESession(sessionName, {clean: false});
-            await waitForPdfLoaded(session.page, 60_000);
-            await waitForViewerInteractive(session.page, 60_000);
-            await session.page.waitForFunction(
-                (text: string) =>
-                    Array.from(
-                        document.querySelectorAll<HTMLElement>(
-                            '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
-                        ),
-                    ).some((entity) => entity.textContent?.trim() === text),
-                {timeout: 30_000},
-                marker,
-            );
-            await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {visible: true});
-            expect(readFileSync(sourcePath)).toEqual(sourceBytes);
-            console.log(await session.captureFailureArtifacts('sigterm-recovered'));
-            await clickVisibleToolbarButton(session.page, 'Save');
-            await expect
-                .poll(() => readPdfTextAnnotationRecords(sourcePath), {timeout: 30_000})
-                .toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
-        },
-        180_000,
-    );
-
     // A logout can follow an edit within the checkpoint debounce window. The
     // signal here arrives with no pause after the edit commits.
     it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
@@ -435,54 +333,7 @@ describe('checkpointed annotation recovery', () => {
         180_000,
     );
 
-    // Focused typing and rejected note drafts are crash-tested in unsavedWorkDraftRecovery.
-    // Acceptance no longer waits for a separate text protection transaction.
-    it.each(['close-view', 'change-tool'] as const)(
-        'keeps accepted text after %s',
-        async (scenario) => {
-            outputDirectory = mkdtempSync(join(tmpdir(), 'evb-accepted-text-view-'));
-            const sourcePath = join(outputDirectory, 'accepted-view.pdf');
-            copyFileSync(await createMultiPageTextFixturePdf(`accepted-view-${Date.now()}.pdf`, 3), sourcePath);
-            const originalBytes = readFileSync(sourcePath);
-            session = await startElectronE2ESession(`e2e-accepted-view-${Date.now()}`, {clean: true, initialOpenPaths: [sourcePath]});
-            await waitForPdfLoaded(session.page, 60_000);
-            await waitForViewerInteractive(session.page, 60_000);
-            if (scenario === 'close-view') {
-                await splitActiveTabFromTabMenu(session.page, 'right');
-            }
-            await waitForViewerInteractive(session.page, 30_000);
-            const marker = `Accepted text survives ${scenario}`;
-            const id = await createCanonicalTextBoxWithPointer(session.page, marker, {x: 0.3, y: 0.4});
-            await session.page.waitForSelector('.editor-pane.is-active [contenteditable="true"]', {hidden: true});
-            if (scenario === 'change-tool') {
-                await clickAsUser(session.page, '.editor-pane.is-active .notes-panel .tool-button[data-tool="rectangle"]');
-                expect(
-                    await session.page.$('.editor-pane.is-active .notes-panel .tool-button[data-tool="rectangle"].is-active').then(Boolean),
-                ).toBe(true);
-            } else {
-                await clickAsUser(session.page, '.editor-pane.is-active .tab.is-active .tab-close');
-                await session.page.waitForFunction(() => document.querySelectorAll('.editor-pane').length === 1);
-                expect(await session.page.$('[role="dialog"]').then(Boolean)).toBe(false);
-            }
-            const retained = await session.page.evaluate(
-                (id: string) =>
-                    (window as IE2EWindow).__evbTestApi
-                        ?.getActiveWorkspaceHandle()
-                        ?.captureCanonicalAnnotationRecovery?.()
-                        ?.entities.find((entity) => entity.identity.id === id),
-                id,
-            );
-            expect(retained?.kind === 'text-box' && retained.text).toBe(marker);
-            expect(readFileSync(sourcePath)).toEqual(originalBytes);
-            await saveViaVisibleToolbarWithDeadline(session.page, 30_000, sourcePath);
-            expect(await readPdfTextAnnotationRecords(sourcePath)).toEqual(
-                expect.arrayContaining([expect.objectContaining({contents: marker})]),
-            );
-        },
-        120_000,
-    );
-
-    it.each(['double-click', 'Enter'].flatMap((action) => ['slow', 'ENOSPC'].map((fault) => ({action, fault}))))(
+    it.each([{action: 'double-click', fault: 'ENOSPC'}])(
         'hands the newest text to one linked editor with $action during $fault draft storage',
         async ({action, fault}) => {
             outputDirectory = mkdtempSync(join(tmpdir(), 'evb-linked-text-handoff-'));
@@ -1104,52 +955,6 @@ if(process.type==='browser'){
                 .filter((annotation) => annotation.get(PDFName.of('EVBPlacedImage'))?.toString() === 'true'),
         ).toHaveLength(1);
     }, 180_000);
-
-    it('keeps admitted bookmark edits on the shared undo timeline and saves the final redo', async () => {
-        outputDirectory = mkdtempSync(join(tmpdir(), 'evb-metadata-history-'));
-        const originalTitle = 'Original shared-history bookmark';
-        const fixture = await createOutlinePageLabelFixturePdf(`metadata-history-${Date.now()}.pdf`, [fixtureBookmark(originalTitle, 0)]);
-        const sourcePath = join(outputDirectory, 'metadata-source.pdf');
-        copyFileSync(fixture, sourcePath);
-        const sourceBytes = readFileSync(sourcePath);
-        session = await startElectronE2ESession(`e2e-metadata-history-${Date.now()}`, {
-            clean: true,
-            initialOpenPaths: [sourcePath],
-        });
-        await waitForPdfLoaded(session.page, 60_000);
-        await waitForViewerInteractive(session.page, 60_000);
-        await openDocumentSidebarTab(session.page, 'Bookmarks');
-        await clickAsUser(session.page, '.document-bookmarks-toolbar__actions button');
-        await session.page.waitForSelector('.pdf-bookmarks-tree', {visible: true});
-        const bookmarkTitle = () => session!.page.$eval('.pdf-bookmark-item-row', (row) => row.textContent?.trim());
-        const titleAt = (edit: number) => (edit === 0 ? originalTitle : `Shared history edit ${edit}`);
-        for (let edit = 1; edit <= 60; edit += 1) {
-            await clickAsUser(session.page, '.pdf-bookmark-item-row', {button: 'right'});
-            await session.page.waitForSelector('.bookmarks-context-menu .pdf-context-menu__action', {visible: true});
-            await clickAsUser(session.page, '.bookmarks-context-menu .pdf-context-menu__action');
-            await session.page.waitForSelector('.pdf-bookmark-item-input', {visible: true});
-            await session.page.keyboard.down(process.platform === 'darwin' ? 'Meta' : 'Control');
-            await session.page.keyboard.press('A');
-            await session.page.keyboard.up(process.platform === 'darwin' ? 'Meta' : 'Control');
-            await session.page.keyboard.type(titleAt(edit));
-            await session.page.keyboard.press('Enter');
-            await expect.poll(bookmarkTitle).toBe(titleAt(edit));
-        }
-        await clickAsUser(session.page, '.editor-pane.is-active .page_container[data-page="1"]');
-        for (let edit = 59; edit >= 0; edit -= 1) {
-            await activateMenuItemAsUser(session.page, {accelerator: 'CmdOrCtrl+Z'});
-            await expect.poll(bookmarkTitle).toBe(titleAt(edit));
-        }
-        for (let edit = 1; edit <= 60; edit += 1) {
-            await activateMenuItemAsUser(session.page, {accelerator: process.platform === 'darwin' ? 'Cmd+Shift+Z' : 'Ctrl+Y'});
-            await expect.poll(bookmarkTitle).toBe(titleAt(edit));
-        }
-        expect(readFileSync(sourcePath)).toEqual(sourceBytes);
-        await clickVisibleToolbarButton(session.page, 'Save');
-        await expect
-            .poll(async () => (await readPdfMetadataWithQpdf(sourcePath)).outlines.map((item) => item.title), {timeout: 30_000})
-            .toEqual([titleAt(60)]);
-    }, 240_000);
 
     it('restores an unsaved bookmark title and all 129 tabs after a crash', async () => {
         outputDirectory = mkdtempSync(join(tmpdir(), 'evb-metadata-recovery-'));

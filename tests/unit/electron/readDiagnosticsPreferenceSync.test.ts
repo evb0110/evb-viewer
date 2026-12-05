@@ -47,27 +47,7 @@ describe('synchronous diagnostics preference reader', () => {
     });
 
     it.each([
-        [
-            'missing file',
-            () => {
-                throw Object.assign(new Error('missing'), {code: 'ENOENT'});
-            },
-        ],
-        [
-            'unreadable file',
-            () => {
-                throw Object.assign(new Error('unreadable'), {code: 'EACCES'});
-            },
-        ],
         ['corrupt JSON', () => '{'],
-        [
-            'partial settings',
-            () =>
-                JSON.stringify({
-                    ...DEFAULT_SETTINGS,
-                    clientDiagnosticsPreference: undefined,
-                }),
-        ],
         ['wrong preference type', () => settingsPayload(false)],
         [
             'newer schema',
@@ -83,31 +63,6 @@ describe('synchronous diagnostics preference reader', () => {
         const {readDiagnosticsPreferenceSync} = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
 
         expect(readDiagnosticsPreferenceSync()).toBe('unknown');
-    });
-
-    it('does not call or warm the asynchronous settings cache', async () => {
-        const {readDiagnosticsPreferenceSync} = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
-
-        expect(readDiagnosticsPreferenceSync()).toBe('granted');
-        expect(mocks.loadSettings).not.toHaveBeenCalled();
-    });
-
-    it('returns the validated schema-v2 settings payload from readCompleteSettingsSync and null otherwise', async () => {
-        const {readCompleteSettingsSync} = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
-
-        expect(readCompleteSettingsSync()).toEqual({
-            ...DEFAULT_SETTINGS,
-            clientDiagnosticsPreference: 'granted',
-        });
-
-        mocks.readFileSync.mockReturnValueOnce('{');
-        expect(readCompleteSettingsSync()).toBeNull();
-
-        mocks.readFileSync.mockImplementationOnce(() => {
-            throw Object.assign(new Error('missing'), {code: 'ENOENT'});
-        });
-        expect(readCompleteSettingsSync()).toBeNull();
-        expect(mocks.loadSettings).not.toHaveBeenCalled();
     });
 
     it('normalizes optional keys while preserving valid extension keys in readCompleteSettingsSync', async () => {

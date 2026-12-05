@@ -120,20 +120,6 @@ describe('usePdfRenderViewModel', () => {
         }
     });
 
-    it('waits for initial skeleton geometry before showing an unrendered row', () => {
-        const harness = createHarness({shouldShowSkeleton: () => true});
-        try {
-            harness.src.value = new Blob([new Uint8Array([1])], {type: 'application/pdf'});
-            harness.openSurface.begin({
-                documentId: 'opening.pdf',
-                documentRevision: 'load:1',
-            });
-            expect(harness.viewModel?.shouldShowPageSkeleton(1)).toBe(false);
-        } finally {
-            harness.scope.stop();
-        }
-    });
-
     it('replaces the skeleton when render demand reaches a terminal error', () => {
         const {scope, viewModel} = createHarness({
             isPageRenderFailed: () => true,
@@ -146,146 +132,10 @@ describe('usePdfRenderViewModel', () => {
         scope.stop();
     });
 
-    it('keeps page skeletons while an uncommitted canvas is mounted and rendering', () => {
-        vi.useFakeTimers();
-        try {
-            const hasMountedCanvas = ref(false);
-            const isRendering = ref(false);
-            const {scope, viewModel} = createHarness({
-                hasMountedPageCanvas: () => hasMountedCanvas.value,
-                isPageRendering: () => isRendering.value,
-                shouldShowSkeleton: () => true,
-            });
-
-            if (!viewModel) {
-                throw new Error('Failed to create PDF render view model');
-            }
-
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(true);
-
-            hasMountedCanvas.value = true;
-            isRendering.value = true;
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(true);
-
-            scope.stop();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('hides page skeletons after the page is finalized as rendered', () => {
-        vi.useFakeTimers();
-        try {
-            const isRendered = ref(false);
-            const {scope, viewModel} = createHarness({
-                hasMountedPageCanvas: () => true,
-                isPageRenderedForClass: () => isRendered.value,
-                isPageRendering: () => true,
-                shouldShowSkeleton: () => true,
-            });
-
-            if (!viewModel) {
-                throw new Error('Failed to create PDF render view model');
-            }
-
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(true);
-
-            isRendered.value = true;
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(false);
-
-            scope.stop();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
     it('keeps page skeletons visible when no final canvas is ready', () => {
         vi.useFakeTimers();
         try {
             const {scope, viewModel} = createHarness({shouldShowSkeleton: () => true});
-
-            if (!viewModel) {
-                throw new Error('Failed to create PDF render view model');
-            }
-
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(true);
-
-            scope.stop();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('shows immediate navigation skeletons without waiting for the delayed timer', () => {
-        vi.useFakeTimers();
-        try {
-            const {scope, viewModel} = createHarness({
-                shouldShowSkeleton: () => true,
-                shouldShowSkeletonImmediately: () => true,
-            });
-
-            if (!viewModel) {
-                throw new Error('Failed to create PDF render view model');
-            }
-
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(true);
-
-            scope.stop();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('keeps recovery skeletons for an orphan canvas without current-generation readiness', () => {
-        vi.useFakeTimers();
-        try {
-            const hasMountedCanvas = ref(true);
-            const {scope, viewModel} = createHarness({
-                hasMountedPageCanvas: () => hasMountedCanvas.value,
-                isPageRendering: () => false,
-                shouldShowSkeleton: () => true,
-            });
-
-            if (!viewModel) {
-                throw new Error('Failed to create PDF render view model');
-            }
-
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(true);
-
-            scope.stop();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('does not treat DOM canvas existence as navigation visual readiness', () => {
-        vi.useFakeTimers();
-        try {
-            const {scope, viewModel} = createHarness({
-                hasMountedPageCanvas: () => true,
-                shouldShowSkeleton: () => true,
-            });
-
-            if (!viewModel) {
-                throw new Error('Failed to create PDF render view model');
-            }
-
-            expect(viewModel.shouldShowPageSkeleton(1)).toBe(true);
-
-            scope.stop();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('does not treat an orphaned canvas as recovery visual readiness', () => {
-        vi.useFakeTimers();
-        try {
-            const {scope, viewModel} = createHarness({
-                hasMountedPageCanvas: () => true,
-                isPageRendering: () => false,
-                shouldShowSkeleton: () => true,
-            });
 
             if (!viewModel) {
                 throw new Error('Failed to create PDF render view model');

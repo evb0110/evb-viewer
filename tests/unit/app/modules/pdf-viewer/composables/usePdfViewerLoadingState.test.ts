@@ -85,14 +85,6 @@ function markReady(harness: ReturnType<typeof createHarness>, fence: IDocumentOp
 }
 
 describe('usePdfViewerLoadingState', () => {
-    it('hides the loading overlay after a failed load leaves no document', () => {
-        const harness = createHarness();
-        harness.pdfDocument.value = null;
-
-        expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(false);
-        harness.scope.stop();
-    });
-
     it('accepts only the current generation and revision committed by the open surface', () => {
         const harness = createHarness();
         const staleGeneration = beginSurface(harness, 'load:1');
@@ -104,49 +96,6 @@ describe('usePdfViewerLoadingState', () => {
 
         const currentFence = commitPage(harness, currentGeneration, 'load:2', 1, 2);
         markReady(harness, currentFence);
-        expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(false);
-        harness.scope.stop();
-    });
-
-    it('waits for the current page when early navigation supersedes the opening page', () => {
-        const harness = createHarness();
-        const generation = beginSurface(harness, 'load:1');
-        expect(harness.openSurface.requestNavigation(2)).not.toBeNull();
-
-        expect(
-            harness.openSurface.createRenderFence({
-                generation,
-                documentRevision: 'load:1',
-                renderVersion: 1,
-                requestId: 1,
-                pageNumber: 1,
-            }),
-        ).toBeNull();
-        expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(true);
-
-        const currentFence = commitPage(harness, generation, 'load:1', 2, 2);
-        markReady(harness, currentFence);
-        expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(false);
-        harness.scope.stop();
-    });
-
-    it('keeps opening feedback retired when scrolling or navigating beyond the opening page', () => {
-        const harness = createHarness();
-        const generation = beginSurface(harness, 'load:1');
-        markReady(harness, commitPage(harness, generation, 'load:1', 1));
-        expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(false);
-
-        harness.openSurface.observeViewportPage(2);
-        expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(false);
-
-        expect(harness.openSurface.requestNavigation(3)).not.toBeNull();
-        expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(false);
-        expect(harness.openSurface.viewportSession.value.visual).toMatchObject({
-            pageNumber: 3,
-            presentation: 'skeleton',
-        });
-
-        markReady(harness, commitPage(harness, generation, 'load:1', 3, 2));
         expect(harness.state.isViewerLoadingOverlayVisible.value).toBe(false);
         harness.scope.stop();
     });

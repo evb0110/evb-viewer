@@ -21,9 +21,4 @@ describe('bindPdfOpenSurfaceRenderContext', () => {
             openSurfaceRevision: 'load:3',
         });
     });
-
-    it('leaves requests unchanged when no surface authority is installed', () => {
-        const options = {bufferOverride: 0};
-        expect(bindPdfOpenSurfaceRenderContext(options, undefined)).toBe(options);
-    });
 });

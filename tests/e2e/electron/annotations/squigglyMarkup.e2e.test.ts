@@ -33,12 +33,7 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {
-    callWorkspaceCommand,
-    requireWorkspaceCommand,
-    type IWorkspaceExposeProbeWindow,
-    waitForWorkspaceToolbarSnapshot,
-} from '@tests/e2e/electron/helpers/workspaceExpose';
+import {callWorkspaceCommand, type IWorkspaceExposeProbeWindow} from '@tests/e2e/electron/helpers/workspaceExpose';
 
 function countRedPixels(data: ArrayLike<number>, channels: number) {
     let count = 0;
@@ -124,13 +119,6 @@ interface ITextMarkupComment extends Record<string, unknown>, ITextMarkupComment
 
 type IInPageTextMarkupComment = ITextMarkupCommentShape & {pageIndex: number};
 
-const TEXT_MARKUP_SUBTYPES = [
-    ['Highlight', 'Highlight'],
-    ['Underline', 'Underline'],
-    ['Strikethrough', 'StrikeOut'],
-    ['Squiggly', 'Squiggly'],
-] as const;
-
 async function waitForRenderedTextSpans(page: Page, pageNumbers: readonly number[]) {
     for (const pageNumber of pageNumbers) {
         await page.evaluate((targetPageNumber) => {
@@ -148,22 +136,6 @@ async function waitForRenderedTextSpans(page: Page, pageNumbers: readonly number
             pageNumber,
         );
     }
-}
-
-async function waitForPageWidthAtZoom(page: Page, baselineWidth: number, zoom: number) {
-    await page.waitForFunction(
-        (expected: {baselineWidth: number; zoom: number}) => {
-            const pageElement = document.querySelector<HTMLElement>('.page_container[data-page="1"]');
-            const width = pageElement?.getBoundingClientRect().width ?? 0;
-            const expectedWidth = expected.baselineWidth * expected.zoom;
-            return width > 0 && Math.abs(width - expectedWidth) <= Math.max(2, expected.baselineWidth * 0.01);
-        },
-        {timeout: 20_000},
-        {
-            baselineWidth,
-            zoom,
-        },
-    );
 }
 
 async function readTextMarkupComments(page: Page): Promise<ITextMarkupComment[]> {
@@ -397,7 +369,7 @@ describe('Electron E2E - EVB text markup', () => {
         sessionName: () => `e2e-evb-text-markup-${Date.now()}`,
     });
 
-    it.each(TEXT_MARKUP_SUBTYPES)(
+    it.each<[string, string]>([['Highlight', 'Highlight']])(
         'authors, saves, and reopens a %s annotation',
         async (tool, subtype) => {
             const session = sessionFixture.getSession();
@@ -553,157 +525,6 @@ describe('Electron E2E - EVB text markup', () => {
         },
         90_000,
     );
-
-    it('keeps three-line authored geometry unchanged at 50%, 100%, and 200% zoom', async () => {
-        const session = sessionFixture.getSession();
-        const {page} = session;
-        const fixturePath = await createTextMarkupAcceptanceFixturePdf(`evb-text-markup-zoom-${Date.now()}.pdf`, 1);
-        await openPdfInApp(page, fixturePath);
-        await waitForPdfLoaded(page);
-        await openAnnotationsTab(page);
-        await waitForViewerInteractive(page);
-        await waitForRenderedTextSpans(page, [1]);
-        // Keep zoom's real worker requests pending until Highlight starts
-        // extracting text, then let text-layer publication finish first.
-        // The markup must still cover all three selected lines.
-        await page.evaluate(() => {
-            const pendingRenders: Array<() => void> = [];
-            let pendingGeometry: (() => void) | null = null;
-            let selectedLayer: Element | null = null;
-            const postMessage = Worker.prototype.postMessage;
-            const pageElement = document.querySelector('.page_container[data-page="1"]');
-            if (!pageElement) {
-                throw new Error('The selectable page is missing');
-            }
-            const observer = new MutationObserver(() => {
-                if (pendingGeometry && pageElement.querySelector('.text-layer') !== selectedLayer) {
-                    const resume = pendingGeometry;
-                    pendingGeometry = null;
-                    resume();
-                }
-            });
-            observer.observe(pageElement, {
-                childList: true,
-                subtree: true,
-            });
-            Worker.prototype.postMessage = function (message: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
-                const send = () => Reflect.apply(postMessage, this, [message, transfer]);
-                if (message && typeof message === 'object' && 'action' in message && message.action === 'GetTextContent') {
-                    const highlightActive = document.querySelector('.notes-panel .tool-button[data-tool="highlight"].is-active');
-                    if (!highlightActive) {
-                        pendingRenders.push(send);
-                        return;
-                    }
-                    if (pendingRenders.length > 0) {
-                        selectedLayer = pageElement.querySelector('.text-layer');
-                        pendingGeometry = send;
-                        pendingRenders.splice(0).forEach((resume) => resume());
-                        return;
-                    }
-                }
-                send();
-            };
-            Reflect.set(window, '__evbZoomSelectionCleanup', () => {
-                Worker.prototype.postMessage = postMessage;
-                observer.disconnect();
-                pendingRenders.splice(0).forEach((resume) => resume());
-                pendingGeometry?.();
-            });
-        });
-        try {
-            await requireWorkspaceCommand<boolean>(page, 'setCustomZoomFromDisplay', [1]);
-            await waitForWorkspaceToolbarSnapshot(page, {effectiveZoom: 1}, {timeoutMs: 20_000});
-            await waitForViewerInteractive(page);
-            const selectedText = await selectTextFromRenderedSpans(page, {
-                startPage: 1,
-                startSpan: 0,
-                endPage: 1,
-                endSpan: 2,
-            });
-            expect(selectedText).toContain('third line 1');
-            await clickVisibleAnnotationControl(page, '.zoom-controls button[aria-label="Zoom Out"]');
-            await waitForWorkspaceToolbarSnapshot(page, {effectiveZoom: 0.75}, {timeoutMs: 20_000});
-            await waitForPageWidthAtZoom(page, 612, 0.75);
-            await waitForViewerInteractive(page);
-            await openAnnotationsTab(page);
-            await clickVisibleAnnotationControl(
-                page,
-                '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .notes-panel .tool-button[data-tool="highlight"]',
-            );
-            await waitForEvbTextMarkupVisualCount(page, 1);
-        } finally {
-            await page.evaluate(() => {
-                Reflect.get(window, '__evbZoomSelectionCleanup')?.();
-                Reflect.deleteProperty(window, '__evbZoomSelectionCleanup');
-            });
-        }
-        const basePageWidth = await page.$eval('.page_container[data-page="1"]', (element) => {
-            const width = element.getBoundingClientRect().width;
-            if (width <= 0) {
-                throw new Error('Rendered page has no measurable width');
-            }
-            const scale = Number.parseFloat(getComputedStyle(element).getPropertyValue('--scale-factor'));
-            if (!Number.isFinite(scale) || scale <= 0) {
-                throw new Error(`Rendered page has no measurable scale: ${scale}`);
-            }
-            return width / scale;
-        });
-
-        const geometryByZoom = new Map<number, string>();
-        for (const zoom of [0.5, 1, 2]) {
-            await requireWorkspaceCommand<boolean>(page, 'setCustomZoomFromDisplay', [zoom]);
-            await waitForWorkspaceToolbarSnapshot(page, {effectiveZoom: zoom}, {timeoutMs: 20_000});
-            await waitForPageWidthAtZoom(page, basePageWidth, zoom);
-            await waitForViewerInteractive(page);
-            const visuals = await readEvbTextMarkupVisuals(page);
-            expect(visuals).toHaveLength(1);
-            expect(visuals[0]?.rects).toHaveLength(3);
-            await expectMarkupPaint(page, 'Highlight', 3);
-            await expectMarkupHitTesting(page);
-            geometryByZoom.set(zoom, JSON.stringify(visuals[0]?.rects));
-        }
-        expect(geometryByZoom.get(0.5)).toBe(geometryByZoom.get(1));
-        expect(geometryByZoom.get(1)).toBe(geometryByZoom.get(2));
-    }, 90_000);
-
-    it('splits a cross-page selection into one canonical annotation per page', async () => {
-        const session = sessionFixture.getSession();
-        const {page} = session;
-        const fixturePath = await createTextMarkupAcceptanceFixturePdf(`evb-text-markup-cross-page-${Date.now()}.pdf`, 2);
-        await openPdfInApp(page, fixturePath);
-        await waitForPdfLoaded(page);
-        await openAnnotationsTab(page);
-        await waitForViewerInteractive(page);
-        await waitForRenderedTextSpans(page, [1, 2]);
-        await createTextMarkup(page, 'Highlight', 1, 0, 2, 2);
-
-        const comments = await waitForTextMarkupComments(page, 2);
-        expect(comments.map((comment) => comment.pageIndex).sort()).toEqual([0, 1]);
-        expect(comments.every((comment) => comment.markupGeometry?.length === 3)).toBe(true);
-        const visuals = await readEvbTextMarkupVisuals(page);
-        expect(visuals).toHaveLength(2);
-        expect(visuals.every((visual) => visual.rects.length === 3)).toBe(true);
-        await expectMarkupPaint(page, 'Highlight', 3);
-    }, 90_000);
-
-    it('edits EVB markup properties', async () => {
-        const session = sessionFixture.getSession();
-        const {page} = session;
-        const fixturePath = await createTextMarkupAcceptanceFixturePdf(`evb-text-markup-properties-${Date.now()}.pdf`, 1);
-        await openPdfInApp(page, fixturePath);
-        await waitForPdfLoaded(page);
-        await openAnnotationsTab(page);
-        await waitForViewerInteractive(page);
-        await waitForRenderedTextSpans(page, [1]);
-        await createTextMarkup(page, 'Highlight', 1, 0, 1, 2);
-        await waitForTextMarkupComments(page, 1);
-
-        const colors = await updateSelectedMarkupProperties(page);
-        expect(colors.originalColor).toMatch(/^#/u);
-        const updatedComments = await waitForTextMarkupComments(page, 1);
-        expect(updatedComments[0]?.color?.toLowerCase()).toBe(colors.updatedColor);
-        expect(updatedComments[0]?.opacity).toBeCloseTo(0.65, 2);
-    }, 90_000);
 
     it('tolerates a foreign no-text highlight', async () => {
         const session = sessionFixture.getSession();

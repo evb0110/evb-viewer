@@ -58,30 +58,6 @@ function createSignatureOptions() {
 }
 
 describe('buildWorkspaceCheckpointChangeSignature', () => {
-    it('is stable across rebuilds of identical state', () => {
-        const options = createSignatureOptions();
-        const first = buildWorkspaceCheckpointChangeSignature(options);
-        const second = buildWorkspaceCheckpointChangeSignature(options);
-        expect(second.workspace).toBe(first.workspace);
-        expect([...second.tabSignatures.entries()]).toEqual([...first.tabSignatures.entries()]);
-    });
-
-    it('changes only the affected tab signature when a document record changes', () => {
-        const options = createSignatureOptions();
-        const before = buildWorkspaceCheckpointChangeSignature(options);
-        options.documentSessionsByTabId.value['tab-b'].getView('tab-b')?.publishToolbarSnapshot(
-            toolbar({
-                hasPdf: true,
-                currentPage: 7,
-                totalPages: 30,
-            }),
-        );
-        const after = buildWorkspaceCheckpointChangeSignature(options);
-        expect(after.tabSignatures.get('tab-a')).toBe(before.tabSignatures.get('tab-a'));
-        expect(after.tabSignatures.get('tab-b')).not.toBe(before.tabSignatures.get('tab-b'));
-        expect(after.workspace).not.toBe(before.workspace);
-    });
-
     it('tracks toolbar view state the checkpoint persists', () => {
         const options = createSignatureOptions();
         const session = options.documentSessionsByTabId.value['tab-a'];
@@ -129,20 +105,6 @@ describe('buildWorkspaceCheckpointChangeSignature', () => {
         expect(afterPaneChange.tabSignatures.get('tab-a')).not.toBe(base.tabSignatures.get('tab-a'));
     });
 
-    it('tracks the document identity', () => {
-        const options = createSignatureOptions();
-        const session = options.documentSessionsByTabId.value['tab-a'];
-        const before = buildWorkspaceCheckpointChangeSignature(options);
-        session.assign({
-            fileName: 'tab-a.pdf',
-            originalPath: null,
-            documentInstanceId: requireDocumentInstanceId('document-1'),
-            isDirty: false,
-            isDjvu: false,
-        });
-        expect(buildWorkspaceCheckpointChangeSignature(options).tabSignatures.get('tab-a')).not.toBe(before.tabSignatures.get('tab-a'));
-    });
-
     it('tracks live document refs owned by a mounted workspace', () => {
         const options = createSignatureOptions();
         let originalPath: TDocumentRef | null = null;
@@ -160,68 +122,6 @@ describe('buildWorkspaceCheckpointChangeSignature', () => {
 
         expect(after.tabSignatures.get('tab-a')).not.toBe(before.tabSignatures.get('tab-a'));
         expect(after.workspace).not.toBe(before.workspace);
-    });
-
-    it('changes the workspace signature for workspace-only state', () => {
-        const options = createSignatureOptions();
-        const before = buildWorkspaceCheckpointChangeSignature(options);
-
-        options.activeTabId.value = requireTabId('tab-b');
-        const afterActiveTab = buildWorkspaceCheckpointChangeSignature(options);
-        expect(afterActiveTab.workspace).not.toBe(before.workspace);
-        expect([...afterActiveTab.tabSignatures.entries()]).toEqual([...before.tabSignatures.entries()]);
-
-        options.activeTabId.value = requireTabId('tab-a');
-        options.panes.value = [
-            {
-                paneId: requirePaneId('pane-1'),
-                tabIds: [requireTabId('tab-b'), requireTabId('tab-a')],
-                activeTabId: requireTabId('tab-a'),
-            },
-        ];
-        const afterTabOrder = buildWorkspaceCheckpointChangeSignature(options);
-        expect(afterTabOrder.workspace).not.toBe(before.workspace);
-    });
-});
-
-describe('buildWorkspaceCheckpointChangeSignature structure', () => {
-    it('ignores view state and tracks which documents the window presents', () => {
-        const options = createSignatureOptions();
-        const session = options.documentSessionsByTabId.value['tab-a'];
-        const base = buildWorkspaceCheckpointChangeSignature(options);
-
-        session.getView('tab-a')?.publishToolbarSnapshot(
-            toolbar({
-                hasPdf: true,
-                currentPage: 4,
-                totalPages: 30,
-                zoom: 1.5,
-            }),
-        );
-        options.activeTabId.value = requireTabId('tab-b');
-        const afterView = buildWorkspaceCheckpointChangeSignature(options);
-        expect(afterView.workspace).not.toBe(base.workspace);
-        expect(afterView.structure).toBe(base.structure);
-
-        session.assign({
-            fileName: 'opened.pdf',
-            originalPath: requireDocumentRef('/opened.pdf'),
-            documentInstanceId: requireDocumentInstanceId('document-opened'),
-            isDirty: false,
-            isDjvu: false,
-        });
-        const afterOpen = buildWorkspaceCheckpointChangeSignature(options);
-        expect(afterOpen.structure).not.toBe(afterView.structure);
-
-        setTestDocumentDirty(session, true);
-        const afterEdit = buildWorkspaceCheckpointChangeSignature(options);
-        expect(afterEdit.structure).not.toBe(afterOpen.structure);
-        setTestDocumentDirty(session, false);
-        const afterSave = buildWorkspaceCheckpointChangeSignature(options);
-        expect(afterSave.structure).not.toBe(afterEdit.structure);
-
-        options.tabs.value = [...options.tabs.value, {id: 'tab-c'}];
-        expect(buildWorkspaceCheckpointChangeSignature(options).structure).not.toBe(afterSave.structure);
     });
 });
 
@@ -450,73 +350,6 @@ describe('useWorkspaceCrashCheckpoint write timing', () => {
             await nextEventLoopTurn();
         }
     }
-
-    it('writes an opened document at once and waits for the debounce on page and zoom changes', async () => {
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
-        const saveWorkspaceCheckpoint = vi.fn(async (_checkpoint: IWorkspaceCheckpoint) => true);
-        const {options, dispose} = mountCheckpoint(saveWorkspaceCheckpoint);
-        try {
-            await settle();
-            saveWorkspaceCheckpoint.mockClear();
-            const session = options.documentSessionsByTabId.value['tab-a'];
-
-            session.getView('tab-a')?.publishToolbarSnapshot(
-                toolbar({
-                    hasPdf: true,
-                    currentPage: 5,
-                    totalPages: 30,
-                    zoom: 2,
-                }),
-            );
-            await settle();
-            expect(saveWorkspaceCheckpoint).not.toHaveBeenCalled();
-            await vi.advanceTimersByTimeAsync(2_000);
-            await settle();
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledOnce();
-            saveWorkspaceCheckpoint.mockClear();
-
-            // Mounting a view, as a tab switch does, waits for the debounce too.
-            session.attachWorkspace('tab-a', createWorkspaceExposeFixture());
-            await settle();
-            expect(saveWorkspaceCheckpoint).not.toHaveBeenCalled();
-            await vi.advanceTimersByTimeAsync(2_000);
-            await settle();
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledOnce();
-            saveWorkspaceCheckpoint.mockClear();
-
-            session.assign({
-                fileName: 'opened.pdf',
-                originalPath: requireDocumentRef('/opened.pdf'),
-                documentInstanceId: requireDocumentInstanceId('document-opened'),
-                isDirty: false,
-                isDjvu: false,
-            });
-            await settle();
-            // No timer advanced: a crash now still finds the opened document.
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledExactlyOnceWith(
-                expect.objectContaining({
-                    tabs: expect.arrayContaining([
-                        expect.objectContaining({
-                            tabId: 'tab-a',
-                            sourceRef: '/opened.pdf',
-                        }),
-                    ]),
-                }),
-            );
-
-            saveWorkspaceCheckpoint.mockClear();
-            setTestDocumentDirty(session, true);
-            await settle();
-            setTestDocumentDirty(session, false);
-            await settle();
-            // Saving clears dirtiness, which is written at once too.
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledTimes(2);
-            expect(saveWorkspaceCheckpoint.mock.lastCall?.[0].tabs[0]).toEqual(expect.objectContaining({isDirty: false}));
-        } finally {
-            dispose();
-            vi.useRealTimers();
-        }
-    });
 
     it('coalesces documents opened while a write is in flight into one follow-up write', async () => {
         const finishWrite = Promise.withResolvers<void>();

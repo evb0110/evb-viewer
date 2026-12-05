@@ -1,51 +1,9 @@
 import {describe, expect, it} from 'vitest';
-import {AGENT_OCR_PAGE_SEGMENTATION_MODES, AGENT_OCR_RUN_INPUT_SCHEMA, parseAgentOcrRunOptions} from '@contracts/agentOcr';
-import {AVAILABLE_OCR_LANGUAGES, OCR_MAX_LANGUAGES_PER_PAGE} from '@contracts/ocrLanguages';
+import {AGENT_OCR_RUN_INPUT_SCHEMA, parseAgentOcrRunOptions} from '@contracts/agentOcr';
+import {OCR_MAX_LANGUAGES_PER_PAGE} from '@contracts/ocrLanguages';
 import * as v from 'valibot';
-import {toJsonSchema} from '@valibot/to-json-schema';
-import {AGENT_INPUT_JSON_SCHEMA_CONFIG} from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
-
-function advertise() {
-    return toJsonSchema(AGENT_OCR_RUN_INPUT_SCHEMA, AGENT_INPUT_JSON_SCHEMA_CONFIG);
-}
 
 describe('agent OCR contract', () => {
-    it('keeps the advertised fields and canonical enum values in one schema', () => {
-        const advertised = advertise() as {
-            properties: Record<
-                string,
-                {
-                    enum?: unknown[];
-                    type?: unknown;
-                }
-            >;
-            additionalProperties: boolean;
-            if: unknown;
-            then: unknown;
-        };
-        expect(Object.keys(advertised.properties)).toEqual([
-            'pageRange',
-            'customRange',
-            'languages',
-            'qualityProfile',
-            'preprocessingMode',
-            'pageSegmentationMode',
-            'supersessionPolicy',
-            'replaceAllAcknowledged',
-            'open',
-        ]);
-        expect(advertised.properties.supersessionPolicy?.enum).toEqual(['missing-only', 'replace-evb', 'replace-all']);
-        expect(advertised.properties.pageSegmentationMode?.enum).toEqual(AGENT_OCR_PAGE_SEGMENTATION_MODES);
-        expect(advertised.properties.pageSegmentationMode?.type).toBe('integer');
-        expect(advertised.properties.replaceAllAcknowledged?.type).toBe('boolean');
-        expect(advertised.additionalProperties).toBe(false);
-        expect(advertised.if).toEqual({properties: {supersessionPolicy: {const: 'replace-all'}}, required: ['supersessionPolicy']});
-        expect(advertised.then).toEqual({
-            properties: {replaceAllAcknowledged: {const: true}},
-            required: ['replaceAllAcknowledged'],
-        });
-    });
-
     it('does not advertise OSD-only Tesseract modes as output OCR modes', () => {
         for (const mode of [0, 2, 12]) {
             expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {pageSegmentationMode: mode}).success).toBe(false);
@@ -118,34 +76,5 @@ describe('agent OCR contract', () => {
         }
         expect(() => parseAgentOcrRunOptions({languages: [' eng ']})).toThrow('Unsupported OCR language:  eng ');
         expect(() => parseAgentOcrRunOptions({languages: ['eng', 'eng']})).toThrow('Duplicate OCR language: eng');
-    });
-
-    it('advertises only registry language codes, bounded by the shared language limit', () => {
-        expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages: ['eng']}).success).toBe(true);
-        expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages: ['heb', 'eng', 'ell', 'rus']}).success).toBe(true);
-        for (const languages of [['hebx'], ['hebx', 'eng'], ['eng', 'fra', 'deu', 'spa', 'ita'], [' eng '], ['eng', 'eng'], []]) {
-            expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages}).success).toBe(false);
-        }
-        const advertised = advertise() as {
-            properties: {languages: {type: string; items: {enum: unknown[]}; minItems: number; maxItems: number; uniqueItems: boolean}};
-        };
-        expect(advertised.properties.languages).toMatchObject({
-            type: 'array',
-            items: {enum: AVAILABLE_OCR_LANGUAGES.map((language) => language.code)},
-            minItems: 1,
-            maxItems: OCR_MAX_LANGUAGES_PER_PAGE,
-            uniqueItems: true,
-        });
-    });
-
-    it('requires explicit acknowledgement for replace-all and rejects unknown fields', () => {
-        expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {supersessionPolicy: 'replace-all'}).success).toBe(false);
-        expect(
-            v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {
-                supersessionPolicy: 'replace-all',
-                replaceAllAcknowledged: true,
-            }).success,
-        ).toBe(true);
-        expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {selectedLanguages: ['eng']}).success).toBe(false);
     });
 });

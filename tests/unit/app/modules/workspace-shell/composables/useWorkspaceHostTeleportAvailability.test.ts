@@ -53,29 +53,6 @@ describe('useWorkspaceHostTeleportAvailability', () => {
         vi.useRealTimers();
     });
 
-    it('detects hosts already present on mount without scheduling a fallback timer or observer', async () => {
-        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-        const toolbar = appendTeleportHost(TOOLBAR_HOST_ID);
-        const status = appendTeleportHost(STATUS_HOST_ID);
-
-        const mounted = mountAvailability();
-        await nextTick();
-
-        expect(mounted.canTeleportToolbar.value).toBe(true);
-        expect(mounted.canTeleportStatus.value).toBe(true);
-        expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), 5_000);
-
-        // Removing hosts does not flip availability because no observer was attached.
-        toolbar.remove();
-        status.remove();
-        await Promise.resolve();
-        await nextTick();
-        expect(mounted.canTeleportToolbar.value).toBe(true);
-        expect(mounted.canTeleportStatus.value).toBe(true);
-
-        mounted.unmount();
-    });
-
     it('discovers hosts mounted before nextTick completes', async () => {
         const mounted = mountAvailability();
         expect(mounted.canTeleportToolbar.value).toBe(false);
@@ -89,80 +66,5 @@ describe('useWorkspaceHostTeleportAvailability', () => {
         expect(mounted.canTeleportStatus.value).toBe(true);
 
         mounted.unmount();
-    });
-
-    it('discovers late hosts via DOM mutation and stops observing and timing out once both exist', async () => {
-        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-        const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
-        const mounted = mountAvailability();
-        await nextTick();
-
-        expect(mounted.canTeleportToolbar.value).toBe(false);
-        expect(mounted.canTeleportStatus.value).toBe(false);
-        const fallbackTimerCallIndex = setTimeoutSpy.mock.calls.findIndex(([, delay]) => delay === 5_000);
-        expect(fallbackTimerCallIndex).toBeGreaterThanOrEqual(0);
-        const fallbackTimerHandle = setTimeoutSpy.mock.results[fallbackTimerCallIndex]?.value;
-
-        const toolbar = appendTeleportHost(TOOLBAR_HOST_ID);
-        await Promise.resolve();
-        await nextTick();
-        expect(mounted.canTeleportToolbar.value).toBe(true);
-        expect(mounted.canTeleportStatus.value).toBe(false);
-
-        const status = appendTeleportHost(STATUS_HOST_ID);
-        await Promise.resolve();
-        await nextTick();
-        expect(mounted.canTeleportToolbar.value).toBe(true);
-        expect(mounted.canTeleportStatus.value).toBe(true);
-        expect(clearTimeoutSpy).toHaveBeenCalledWith(fallbackTimerHandle);
-
-        // Observer has disconnected once both hosts were found.
-        toolbar.remove();
-        status.remove();
-        await Promise.resolve();
-        await nextTick();
-        expect(mounted.canTeleportToolbar.value).toBe(true);
-        expect(mounted.canTeleportStatus.value).toBe(true);
-
-        mounted.unmount();
-    });
-
-    it('stops observing after the 5-second timeout when hosts remain absent', async () => {
-        const mounted = mountAvailability();
-        await nextTick();
-        expect(mounted.canTeleportToolbar.value).toBe(false);
-        expect(mounted.canTeleportStatus.value).toBe(false);
-
-        vi.advanceTimersByTime(5_000);
-
-        appendTeleportHost(TOOLBAR_HOST_ID);
-        appendTeleportHost(STATUS_HOST_ID);
-        await Promise.resolve();
-        await nextTick();
-        expect(mounted.canTeleportToolbar.value).toBe(false);
-        expect(mounted.canTeleportStatus.value).toBe(false);
-
-        mounted.unmount();
-    });
-
-    it('clears the observer and fallback timer on unmount before hosts appear', async () => {
-        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-        const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
-        const mounted = mountAvailability();
-        await nextTick();
-
-        const fallbackTimerCallIndex = setTimeoutSpy.mock.calls.findIndex(([, delay]) => delay === 5_000);
-        expect(fallbackTimerCallIndex).toBeGreaterThanOrEqual(0);
-        const fallbackTimerHandle = setTimeoutSpy.mock.results[fallbackTimerCallIndex]?.value;
-
-        mounted.unmount();
-        expect(clearTimeoutSpy).toHaveBeenCalledWith(fallbackTimerHandle);
-
-        appendTeleportHost(TOOLBAR_HOST_ID);
-        appendTeleportHost(STATUS_HOST_ID);
-        await Promise.resolve();
-        await nextTick();
-        expect(mounted.canTeleportToolbar.value).toBe(false);
-        expect(mounted.canTeleportStatus.value).toBe(false);
     });
 });

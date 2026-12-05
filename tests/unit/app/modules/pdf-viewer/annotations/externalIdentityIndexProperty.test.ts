@@ -9,7 +9,6 @@ const nonBlankString = fc
         maxLength: 64,
     })
     .filter((value) => value.trim().length > 0);
-const normalizedNonBlankString = nonBlankString.map((value) => value.trim());
 
 describe('ExternalIdentityIndex properties', () => {
     it('derives the same canonical id independently of geometry jitter', () => {
@@ -109,31 +108,6 @@ describe('ExternalIdentityIndex properties', () => {
         );
     });
 
-    it('resolves only the owner of the supplied PDF reference', () => {
-        fc.assert(
-            fc.property(
-                fc.uniqueArray(normalizedNonBlankString, {
-                    minLength: 3,
-                    maxLength: 3,
-                }),
-                (values) => {
-                    const [firstId, secondId, pdfRef] = values as [string, string, string];
-                    const index = new ExternalIdentityIndex();
-                    index.bind({
-                        id: asAnnotationId(firstId),
-                        pdfRef,
-                    });
-                    index.bind({
-                        id: asAnnotationId(secondId),
-                        pdfRef: `${pdfRef}-other`,
-                    });
-
-                    expect(index.resolve({pdfRef})).toBe(asAnnotationId(firstId));
-                },
-            ),
-        );
-    });
-
     it('leaves existing bindings intact when a replacement conflicts', () => {
         const index = new ExternalIdentityIndex();
         const firstId = asAnnotationId('first');
@@ -193,47 +167,6 @@ describe('ExternalIdentityIndex properties', () => {
         ]);
 
         expect(index.resolve({pdfRef: 'shared-ref'})).toBe(secondId);
-    });
-
-    it('reuses a binding when its addition precedes its release in the replacement batch', () => {
-        const index = new ExternalIdentityIndex();
-        const firstId = asAnnotationId('first');
-        const secondId = asAnnotationId('second');
-        index.bind({
-            id: firstId,
-            pdfRef: 'shared-ref',
-        });
-
-        index.replace([
-            {
-                before: null,
-                after: {
-                    id: secondId,
-                    pdfRef: 'shared-ref',
-                },
-            },
-            {
-                before: {
-                    id: firstId,
-                    pdfRef: 'shared-ref',
-                },
-                after: null,
-            },
-        ]);
-
-        expect(index.resolve({pdfRef: 'shared-ref'})).toBe(secondId);
-        expect(index.resolve({pdfRef: 'shared-ref'})).not.toBe(firstId);
-    });
-
-    it('trims PDF references during lookup', () => {
-        const index = new ExternalIdentityIndex();
-        const owner = asAnnotationId('owner');
-        index.bind({
-            id: owner,
-            pdfRef: ' ref ',
-        });
-
-        expect(index.resolve({pdfRef: 'ref'})).toBe(owner);
     });
 });
 

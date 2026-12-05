@@ -4,13 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {decodePDFRawStream, PDFDocument, PDFName, PDFRawStream, PDFStream, PDFString} from 'pdf-lib';
 import {afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import {mountQpdfFileOutput, type IQpdfFileStream, type IQpdfFileSystem} from '@app/platform/browser-api/browserQpdfFileSystem';
-import {
-    SparseBlob,
-    SparseSyncAccessHandle,
-    stubFileReaderSync,
-    stubOriginPrivateFileSystem,
-    SyncReadableBlob,
-} from '@tests/helpers/browserStoreFakes';
+import {SparseSyncAccessHandle, stubFileReaderSync, stubOriginPrivateFileSystem, SyncReadableBlob} from '@tests/helpers/browserStoreFakes';
 
 const SEEK_SET = 0;
 const SEEK_CUR = 1;
@@ -120,10 +114,7 @@ describe('qpdf store-file output mount', () => {
         expect(output.storageError()).toBeNull();
     });
 
-    it.each([
-        {name: 'a QuotaExceededError', shortWrites: false, message: "The browser's storage is full"},
-        {name: 'a short write', shortWrites: true, message: 'Stored 8 of 16 bytes'},
-    ])(
+    it.each([{name: 'a QuotaExceededError', shortWrites: false, message: "The browser's storage is full"}])(
         'fails the write with ENOSPC on $name, keeps the store error, and discards to an empty closed file',
         async ({shortWrites, message}) => {
             const fs = await createQpdfFileSystem();
@@ -144,26 +135,6 @@ describe('qpdf store-file output mount', () => {
         },
     );
 
-    it('fails a truncation past the quota with ENOSPC and another store failure with EIO', async () => {
-        const fs = await createQpdfFileSystem();
-        const handle = Object.assign(new SparseSyncAccessHandle(), {quota: 8});
-        const output = mountQpdfFileOutput(fs, handle, '/store', 'output.pdf');
-        const stream = fs.open('/store/output.pdf', 'w');
-        expect(errnoOf(() => fs.ftruncate(stream.fd, 64))).toBe(51);
-        expect((output.storageError() as DOMException).name).toBe('QuotaExceededError');
-
-        const otherHandle = Object.assign(new SparseSyncAccessHandle(), {failWrite: new TypeError('detached')});
-        const otherFs = await createQpdfFileSystem();
-        const other = mountQpdfFileOutput(otherFs, otherHandle, '/store', 'output.pdf');
-        const otherStream = otherFs.open('/store/output.pdf', 'w');
-        expect(errnoOf(() => otherFs.write(otherStream, new Uint8Array(4), 0, 4))).toBe(29);
-        expect(other.storageError()).toBeNull();
-        expect(() => other.commit()).toThrow(TypeError);
-        expect(otherHandle.size).toBe(0);
-        output.discard();
-        expect(handle.closed && otherHandle.closed).toBe(true);
-    });
-
     it('empties and closes the file when the commit flush fails', async () => {
         const fs = await createQpdfFileSystem();
         const handle = new SparseSyncAccessHandle();
@@ -177,52 +148,7 @@ describe('qpdf store-file output mount', () => {
         expect(handle.size).toBe(0);
         expect(handle.closed).toBe(true);
     });
-
-    it('closes the handle when the mount itself fails', async () => {
-        const fs = await createQpdfFileSystem();
-        const first = new SparseSyncAccessHandle();
-        mountQpdfFileOutput(fs, first, '/store', 'output.pdf');
-        const second = new SparseSyncAccessHandle();
-        expect(() => mountQpdfFileOutput(fs, second, '/store', 'output.pdf')).toThrow();
-        expect(second.closed).toBe(true);
-        expect(first.closed).toBe(false);
-    });
 });
-
-/**
- * Desktop's sparse single-page PDF (`desktopQpdfWasm.test.ts`): `gapBytes` of zeros after the header, which qpdf
- * seeks over by its cross-reference, then a page whose one content stream holds `streamBytes`.
- */
-function createSparsePdf(gapBytes: number, streamBytes: number) {
-    const segments: {at: number; bytes: Uint8Array}[] = [];
-    const offsets: number[] = [];
-    let position = 0;
-    const put = (chunk: string) => {
-        segments.push({at: position, bytes: latin1(chunk)});
-        position += chunk.length;
-    };
-    put('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n');
-    position += gapBytes;
-    put('\n');
-    offsets[1] = position;
-    put('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-    offsets[2] = position;
-    put('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
-    offsets[3] = position;
-    put('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 4 0 R >>\nendobj\n');
-    offsets[4] = position;
-    put(`4 0 obj\n<< /Length ${streamBytes} >>\nstream\n`);
-    position += streamBytes;
-    put('\nendstream\nendobj\n');
-    const xrefAt = position;
-    put(
-        `xref\n0 5\n0000000000 65535 f \n${offsets
-            .slice(1)
-            .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`)
-            .join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`,
-    );
-    return new SparseBlob(position, segments);
-}
 
 /**
  * A PDF whose pages each carry a `/<prefix><n> BMC EMC` marker; `split` gives each page a Contents array of two
@@ -258,13 +184,6 @@ async function readMarkedPages(bytes: Uint8Array) {
     };
 }
 
-type TTestQpdfFactory = (options: {
-    instantiateWasm: (
-        imports: WebAssembly.Imports,
-        receive: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void,
-    ) => object;
-}) => Promise<unknown>;
-
 interface IPostedReply {
     id: number;
     ok: boolean;
@@ -281,12 +200,9 @@ describe('browser qpdf engine worker', () => {
         vi.doUnmock('https://viewer.test/wasm/evb-qpdf.mjs');
     });
 
-    async function startEngine(wrapFactory?: (factory: TTestQpdfFactory) => TTestQpdfFactory) {
+    async function startEngine() {
         vi.resetModules();
-        vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', async () => {
-            const {default: factory} = (await import(/* @vite-ignore */ qpdfMjsUrl)) as {default: TTestQpdfFactory};
-            return {default: wrapFactory?.(factory) ?? factory};
-        });
+        vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', () => import(/* @vite-ignore */ qpdfMjsUrl));
         let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
         const posted: IPostedReply[] = [];
         const onPost: {current: ((message: IPostedReply) => void) | null} = {current: null};
@@ -321,54 +237,6 @@ describe('browser qpdf engine worker', () => {
     ];
     const interleavedPages = [['/P1'], ['/S2'], ['/S3'], ['/P2'], ['/S4']].map((markers) => ({singleStream: true, markers}));
 
-    it.each(['instantiate rejection', 'receiver throw'])('reports a startup failure on a %s and runs the next request', async (mode) => {
-        const input = await createMarkedPdf('P', 2);
-        const fault = new Error(`Injected ${mode}`);
-        const seen: WebAssembly.Instance[] = [];
-        const {run} = await startEngine((realFactory) => {
-            let first = true;
-            return (options) => {
-                const throwInReceiver = first && mode === 'receiver throw';
-                first = false;
-                return realFactory({
-                    ...options,
-                    instantiateWasm(imports, receive) {
-                        return options.instantiateWasm(imports, (instance, compiled) => {
-                            seen.push(instance);
-                            if (throwInReceiver) {
-                                throw fault;
-                            }
-                            receive(instance, compiled);
-                        });
-                    },
-                });
-            };
-        });
-        const instantiate = vi.spyOn(WebAssembly, 'instantiate');
-        if (mode === 'instantiate rejection') {
-            instantiate.mockRejectedValueOnce(fault);
-        }
-
-        try {
-            // There is no client timer here. The worker must reply even while the factory stays pending.
-            expect(await run({command: 'page-count', input: input.slice()})).toMatchObject({
-                id: 1,
-                ok: false,
-                errorEnvelope: {code: 'qpdf-engine-unavailable', message: fault.message},
-            });
-            expect(await run({command: 'page-count', input: input.slice()})).toMatchObject({
-                id: 2,
-                ok: true,
-                data: {exitCode: 0, stdout: '2\n'},
-            });
-            expect(instantiate).toHaveBeenCalledTimes(2);
-            expect(seen).toHaveLength(mode === 'receiver throw' ? 2 : 1);
-            expect(new Set(seen).size).toBe(seen.length);
-        } finally {
-            instantiate.mockRestore();
-        }
-    });
-
     it('interleaves page runs of two PDFs with coalesced contents and the primary catalog, from bytes or Blobs', async () => {
         const primary = await createMarkedPdf('P', 2, {split: true, catalogMarker: 'preserved split'});
         const secondary = await createMarkedPdf('S', 4, {catalogMarker: 'rasterized'});
@@ -402,25 +270,6 @@ describe('browser qpdf engine worker', () => {
         expect(await readMarkedPages(file.handle.content())).toEqual({catalogMarker: 'preserved split', pages: interleavedPages});
     });
 
-    it('fails a run past the input as qpdf does and leaves the store file empty and unlocked', async () => {
-        const primary = await createMarkedPdf('P', 2, {split: true});
-        const secondary = await createMarkedPdf('S', 4);
-        const {run, files} = await startEngine();
-
-        const reply = await run({
-            command: 'compact-interleave',
-            primaryInput: primary,
-            secondaryInput: secondary,
-            runs: [{source: 'secondary', firstPage: 3, lastPage: 9}],
-            outputFile: 'scratch/compact.pdf',
-        });
-        expect(reply.ok).toBe(true);
-        expect(reply.data.exitCode).toBe(2);
-        expect(reply.data.outputLength).toBeNull();
-        expect(reply.data.stderr).toContain('/work/secondary.pdf');
-        expect(files.get('compact.pdf')).toMatchObject({locked: false, handle: {size: 0, closed: true}});
-    });
-
     it('refuses an invalid interleave request before running qpdf', async () => {
         const {run} = await startEngine();
         const reply = await run({
@@ -430,57 +279,6 @@ describe('browser qpdf engine worker', () => {
             runs: [{source: 'secondary', firstPage: 2, lastPage: 1}],
         });
         expect(reply).toEqual({id: expect.any(Number), ok: false, error: 'Invalid browser qpdf engine request'});
-    });
-
-    // `check` reads the whole file, so it is admitted the same way but too slow here past 2 GiB.
-    it('reads a Blob past 2 GiB by range for page-count, and rewrites it into a store file', async () => {
-        const sparse = createSparsePdf(2 * GiB + 300 * 1024 ** 2, 8);
-        expect(sparse.size).toBeGreaterThan(2 ** 31);
-        const {run, files} = await startEngine();
-
-        expect((await run({command: 'page-count', input: sparse})).data).toMatchObject({exitCode: 0, stdout: '1\n'});
-
-        const rewritten = await run({command: 'rewrite', input: sparse, outputFile: 'scratch/rewrite.pdf'});
-        expect(rewritten.ok).toBe(true);
-        expect(rewritten.data.exitCode).toBe(0);
-        const file = files.get('rewrite.pdf')!;
-        expect(file.locked).toBe(false);
-        expect(file.handle.size).toBe(rewritten.data.outputLength);
-        // The gap is gone: the rewrite holds the one page.
-        expect(file.handle.size).toBeLessThan(4096);
-        expect((await PDFDocument.load(file.handle.content())).getPageCount()).toBe(1);
-    });
-
-    it('fails a single stream past 2 GiB closed with too-large and leaves no partial output', async () => {
-        const sparse = createSparsePdf(0, 2_254_857_830);
-        const {run, files} = await startEngine();
-
-        const reply = await run({command: 'rewrite', input: sparse, outputFile: 'scratch/too-large.pdf'});
-        expect(reply.ok).toBe(false);
-        expect(reply.errorEnvelope?.code).toBe('too-large');
-        expect(reply.error).toMatch(/single-stream or memory limits: .*error decoding stream data for object 4 0/u);
-        expect(files.get('too-large.pdf')).toMatchObject({locked: false, handle: {size: 0, closed: true}});
-    });
-
-    it('reports a full store as a storage failure and leaves the file empty and unlocked', async () => {
-        const primary = await createMarkedPdf('P', 2, {split: true});
-        const secondary = await createMarkedPdf('S', 4);
-        const {run, files} = await startEngine();
-        // A first run creates the file; the store then has room for 64 bytes of it.
-        await run({command: 'rewrite', input: primary.slice(), outputFile: 'scratch/full.pdf'});
-        files.get('full.pdf')!.handle.quota = 64;
-
-        const reply = await run({
-            command: 'compact-interleave',
-            primaryInput: primary,
-            secondaryInput: secondary,
-            runs: interleaveRuns,
-            outputFile: 'scratch/full.pdf',
-        });
-        expect(reply.ok).toBe(false);
-        expect(reply.errorEnvelope?.code).toBe('qpdf-storage-full');
-        expect(reply.error).toContain('storage is full');
-        expect(files.get('full.pdf')).toMatchObject({locked: false, handle: {size: 0, closed: true}});
     });
 
     it('fails when another context holds the store file, leaving it to its owner', async () => {

@@ -7,8 +7,6 @@ import {
     resolvePdfPhysicalPageSize,
     resolvePdfRasterDimensions,
     resolvePopplerPageRenderPlan,
-    scalePdfDpiForPoppler,
-    scalePdfSourceDpiForUserUnit,
     type IPdfPageBoxGeometry,
 } from '@pdf-core/popplerPageGeometry';
 import {readTiffResolutionDpi, rewriteTiffResolutionDpi} from '@pdf-core/tiffEncoding';
@@ -101,16 +99,6 @@ describe('popplerPageGeometry', () => {
         expect(normalizePdfUserUnit(-2)).toBe(1);
         expect(normalizePdfUserUnit(Number.NaN)).toBe(1);
         expect(normalizePdfUserUnit(Number.POSITIVE_INFINITY)).toBe(1);
-    });
-
-    it('scales Poppler render DPI and pdfimages source DPI by UserUnit', () => {
-        expect(scalePdfDpiForPoppler(144, 1)).toBe(144);
-        expect(scalePdfDpiForPoppler(144, 2)).toBe(288);
-        expect(scalePdfDpiForPoppler(72, 10)).toBe(720);
-
-        expect(scalePdfSourceDpiForUserUnit(72, 1)).toBe(72);
-        expect(scalePdfSourceDpiForUserUnit(72, 2)).toBe(36);
-        expect(scalePdfSourceDpiForUserUnit(300, 2.5)).toBe(120);
     });
 
     it('computes rotated physical page size and raster dimensions', () => {

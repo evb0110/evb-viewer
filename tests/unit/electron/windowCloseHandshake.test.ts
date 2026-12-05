@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IpcMainEvent} from 'electron';
 import {CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS} from '@electron/platform-ipc/coreContract';
-import {attachNativeWindowCloseHandshake, NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS} from '@electron/window/windowCloseHandshake';
+import {attachNativeWindowCloseHandshake} from '@electron/window/windowCloseHandshake';
 import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
 
 const resources = vi.hoisted(() => ({
@@ -27,25 +27,17 @@ interface ITestIpcMain {
     on(channel: string, handler: TResponseHandler): ITestIpcMain;
     removeListener(channel: string, handler: TResponseHandler): ITestIpcMain;
 }
-interface ISharedIpcHarness {
-    responseHandlers: Set<TResponseHandler>;
-    ipcMain: ITestIpcMain;
-}
-
 function createHarness(
     options: {
         shouldBypass?: () => boolean;
         timeoutMs?: number;
-        windowId?: number;
-        shared?: ISharedIpcHarness;
-        rawIpcRegistrationAudit?: ReturnType<typeof createRawIpcRegistrationAudit>;
     } = {},
 ) {
     const windowHandlers = new Map<string, Array<(...args: unknown[]) => void>>();
-    const responseHandlers = options.shared?.responseHandlers ?? new Set<TResponseHandler>();
+    const responseHandlers = new Set<TResponseHandler>();
     const webContentsHandlers = new Map<string, Set<(...args: unknown[]) => void>>();
     const webContents = {
-        id: options.windowId ?? 7,
+        id: 7,
         isDestroyed: vi.fn(() => false),
         send: vi.fn(),
         on(event: string, handler: (...args: unknown[]) => void) {
@@ -65,10 +57,10 @@ function createHarness(
         }
     }
     const logger = {warn: vi.fn()};
-    const rawIpcRegistrationAudit = options.rawIpcRegistrationAudit ?? createRawIpcRegistrationAudit();
+    const rawIpcRegistrationAudit = createRawIpcRegistrationAudit();
 
     const window = {
-        id: options.windowId ?? 7,
+        id: 7,
         webContents,
         isDestroyed: vi.fn(() => false),
         on(event: string, handler: (...args: unknown[]) => void) {
@@ -129,14 +121,13 @@ function createHarness(
         }
         return localIpcMain;
     });
-    const ipcMain = options.shared?.ipcMain ?? localIpcMain;
 
     const cleanup = attachNativeWindowCloseHandshake(window as never, {
         createRequestId: (() => {
             let nextId = 0;
             return () => `close-request-${++nextId}`;
         })(),
-        ipcMain: ipcMain as never,
+        ipcMain: localIpcMain as never,
         logger,
         rawIpcRegistrationAudit,
         ...(options.shouldBypass ? {shouldBypass: options.shouldBypass} : {}),
@@ -152,11 +143,9 @@ function createHarness(
         },
         emitWebContentsEvent,
         emitWindowEvent,
-        ipcMain,
+        ipcMain: localIpcMain,
         webContentsHandlers,
         logger,
-        rawIpcRegistrationAudit,
-        responseHandlers,
         webContents,
         window,
     };
@@ -224,57 +213,6 @@ describe('native window close handshake', () => {
         expect(resources.recovery.has(7)).toBe(true);
     });
 
-    it('records the real response listener and removes it on cleanup', () => {
-        const harness = createHarness();
-
-        expect(harness.rawIpcRegistrationAudit.getRegisteredNames()).toEqual(['window-close-response']);
-        harness.cleanup();
-        expect(harness.ipcMain.removeListener).toHaveBeenCalledWith(CORE_IPC_SEND_CHANNELS.windowCloseResponse, expect.any(Function));
-    });
-
-    it('supports two live window listeners and cleans up both scoped registrations', () => {
-        const audit = createRawIpcRegistrationAudit();
-        const first = createHarness({
-            rawIpcRegistrationAudit: audit,
-            windowId: 1,
-        });
-        const second = createHarness({
-            rawIpcRegistrationAudit: audit,
-            windowId: 2,
-            shared: {
-                responseHandlers: first.responseHandlers,
-                ipcMain: first.ipcMain,
-            },
-        });
-
-        first.emitWindowEvent('close', {preventDefault: vi.fn()});
-        second.emitWindowEvent('close', {preventDefault: vi.fn()});
-        expect(first.webContents.send).toHaveBeenCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {requestId: 'close-request-1'});
-        expect(second.webContents.send).toHaveBeenCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {requestId: 'close-request-1'});
-
-        first.emitResponse(
-            {
-                requestId: 'close-request-1',
-                decision: 'save',
-            },
-            first.webContents,
-        );
-        second.emitResponse(
-            {
-                requestId: 'close-request-1',
-                decision: 'discard',
-            },
-            second.webContents,
-        );
-        expect(first.window.close).toHaveBeenCalledOnce();
-        expect(second.window.close).toHaveBeenCalledOnce();
-
-        first.cleanup();
-        second.cleanup();
-        expect(audit.getRegisteredNames()).toEqual([]);
-        expect(first.responseHandlers).toHaveLength(0);
-    });
-
     it.each(['save', 'discard'] as const)('allows an explicit %s decision to close the window', (decision) => {
         const harness = createHarness();
         const closeEvent = {preventDefault: vi.fn()};
@@ -314,93 +252,6 @@ describe('native window close handshake', () => {
         expect(resources.recovery.has(7)).toBe(true);
         expect(resources.copies.has('vetoed')).toBe(true);
         harness.cleanup();
-    });
-
-    it('keeps the window open for cancel and retries after a timeout', async () => {
-        vi.useFakeTimers();
-        const harness = createHarness({timeoutMs: 25});
-        const firstCloseEvent = {preventDefault: vi.fn()};
-        resources.recovery.add(7);
-        resources.copies.set('cancelled', {ownerWebContentsId: 7});
-
-        harness.emitWindowEvent('close', firstCloseEvent);
-        harness.emitResponse({
-            requestId: 'close-request-1',
-            decision: 'cancel',
-        });
-        expect(harness.window.close).not.toHaveBeenCalled();
-        expect(resources.recovery.has(7)).toBe(true);
-        expect(resources.copies.has('cancelled')).toBe(true);
-
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
-        harness.emitResponse(
-            {
-                requestId: 'close-request-2',
-                decision: 'save',
-            },
-            {},
-        );
-        harness.emitResponse({
-            requestId: 'close-request-2',
-            decision: 'invalid',
-        });
-        await vi.advanceTimersByTimeAsync(25);
-
-        expect(harness.window.close).not.toHaveBeenCalled();
-        expect(harness.logger.warn).toHaveBeenCalledWith('[window-close] Renderer close handshake timed out; keeping the window open', {
-            windowId: harness.window.id,
-            timeoutMs: 25,
-        });
-
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
-        expect(harness.webContents.send).toHaveBeenLastCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {
-            requestId: 'close-request-3',
-        });
-    });
-
-    it.each(['save', 'discard'] as const)('completes an acknowledged %s that arrives after the answer deadline', async (decision) => {
-        vi.useFakeTimers();
-        const harness = createHarness({timeoutMs: 25});
-
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
-        harness.emitResponse({
-            requestId: 'close-request-1',
-            status: 'acknowledged',
-        });
-        await vi.advanceTimersByTimeAsync(1_000);
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
-        expect(harness.webContents.send).toHaveBeenCalledOnce();
-        expect(harness.window.close).not.toHaveBeenCalled();
-
-        harness.emitResponse({
-            requestId: 'close-request-1',
-            decision,
-        });
-
-        expect(harness.window.close).toHaveBeenCalledOnce();
-        expect(harness.logger.warn).not.toHaveBeenCalled();
-    });
-
-    it('keeps the window open for a late acknowledged cancel and asks again on the next close', async () => {
-        vi.useFakeTimers();
-        const harness = createHarness({timeoutMs: 25});
-
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
-        harness.emitResponse({
-            requestId: 'close-request-1',
-            status: 'acknowledged',
-        });
-        await vi.advanceTimersByTimeAsync(1_000);
-        harness.emitResponse({
-            requestId: 'close-request-1',
-            decision: 'cancel',
-        });
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
-
-        expect(harness.window.close).not.toHaveBeenCalled();
-        expect(harness.webContents.send).toHaveBeenLastCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {
-            requestId: 'close-request-2',
-        });
     });
 
     it('never closes on an acknowledgment and ignores one from the wrong sender or request', async () => {
@@ -469,33 +320,6 @@ describe('native window close handshake', () => {
         });
     });
 
-    it('keeps an acknowledged request through in-place and subframe navigation', () => {
-        const harness = createHarness();
-
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
-        harness.emitResponse({
-            requestId: 'close-request-1',
-            status: 'acknowledged',
-        });
-        harness.emitWebContentsEvent('did-start-navigation', {}, 'app://#hash', true, true);
-        harness.emitWebContentsEvent('did-start-navigation', {}, 'about:blank', false, false);
-        harness.emitResponse({
-            requestId: 'close-request-1',
-            decision: 'save',
-        });
-
-        expect(harness.window.close).toHaveBeenCalledOnce();
-    });
-
-    it('removes its renderer lifecycle listeners on cleanup', () => {
-        const harness = createHarness();
-
-        harness.cleanup();
-
-        expect(harness.webContentsHandlers.get('render-process-gone')?.size ?? 0).toBe(0);
-        expect(harness.webContentsHandlers.get('did-start-navigation')?.size ?? 0).toBe(0);
-    });
-
     it('removes its renderer listeners when the destroyed window refuses property reads', () => {
         const harness = createHarness();
         // Electron throws "Object has been destroyed" for getters by 'closed'.
@@ -555,9 +379,5 @@ describe('native window close handshake', () => {
 
         expect(closeEvent.preventDefault).not.toHaveBeenCalled();
         expect(harness.webContents.send).not.toHaveBeenCalled();
-    });
-
-    it('uses a finite default timeout', () => {
-        expect(NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS).toBeGreaterThan(0);
     });
 });

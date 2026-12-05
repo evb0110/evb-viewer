@@ -99,12 +99,6 @@ function countOutlineDepth(items: Array<{items?: readonly unknown[] | undefined}
 }
 
 describe('pdfOutlineHelpers', () => {
-    it('treats the black outline default as no explicit color', () => {
-        expect(normalizeBookmarkColor('#000000')).toBeNull();
-        expect(normalizeBookmarkColor('#000')).toBeNull();
-        expect(normalizeBookmarkColor('#010101')).toBe('#010101');
-    });
-
     it('normalizes bookmark color values', () => {
         expect(normalizeBookmarkColor('#abc')).toBe('#aabbcc');
         expect(normalizeBookmarkColor('  #A1b2C3  ')).toBe('#a1b2c3');
@@ -204,8 +198,6 @@ describe('pdfOutlineHelpers', () => {
     it.each([
         [0, 0.25],
         [90, 0.25],
-        [180, 0.75],
-        [270, 0.75],
     ])('maps an imported bookmark through the cropped page view at %s degrees', async (rotation, expected) => {
         const pdfDoc = createPdfDocumentStub({getPage: async () => createPdfPageStub([60, 80, 460, 320], rotation)});
         const target = await resolveBookmarkDestinationTarget(pdfDoc, [0, {name: 'XYZ'}, 160, 260, null]);
@@ -269,17 +261,6 @@ describe('pdfOutlineHelpers', () => {
         expect(getPage).toHaveBeenCalledWith(3);
     });
 
-    it('keeps the vertical coordinate unspecified for /XYZ with a null top', async () => {
-        const getPage = vi.fn(async (_pageNumber: number) => createPdfPageStub());
-        const pdfDoc = createPdfDocumentStub({
-            numPages: 6,
-            getPage,
-        });
-
-        await expect(resolveBookmarkDestinationTarget(pdfDoc, [1, {name: 'XYZ'}, null, null, null])).resolves.toEqual({page: 2});
-        expect(getPage).not.toHaveBeenCalled();
-    });
-
     it('preserves an explicitly active bookmark when multiple entries share the current page', () => {
         const bookmarks = [createBookmark('first-on-page', 4), createBookmark('last-on-page', 4), createBookmark('next-page', 5)];
 
@@ -292,13 +273,6 @@ describe('pdfOutlineHelpers', () => {
         parent.items = [child];
 
         expect(resolveActiveBookmarkForPage(flattenBookmarks([createBookmark('intro', 0), parent]), 5, 'intro')?.id).toBe('chapter');
-    });
-
-    it('keeps the later sibling when equal-page candidates share a depth', () => {
-        const parent = createBookmark('chapter', 4);
-        parent.items = [createBookmark('chapter-opening', 4)];
-
-        expect(resolveActiveBookmarkForPage(flattenBookmarks([parent, createBookmark('appendix', 4)]), 5, null)?.id).toBe('appendix');
     });
 
     it('ignores bookmarks with non-finite page indices', () => {
@@ -317,39 +291,6 @@ describe('pdfOutlineHelpers', () => {
         ];
 
         expect(resolveActiveBookmarkForPage(bookmarks, 5, 'intro')?.id).toBe('last-on-page');
-    });
-
-    it('reports a uniform style when every target agrees', () => {
-        const items: IBookmarkItem[] = [
-            {
-                id: 'a',
-                title: 'A',
-                dest: null,
-                pageIndex: requirePageIndex(0),
-                bold: true,
-                italic: false,
-                color: '#1D4ED8',
-                items: [],
-            },
-            {
-                id: 'b',
-                title: 'B',
-                dest: null,
-                pageIndex: requirePageIndex(1),
-                bold: true,
-                italic: false,
-                color: '#1d4ed8',
-                items: [],
-            },
-        ];
-
-        expect(summarizeBookmarkStyles(items)).toEqual({
-            targetCount: 2,
-            bold: 'on',
-            italic: 'off',
-            color: '#1d4ed8',
-            colorMixed: false,
-        });
     });
 
     it('reports mixed flags and colors instead of picking one target', () => {

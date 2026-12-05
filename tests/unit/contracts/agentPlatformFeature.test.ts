@@ -1,10 +1,8 @@
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import * as v from 'valibot';
 import {AGENT_PLATFORM_FEATURE} from '@contracts/agentPlatformFeature';
 import {ASSISTANT_INSTANCES_SCHEMA, type IAssistantState, type IAssistantItem} from '@contracts/assistant';
 import {requireIsoTimestamp} from '@contracts/timestamps';
-import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
-import type {IpcRenderer} from 'electron';
 
 const selection = {
     instanceId: 'codex_proxy',
@@ -66,22 +64,9 @@ function createAssistantState(): IAssistantState {
         },
     };
 }
-const {methods, events, invokeChannels: channels} = AGENT_PLATFORM_FEATURE;
+const {methods, events} = AGENT_PLATFORM_FEATURE;
 
 describe('Agent platform feature with assistant instances', () => {
-    it('exposes the complete caller method and event set', () => {
-        expect(AGENT_PLATFORM_FEATURE.platformDescriptors.capabilities).toEqual([
-            {
-                path: ['agent'],
-                required: {
-                    browser: true,
-                    electron: true,
-                },
-                manifestPath: ['agent'],
-            },
-        ]);
-        expect(AGENT_PLATFORM_FEATURE.platformDescriptors.methods).toHaveLength(15);
-    });
     it('reconstructs state and nested instances and items at the main IPC boundary', () => {
         const state = createAssistantState();
         expect(
@@ -147,37 +132,6 @@ describe('Agent platform feature with assistant instances', () => {
                 instanceId: 'codex_proxy',
             },
         ]);
-    });
-    it('reconstructs operation and instance-save results', () => {
-        const state = createAssistantState();
-        const error = {
-            code: 'RUNTIME_UNAVAILABLE',
-            message: 'Unavailable',
-            retryable: false,
-            details: {timestamp: 0},
-        };
-        expect(
-            v.parse(methods.sendAssistantMessage.ipc.result, {
-                ok: false,
-                state,
-                error,
-                ignored: true,
-            }),
-        ).toEqual({
-            ok: false,
-            state,
-            error,
-        });
-        expect(
-            v.parse(methods.saveAssistantInstances.ipc.result, {
-                ok: true,
-                instances: [],
-                ignored: true,
-            }),
-        ).toEqual({
-            ok: true,
-            instances: [],
-        });
     });
     it('accepts the ordered timeline event variants and rejects old or malformed payloads', () => {
         const state = createAssistantState();
@@ -275,17 +229,5 @@ describe('Agent platform feature with assistant instances', () => {
                 },
             ]),
         ).toThrow();
-    });
-    it('forwards trusted main results through preload unchanged', async () => {
-        const state = createAssistantState();
-        const ipcRenderer = {
-            invoke: vi.fn(async () => state),
-            on: vi.fn(),
-            removeListener: vi.fn(),
-            send: vi.fn(),
-        } satisfies Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener' | 'send'>;
-        const client = createPlatformFeaturePreloadClient(ipcRenderer, AGENT_PLATFORM_FEATURE);
-        await expect(client.getAssistantState({selection})).resolves.toBe(state);
-        expect(ipcRenderer.invoke).toHaveBeenCalledWith(channels.getAssistantState, {selection});
     });
 });

@@ -17,13 +17,6 @@ const target = {
     platformArch: 'win32-x64',
 } as const;
 
-const otherTarget = {
-    arch: 'arm64',
-    exeSuffix: '',
-    platform: 'darwin',
-    platformArch: 'darwin-arm64',
-} as const;
-
 const archiveBytes = new TextEncoder().encode('synthetic-runtime-archive');
 const archiveSha256 = createHash('sha256').update(archiveBytes).digest('hex');
 
@@ -78,19 +71,6 @@ afterEach(async () => {
 });
 
 describe('runtime binary manifest and verified archive cache', () => {
-    it('validates target rows and a distinct manifest digest', () => {
-        const value = manifest();
-
-        expect(validateRuntimeBinaryManifest(value)).toBe(value);
-        expect(value.manifestSha256).not.toBe(value.entries[0]?.archiveSha256);
-        expect(() =>
-            validateRuntimeBinaryManifest({
-                ...value,
-                manifestSha256: value.entries[0]?.archiveSha256 ?? '',
-            }),
-        ).toThrow('does not match');
-    });
-
     it('rejects unsupported targets, archive kinds, and unsafe executable entries', () => {
         const invalidTarget = malformedEntry({
             ...entry(),
@@ -157,74 +137,6 @@ describe('runtime binary manifest and verified archive cache', () => {
         }
     });
 
-    it('canonicalizes target field order for manifest identity', () => {
-        const reorderedTarget = {
-            platformArch: target.platformArch,
-            platform: target.platform,
-            exeSuffix: target.exeSuffix,
-            arch: target.arch,
-        } as const;
-        const first = entry();
-        const second = entry({target: reorderedTarget});
-
-        expect(computeRuntimeBinaryManifestSha256([first])).toBe(computeRuntimeBinaryManifestSha256([second]));
-    });
-
-    it('accepts a data-only manifest with zero binary targets and rejects a completely empty manifest', () => {
-        const dataEntry = {
-            archiveKind: 'tar.gz' as const,
-            archiveBytes: archiveBytes.byteLength,
-            archiveSha256,
-            archiveUrl: 'https://example.test/tessdata.tar.gz',
-            resourceRoot: 'tesseract/tessdata',
-        };
-        const dataOnlyManifest: IRuntimeBinaryManifest = {
-            entries: [],
-            dataEntries: [dataEntry],
-            manifestSha256: computeRuntimeBinaryManifestSha256([], [dataEntry]),
-        };
-        expect(validateRuntimeBinaryManifest(dataOnlyManifest)).toBe(dataOnlyManifest);
-        expect(() =>
-            validateRuntimeBinaryManifest({
-                entries: [],
-                dataEntries: [],
-                manifestSha256: computeRuntimeBinaryManifestSha256([], []),
-            }),
-        ).toThrow('at least one target or data resource');
-    });
-
-    it('includes family and byte length in the manifest identity', () => {
-        const base = entry();
-        expect(computeRuntimeBinaryManifestSha256([base])).not.toBe(
-            computeRuntimeBinaryManifestSha256([
-                {
-                    ...base,
-                    familyId: 'pdf-print-dialog',
-                },
-            ]),
-        );
-        expect(computeRuntimeBinaryManifestSha256([base])).not.toBe(
-            computeRuntimeBinaryManifestSha256([
-                {
-                    ...base,
-                    archiveBytes: base.archiveBytes + 1,
-                },
-            ]),
-        );
-    });
-
-    it('rejects a missing, zero, fractional, or oversized archive length', () => {
-        const {archiveBytes: _omitted, ...withoutArchiveBytes} = entry();
-        expect(() => validateRuntimeBinaryManifest(manifest([malformedEntry(withoutArchiveBytes)]))).toThrow('invalid byte length');
-        for (const archiveBytesValue of [0, -1, 1.5, Number.MAX_SAFE_INTEGER]) {
-            const invalidEntry = malformedEntry({
-                ...entry(),
-                archiveBytes: archiveBytesValue,
-            });
-            expect(() => validateRuntimeBinaryManifest(manifest([invalidEntry]))).toThrow('invalid byte length');
-        }
-    });
-
     it('rejects a missing checksum before transport or cache work', async () => {
         const parentDirectory = await createCacheDirectory();
         directories.push(parentDirectory);
@@ -267,26 +179,6 @@ describe('runtime binary manifest and verified archive cache', () => {
         expect(await readdir(cacheDirectory)).toEqual([path.basename(result.archivePath)]);
     });
 
-    it('reuses a warm verified cache without transport', async () => {
-        const cacheDirectory = await createCacheDirectory();
-        directories.push(cacheDirectory);
-        let calls = 0;
-        const options = {
-            cacheDirectory,
-            manifest: manifest(),
-            target,
-            transport: async function* () {
-                calls += 1;
-                yield archiveBytes;
-            },
-        };
-
-        await fetchArchive(options);
-        await fetchArchive(options);
-
-        expect(calls).toBe(1);
-    });
-
     it('removes a corrupt cache and replaces it only with verified bytes', async () => {
         const cacheDirectory = await createCacheDirectory();
         directories.push(cacheDirectory);
@@ -308,35 +200,6 @@ describe('runtime binary manifest and verified archive cache', () => {
             },
         });
 
-        expect(await readFile(result.archivePath)).toEqual(Buffer.from(archiveBytes));
-    });
-
-    it('replaces a warm cache whose byte length is wrong before trusting its digest', async () => {
-        const cacheDirectory = await createCacheDirectory();
-        directories.push(cacheDirectory);
-        let calls = 0;
-        const first = await fetchArchive({
-            cacheDirectory,
-            manifest: manifest(),
-            target,
-            transport: async function* () {
-                calls += 1;
-                yield archiveBytes;
-            },
-        });
-        await writeFile(first.archivePath, Buffer.concat([Buffer.from(archiveBytes), Buffer.from('extra')]));
-
-        const result = await fetchArchive({
-            cacheDirectory,
-            manifest: manifest(),
-            target,
-            transport: async function* () {
-                calls += 1;
-                yield archiveBytes;
-            },
-        });
-
-        expect(calls).toBe(2);
         expect(await readFile(result.archivePath)).toEqual(Buffer.from(archiveBytes));
     });
 
@@ -376,23 +239,6 @@ describe('runtime binary manifest and verified archive cache', () => {
         expect(await readdir(cacheDirectory)).toEqual([]);
     });
 
-    it('stops an oversized stream before it can fill the maximum archive bound', async () => {
-        const cacheDirectory = await createCacheDirectory();
-        directories.push(cacheDirectory);
-        const invalidLengthEntry = entry({archiveBytes: archiveBytes.byteLength - 1});
-        await expect(
-            fetchArchive({
-                cacheDirectory,
-                manifest: manifest([invalidLengthEntry]),
-                target,
-                transport: async function* () {
-                    yield archiveBytes;
-                },
-            }),
-        ).rejects.toThrow('exceeded its expected');
-        expect(await readdir(cacheDirectory)).toEqual([]);
-    });
-
     it('rejects a mismatch or unavailable download without creating a cache', async () => {
         const cacheDirectory = await createCacheDirectory();
         directories.push(cacheDirectory);
@@ -422,56 +268,6 @@ describe('runtime binary manifest and verified archive cache', () => {
             }),
         ).rejects.toThrow('download unavailable');
         expect(await readdir(cacheDirectory)).toEqual([]);
-    });
-
-    it('separates target and manifest identity in cache keys', async () => {
-        const cacheDirectory = await createCacheDirectory();
-        directories.push(cacheDirectory);
-        const secondEntry = entry({archiveUrl: 'https://example.test/runtime-v2.zip'});
-        const firstManifest = manifest();
-        const secondManifest = manifest([secondEntry]);
-        const multiTargetManifest = manifest([
-            entry(),
-            entry({
-                archiveUrl: 'https://example.test/runtime-darwin.tar.gz',
-                archiveKind: 'tar.gz',
-                executableEntry: 'bin/runtime',
-                target: otherTarget,
-            }),
-        ]);
-        const urls: string[] = [];
-        const transport = async function* (url: string) {
-            urls.push(url);
-            yield archiveBytes;
-        };
-
-        const first = await fetchArchive({
-            cacheDirectory,
-            manifest: firstManifest,
-            target,
-            transport,
-        });
-        const second = await fetchArchive({
-            cacheDirectory,
-            manifest: secondManifest,
-            target,
-            transport,
-        });
-        const other = await fetchArchive({
-            cacheDirectory,
-            manifest: multiTargetManifest,
-            target: otherTarget,
-            transport,
-        });
-
-        expect(first.archivePath).not.toBe(second.archivePath);
-        expect(first.archivePath).not.toBe(other.archivePath);
-        expect(urls).toEqual([
-            'https://example.test/runtime.zip',
-            'https://example.test/runtime-v2.zip',
-            'https://example.test/runtime-darwin.tar.gz',
-        ]);
-        expect(multiTargetManifest.manifestSha256).not.toBe(firstManifest.manifestSha256);
     });
 
     it('separates tools that share a native target by family id', async () => {

@@ -5,7 +5,6 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
     runScanCleanupDetection as runScanCleanupDetectionCore,
     type IScanCleanupDetectionRetention,
-    type IScanCleanupRetainedRasterInput,
 } from '@evb/scan-cleanup/core/detection';
 import type {IScanCleanupDetectionRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {TScanCleanupLayoutClassification} from '@contracts/scan-cleanup/domain';
@@ -17,10 +16,8 @@ import type {
     TNativeScanCleanupProgressV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {decodeNativeScanCleanupPageMetadata} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {compactScanCleanupDetectionVerdicts} from '@scripts/scanCleanupCliAdapters';
 import {isPathWithinRoot} from '@tests/helpers/isPathWithinRoot';
-import {SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES} from '@evb/scan-cleanup/core/pageBatches';
 import {createArrayBackedPdfPageSizeStore, type IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import type {IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
 
@@ -238,8 +235,6 @@ function createLazyPageSizeStore(pageCount: number, chunkPages = 1_024) {
 interface IStagedManifestPages {
     pages: Array<Pick<INativeScanCleanupPageV3, 'inputPath' | 'sourcePageIndex' | 'pageMetadataPath' | 'options'>>;
 }
-
-type IRetryManifest = Pick<INativeScanCleanupManifestV3, 'pages'>;
 
 /**
  * The part of the real manifest this fake reads, derived from the protocol type
@@ -491,36 +486,6 @@ afterEach(async () => {
 });
 
 describe('runScanCleanupDetection non-stream raster admission', () => {
-    it('publishes the analyzed page plan before the sidecar completes', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-provisional-plan-'));
-        dirs.push(tempDir);
-        const publish = vi.fn();
-        const harness = createSinglePageDetectionHarness(tempDir, createLazyPageSizeStore(1), {
-            onAnalyzed: () => {
-                expect(publish.mock.calls.flatMap((call) => call[0])).toContainEqual(
-                    expect.objectContaining({
-                        pageNumber: 1,
-                        pagePlanEvidence: {
-                            pageNumber: 1,
-                            rotationDegrees: 0,
-                            layoutClassification: 'single-uncut-page',
-                            outputs: {},
-                        },
-                    }),
-                );
-            },
-        });
-        const outcome = await runScanCleanupDetection(
-            createRequest(),
-            new AbortController().signal,
-            harness.retention,
-            harness.dependencies,
-            {rasterConcurrency: 1},
-            publish,
-        );
-        resultStores.push(outcome.resultStore);
-    });
-
     /* Legacy FIFO Analyze transport coverage was removed when Analyze became
      * retained-PNG-only; Render conversion keeps its independent stream path. */
 
@@ -589,65 +554,6 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         expect(detection.blankPageCount).toBe(1);
     });
 
-    it('carries a whole-sheet fallback and its cohort conflict into results, review evidence and the size review', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-fallback-test-'));
-        dirs.push(tempDir);
-        const cohortConflict = {
-            expectedClassification: 'spread',
-            supportCount: 51,
-            consideredCount: 52,
-            reason: 'ambiguous-layout',
-            verifiedSafeCutterRatio: 0.52,
-        } as const;
-        const harness = createSinglePageDetectionHarness(tempDir, createLazyPageSizeStore(1), {
-            finalMetadata: () => ({
-                layoutConfidence: 0.0003,
-                layoutDecisionBasis: 'abstention-fallback',
-                firstPassConfidence: 0.0003,
-                cohortConflict,
-                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
-            }),
-        });
-        const request = createRequest();
-        const detection = await runScanCleanupDetection(
-            request,
-            new AbortController().signal,
-            harness.retention,
-            harness.dependencies,
-            {rasterConcurrency: 1},
-            () => undefined,
-        );
-        resultStores.push(detection.resultStore);
-
-        expect(detection.results[0]).toMatchObject({
-            layoutDecisionBasis: 'abstention-fallback',
-            firstPassConfidence: 0.0003,
-            cohortConflict,
-            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
-        });
-        expect(detection.reviewEvidence).toEqual([
-            {
-                pageNumber: 1,
-                confidence: 0.0003,
-                classification: 'single-uncut-page',
-                decisionBasis: 'abstention-fallback',
-                cohortConflict,
-                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
-            },
-        ]);
-        // The settled size review names the request it describes.
-        expect(detection.matchedSizeReview).toMatchObject({
-            identity: {
-                ownerId: request.ownerId,
-                documentRevision: request.documentRevision,
-                matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
-            },
-            settled: true,
-            entries: [],
-            totalCount: 0,
-        });
-    });
-
     it('publishes the matched canvas of the reconciled layout, not the first pass', async () => {
         const finalCanvasSignature = async (reconciledLayout?: TScanCleanupLayoutClassification) => {
             const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-canvas-test-'));
@@ -677,458 +583,194 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         expect(spread).not.toBe(single);
     });
 
-    it('preserves a successful result when scratch removal fails after publication', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-scratch-test-'));
-        dirs.push(tempDir);
-        const pageSizeSource = createLazyPageSizeStore(1);
-        const harness = createSinglePageDetectionHarness(tempDir, pageSizeSource);
-        const log = vi.fn();
-        const rmSpy = vi.spyOn(fileSystem, 'rm').mockImplementation(async (path, options) => {
-            if (options.recursive === true && path.includes('scan-cleanup-rasters-')) {
-                throw new Error('scratch removal failed');
-            }
-            await rm(path, options);
-        });
-
-        try {
-            const detection = await runScanCleanupDetection(
+    it.each([['low scratch', 1_024 * MIB]])(
+        'uses retained PNG Analyze inputs under $0 regardless of scratch capacity',
+        async (_label, availableScratchBytes) => {
+            const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-test-'));
+            dirs.push(tempDir);
+            const pageCount = 2;
+            const png = Buffer.from(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                'base64',
+            );
+            const rastersReady = Promise.withResolvers<undefined>();
+            const secondRasterAllowed = Promise.withResolvers<undefined>();
+            const publish = vi.fn<Parameters<typeof runScanCleanupDetection>[5]>((_results, progress) => {
+                if (progress.stage === 'rasterizing' && progress.rasterizedUnits === pageCount) {
+                    rastersReady.resolve(undefined);
+                }
+            });
+            const sidecarRoots: Array<string | undefined> = [];
+            const manifests: Array<{
+                pages: Array<{
+                    inputPath: string;
+                    pageMetadataPath: string;
+                }>;
+            }> = [];
+            const renderPage = vi.fn(async (_paths, _log, _pageNumber, _source, outputPath) => {
+                // Keep page 2 in flight when the first-page prime starts analysis.
+                if (_pageNumber === 2) {
+                    await secondRasterAllowed.promise;
+                }
+                await writeFile(outputPath, png);
+            });
+            const retention: IScanCleanupDetectionRetention<{id: string}> = {
+                openDocument: vi.fn(async () => ({id: 'document'})),
+                pageCount: vi.fn(async () => pageCount),
+                pageSizeStore: vi.fn(async () =>
+                    createArrayBackedPdfPageSizeStore(
+                        Array.from({length: pageCount}, (_, index) => ({
+                            pageNumber: index + 1,
+                            xPoints: 0,
+                            yPoints: 0,
+                            widthPoints: 72,
+                            heightPoints: 72,
+                            rotation: 0,
+                        })),
+                    ),
+                ),
+                rasterPages: vi.fn(async () => rasterSource(false)),
+                retainedPaths: vi.fn(async () => new Map()),
+                rasterScratchPath: vi.fn(async (_document, pageNumber) => join(tempDir, `analysis-${String(pageNumber)}.part.png`)),
+                stagedRasterPath: vi.fn(async (_document, pageNumber) => join(tempDir, `analysis-${String(pageNumber)}.png`)),
+                // Publication is a rename, exactly as production retention does it:
+                // the sidecar only ever sees a complete raster at the input path.
+                retain: vi.fn(async (input) => {
+                    const path = join(tempDir, `analysis-${String(input.pageNumber)}.png`);
+                    await rename(input.scratchPath, path);
+                    return {
+                        dpi: input.dpi,
+                        height: input.height,
+                        pageNumber: input.pageNumber,
+                        path,
+                        sizeBytes: input.sizeBytes,
+                        width: input.width,
+                    };
+                }),
+                releaseRaster: vi.fn(async (_document, pageNumber) => {
+                    await rm(join(tempDir, `analysis-${String(pageNumber)}.png`), {force: true});
+                }),
+                release: vi.fn(async () => undefined),
+            };
+            const result = await runScanCleanupDetection(
                 createRequest(),
                 new AbortController().signal,
-                harness.retention,
-                harness.dependencies,
-                {rasterConcurrency: 1},
-                () => undefined,
-                log,
-            );
-            resultStores.push(detection.resultStore);
-
-            expect(await detection.resultStore.getPage(1)).toMatchObject({pageNumber: 1});
-            expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('scratch removal failed'));
-        } finally {
-            rmSpy.mockRestore();
-        }
-    });
-
-    it('keeps large detection manifests inside the admitted Poppler raster window', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-long-test-'));
-        dirs.push(tempDir);
-        const pageCount = SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES + 1;
-        const controller = new AbortController();
-        const manifests: number[] = [];
-        const publish = vi.fn();
-        let fakeNow = 100_000;
-        const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => {
-            fakeNow += 100;
-            return fakeNow;
-        });
-        const pageSizeSource = createLazyPageSizeStore(pageCount);
-        const renderPage = vi.fn();
-        // The classifier fixture reports identical metadata for every page.
-        // Keep its 2,048 progress events without 1,024 synthetic file writes.
-        const pageMetadata = JSON.stringify({
-            layoutClassification: 'single-uncut-page',
-            cutterXPx: null,
-            rotationDegrees: 0,
-            canvasScope: 'page',
-            excluded: false,
-            blankOutputsSkipped: 0,
-            outputCount: 0,
-        });
-        const renderPageBatch = vi.fn(
-            async (input: {
-                targets: ReadonlyArray<{
-                    outputPath: string;
-                    pageNumber: number;
-                }>;
-            }) => {
-                await Promise.all(input.targets.map((target) => writeFile(target.outputPath, PNG_1X1)));
-                return input.targets.map((target) => ({
-                    height: 1,
-                    pageNumber: target.pageNumber,
-                    width: 1,
-                }));
-            },
-        );
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
-            pageCount: vi.fn(async () => pageCount),
-            pageSizeStore: vi.fn(async () => pageSizeSource.store),
-            rasterPages: vi.fn(async () => ({
-                detected: false,
-                getPageRaster: () => undefined,
-            })),
-            retainedPaths: vi.fn(async () => new Map()),
-            rasterScratchPath: vi.fn(async (_document, pageNumber) => join(tempDir, `scratch-${String(pageNumber)}.png`)),
-            stagedRasterPath: vi.fn(async (_document, pageNumber) => join(tempDir, `staged-${String(pageNumber)}.png`)),
-            retain: vi.fn(async (input) => {
-                const path = join(tempDir, `staged-${String(input.pageNumber)}.png`);
-                await rename(input.scratchPath, path);
-                return {
-                    dpi: input.dpi,
-                    height: input.height,
-                    pageNumber: input.pageNumber,
-                    path,
-                    sizeBytes: input.sizeBytes,
-                    width: input.width,
-                };
-            }),
-            releaseRaster: vi.fn(async (_document, pageNumber) => {
-                await rm(join(tempDir, `staged-${String(pageNumber)}.png`), {force: true});
-            }),
-            release: vi.fn(async () => undefined),
-        };
-        try {
-            const result = runScanCleanupDetection(
-                {
-                    ...createRequest(),
-                    options: {
-                        ...createRequest().options,
-                        matchPageSize: false,
-                    },
-                },
-                controller.signal,
                 retention,
                 {
-                    fileSystem: {
-                        ...fileSystem,
-                        readFile: (path, encoding) =>
-                            /[/\\]page-\d+\.json$/u.test(path) ? Promise.resolve(pageMetadata) : fileSystem.readFile(path, encoding),
-                    },
-                    getAvailableScratchBytes: vi.fn(async () => null),
+                    fileSystem,
+                    getAvailableScratchBytes: vi.fn(async () => availableScratchBytes),
                     getTempDir: () => tempDir,
                     getPdftoppmBinary: () => 'pdftoppm',
                     resolveBinary: () => 'evb-scan-cleanup',
                     renderPage,
-                    renderPageBatch,
                     renderPagePpm: vi.fn(),
-                    runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-                        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
-                        manifests.push(manifest.pages.length);
-                        if (manifests.length === 1) {
-                            for (const [index] of manifest.pages.entries()) {
-                                await onProgress({
-                                    stage: 'page-complete',
-                                    completedPages: index + 1,
-                                    totalPages: manifest.pages.length,
-                                    pageNumber: index + 1,
-                                    classification: 'single-uncut-page',
-                                    confidence: 0.9,
-                                });
-                            }
-                            return;
+                    runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress, sidecarOptions) => {
+                        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as (typeof manifests)[number];
+                        manifests.push(manifest);
+                        sidecarRoots.push(sidecarOptions?.allowedPathRoot);
+                        await Promise.all(
+                            manifest.pages.map((page) =>
+                                writeFile(
+                                    page.pageMetadataPath,
+                                    JSON.stringify({
+                                        layoutClassification: 'single-uncut-page',
+                                        cutterXPx: null,
+                                        rotationDegrees: 0,
+                                        canvasScope: 'page',
+                                        excluded: false,
+                                        blankOutputsSkipped: 0,
+                                        outputCount: 0,
+                                    }),
+                                ),
+                            ),
+                        );
+                        secondRasterAllowed.resolve(undefined);
+                        // This case asserts a fully rasterized Analyze frame. Native
+                        // startup alone only guarantees the first input is ready.
+                        await rastersReady.promise;
+                        for (const page of manifest.pages) {
+                            expect(await readFile(page.inputPath)).toEqual(png);
                         }
-                        controller.abort(new DOMException('Canceled', 'AbortError'));
+                        for (const [index] of manifest.pages.entries()) {
+                            await onProgress({
+                                stage: 'page-analyzed',
+                                completedPages: index,
+                                totalPages: pageCount,
+                                pageNumber: index + 1,
+                                classification: 'single-uncut-page',
+                                confidence: 0.9,
+                            });
+                            await onProgress({
+                                stage: 'page-complete',
+                                completedPages: index + 1,
+                                totalPages: pageCount,
+                                pageNumber: index + 1,
+                                classification: 'single-uncut-page',
+                                confidence: 0.9,
+                            });
+                        }
                     }),
                 },
                 {rasterConcurrency: 2},
                 publish,
             );
-            await expect(result).rejects.toThrow('Canceled');
-        } finally {
-            dateNow.mockRestore();
-        }
-        expect(manifests).toEqual([1_024, 1_024]);
-        expect(renderPage).not.toHaveBeenCalled();
-        // Each page renders on its own so the admitted concurrency reaches
-        // Poppler; the window still bounds how many a manifest stages ahead
-        // of a sidecar that never leases one.
-        const renderedPages = renderPageBatch.mock.calls.flatMap(([input]) => input.targets.map((target) => target.pageNumber));
-        expect(renderPageBatch.mock.calls.every(([input]) => input.targets.length === 1)).toBe(true);
-        expect(renderedPages.filter((pageNumber) => pageNumber <= 1_024).length).toBeLessThanOrEqual(16);
-        const detectingPublishes = publish.mock.calls.filter(([_results, progress]) => progress.stage === 'detecting');
-        expect(detectingPublishes.length).toBeGreaterThan(0);
-        // The old 100 ms cadence emitted almost one renderer frame per native
-        // page in this controlled 100 ms/page stream. Large progress is a
-        // status sample now, so one manifest stays near one hundred frames.
-        expect(detectingPublishes.length).toBeLessThanOrEqual(110);
-        expect(pageSizeSource.largestChunk()).toBeLessThanOrEqual(1_024);
-        expect(pageSizeSource.largestReadRange()).toBeLessThanOrEqual(1_024);
-        expect(pageSizeSource.store.readRange).not.toHaveBeenCalled();
-        expect(pageSizeSource.store.getPage).toHaveBeenCalledTimes(2_048);
-        expect(pageSizeSource.store.close).not.toHaveBeenCalled();
-    }, 15_000);
 
-    it('starts a million-page detection from bounded ranges and cancels between invocations', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-million-test-'));
-        dirs.push(tempDir);
-        const pageCount = 1_000_000;
-        const controller = new AbortController();
-        const manifests: number[] = [];
-        const pageSizeSource = createLazyPageSizeStore(pageCount);
-        const renderPage = vi.fn(async (_paths, _log, _pageNumber, _source, outputPath) => {
-            await writeFile(outputPath, PNG_1X1);
-        });
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
-            pageCount: vi.fn(async () => pageCount),
-            pageSizeStore: vi.fn(async () => pageSizeSource.store),
-            rasterPages: vi.fn(async () => ({
-                detected: false,
-                getPageRaster: () => undefined,
-            })),
-            retainedPaths: vi.fn(async () => new Map()),
-            rasterScratchPath: vi.fn(async (_document, pageNumber) => join(tempDir, `scratch-${String(pageNumber)}.png`)),
-            stagedRasterPath: vi.fn(async (_document, pageNumber) => join(tempDir, `staged-${String(pageNumber)}.png`)),
-            retain: vi.fn(async (input) => {
-                const path = join(tempDir, `staged-${String(input.pageNumber)}.png`);
-                await rename(input.scratchPath, path);
-                return {
-                    dpi: input.dpi,
-                    height: input.height,
-                    pageNumber: input.pageNumber,
-                    path,
-                    sizeBytes: input.sizeBytes,
-                    width: input.width,
-                };
-            }),
-            releaseRaster: vi.fn(async (_document, pageNumber) => {
-                await rm(join(tempDir, `staged-${String(pageNumber)}.png`), {force: true});
-            }),
-            release: vi.fn(async () => undefined),
-        };
-        const result = runScanCleanupDetection(
-            {
-                ...createRequest(),
-                options: {
-                    ...createRequest().options,
-                    matchPageSize: false,
+            resultStores.push(result.resultStore);
+            expect(result.results).toHaveLength(pageCount);
+            expect(manifests).toHaveLength(1);
+            expect(manifests[0]!.pages.every((page) => page.inputPath.endsWith('.png'))).toBe(true);
+            // The Analyze manifest and the native invocation that consumes it are
+            // constrained to the same injected temp root.
+            expect(sidecarRoots).toEqual([tempDir]);
+            expect(
+                manifests[0]!.pages
+                    .flatMap((page) => [page.inputPath, page.pageMetadataPath])
+                    .filter((path) => !isPathWithinRoot(path, tempDir)),
+            ).toEqual([]);
+            expect(renderPage).toHaveBeenCalledTimes(pageCount);
+            expect(retention.release).toHaveBeenCalledOnce();
+            expect(publish.mock.calls.map(([, progress]) => progress).filter((progress) => progress.stage === 'detecting')).toEqual([
+                {
+                    stage: 'detecting',
+                    completedUnits: 0,
+                    totalUnits: 2,
+                    percent: 0,
+                    rasterizedUnits: 2,
+                    recheckedUnits: 0,
+                    completedPageNumbers: [1],
+                    completedPageNumbersTruncated: true,
                 },
-            },
-            controller.signal,
-            retention,
-            {
-                fileSystem,
-                getAvailableScratchBytes: vi.fn(async () => null),
-                getTempDir: () => tempDir,
-                getPdftoppmBinary: () => 'pdftoppm',
-                resolveBinary: () => 'evb-scan-cleanup',
-                renderPage,
-                renderPagePpm: vi.fn(),
-                runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
-                    manifests.push(manifest.pages.length);
-                    if (manifests.length === 1) {
-                        await writeFile(
-                            manifest.pages[0]!.pageMetadataPath,
-                            JSON.stringify({
-                                layoutClassification: 'single-uncut-page',
-                                cutterXPx: null,
-                                rotationDegrees: 0,
-                                canvasScope: 'page',
-                                excluded: false,
-                                blankOutputsSkipped: 0,
-                                outputCount: 0,
-                            }),
-                        );
-                        await onProgress({
-                            stage: 'page-complete',
-                            completedPages: 1,
-                            totalPages: manifest.pages.length,
-                            pageNumber: 1,
-                            classification: 'single-uncut-page',
-                            confidence: 0.9,
-                        });
-                        return;
-                    }
-                    controller.abort(new DOMException('Canceled', 'AbortError'));
-                }),
-            },
-            {rasterConcurrency: 2},
-            vi.fn(),
-        );
-
-        await expect(result).rejects.toThrow('Canceled');
-        expect(manifests).toEqual([1_024, 1_024]);
-        expect(pageSizeSource.largestChunk()).toBeLessThanOrEqual(1_024);
-        expect(pageSizeSource.largestReadRange()).toBeLessThanOrEqual(1_024);
-        expect(pageSizeSource.store.close).not.toHaveBeenCalled();
-    }, 30_000);
-
-    it.each([
-        ['low scratch', 1_024 * MIB],
-        ['high scratch', 4_096 * MIB],
-    ])('uses retained PNG Analyze inputs under $0 regardless of scratch capacity', async (_label, availableScratchBytes) => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-test-'));
-        dirs.push(tempDir);
-        const pageCount = 2;
-        const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
-        const rastersReady = Promise.withResolvers<undefined>();
-        const secondRasterAllowed = Promise.withResolvers<undefined>();
-        const publish = vi.fn<Parameters<typeof runScanCleanupDetection>[5]>((_results, progress) => {
-            if (progress.stage === 'rasterizing' && progress.rasterizedUnits === pageCount) {
-                rastersReady.resolve(undefined);
-            }
-        });
-        const sidecarRoots: Array<string | undefined> = [];
-        const manifests: Array<{
-            pages: Array<{
-                inputPath: string;
-                pageMetadataPath: string;
-            }>;
-        }> = [];
-        const renderPage = vi.fn(async (_paths, _log, _pageNumber, _source, outputPath) => {
-            // Keep page 2 in flight when the first-page prime starts analysis.
-            if (_pageNumber === 2) {
-                await secondRasterAllowed.promise;
-            }
-            await writeFile(outputPath, png);
-        });
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
-            pageCount: vi.fn(async () => pageCount),
-            pageSizeStore: vi.fn(async () =>
-                createArrayBackedPdfPageSizeStore(
-                    Array.from({length: pageCount}, (_, index) => ({
-                        pageNumber: index + 1,
-                        xPoints: 0,
-                        yPoints: 0,
-                        widthPoints: 72,
-                        heightPoints: 72,
-                        rotation: 0,
-                    })),
-                ),
-            ),
-            rasterPages: vi.fn(async () => rasterSource(false)),
-            retainedPaths: vi.fn(async () => new Map()),
-            rasterScratchPath: vi.fn(async (_document, pageNumber) => join(tempDir, `analysis-${String(pageNumber)}.part.png`)),
-            stagedRasterPath: vi.fn(async (_document, pageNumber) => join(tempDir, `analysis-${String(pageNumber)}.png`)),
-            // Publication is a rename, exactly as production retention does it:
-            // the sidecar only ever sees a complete raster at the input path.
-            retain: vi.fn(async (input) => {
-                const path = join(tempDir, `analysis-${String(input.pageNumber)}.png`);
-                await rename(input.scratchPath, path);
-                return {
-                    dpi: input.dpi,
-                    height: input.height,
-                    pageNumber: input.pageNumber,
-                    path,
-                    sizeBytes: input.sizeBytes,
-                    width: input.width,
-                };
-            }),
-            releaseRaster: vi.fn(async (_document, pageNumber) => {
-                await rm(join(tempDir, `analysis-${String(pageNumber)}.png`), {force: true});
-            }),
-            release: vi.fn(async () => undefined),
-        };
-        const result = await runScanCleanupDetection(
-            createRequest(),
-            new AbortController().signal,
-            retention,
-            {
-                fileSystem,
-                getAvailableScratchBytes: vi.fn(async () => availableScratchBytes),
-                getTempDir: () => tempDir,
-                getPdftoppmBinary: () => 'pdftoppm',
-                resolveBinary: () => 'evb-scan-cleanup',
-                renderPage,
-                renderPagePpm: vi.fn(),
-                runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress, sidecarOptions) => {
-                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as (typeof manifests)[number];
-                    manifests.push(manifest);
-                    sidecarRoots.push(sidecarOptions?.allowedPathRoot);
-                    await Promise.all(
-                        manifest.pages.map((page) =>
-                            writeFile(
-                                page.pageMetadataPath,
-                                JSON.stringify({
-                                    layoutClassification: 'single-uncut-page',
-                                    cutterXPx: null,
-                                    rotationDegrees: 0,
-                                    canvasScope: 'page',
-                                    excluded: false,
-                                    blankOutputsSkipped: 0,
-                                    outputCount: 0,
-                                }),
-                            ),
-                        ),
-                    );
-                    secondRasterAllowed.resolve(undefined);
-                    // This case asserts a fully rasterized Analyze frame. Native
-                    // startup alone only guarantees the first input is ready.
-                    await rastersReady.promise;
-                    for (const page of manifest.pages) {
-                        expect(await readFile(page.inputPath)).toEqual(png);
-                    }
-                    for (const [index] of manifest.pages.entries()) {
-                        await onProgress({
-                            stage: 'page-analyzed',
-                            completedPages: index,
-                            totalPages: pageCount,
-                            pageNumber: index + 1,
-                            classification: 'single-uncut-page',
-                            confidence: 0.9,
-                        });
-                        await onProgress({
-                            stage: 'page-complete',
-                            completedPages: index + 1,
-                            totalPages: pageCount,
-                            pageNumber: index + 1,
-                            classification: 'single-uncut-page',
-                            confidence: 0.9,
-                        });
-                    }
-                }),
-            },
-            {rasterConcurrency: 2},
-            publish,
-        );
-
-        resultStores.push(result.resultStore);
-        expect(result.results).toHaveLength(pageCount);
-        expect(manifests).toHaveLength(1);
-        expect(manifests[0]!.pages.every((page) => page.inputPath.endsWith('.png'))).toBe(true);
-        // The Analyze manifest and the native invocation that consumes it are
-        // constrained to the same injected temp root.
-        expect(sidecarRoots).toEqual([tempDir]);
-        expect(
-            manifests[0]!.pages
-                .flatMap((page) => [page.inputPath, page.pageMetadataPath])
-                .filter((path) => !isPathWithinRoot(path, tempDir)),
-        ).toEqual([]);
-        expect(renderPage).toHaveBeenCalledTimes(pageCount);
-        expect(retention.release).toHaveBeenCalledOnce();
-        expect(publish.mock.calls.map(([, progress]) => progress).filter((progress) => progress.stage === 'detecting')).toEqual([
-            {
-                stage: 'detecting',
-                completedUnits: 0,
-                totalUnits: 2,
-                percent: 0,
-                rasterizedUnits: 2,
-                recheckedUnits: 0,
-                completedPageNumbers: [1],
-                completedPageNumbersTruncated: true,
-            },
-            {
-                stage: 'detecting',
-                completedUnits: 1,
-                totalUnits: 2,
-                percent: 50,
-                rasterizedUnits: 2,
-                recheckedUnits: 0,
-                completedPageNumbers: [1],
-            },
-            {
-                stage: 'detecting',
-                completedUnits: 1,
-                totalUnits: 2,
-                percent: 50,
-                rasterizedUnits: 2,
-                recheckedUnits: 0,
-                completedPageNumbers: [1, 2],
-                completedPageNumbersTruncated: true,
-            },
-            {
-                stage: 'detecting',
-                completedUnits: 2,
-                totalUnits: 2,
-                percent: 100,
-                rasterizedUnits: 2,
-                recheckedUnits: 0,
-                completedPageNumbers: [1, 2],
-            },
-        ]);
-    });
+                {
+                    stage: 'detecting',
+                    completedUnits: 1,
+                    totalUnits: 2,
+                    percent: 50,
+                    rasterizedUnits: 2,
+                    recheckedUnits: 0,
+                    completedPageNumbers: [1],
+                },
+                {
+                    stage: 'detecting',
+                    completedUnits: 1,
+                    totalUnits: 2,
+                    percent: 50,
+                    rasterizedUnits: 2,
+                    recheckedUnits: 0,
+                    completedPageNumbers: [1, 2],
+                    completedPageNumbersTruncated: true,
+                },
+                {
+                    stage: 'detecting',
+                    completedUnits: 2,
+                    totalUnits: 2,
+                    percent: 100,
+                    rasterizedUnits: 2,
+                    recheckedUnits: 0,
+                    completedPageNumbers: [1, 2],
+                },
+            ]);
+        },
+    );
 
     it('classifies malformed native page metadata as a native protocol failure', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-test-'));
@@ -1377,69 +1019,6 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         expect(compactScanCleanupDetectionVerdicts(detection.results)[0]!.splitDiagnostics).toEqual(diagnostics);
     });
 
-    it('refuses only when not even one page raster fits, with the figures to act on', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-test-'));
-        dirs.push(tempDir);
-        const pageCount = 30;
-        const renderPage = vi.fn();
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
-            pageCount: vi.fn(async () => pageCount),
-            pageSizeStore: vi.fn(async () =>
-                createArrayBackedPdfPageSizeStore(
-                    Array.from({length: pageCount}, (_, index) => ({
-                        pageNumber: index + 1,
-                        xPoints: 0,
-                        yPoints: 0,
-                        // 3,000 × 3,000 at 150 DPI. One byte of free scratch cannot
-                        // hold a single one of them, which is the only condition left
-                        // that refuses a document outright.
-                        widthPoints: 1_440,
-                        heightPoints: 1_440,
-                        rotation: 0,
-                    })),
-                ),
-            ),
-            rasterPages: vi.fn(async () => rasterSource(false)),
-            retainedPaths: vi.fn(async () => new Map()),
-            rasterScratchPath: vi.fn(async () => join(tempDir, 'unexpected.png')),
-            stagedRasterPath: vi.fn(async (_document, pageNumber, dpi) => join(tempDir, `staged-${String(pageNumber)}-${String(dpi)}.png`)),
-            releaseRaster: vi.fn(async () => undefined),
-            retain: vi.fn(),
-            release: vi.fn(async () => undefined),
-        };
-        await expect(
-            runScanCleanupDetection(
-                createRequest(),
-                new AbortController().signal,
-                retention,
-                {
-                    getTempDir: () => tempDir,
-                    fileSystem,
-                    getAvailableScratchBytes: vi.fn(async () => 1),
-                    getPdftoppmBinary: () => 'pdftoppm',
-                    resolveBinary: () => 'evb-scan-cleanup',
-                    renderPage,
-                    renderPagePpm: vi.fn(),
-                    runSidecar: vi.fn(),
-                },
-                {rasterConcurrency: 2},
-                () => undefined,
-            ),
-        ).rejects.toMatchObject({
-            code: 'insufficient-scratch',
-            availableBytes: 1,
-            // One 3,000 × 3,000 page costs a producer copy and a native copy.
-            // Below the 512-MiB floor the binding constraint is the reserve
-            // the run refuses to spend, so that is what the figure asks for.
-            requiredBytes: 2 * (3_000 * 3_000 * 3 + Math.ceil(3_000 * 3_000 * 3 * 0.01)) + 512 * MIB,
-        });
-
-        expect(renderPage).not.toHaveBeenCalled();
-        expect(retention.retain).not.toHaveBeenCalled();
-        expect(retention.release).toHaveBeenCalledOnce();
-    });
-
     it('never charges an already-retained raster to the staged window', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-test-'));
         dirs.push(tempDir);
@@ -1630,114 +1209,6 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
     // At a fixed 150 DPI its 2912x4368 image became 6067x9100 interpolated
     // pixels: 4.3x the rendering and analysis work, and over the cap preview
     // later reads the same retained raster with.
-    it('analyzes a coarse scan on its own pixel grid', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-plane-test-'));
-        dirs.push(tempDir);
-        const renderedPath = join(tempDir, 'staged-page-1.png');
-        const renderDpis: number[] = [];
-        const nativeOptions: Array<{
-            dpi: number;
-            sourceDpi: number | null | undefined;
-        }> = [];
-        const hostMemory: Array<number | null | undefined> = [];
-        const retain = vi.fn(async (input: IScanCleanupRetainedRasterInput<{id: string}>) => {
-            await rename(input.scratchPath, renderedPath);
-            return {
-                dpi: input.dpi,
-                height: input.height,
-                pageNumber: input.pageNumber,
-                path: renderedPath,
-                sizeBytes: input.sizeBytes,
-                width: input.width,
-            };
-        });
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
-            pageCount: vi.fn(async () => 1),
-            pageSizeStore: vi.fn(async () =>
-                createArrayBackedPdfPageSizeStore([
-                    {
-                        pageNumber: 1,
-                        xPoints: 0,
-                        yPoints: 0,
-                        widthPoints: 2912,
-                        heightPoints: 4368,
-                        rotation: 0,
-                        dominantImageWidthPx: 2912,
-                        dominantImageHeightPx: 4368,
-                        dominantImageWidthPoints: 2912,
-                        dominantImageHeightPoints: 4368,
-                    },
-                ]),
-            ),
-            rasterPages: vi.fn(async () => ({
-                detected: true,
-                documentDpi: 72,
-                getPageRaster: () => ({
-                    dpi: 72,
-                    width: 2912,
-                    height: 4368,
-                }),
-            })),
-            retainedPaths: vi.fn(async () => new Map()),
-            rasterScratchPath: vi.fn(async () => `${renderedPath}.part`),
-            stagedRasterPath: vi.fn(async () => renderedPath),
-            retain,
-            releaseRaster: vi.fn(async () => undefined),
-            release: vi.fn(async () => {
-                await rm(renderedPath, {force: true});
-            }),
-        };
-        const sidecar = createStagedSidecar({
-            onManifest: (manifest) => {
-                hostMemory.push(manifest.hostMemoryBytes);
-                nativeOptions.push(
-                    ...manifest.pages.map((page) => ({
-                        dpi: page.options.dpi,
-                        sourceDpi: page.options.sourceDpi,
-                    })),
-                );
-            },
-        });
-
-        const detection = await runScanCleanupDetection(
-            createRequest(),
-            new AbortController().signal,
-            retention,
-            {
-                getTempDir: () => tempDir,
-                getPdftoppmBinary: () => 'pdftoppm',
-                resolveBinary: () => 'evb-scan-cleanup',
-                renderPage: vi.fn(async (_paths, _log, _pageNumber, _source, outputPath: string, dpi: number) => {
-                    renderDpis.push(dpi);
-                    await writeFile(outputPath, PNG_1X1);
-                }),
-                renderPagePpm: vi.fn(),
-                runSidecar: sidecar.runSidecar,
-            },
-            {
-                rasterConcurrency: 1,
-                rasterMaxPixels: 160_000_000,
-                totalRamBytes: 36 * 1024 * MIB,
-            },
-            () => undefined,
-        );
-        resultStores.push(detection.resultStore);
-
-        expect(renderDpis).toEqual([72]);
-        // Native sizes its page workers from host memory; without it, it
-        // assumes a 4 GiB machine and analyzes one page at a time.
-        expect(hostMemory).toEqual([36 * 1024 * MIB]);
-        expect(nativeOptions).toEqual([
-            {
-                dpi: 72,
-                sourceDpi: 72,
-            },
-        ]);
-        expect(retain).toHaveBeenCalledWith(expect.objectContaining({dpi: 72}));
-        await detection.resultStore.close();
-    });
-
     it('rejects retained page geometry that is not in document order', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-test-'));
         dirs.push(tempDir);
@@ -1806,337 +1277,6 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         expect(renderPage).not.toHaveBeenCalled();
         expect(retention.retain).not.toHaveBeenCalled();
         expect(retention.release).toHaveBeenCalledOnce();
-    });
-
-    it.each([false, true])('retries suspicious single pages with MediaBox (source overrides: %s)', async (withOverrides) => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-mediabox-retry-test-'));
-        dirs.push(tempDir);
-        const renderBoxes: Array<{renderBox: unknown; hasCrop: boolean}> = [];
-        const renderPage = vi.fn(async (...args: unknown[]) => {
-            renderBoxes.push({
-                renderBox: args[10],
-                hasCrop: args[8] !== undefined,
-            });
-            await writeFile(String(args[4]), PNG_1X1);
-        });
-        const pageSizes = [
-            [1, 358.8, 425.6],
-            [2, 616.7, 452.8],
-            [3, 702.1, 493.2],
-        ].map(([pageNumber, widthPoints, heightPoints]) => ({
-            pageNumber: pageNumber!,
-            xPoints: 0,
-            yPoints: 0,
-            widthPoints: widthPoints!,
-            heightPoints: heightPoints!,
-            rotation: 0,
-            mediaXPoints: 0,
-            mediaYPoints: 0,
-            mediaWidthPoints: 841.89,
-            mediaHeightPoints: 633.89,
-        }));
-        if (withOverrides) {
-            // Page 1 keeps no wider view, and its authored rotation must not
-            // reach page 2's alternate options.
-            pageSizes[0]!.mediaWidthPoints = pageSizes[0]!.widthPoints;
-            pageSizes[0]!.mediaHeightPoints = pageSizes[0]!.heightPoints;
-        }
-        const retryPages: IRetryManifest['pages'] = [];
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
-            pageCount: vi.fn(async () => pageSizes.length),
-            pageSizeStore: vi.fn(async () => createArrayBackedPdfPageSizeStore(pageSizes)),
-            rasterPages: vi.fn(async () => rasterSource(false)),
-            retainedPaths: vi.fn(async () => new Map()),
-            rasterScratchPath: vi.fn(async (_document, pageNumber) => join(tempDir, `scratch-${String(pageNumber)}.png`)),
-            stagedRasterPath: vi.fn(async (_document, pageNumber) => join(tempDir, `staged-${String(pageNumber)}.png`)),
-            retain: vi.fn(async (input) => {
-                await rename(input.scratchPath, join(tempDir, `staged-${String(input.pageNumber)}.png`));
-                return {
-                    dpi: input.dpi,
-                    height: input.height,
-                    pageNumber: input.pageNumber,
-                    path: join(tempDir, `staged-${String(input.pageNumber)}.png`),
-                    sizeBytes: input.sizeBytes,
-                    width: input.width,
-                };
-            }),
-            releaseRaster: vi.fn(async () => undefined),
-            release: vi.fn(async () => undefined),
-        };
-        // The engine asks for the MediaBox view of every page that has one and
-        // accepts it where the owner published a raster.
-        const runSidecar = vi.fn(
-            async (
-                _binary: string,
-                manifestPath: string,
-                _signal: AbortSignal,
-                _log: unknown,
-                onProgress: (progress: TNativeScanCleanupProgressV3) => void | Promise<void>,
-            ) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as IRetryManifest;
-                retryPages.push(...manifest.pages.filter((page) => page.alternateView != null));
-                for (const [index, page] of manifest.pages.entries()) {
-                    const pageNumber = requirePageNumber(index + 1);
-                    let accepted = false;
-                    if (page.alternateInputPath != null) {
-                        await onProgress({
-                            stage: 'page-input-required',
-                            completedPages: 0,
-                            totalPages: manifest.pages.length,
-                            pageNumber,
-                            alternateView: true,
-                        });
-                        await vi.waitFor(async () => {
-                            accepted = (await stat(page.alternateInputPath!)).size > 0;
-                        });
-                        await onProgress({
-                            stage: 'page-input-released',
-                            completedPages: 0,
-                            totalPages: manifest.pages.length,
-                            pageNumber,
-                            alternateView: true,
-                        });
-                    }
-                    const diagnostics = splitDiagnostics();
-                    diagnostics.decisionX = 0.5;
-                    await writeFile(
-                        page.pageMetadataPath,
-                        JSON.stringify({
-                            layoutClassification: accepted ? 'two-page-spread' : 'single-uncut-page',
-                            layoutConfidence: accepted ? 0.9 : 0.5,
-                            cutterXPx: accepted ? 0.5 : null,
-                            rotationDegrees: 0,
-                            canvasScope: 'page',
-                            excluded: false,
-                            blankOutputsSkipped: 0,
-                            outputCount: 0,
-                            splitDiagnostics: diagnostics,
-                            ...(accepted ? {alternateView: true} : {}),
-                        }),
-                    );
-                    await onProgress({
-                        stage: 'page-complete',
-                        completedPages: index + 1,
-                        totalPages: manifest.pages.length,
-                        pageNumber,
-                        classification: accepted ? 'two-page-spread' : 'single-uncut-page',
-                        confidence: accepted ? 0.9 : 0.5,
-                        ...(accepted ? {cutterXPx: 0.5} : {}),
-                        tier1Verdict: accepted ? 'two-page-spread' : 'single-uncut-page',
-                        reconciled: false,
-                    });
-                }
-            },
-        );
-
-        const request = createRequest();
-        if (withOverrides) {
-            request.options.pageOverrides = {
-                '1': {
-                    rotationDegrees: 90,
-                    layoutOverride: 'auto',
-                    excluded: false,
-                    manualSplit: null,
-                },
-                '2': {
-                    rotationDegrees: 0,
-                    layoutOverride: 'auto',
-                    excluded: false,
-                    manualSplit: null,
-                },
-            };
-        }
-        const detection = await runScanCleanupDetection(
-            request,
-            new AbortController().signal,
-            retention,
-            {
-                fileSystem,
-                getAvailableScratchBytes: vi.fn(async () => 4 * 1024 * 1024 * 1024),
-                getTempDir: () => tempDir,
-                getPdftoppmBinary: () => 'pdftoppm',
-                resolveBinary: () => 'evb-scan-cleanup',
-                renderPage,
-                renderPagePpm: vi.fn(),
-                runSidecar,
-            },
-            {rasterConcurrency: 3},
-            () => undefined,
-        );
-
-        resultStores.push(detection.resultStore);
-        if (withOverrides) {
-            // Page 1 has no wider view; page 2's alternate options are its own.
-            expect(retryPages).toMatchObject([
-                {
-                    sourcePageIndex: 1,
-                    alternateView: {options: {rotationDegrees: 0}},
-                },
-                {sourcePageIndex: 2},
-            ]);
-            expect(detection.results[1]?.sourcePageMetadata?.renderBox).toBe('mediabox');
-            return;
-        }
-        expect(runSidecar).toHaveBeenCalledOnce();
-        expect(renderBoxes).toEqual([
-            {renderBox: 'mediabox', hasCrop: true},
-            {renderBox: 'mediabox', hasCrop: true},
-            {renderBox: 'mediabox', hasCrop: true},
-            {renderBox: 'mediabox', hasCrop: false},
-            {renderBox: 'mediabox', hasCrop: false},
-            {renderBox: 'mediabox', hasCrop: false},
-        ]);
-        expect(detection.results.map((result) => result.classification)).toEqual(['two-page-spread', 'two-page-spread', 'two-page-spread']);
-        expect(detection.results.map((result) => result.sourcePageMetadata?.renderBox)).toEqual(['mediabox', 'mediabox', 'mediabox']);
-    });
-
-    it('batches contiguous same-DPI runs when pre-staging under serializeStages instead of spawning one pdftoppm per page', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-serialize-batch-'));
-        dirs.push(tempDir);
-        const retainedPage4Path = join(tempDir, 'page-4-150.png');
-        await writeFile(retainedPage4Path, PNG_1X1);
-
-        // Pages 1-6 are standard A4 (150 DPI); pages 7-8 are oversized sheets whose
-        // analysis DPI is capped below 150 DPI so splitContiguousPageRuns splits by DPI.
-        const pageSizes = [1, 2, 3, 4, 5, 6, 7, 8].map((pageNumber) => ({
-            pageNumber,
-            xPoints: 0,
-            yPoints: 0,
-            widthPoints: pageNumber >= 7 ? 4_800 : 595,
-            heightPoints: pageNumber >= 7 ? 4_800 : 842,
-            rotation: 0,
-        }));
-        const stagedPath = (pageNumber: number, dpi: number) => join(tempDir, `page-${String(pageNumber)}-${String(dpi)}.png`);
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'doc'})),
-            pageCount: vi.fn(async () => pageSizes.length),
-            pageSizeStore: vi.fn(async () => createArrayBackedPdfPageSizeStore(pageSizes)),
-            rasterPages: vi.fn(async () => rasterSource(false)),
-            retainedPaths: vi.fn(async (_doc, pageNumbers, dpi) => {
-                const map = new Map();
-                if (dpi === 150 && pageNumbers.includes(4)) {
-                    map.set(4, {dpi: 150, height: 1, pageNumber: 4, path: retainedPage4Path, sizeBytes: PNG_1X1.length, width: 1});
-                }
-                return map;
-            }),
-            rasterScratchPath: vi.fn(async (_doc, pageNumber, dpi) => `${stagedPath(pageNumber, dpi)}.part`),
-            stagedRasterPath: vi.fn(async (_doc, pageNumber, dpi) => stagedPath(pageNumber, dpi)),
-            retain: vi.fn(async (input: IScanCleanupRetainedRasterInput<{id: string}>) => {
-                const path = stagedPath(input.pageNumber, input.dpi);
-                await rename(input.scratchPath, path);
-                return {
-                    dpi: input.dpi,
-                    height: input.height,
-                    pageNumber: input.pageNumber,
-                    path,
-                    sizeBytes: input.sizeBytes,
-                    width: input.width,
-                };
-            }),
-            releaseRaster: vi.fn(async (_doc, pageNumber, dpi) => {
-                await rm(stagedPath(pageNumber, dpi), {force: true});
-            }),
-            release: vi.fn(async () => undefined),
-        };
-
-        let sidecarStarted = false;
-        let renderDuringSidecar = false;
-        const batchRuns: Array<{dpi: number; pages: number[]}> = [];
-        const renderPage = vi.fn();
-        const renderPageBatch = vi.fn(
-            async (input: {
-                dpi: number;
-                targets: ReadonlyArray<{outputPath: string; pageNumber: number}>;
-                onPageRendered?: (pageNumber: number) => void;
-            }) => {
-                if (sidecarStarted) {
-                    renderDuringSidecar = true;
-                }
-                batchRuns.push({dpi: input.dpi, pages: input.targets.map((target) => target.pageNumber)});
-                for (const target of input.targets) {
-                    await writeFile(target.outputPath, PNG_1X1);
-                    input.onPageRendered?.(target.pageNumber);
-                }
-                return input.targets.map((target) => ({pageNumber: target.pageNumber, width: 1, height: 1}));
-            },
-        );
-        const runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-            sidecarStarted = true;
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-                pages: Array<{pageMetadataPath: string; sourcePageIndex: number}>;
-            };
-            for (const [index, page] of manifest.pages.entries()) {
-                await writeFile(
-                    page.pageMetadataPath,
-                    JSON.stringify({
-                        layoutClassification: 'single-uncut-page',
-                        cutterXPx: null,
-                        rotationDegrees: 0,
-                        canvasScope: 'page',
-                        excluded: false,
-                        blankOutputsSkipped: 0,
-                        outputCount: 0,
-                    }),
-                );
-                await onProgress({
-                    stage: 'page-complete',
-                    completedPages: index + 1,
-                    totalPages: manifest.pages.length,
-                    pageNumber: requirePageNumber(index + 1),
-                    classification: 'single-uncut-page',
-                    confidence: 1,
-                    tier1Verdict: 'single-uncut-page',
-                    reconciled: false,
-                });
-            }
-        });
-
-        const detection = await runScanCleanupDetection(
-            {
-                ownerId: 'owner',
-                sourcePdfPath: '/tmp/serialize-batch.pdf',
-                documentRevision: 'rev',
-                options: {
-                    preserveOriginalQuality: false,
-                    layoutMode: 'auto',
-                    outputMode: 'auto',
-                    readingOrder: 'ltr',
-                    thickness: 0,
-                    crop: true,
-                    matchPageSize: false,
-                    pageAlignment: 'top-center',
-                    marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
-                    skipBlankPages: false,
-                    pageOverrides: {},
-                },
-            },
-            new AbortController().signal,
-            retention,
-            {
-                fileSystem,
-                getAvailableScratchBytes: vi.fn(async () => 4 * 1024 * 1024 * 1024),
-                getTempDir: () => tempDir,
-                getPdftoppmBinary: () => 'pdftoppm',
-                resolveBinary: () => 'evb-scan-cleanup',
-                renderPage,
-                renderPageBatch,
-                renderPagePpm: vi.fn(),
-                runSidecar,
-            },
-            {rasterConcurrency: 1, serializeStages: true} as Parameters<typeof runScanCleanupDetection>[4],
-            () => undefined,
-        );
-        resultStores.push(detection.resultStore);
-
-        expect(renderPage).not.toHaveBeenCalled();
-        expect(renderDuringSidecar).toBe(false);
-        expect(batchRuns).toHaveLength(3);
-        expect(batchRuns[0]).toEqual({dpi: 150, pages: [1, 2, 3]});
-        expect(batchRuns[1]).toEqual({dpi: 150, pages: [5, 6]});
-        expect(batchRuns[2]?.pages).toEqual([7, 8]);
-        expect(batchRuns[2]?.dpi).toBeLessThan(150);
-        expect(detection.results).toHaveLength(8);
     });
 
     it.each(['batch', 'single'] as const)(

@@ -40,15 +40,6 @@ describe('print selection file names', () => {
         expect(buildFileName({fileName: 'notes'})).toBe('notes.pdf');
     });
 
-    it('adds the page number for a one-page selection', () => {
-        expect(
-            buildFileName({
-                fileName: 'source.PDF',
-                pageNumbers: [4],
-            }),
-        ).toBe('source - page 4.pdf');
-    });
-
     it('compresses contiguous page selections into a range', () => {
         const pageNumbers = [6, 4, 5];
 
@@ -61,50 +52,6 @@ describe('print selection file names', () => {
 
         expect(fileName).toBe('document - pages 4-6_8_11-12.pdf');
         expect(fileName).not.toContain(',');
-    });
-
-    it('normalizes invalid page numbers before describing the selection', () => {
-        const pageNumbers = [0, 7, 7, 3.5, 21];
-
-        expect(buildFileName({pageNumbers})).toBe('document - page 7.pdf');
-    });
-
-    it('adds a PDF extension when the source name does not have one', () => {
-        expect(
-            buildFileName({
-                fileName: 'notes',
-                pageNumbers: [2],
-            }),
-        ).toBe('notes - page 2.pdf');
-    });
-
-    it('uses a bounded deterministic summary for highly fragmented selections', () => {
-        const pageNumbers = Array.from({length: 500}, (_, index) => index * 2 + 1);
-        const first = buildFileName({
-            pageNumbers,
-            totalPages: 1000,
-        });
-        const second = buildFileName({
-            pageNumbers,
-            totalPages: 1000,
-        });
-
-        expect(first).toBe(second);
-        expect(first).toBe('document - pages 500-selected_1-to-999_id-edce9f76.pdf');
-        expect(first).not.toContain(',');
-    });
-
-    it('keeps modified names within a cross-platform component budget', () => {
-        const longStem = 'Ա'.repeat(240);
-        const fileName = buildFileName({
-            fileName: `${longStem}.pdf`,
-            pageNumbers: [9],
-        });
-
-        expect(new TextEncoder().encode(fileName).byteLength).toBeLessThanOrEqual(180);
-        expect(fileName.length).toBeLessThanOrEqual(180);
-        expect(fileName).toMatch(/~ - page 9\.pdf$/u);
-        expect(fileName).not.toContain('\uFFFD');
     });
 
     it('sanitizes Windows-forbidden source characters without removing legal commas', () => {

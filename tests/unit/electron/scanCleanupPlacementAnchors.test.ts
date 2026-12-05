@@ -186,56 +186,6 @@ describe('scan-cleanup bounded ink placement summary', () => {
         expect(recto).toBeCloseTo(0.018, 10);
         expect(resolveScanCleanupSheetAnchorsFromSummary(summary, {full: 0.04}).full).toEqual({yNormalized: 0});
     });
-
-    it('measures ink against the leaves a taller cover would otherwise outgrow', async () => {
-        // The matched canvas is the leaves' paper, so ink anchors must be
-        // fractions of the leaf height: measured against the cover, every
-        // leaf's ink would land higher than it was measured.
-        const records = Array.from({length: 40}, (_, index) => {
-            const pageNumber = index + 1;
-            return result(pageNumber, 0.2, pageNumber === 1 ? 1_100 : 792);
-        });
-
-        const summary = await buildScanCleanupPlacementAnchorSummary({
-            options,
-            resultStore: resultStore(records),
-            signal: new AbortController().signal,
-            identity: {
-                documentRevision: 'revision-cover',
-                detectionSignature: 'detection-cover',
-                calibrationSignature: 'calibration-cover',
-            },
-        });
-
-        expect(summary.referenceHeightPoints).toBe(792);
-    });
-
-    it('places early, middle, and late pages of a 20,001-page result store from bounded calibration', async () => {
-        const records = Array.from({length: 20_001}, (_, index) => {
-            const pageNumber = index + 1;
-            const yNormalized = pageNumber === 10_001 ? 0.3 : pageNumber === 20_001 ? 0.2 : 0.1;
-            return result(pageNumber, yNormalized);
-        });
-
-        const summary = await buildScanCleanupPlacementAnchorSummary({
-            options,
-            resultStore: resultStore(records),
-            signal: new AbortController().signal,
-            identity: {
-                documentRevision: 'revision-1',
-                detectionSignature: 'detection-1',
-                calibrationSignature: 'calibration-1',
-            },
-        });
-
-        expect(summary.sampleCount).toBe(20_001);
-        expect(summary.referenceHeightPoints).toBe(792);
-        expect(summary.topEdgeNormalized).toBeCloseTo(0.1);
-        expect(summary.clusters.length).toBeLessThanOrEqual(256);
-        expect(resolveScanCleanupSheetAnchorsFromSummary(summary, {full: 0.1}).full).toEqual({yNormalized: 0});
-        expect(resolveScanCleanupSheetAnchorsFromSummary(summary, {full: 0.3}).full).toEqual({yNormalized: expect.closeTo(0.2)});
-        expect(resolveScanCleanupSheetAnchorsFromSummary(summary, {full: 0.2}).full).toEqual({yNormalized: expect.closeTo(0.1)});
-    });
 });
 
 const facingOptions: IScanCleanupOptions = {

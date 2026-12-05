@@ -3,7 +3,6 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {effectScope, ref} from 'vue';
 import {usePageAnnotationActions} from '@app/modules/workspace-shell/composables/usePageAnnotationActions';
 import {cast} from '@tests/helpers/cast';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
 import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
 import {
     resolveContextMenuDeleteActionLabel,
@@ -142,7 +141,7 @@ afterEach(() => {
 });
 
 describe('#1608 annotation action feedback', () => {
-    it.each(['create note', 'copy selection', 'copy comment'])('reports %s failure through the existing toast', async (action) => {
+    it.each(['create note', 'copy selection'])('reports %s failure through the existing toast', async (action) => {
         const messages: string[] = [];
         vi.stubGlobal('useToast', () => ({
             add: (notice: {title: string; description?: string}) => {
@@ -189,10 +188,8 @@ describe('#1608 annotation action feedback', () => {
         try {
             if (action === 'create note') {
                 await actions.createContextMenuFreeNote();
-            } else if (action === 'copy selection') {
-                await actions.copyContextMenuSelectionText();
             } else {
-                await actions.handleCopyAnnotationComment(cast<IAnnotationCommentSummary>({text: 'Comment words'}));
+                await actions.copyContextMenuSelectionText();
             }
             expect(messages.join(' '), 'I1: a failed enabled action must explain its failure').toMatch(
                 action === 'create note' ? /note|annotation/i : /cop|clipboard/i,

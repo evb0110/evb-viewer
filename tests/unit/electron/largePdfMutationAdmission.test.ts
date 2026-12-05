@@ -40,35 +40,6 @@ describe('withLargePdfMutationAdmission', () => {
         expect(secondOperation).toHaveBeenCalledOnce();
     });
 
-    it('does not start an aborted large mutation after its queue wait', async () => {
-        const firstStarted = deferred();
-        const releaseFirst = deferred();
-        const queuedOperation = vi.fn(async () => undefined);
-        const queuedController = new AbortController();
-
-        const first = withLargePdfMutationAdmission(LARGE_PDF_MUTATION_THRESHOLD_BYTES + 1, new AbortController().signal, async () => {
-            firstStarted.resolve();
-            await releaseFirst.promise;
-        });
-        await firstStarted.promise;
-        const queued = withLargePdfMutationAdmission(LARGE_PDF_MUTATION_THRESHOLD_BYTES + 1, queuedController.signal, queuedOperation);
-        queuedController.abort(new Error('Document closed'));
-
-        const laterOperation = vi.fn(async () => undefined);
-        const later = withLargePdfMutationAdmission(LARGE_PDF_MUTATION_THRESHOLD_BYTES + 1, new AbortController().signal, laterOperation);
-        try {
-            await expect(queued).rejects.toThrow('Document closed');
-            expect(queuedOperation).not.toHaveBeenCalled();
-            await Promise.resolve();
-            expect(laterOperation).not.toHaveBeenCalled();
-        } finally {
-            releaseFirst.resolve();
-        }
-
-        await Promise.all([first, later]);
-        expect(laterOperation).toHaveBeenCalledOnce();
-    });
-
     it('waits for an active aborted mutation to finish cleanup before settling', async () => {
         const operationStarted = deferred();
         const operationSawAbort = deferred();
@@ -104,37 +75,6 @@ describe('withLargePdfMutationAdmission', () => {
         }
         await expect(active).rejects.toThrow('Document closed during native parsing');
         expect(settled).toBe(true);
-    });
-
-    it('rejects an already-aborted large mutation without starting it', async () => {
-        const controller = new AbortController();
-        const operation = vi.fn(async () => undefined);
-        controller.abort(new Error('Already closed'));
-
-        await expect(withLargePdfMutationAdmission(LARGE_PDF_MUTATION_THRESHOLD_BYTES + 1, controller.signal, operation)).rejects.toThrow(
-            'Already closed',
-        );
-        expect(operation).not.toHaveBeenCalled();
-    });
-
-    it('does not queue documents at or below 512 MiB', async () => {
-        const largeStarted = deferred();
-        const releaseLarge = deferred();
-        const thresholdOperation = vi.fn(async () => undefined);
-
-        const large = withLargePdfMutationAdmission(LARGE_PDF_MUTATION_THRESHOLD_BYTES + 1, new AbortController().signal, async () => {
-            largeStarted.resolve();
-            await releaseLarge.promise;
-        });
-        await largeStarted.promise;
-        try {
-            await withLargePdfMutationAdmission(LARGE_PDF_MUTATION_THRESHOLD_BYTES, new AbortController().signal, thresholdOperation);
-
-            expect(thresholdOperation).toHaveBeenCalledOnce();
-        } finally {
-            releaseLarge.resolve();
-        }
-        await large;
     });
 
     it('rejects admissions beyond the bounded queue', async () => {

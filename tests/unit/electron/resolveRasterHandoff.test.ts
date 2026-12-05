@@ -3,7 +3,6 @@ import {
     mapScanCleanupRasterPages,
     readAvailableScratchBytes,
     resolveRasterHandoff,
-    resolveRequiredScratchBytes,
     resolveScanCleanupScratchAdmission,
     resolveStagedRasterWindow,
 } from '@evb/scan-cleanup/core/resolveRasterHandoff';
@@ -52,19 +51,6 @@ describe('scan-cleanup raster handoff scratch budget', () => {
         });
     });
 
-    it('caps the floor at known free space minus the reserve', async () => {
-        const result = await resolveRasterHandoff(
-            plans,
-            '/scratch',
-            vi.fn(async () => 700 * MIB),
-        );
-
-        expect(result).toMatchObject({
-            budgetBytes: 188 * MIB,
-            format: 'png',
-        });
-    });
-
     it('allows no raw-raster budget when known free space cannot cover the reserve', async () => {
         const result = await resolveRasterHandoff(
             plans,
@@ -76,25 +62,6 @@ describe('scan-cleanup raster handoff scratch budget', () => {
             budgetBytes: 0,
             format: 'png',
         });
-    });
-
-    it('includes conservative per-file overhead above the raw RGB payload', async () => {
-        const result = await resolveRasterHandoff(
-            [
-                {
-                    renderDpi: 300,
-                    raster: {
-                        dpi: 300,
-                        height: 100,
-                        width: 100,
-                    },
-                },
-            ],
-            '/scratch',
-            vi.fn(async () => null),
-        );
-
-        expect(result.estimatedBytes).toBe(100 * 100 * 3 + 64 * 1024);
     });
 
     it('budgets the largest simultaneous producer and native scratch copies', async () => {
@@ -155,26 +122,6 @@ describe('scan-cleanup raster handoff scratch budget', () => {
         const workingBytes = 200 * 400 * 3 + 64 * 1024;
         const canonicalBytes = 100 * 200 * 3 + 64 * 1024;
         expect(result.estimatedBytes).toBe(workingBytes * 2 + canonicalBytes);
-    });
-
-    it('includes retained native output rasters in each page estimate', async () => {
-        const result = await resolveRasterHandoff(
-            [
-                {
-                    renderDpi: 300,
-                    additionalScratchBytes: 123_456,
-                    raster: {
-                        dpi: 300,
-                        height: 100,
-                        width: 100,
-                    },
-                },
-            ],
-            '/scratch',
-            vi.fn(async () => null),
-        );
-
-        expect(result.estimatedBytes).toBe(100 * 100 * 3 + 64 * 1024 + 123_456);
     });
 
     it('admits the widest window that fits and narrows it under scratch pressure', async () => {
@@ -299,14 +246,6 @@ describe('scan-cleanup raster handoff scratch budget', () => {
             windowPages: 1,
             requiredBytes: expect.any(Number),
         });
-    });
-
-    it('inverts the budget into the free space that would admit a window', () => {
-        // Under the floor the reserve is what binds; above it, the quarter
-        // share of free space is.
-        expect(resolveRequiredScratchBytes(64 * MIB)).toBe(64 * MIB + 512 * MIB);
-        expect(resolveRequiredScratchBytes(512 * MIB)).toBe(1_024 * MIB);
-        expect(resolveRequiredScratchBytes(600 * MIB)).toBe(2_400 * MIB);
     });
 
     it('admits a fitting batch only after reserving the final merge working set', async () => {

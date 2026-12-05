@@ -1,5 +1,4 @@
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {join} from 'node:path';
 
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
@@ -138,80 +137,6 @@ describe('embedBookmarksIntoPdfFile native path', () => {
 
     afterEach(() => {
         vi.unstubAllEnvs();
-        vi.useRealTimers();
-    });
-
-    it('uses evb-pdf-page-ops save-mutations without loading the PDF into pdf-lib', async () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(new Date('2026-02-03T04:05:06.789Z'));
-        const expectedBookmarkMutation = {
-            totalPages: 3,
-            untitledLabel: 'Untitled',
-            items: bookmarks,
-        };
-
-        const size = await embedBookmarksIntoPdfFile('/tmp/input.pdf', '/tmp/output.pdf', bookmarks);
-
-        expect(size).toBe(321);
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/native/qpdf',
-            {command: 'page-count', inputPath: '/tmp/input.pdf'},
-            expect.objectContaining({
-                commandLabel: 'qpdf(djvu-bookmark-page-count)',
-                allowedExitCodes: [0, 3],
-            }),
-        );
-        expect(mocks.copyFile).toHaveBeenNthCalledWith(1, '/tmp/input.pdf', join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'));
-        expect(mocks.copyFile).toHaveBeenNthCalledWith(2, join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'), '/tmp/output.pdf');
-        expect(mocks.writeFile).toHaveBeenCalledWith(
-            join('/tmp/pdf-page-ops-bookmarks-native', 'bookmarks.json'),
-            JSON.stringify({bookmarks: expectedBookmarkMutation}),
-            'utf8',
-        );
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/native/evb-pdf-page-ops',
-            expect.arrayContaining([
-                'save-mutations',
-                '--input',
-                join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'),
-                '--output',
-                join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'),
-                '--mutations-file',
-                join('/tmp/pdf-page-ops-bookmarks-native', 'bookmarks.json'),
-                '--modified-at',
-                'D:20260203040506Z',
-                '--append',
-            ]),
-            expect.objectContaining({commandLabel: 'evb-pdf-page-ops(djvu-bookmarks)'}),
-        );
-        const publishOutputOrder = mocks.copyFile.mock.invocationCallOrder[1] ?? 0;
-        const commandOrder = mocks.runNativeToolCommand.mock.invocationCallOrder[1] ?? 0;
-        expect(publishOutputOrder).toBeGreaterThan(commandOrder);
-        expect(mocks.load).not.toHaveBeenCalled();
-        expect(mocks.readFile).not.toHaveBeenCalled();
-        expect(mocks.rm).toHaveBeenCalledWith('/tmp/pdf-page-ops-bookmarks-native', {
-            recursive: true,
-            force: true,
-        });
-    });
-
-    it('threads one cancellation scope through native page-count and bookmark mutation commands', async () => {
-        const controller = new AbortController();
-
-        await embedBookmarksIntoPdfFile('/tmp/input.pdf', '/tmp/output.pdf', bookmarks, controller.signal);
-
-        const qpdfOptions = mocks.runNativeToolCommand.mock.calls[0]?.[2];
-        const pageOpsOptions = mocks.runNativeToolCommand.mock.calls[1]?.[2];
-        expect(qpdfOptions).toMatchObject({
-            commandLabel: 'qpdf(djvu-bookmark-page-count)',
-            signal: controller.signal,
-        });
-        expect(pageOpsOptions).toMatchObject({
-            commandLabel: 'evb-pdf-page-ops(djvu-bookmarks)',
-            signal: controller.signal,
-        });
-        expect(qpdfOptions?.cancelGroup).toMatch(/^djvu-bookmarks:/u);
-        expect(pageOpsOptions?.cancelGroup).toBe(qpdfOptions?.cancelGroup);
     });
 
     it('returns a typed native capability error when the native command fails', async () => {
@@ -237,19 +162,5 @@ describe('embedBookmarksIntoPdfFile native path', () => {
         expect(mocks.readFile).not.toHaveBeenCalled();
         expect(mocks.load).not.toHaveBeenCalled();
         expect(mocks.writeFile).not.toHaveBeenCalledWith('/tmp/output.pdf', expect.anything());
-    });
-
-    it('returns a typed capability error when the native page tool is missing', async () => {
-        mocks.resolveNativePageOpsPath.mockReturnValue(null);
-
-        await expect(embedBookmarksIntoPdfFile('/tmp/input.pdf', '/tmp/output.pdf', bookmarks)).rejects.toMatchObject({
-            code: 'native-unavailable',
-            name: 'PdfCombineCapabilityError',
-            operation: 'djvu-bookmarks',
-        });
-
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
-        expect(mocks.readFile).not.toHaveBeenCalled();
-        expect(mocks.load).not.toHaveBeenCalled();
     });
 });

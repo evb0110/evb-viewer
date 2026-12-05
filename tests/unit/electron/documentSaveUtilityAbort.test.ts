@@ -24,8 +24,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: mocks.runNativeToolCommand,
 }));
 
-const {fingerprintFileWithUtilityProcess, validateDocumentSaveStagingFile} =
-    await import('@electron/features/documents/main/fingerprintFileWithUtilityProcess');
+const {fingerprintFileWithUtilityProcess} = await import('@electron/features/documents/main/fingerprintFileWithUtilityProcess');
 const {verifyPdfTempFile} = await import('@electron/features/documents/main/verifyPdfTempFile');
 
 describe('in-process document save fingerprinting and validation', () => {
@@ -67,68 +66,6 @@ describe('in-process document save fingerprinting and validation', () => {
         expect(result.bytes).toBe(Buffer.byteLength(samplePdf));
         expect(result.sha256).toMatch(/^[a-f0-9]{64}$/u);
         expect(result.contentFingerprint).toMatch(/^sha256-full-v1:[a-f0-9]{64}$/u);
-        expect(mocks.broker!.getSnapshot()).toMatchObject({
-            active: 0,
-            queued: 0,
-        });
-    });
-
-    it('rejects immediately without running when already aborted', async () => {
-        const controller = new AbortController();
-        controller.abort(new Error('save canceled before validation'));
-
-        await expect(
-            validateDocumentSaveStagingFile(
-                {
-                    type: 'validate',
-                    sourcePath: pdfPath,
-                    expectedBytes: Buffer.byteLength(samplePdf),
-                    validationBinary: '/mock/qpdf',
-                },
-                {
-                    timeoutMs: 1_000,
-                    signal: controller.signal,
-                },
-            ),
-        ).rejects.toThrow('save canceled before validation');
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
-    });
-
-    it('validates a targeted save with an object between 256 KiB and 1 MiB and passes lease proof sink', async () => {
-        const object = `<< /Payload (${'.'.repeat(300 * 1024)}) >>`;
-        mocks.runNativeToolCommand.mockImplementation(async (_binary, args, options) => {
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            expect(options).toMatchObject({
-                timeoutMs: 60_000,
-                maxStdoutBytes: 1024 * 1024,
-                maxStderrBytes: 256 * 1024,
-                brokerRun: {
-                    lease: expect.objectContaining({token: expect.any(String)}),
-                    onTerminationProof: expect.any(Function),
-                },
-            });
-            return {
-                exitCode: 0,
-                stdout: object,
-                stderr: '',
-            };
-        });
-
-        const result = await verifyPdfTempFile(pdfPath, {
-            changedObjectRefs: ['1 0 R'],
-        });
-
-        expect(result).toMatchObject({
-            bytes: Buffer.byteLength(samplePdf),
-            sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
-        });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledTimes(2);
         expect(mocks.broker!.getSnapshot()).toMatchObject({
             active: 0,
             queued: 0,

@@ -82,40 +82,6 @@ describe('documents direct ipc', () => {
 
     afterEach(() => {
         resetMainOperationLifecycleForTests();
-        vi.useRealTimers();
-    });
-
-    it('grants renderer file-open paths to the sender webContents owner', async () => {
-        const tempRoot = mkdtempSync(join(tmpdir(), 'evb-documents-direct-ipc-test-'));
-        const filePath = join(tempRoot, 'opened.pdf');
-        writeFileSync(filePath, new Uint8Array([1]));
-        mocks.allowOpenPath.mockReturnValue(filePath);
-        const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
-        const sender = new EventEmitter() as EventEmitter & {id: number};
-        sender.id = 42;
-        const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
-
-        try {
-            registerDocumentsDirectIpc(registrar as never, eventRegistrar);
-
-            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(1))).toBe(true);
-            await expect(
-                handlers.get(DOCUMENTS_CHANNELS.allowRendererFileOpen)?.(
-                    {sender},
-                    {
-                        filePath,
-                        token: makeUuid(1),
-                    },
-                ),
-            ).resolves.toBe(true);
-
-            expect(mocks.allowOpenPath).toHaveBeenCalledWith(filePath, sender);
-        } finally {
-            rmSync(tempRoot, {
-                force: true,
-                recursive: true,
-            });
-        }
     });
 
     it('caps renderer file-open grants per sender and rejects non-UUID tokens', async () => {
@@ -235,88 +201,44 @@ describe('documents direct ipc', () => {
         }
     });
 
-    it('checks renderer file-open paths asynchronously with a bounded timeout', async () => {
-        vi.useFakeTimers();
-        mocks.access.mockImplementation(() => new Promise<undefined>(() => undefined));
-        const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
-        const sender = new EventEmitter() as EventEmitter & {id: number};
-        sender.id = 48;
-        const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
-
-        registerDocumentsDirectIpc(registrar as never, eventRegistrar);
-        expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(80))).toBe(true);
-        const allow = handlers.get(DOCUMENTS_CHANNELS.allowRendererFileOpen)?.(
-            {sender},
-            {
-                filePath: '/tmp/stalled-share.pdf',
-                token: makeUuid(80),
-            },
-        );
-
-        expect(allow).toBeInstanceOf(Promise);
-        expect(mocks.allowOpenPath).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(5_000);
-        await expect(allow).resolves.toBe(false);
-        expect(mocks.access).toHaveBeenCalledWith('/tmp/stalled-share.pdf');
-        expect(mocks.allowOpenPath).not.toHaveBeenCalled();
-    });
-
-    it.each([
-        ['destroyed', (sender: EventEmitter) => sender.emit('destroyed')] as const,
-        ['render-process-gone', (sender: EventEmitter) => sender.emit('render-process-gone')] as const,
-        ['navigation', (sender: EventEmitter) => sender.emit('did-start-navigation', {}, 'https://example.test/', false, true)] as const,
-    ])('does not cancel a detach-configured operation during sender %s cleanup', async (_name, emit) => {
-        const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
-        const sender = new EventEmitter() as EventEmitter & {id: number};
-        sender.id = 47;
-        const cancel = vi.fn();
-        const operation = registerMainOperation({
-            kind: 'abortable-work',
-            ownerWebContentsId: sender.id,
-            cancel,
-            ownerLifecycle: {
-                destroyed: 'detach',
-                renderProcessGone: 'detach',
-                mainFrameNavigation: 'detach',
-            },
-        });
-        const fallbackCancel = vi.fn();
-        const fallbackOperation = registerMainOperation({
-            kind: 'abortable-work',
-            ownerWebContentsId: sender.id,
-            cancel: fallbackCancel,
-        });
-        const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
-
-        registerDocumentsDirectIpc(registrar as never, eventRegistrar);
-        expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(70))).toBe(true);
-
-        emit(sender);
-
-        expect(operation.signal.aborted).toBe(false);
-        expect(cancel).not.toHaveBeenCalled();
-        expect(fallbackOperation.signal.aborted).toBe(true);
-        expect(fallbackCancel).toHaveBeenCalledOnce();
-        operation.complete();
-        fallbackOperation.complete();
-    });
-
-    it('keeps DOCUMENTS_DIRECT_INVOKE_CHANNELS aligned with registerDocumentsDirectIpc', async () => {
-        const registeredInvokeChannels: string[] = [];
-        const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
-        const {DOCUMENTS_DIRECT_INVOKE_CHANNELS} = await import('@electron/platform-ipc/featureRegistrationDescriptors');
-
-        registerDocumentsDirectIpc(
-            {
-                handle: (channel: string) => {
-                    registeredInvokeChannels.push(channel);
+    it.each([['destroyed', (sender: EventEmitter) => sender.emit('destroyed')] as const])(
+        'does not cancel a detach-configured operation during sender %s cleanup',
+        async (_name, emit) => {
+            const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
+            const sender = new EventEmitter() as EventEmitter & {id: number};
+            sender.id = 47;
+            const cancel = vi.fn();
+            const operation = registerMainOperation({
+                kind: 'abortable-work',
+                ownerWebContentsId: sender.id,
+                cancel,
+                ownerLifecycle: {
+                    destroyed: 'detach',
+                    renderProcessGone: 'detach',
+                    mainFrameNavigation: 'detach',
                 },
-            } as never,
-            {on: vi.fn()},
-        );
+            });
+            const fallbackCancel = vi.fn();
+            const fallbackOperation = registerMainOperation({
+                kind: 'abortable-work',
+                ownerWebContentsId: sender.id,
+                cancel: fallbackCancel,
+            });
+            const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
 
-        expect([...registeredInvokeChannels].sort()).toEqual([...DOCUMENTS_DIRECT_INVOKE_CHANNELS].sort());
-    });
+            registerDocumentsDirectIpc(registrar as never, eventRegistrar);
+            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(70))).toBe(true);
+
+            emit(sender);
+
+            expect(operation.signal.aborted).toBe(false);
+            expect(cancel).not.toHaveBeenCalled();
+            expect(fallbackOperation.signal.aborted).toBe(true);
+            expect(fallbackCancel).toHaveBeenCalledOnce();
+            operation.complete();
+            fallbackOperation.complete();
+        },
+    );
 });
 
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => null}));

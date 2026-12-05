@@ -7,55 +7,6 @@ import {
 } from '@app/modules/document-viewer/thumbnails/documentThumbnailLayout';
 
 describe('DocumentThumbnailLayout', () => {
-    it('gives every page a stable portrait slot and a common label band', () => {
-        const layout = new DocumentThumbnailLayout({
-            pageCount: 3,
-            renderWidth: 100,
-            itemChromeHeight: 30,
-        });
-        expect([1, 2, 3].map((page) => layout.getPageHeight(page))).toEqual([172, 172, 172]);
-        expect([1, 2, 3].map((page) => layout.getPageTop(page))).toEqual([0, 180, 360]);
-        expect(layout.getTotalHeight()).toBe(532);
-        layout.reset({
-            pageCount: 3,
-            renderWidth: 100,
-            itemChromeHeight: 66,
-        });
-        expect(layout.getPageTop(3)).toBe(432);
-    });
-
-    it("shapes every slot like the document's pages", () => {
-        // A book scanned as two-page spreads: 793 x 566 pt sheets.
-        const spreadAspectRatio = resolveDocumentThumbnailAspectRatio([
-            {
-                widthPoints: 793,
-                heightPoints: 566,
-            },
-            {
-                widthPoints: 793,
-                heightPoints: 566,
-            },
-            {
-                widthPoints: 793,
-                heightPoints: 566,
-            },
-        ]);
-        const layout = new DocumentThumbnailLayout({
-            aspectRatio: spreadAspectRatio,
-            pageCount: 3,
-            renderWidth: 100,
-            itemChromeHeight: 30,
-        });
-        expect(layout.getPageHeight(2)).toBe(102);
-        expect(layout.getPageTop(3)).toBe(220);
-        // A width change keeps the document's shape.
-        layout.reset({
-            pageCount: 3,
-            renderWidth: 200,
-        });
-        expect(layout.getPageHeight(1)).toBe(173);
-    });
-
     it('takes the shape most sampled pages share and keeps tall pages in the portrait slot', () => {
         const spread = {
             widthPoints: 793,

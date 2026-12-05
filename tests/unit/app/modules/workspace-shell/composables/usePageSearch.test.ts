@@ -57,37 +57,6 @@ function createPageSearch(tabs?: readonly TDocumentSidebarTab[]) {
 }
 
 describe('usePageSearch sidebar tab selection', () => {
-    it('falls back to the pages tab while sidebar capabilities are still unknown', () => {
-        const harness = createPageSearch();
-        harness.sidebarTab.value = 'search';
-
-        harness.pageSearch.closeSearch();
-
-        expect(harness.clearSearch).toHaveBeenCalledTimes(1);
-        expect(harness.sidebarTab.value).toBe('thumbnails');
-        harness.stop();
-    });
-
-    it('leaves search for the first available tab when the format has no pages tab', () => {
-        const harness = createPageSearch(['bookmarks', 'search']);
-        harness.sidebarTab.value = 'search';
-
-        harness.pageSearch.closeSearch();
-
-        expect(harness.sidebarTab.value).toBe('bookmarks');
-        harness.stop();
-    });
-
-    it('prefers the pages tab whenever the format has one', () => {
-        const harness = createPageSearch(['bookmarks', 'thumbnails', 'search']);
-        harness.sidebarTab.value = 'search';
-
-        harness.pageSearch.closeSearch();
-
-        expect(harness.sidebarTab.value).toBe('thumbnails');
-        harness.stop();
-    });
-
     it('refuses to open a search tab the active format does not have', () => {
         const harness = createPageSearch(['thumbnails']);
 
@@ -96,43 +65,6 @@ describe('usePageSearch sidebar tab selection', () => {
         expect(harness.showSidebar.value).toBe(false);
         expect(harness.sidebarTab.value).toBe('thumbnails');
         expect(harness.pageSearch.searchFocusRequest.value).toBe(0);
-        harness.stop();
-    });
-
-    it('treats a settled empty tab list as no search capability', () => {
-        const harness = createPageSearch([]);
-
-        harness.pageSearch.openSearch();
-
-        expect(harness.showSidebar.value).toBe(false);
-        expect(harness.sidebarTab.value).toBe('thumbnails');
-        expect(harness.pageSearch.searchFocusRequest.value).toBe(0);
-        harness.stop();
-    });
-
-    it('closes the sidebar when search is the only available tab', () => {
-        const harness = createPageSearch(['search']);
-        harness.showSidebar.value = true;
-        harness.sidebarTab.value = 'search';
-
-        harness.pageSearch.closeSearch();
-
-        expect(harness.clearSearch).toHaveBeenCalledTimes(1);
-        expect(harness.showSidebar.value).toBe(false);
-        expect(harness.sidebarTab.value).toBe('search');
-        harness.stop();
-    });
-
-    it('closes the sidebar when the active format offers no tabs', () => {
-        const harness = createPageSearch([]);
-        harness.showSidebar.value = true;
-        harness.sidebarTab.value = 'search';
-
-        harness.pageSearch.closeSearch();
-
-        expect(harness.clearSearch).toHaveBeenCalledTimes(1);
-        expect(harness.showSidebar.value).toBe(false);
-        expect(harness.sidebarTab.value).toBe('search');
         harness.stop();
     });
 

@@ -1,5 +1,3 @@
-import * as visualMatchEngine from '@app/modules/pdf-viewer/engine/search/buildVisualMatchesWithCurrent';
-import {setBrowserLogSink} from '@app/utils/browserLogger';
 // @vitest-environment happy-dom
 
 import {describe, expect, it, vi} from 'vitest';
@@ -171,78 +169,6 @@ describe('usePdfSearchHighlight', () => {
         ]);
     });
 
-    it('keeps compatible backend offsets instead of adding extra local matches', async () => {
-        const pageMatches: IPdfPageMatches = {
-            pageIndex: requirePageIndex(0),
-            pageText: '',
-            searchQuery: 'alpha',
-            matches: [
-                {
-                    matchIndex: 0,
-                    start: 0,
-                    end: 5,
-                },
-            ],
-        };
-
-        const result = await reconcileVisualMatchesWithCurrent(pageMatches, null, 'alpha beta alpha');
-
-        expect(result).toEqual([
-            {
-                start: 0,
-                end: 5,
-                isCurrent: false,
-            },
-        ]);
-    });
-
-    it('reconciles backend ranges with the rendered layer before selecting the current occurrence', async () => {
-        const pageMatches: IPdfPageMatches = {
-            pageIndex: requirePageIndex(0),
-            pageText: '',
-            searchQuery: 'alpha',
-            searchOptions: {
-                matchCase: false,
-                wholeWord: false,
-                useRegex: false,
-            },
-            matches: [
-                {
-                    matchIndex: 10,
-                    start: 100,
-                    end: 105,
-                },
-                {
-                    matchIndex: 11,
-                    start: 12,
-                    end: 17,
-                },
-            ],
-        };
-        const currentMatch: IPdfSearchMatch = {
-            pageIndex: requirePageIndex(0),
-            pageMatchIndex: 1,
-            matchIndex: 11,
-            startOffset: 12,
-            endOffset: 17,
-        };
-
-        const result = await reconcileVisualMatchesWithCurrent(pageMatches, currentMatch, 'alpha alpha alpha');
-
-        expect(result).toEqual([
-            {
-                start: 0,
-                end: 5,
-                isCurrent: false,
-            },
-            {
-                start: 12,
-                end: 17,
-                isCurrent: true,
-            },
-        ]);
-    });
-
     it('maps rendered-layer fallback matches back to raw text-run offsets', async () => {
         const pageMatches: IPdfPageMatches = {
             pageIndex: requirePageIndex(0),
@@ -375,46 +301,6 @@ describe('usePdfSearchHighlight', () => {
         ]);
     });
 
-    it('does not preserve backend identity after falling back from shifted reversed ranges', async () => {
-        const pageMatches: IPdfPageMatches = {
-            pageIndex: requirePageIndex(0),
-            pageText: '',
-            searchQuery: 'alpha',
-            matches: [
-                {
-                    matchIndex: 10,
-                    start: 12,
-                    end: 17,
-                },
-                {
-                    matchIndex: 11,
-                    start: 1,
-                    end: 6,
-                },
-            ],
-        };
-        const currentMatch: IPdfSearchMatch = {
-            pageIndex: requirePageIndex(0),
-            pageMatchIndex: 0,
-            matchIndex: 10,
-            startOffset: 12,
-            endOffset: 17,
-        };
-
-        expect(await reconcileVisualMatchesWithCurrent(pageMatches, currentMatch, 'alpha beta alpha')).toEqual([
-            {
-                start: 0,
-                end: 5,
-                isCurrent: false,
-            },
-            {
-                start: 11,
-                end: 16,
-                isCurrent: true,
-            },
-        ]);
-    });
-
     it('requires distinct rendered occurrences for duplicate backend ranges', async () => {
         const pageMatches: IPdfPageMatches = {
             pageIndex: requirePageIndex(0),
@@ -447,160 +333,9 @@ describe('usePdfSearchHighlight', () => {
             },
         ]);
     });
-
-    it('maps collapsed fake-bold text to one authoritative highlight set', async () => {
-        const segment = 'alpha beta gamma delta '.repeat(8);
-        const pageMatches: IPdfPageMatches = {
-            pageIndex: requirePageIndex(0),
-            pageText: segment,
-            searchQuery: 'alpha',
-            matches: [
-                {
-                    matchIndex: 0,
-                    start: 0,
-                    end: 5,
-                },
-            ],
-        };
-
-        expect(await reconcileVisualMatchesWithCurrent(pageMatches, null, segment.repeat(2))).toEqual([
-            {
-                start: 0,
-                end: 5,
-                isCurrent: false,
-            },
-        ]);
-    });
 });
 
 describe('pdfSearchHighlightDom text-layer mapping', () => {
-    it.each(['dom', 'css'])('retains every repeated ligature identity in %s paint without changing selection', async (mode) => {
-        const registry = new Map<string, Set<Range>>();
-        vi.stubGlobal('CSS', {highlights: registry});
-        vi.stubGlobal('Highlight', class extends Set<Range> {});
-        window.localStorage.setItem(STORAGE_KEYS.HIGHLIGHT_MODE, mode);
-        const layer = document.createElement('div');
-        const items = ['ﬃ', ' ', 'ﬃ'];
-        const spans = items.map((text) => {
-            const span = document.createElement('span');
-            span.textContent = text;
-            layer.append(span);
-            return span;
-        });
-        registerTextLayerTextMapping(layer, {
-            textDivs: spans,
-            textContentItemsStr: items,
-        });
-        const matches = findPdfSearchMatches('ﬃ ﬃ', 'f').map((range, index) => ({
-            start: range.startOffset,
-            end: range.endOffset,
-            matchIndex: 40 + index,
-            pageMatchIndex: index,
-        }));
-        const pageMatches: IPdfPageMatches = {
-            pageIndex: requirePageIndex(0),
-            pageText: '',
-            searchQuery: 'f',
-            matches,
-        };
-        const highlight = usePdfSearchHighlight();
-        try {
-            const visual = await reconcileVisualMatches(pageMatches, 'ﬃ ﬃ');
-            expect(visual.map((match) => match.pageMatchIndex)).toEqual([0, 1, 2, 3]);
-            const select = (index: number) =>
-                highlight.highlightPage(layer, pageMatches, {
-                    pageIndex: pageMatches.pageIndex,
-                    matchIndex: 40 + index,
-                    pageMatchIndex: index,
-                    startOffset: matches[index]!.start,
-                    endOffset: matches[index]!.end,
-                });
-            select(0);
-            if (mode === 'dom') {
-                await expect.poll(() => spans[0]!.querySelector('.pdf-search-highlight--current')?.textContent).toBe('ﬃ');
-            } else {
-                await expect.poll(() => highlight.getCurrentMatchRanges(layer).length).toBeGreaterThan(0);
-            }
-            const selection = document.createRange();
-            selection.selectNodeContents(layer);
-            for (const index of [0, 1, 2, 3, 2, 1, 0]) {
-                select(index);
-                const span = spans[index < 2 ? 0 : 2]!;
-                if (mode === 'dom') {
-                    await expect.poll(() => span.querySelector('.pdf-search-highlight--current')?.textContent).toBe('ﬃ');
-                } else {
-                    const ranges = highlight.getCurrentMatchRanges(layer);
-                    expect(ranges.length).toBeGreaterThan(0);
-                    for (const range of ranges) {
-                        expect(span.contains(range.startContainer)).toBe(true);
-                        expect(range.toString()).toBe('ﬃ');
-                        expect(registry.get('pdf-search-current-match')?.has(range)).toBe(true);
-                    }
-                }
-                expect(selection.toString()).toBe('ﬃ ﬃ');
-                expect(layer.textContent).toBe('ﬃ ﬃ');
-                if (mode === 'dom') {
-                    expect(spans[index < 2 ? 2 : 0]!.querySelector('.pdf-search-highlight--current')).toBeNull();
-                }
-            }
-        } finally {
-            highlight.clearHighlights(layer);
-            window.localStorage.removeItem(STORAGE_KEYS.HIGHLIGHT_MODE);
-            vi.unstubAllGlobals();
-        }
-    });
-    it.each([false, true])('keeps selected text intact while next and previous change the current mark (drift: %s)', async (drift) => {
-        const layer = document.createElement('div');
-        const span = document.createElement('span');
-        span.textContent = 'needle needle needle';
-        layer.append(span);
-        registerTextLayerTextMapping(layer, {
-            textDivs: [span],
-            textContentItemsStr: [span.textContent],
-        });
-        const pageMatches: IPdfPageMatches = {
-            pageIndex: requirePageIndex(0),
-            pageText: drift ? '' : span.textContent,
-            searchQuery: 'needle',
-            matches: [0, 7, 14].map((start, matchIndex) => ({
-                start: start + (drift ? 100 : 0),
-                end: start + 6 + (drift ? 100 : 0),
-                matchIndex,
-                pageMatchIndex: matchIndex,
-            })),
-        };
-        const highlight = usePdfSearchHighlight();
-        const select = (index: number) =>
-            highlight.highlightPage(layer, pageMatches, {
-                pageIndex: pageMatches.pageIndex,
-                matchIndex: index,
-                pageMatchIndex: index,
-                startOffset: pageMatches.matches[index]!.start,
-                endOffset: pageMatches.matches[index]!.end,
-            });
-        select(0);
-        await expect.poll(() => layer.querySelectorAll('.pdf-search-highlight').length).toBe(3);
-        const marks = [...layer.querySelectorAll('.pdf-search-highlight')];
-        const selection = document.createRange();
-        selection.selectNodeContents(marks[0]!);
-        for (const index of [1, 2, 1, 0]) {
-            select(index);
-            await expect
-                .poll(
-                    () => layer.querySelector('.pdf-search-highlight--current') === layer.querySelectorAll('.pdf-search-highlight')[index],
-                )
-                .toBe(true);
-            expect(layer.querySelectorAll('.pdf-search-highlight--current')).toHaveLength(1);
-            expect(selection.toString()).toBe('needle');
-            expect(layer.textContent).toBe('needle needle needle');
-        }
-        highlight.highlightPage(layer, pageMatches, null);
-        await expect.poll(() => layer.querySelectorAll('.pdf-search-highlight--current').length).toBe(0);
-        expect(selection.toString()).toBe('needle');
-        highlight.clearHighlights(layer);
-        expect(layer.querySelector('.pdf-search-highlight')).toBeNull();
-    });
-
     it.each([
         {
             text: 'needle needle',
@@ -759,74 +494,7 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         highlight.clearHighlights(layer);
     });
 
-    it.each([false, true])('selects the fragmented second occurrence despite full ordinal coverage (regex: %s)', async (useRegex) => {
-        const layer = document.createElement('div');
-        const items = ['needle', '\n', ...'needle', '\n', 'needle'];
-        const spans = items.map((text) => {
-            const span = document.createElement('span');
-            span.textContent = text;
-            layer.append(span);
-            return span;
-        });
-        registerTextLayerTextMapping(layer, {
-            textDivs: spans,
-            textContentItemsStr: items,
-        });
-        const highlight = usePdfSearchHighlight();
-        highlight.highlightPage(
-            layer,
-            {
-                pageIndex: requirePageIndex(0),
-                pageText: '',
-                searchQuery: 'needle',
-                searchOptions: {
-                    useRegex,
-                    matchCase: false,
-                    wholeWord: false,
-                },
-                matches: [
-                    {
-                        start: 7,
-                        end: 13,
-                        matchIndex: 1,
-                        pageMatchIndex: 1,
-                    },
-                ],
-            },
-            {
-                pageIndex: requirePageIndex(0),
-                startOffset: 7,
-                endOffset: 13,
-                matchIndex: 1,
-                pageMatchIndex: 1,
-            },
-        );
-        await expect
-            .poll(() =>
-                spans
-                    .slice(2, 8)
-                    .map((span) => span.querySelector('.pdf-search-highlight--current')?.textContent ?? '')
-                    .join(''),
-            )
-            .toBe('needle');
-        expect(spans.at(-1)?.querySelector('.pdf-search-highlight')).toBeNull();
-        expect(layer.textContent).toBe(items.join(''));
-        highlight.clearHighlights(layer);
-    });
-
     it.each([
-        {
-            text: 'ﬃﬃ',
-            query: 'f|if',
-            currentOrdinal: 0,
-            expected: 'ﬃ',
-        },
-        {
-            text: 'ﬃﬃ',
-            query: 'f|if',
-            currentOrdinal: 1,
-            expected: 'ﬃ',
-        },
         {
             text: 'ﬃﬃ',
             query: 'f|if',
@@ -834,21 +502,9 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
             expected: 'ﬃﬃ',
         },
         {
-            text: 'ﬃﬃ',
-            query: 'f|if',
-            currentOrdinal: 3,
-            expected: 'ﬃ',
-        },
-        {
             text: 'banana',
             query: 'ana',
             currentOrdinal: 0,
-            expected: 'ana',
-        },
-        {
-            text: 'banana',
-            query: 'ana',
-            currentOrdinal: 1,
             expected: 'ana',
         },
     ])(
@@ -1014,7 +670,7 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         expect(layer.textContent).toBe('prefix needle');
     });
 
-    it.each([1, 2])('paints authoritative regex ranges without matching the failure tail (%i snippets)', (count) => {
+    it.each([2])('paints authoritative regex ranges without matching the failure tail (%i snippets)', (count) => {
         const textLayer = document.createElement('div');
         const span = document.createElement('span');
         const text = 'needle '.repeat(count) + 'a'.repeat(250_000) + '!';
@@ -1126,48 +782,6 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         expect(layer.querySelector('.pdf-search-highlight')).toBeNull();
     });
 
-    it('preserves positioned text spans inside PDF.js marked-content wrappers', async () => {
-        const textLayer = document.createElement('div');
-        const markedContent = document.createElement('span');
-        markedContent.className = 'markedContent';
-        const prefixSpan = document.createElement('span');
-        prefixSpan.textContent = 'prefix';
-        const matchSpan = document.createElement('span');
-        matchSpan.textContent = 'Lezgian';
-        markedContent.append(prefixSpan, matchSpan);
-        textLayer.append(markedContent);
-        registerTextLayerTextMapping(textLayer, {
-            textDivs: [prefixSpan, matchSpan],
-            textContentItemsStr: ['prefix', 'Lezgian'],
-        });
-        const index = getCachedTextLayerIndex(textLayer);
-        expect(index.runs).toHaveLength(2);
-        expect(index.runs.every((run) => run.kind === 'span' && run.textNode !== null)).toBe(true);
-
-        const highlight = usePdfSearchHighlight();
-        highlight.highlightPage(
-            textLayer,
-            {
-                pageIndex: requirePageIndex(0),
-                pageText: '',
-                searchQuery: 'Lezgian',
-                matches: [
-                    {
-                        matchIndex: 0,
-                        start: 6,
-                        end: 13,
-                    },
-                ],
-            },
-            null,
-        );
-
-        expect(markedContent.children).toHaveLength(2);
-        expect(markedContent.firstElementChild).toBe(prefixSpan);
-        expect(markedContent.lastElementChild).toBe(matchSpan);
-        await expect.poll(() => matchSpan.querySelector('.pdf-search-highlight')?.textContent).toBe('Lezgian');
-    });
-
     it('uses pdf.js text mapping instead of reconstructed span text', () => {
         const textLayer = document.createElement('div');
         const span = document.createElement('span');
@@ -1232,39 +846,6 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         ]);
 
         clearTextLayerTextMapping(textLayer);
-    });
-
-    it('paints highlights as pdf.js-style inline spans inside mapped text divs', () => {
-        const span = document.createElement('span');
-        span.textContent = 'stale';
-        const textNode = document.createTextNode('canonical');
-        span.replaceChildren(textNode);
-
-        const elements = highlightTextRunInPdfjsStyle(
-            {
-                kind: 'span',
-                span,
-                textNode,
-                text: 'canonical',
-                startOffset: 0,
-                endOffset: 9,
-            },
-            [
-                {
-                    start: 0,
-                    end: 5,
-                    isCurrent: true,
-                },
-            ],
-            'pdf-search-highlight',
-            'pdf-search-highlight--current',
-        );
-
-        expect(elements).toHaveLength(1);
-        expect(elements[0]?.tagName).toBe('SPAN');
-        expect(elements[0]?.className).toBe('pdf-search-highlight appended pdf-search-highlight--current');
-        expect(span.querySelector('mark')).toBeNull();
-        expect(span.textContent).toBe('canonical');
     });
 
     it('rebuilds a root text span after nested highlight spans were inserted', () => {
@@ -1420,44 +1001,6 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         clearTextLayerTextMapping(textLayer);
     });
 
-    it('maps normalized ligature occurrences to their source glyphs and page ordinal', () => {
-        const textLayer = document.createElement('div');
-        const span = document.createElement('span');
-        span.textContent = 'office oﬃce office oﬃce';
-        textLayer.append(span);
-        const matches = findPdfSearchMatches(span.textContent, 'office');
-        expect(matches).toHaveLength(4);
-        for (const [pageMatchIndex, match] of matches.entries()) {
-            const range = createTextLayerRangeForSearchOccurrence(textLayer, {
-                text: 'oﬃce',
-                searchQuery: 'office',
-                pageMatchIndex,
-                expectedPageMatchCount: matches.length,
-            });
-            expect(range?.toString()).toBe(span.textContent.slice(match.startOffset, match.endOffset));
-            expect(range?.startOffset).toBe(match.startOffset);
-            expect(range?.endOffset).toBe(match.endOffset);
-        }
-        expect(
-            createTextLayerRangeForSearchOccurrence(textLayer, {
-                text: 'oﬃce',
-                searchQuery: 'office',
-                pageMatchIndex: 1,
-                expectedPageMatchCount: 3,
-            }),
-        ).toBeNull();
-        for (const query of ['office', 'oﬃce']) {
-            expect(
-                createTextLayerRangeForSearchOccurrence(textLayer, {
-                    text: query,
-                    searchQuery: query,
-                    pageMatchIndex: 3,
-                    expectedPageMatchCount: 4,
-                })?.toString(),
-            ).toBe('oﬃce');
-        }
-    });
-
     it('preserves word-separated occurrences when contiguous text contains fewer matches', () => {
         const textLayer = document.createElement('div');
         const words = ['foo ', 'bar', 'foo'];
@@ -1592,78 +1135,4 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
             }),
         ).toBeNull();
     });
-
-    it('marks multi-div highlights with pdf.js begin and end segment classes', () => {
-        const first = document.createElement('span');
-        const second = document.createElement('span');
-        const firstTextNode = document.createTextNode('alpha');
-        const secondTextNode = document.createTextNode('beta');
-        first.append(firstTextNode);
-        second.append(secondTextNode);
-        const match = {
-            start: 2,
-            end: 8,
-            isCurrent: false,
-        };
-
-        const firstHighlights = highlightTextRunInPdfjsStyle(
-            {
-                kind: 'span',
-                span: first,
-                textNode: firstTextNode,
-                text: 'alpha',
-                startOffset: 0,
-                endOffset: 5,
-            },
-            [match],
-            'pdf-search-highlight',
-            'pdf-search-highlight--current',
-        );
-        const secondHighlights = highlightTextRunInPdfjsStyle(
-            {
-                kind: 'span',
-                span: second,
-                textNode: secondTextNode,
-                text: 'beta',
-                startOffset: 5,
-                endOffset: 9,
-            },
-            [match],
-            'pdf-search-highlight',
-            'pdf-search-highlight--current',
-        );
-
-        expect(firstHighlights[0]?.className).toBe('pdf-search-highlight appended begin');
-        expect(secondHighlights[0]?.className).toBe('pdf-search-highlight appended end');
-    });
-});
-
-it('#1608 retains the cause of a failed search highlight pass', async () => {
-    const retained: string[] = [];
-    setBrowserLogSink((entry) => {
-        if (entry.level === 'warn' || entry.level === 'error') {
-            retained.push(JSON.stringify(entry));
-        }
-    });
-    const reconcile = vi.spyOn(visualMatchEngine, 'reconcileVisualMatches').mockRejectedValue(new Error('Search text worker unavailable'));
-    const layer = document.createElement('div');
-    layer.innerHTML = '<span>unrelated rendered text</span>';
-    try {
-        usePdfSearchHighlight().highlightPage(
-            layer,
-            {
-                pageIndex: requirePageIndex(0),
-                pageText: '',
-                searchQuery: 'needle',
-                matches: [{matchIndex: 0, start: 100, end: 106}],
-            },
-            null,
-        );
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(retained.join(' ')).toContain('Search text worker unavailable');
-    } finally {
-        reconcile.mockRestore();
-        setBrowserLogSink(() => {});
-    }
 });

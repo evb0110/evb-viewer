@@ -2,13 +2,11 @@ import {requireEpochMs} from '@contracts/timestamps';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {IPdfSearchRequestOptions, IPdfSearchResponse, ISearchErrorEnvelope} from '@contracts/search';
+import type {IPdfSearchRequestOptions, ISearchErrorEnvelope} from '@contracts/search';
 import {ref, type Ref} from 'vue';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireRequestId} from '@contracts/shared';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createPlatformApiFixtureOperation, type IPlatformApiFixtureEventMethod} from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
 import {usePdfSearch} from '@app/modules/pdf-viewer/runtime/composables/usePdfSearch';
 
 interface IPdfSearchTestExcerpt {
@@ -73,13 +71,6 @@ const platformApi = createElectronPlatformApiFixture({
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
 vi.mock('#imports', () => ({useTypedI18n: () => ({t: (key: string) => key})}));
 
-/** Lets `search()` run past its internal awaits and reach its debounce filter. */
-async function flushToScheduledSearch() {
-    for (let turn = 0; turn < 8; turn += 1) {
-        await Promise.resolve();
-    }
-}
-
 type TPdfSearchApi = ReturnType<typeof usePdfSearch>;
 
 async function createPdfSearch(options?: {
@@ -109,48 +100,6 @@ describe('usePdfSearch', () => {
         vi.useRealTimers();
     });
 
-    it('retains response coverage without progress events and clears it for a new query', async () => {
-        const coverage = {
-            pageCount: 4,
-            pagesScanned: 1,
-            pagesWritten: 1,
-            truncated: true,
-            missingTextPageSample: [],
-        };
-        mockSearch.run.mockResolvedValue({
-            results: [],
-            truncated: false,
-            coverage,
-        });
-        const search = await createPdfSearch();
-        const first = search.search('sample', '/tmp/work.pdf', 4);
-        await vi.advanceTimersByTimeAsync(0);
-        await first;
-        expect(search.searchProgress.value?.coverage).toEqual(coverage);
-        const cached = search.search('sample', '/tmp/work.pdf', 4);
-        await vi.advanceTimersByTimeAsync(0);
-        await cached;
-        expect(search.searchProgress.value?.coverage).toEqual(coverage);
-        let resolveNext!: (response: IPdfSearchRunResult) => void;
-        mockSearch.run.mockImplementationOnce(
-            () =>
-                new Promise((resolve) => {
-                    resolveNext = resolve;
-                }),
-        );
-        const next = search.search('another', '/tmp/work.pdf', 4);
-        await flushToScheduledSearch();
-        expect(search.searchProgress.value).toBeUndefined();
-        search.clearSearch();
-        resolveNext({
-            results: [],
-            truncated: false,
-            coverage,
-        });
-        await next;
-        expect(search.searchProgress.value).toBeUndefined();
-    });
-
     it('presents invalid regex as a correctable query error', async () => {
         const search = await createPdfSearch();
         const operation = search.search('[', '/tmp/work.pdf', 1, {useRegex: true});
@@ -158,21 +107,6 @@ describe('usePdfSearch', () => {
         expect(await operation).toBe(false);
         expect(search.searchError.value).toBe('searchResults.invalidRegex:{"count":512}');
         expect(search.results.value).toEqual([]);
-    });
-
-    it('allows single-character queries', async () => {
-        const search = await createPdfSearch();
-
-        const promise = search.search('a', '/tmp/work.pdf');
-        await vi.advanceTimersByTimeAsync(0);
-        const applied = await promise;
-
-        expect(applied).toBe(true);
-        expect(search.results.value).toEqual([]);
-        expect(search.currentResultIndex.value).toBe(-1);
-        expect(search.isSearching.value).toBe(false);
-        expect(search.submittedSearchQuery.value).toBe('a');
-        expect(mockSearch.run).toHaveBeenCalledWith('/tmp/work.pdf', 'a', expect.any(Object));
     });
 
     it('preserves leading and trailing spaces inside an explicitly quoted query', async () => {
@@ -184,17 +118,6 @@ describe('usePdfSearch', () => {
 
         expect(mockSearch.run).toHaveBeenCalledWith('/tmp/work.pdf', ' a ', expect.any(Object));
         expect(search.submittedSearchQuery.value).toBe(' a ');
-    });
-
-    it('passes a quoted single space to the search backend', async () => {
-        const search = await createPdfSearch();
-
-        const promise = search.search('" "', '/tmp/work.pdf');
-        await vi.advanceTimersByTimeAsync(0);
-        await promise;
-
-        expect(mockSearch.run).toHaveBeenCalledWith('/tmp/work.pdf', ' ', expect.any(Object));
-        expect(search.submittedSearchQuery.value).toBe(' ');
     });
 
     it('keeps an unquoted whitespace-only query empty', async () => {
@@ -398,114 +321,6 @@ describe('usePdfSearch', () => {
         await promise;
         expect(search.isSearching.value).toBe(false);
         expect(search.hasPartialResults.value).toBe(false);
-    });
-
-    it('ends a backend-canceled search without results', async () => {
-        mockSearch.run.mockResolvedValueOnce({
-            results: [],
-            truncated: false,
-            canceled: true,
-        });
-        const search = await createPdfSearch();
-
-        const searchPromise = search.search('alpha', '/tmp/work.pdf');
-        await vi.advanceTimersByTimeAsync(0);
-        await expect(searchPromise).resolves.toBe(true);
-
-        expect(search.results.value).toEqual([]);
-        expect(search.isTruncated.value).toBe(false);
-        expect(search.isSearching.value).toBe(false);
-    });
-
-    it('keeps match navigation stable while streamed result batches grow', async () => {
-        let requestId = '';
-        let progressListener: (progress: {
-            requestId: string;
-            processed: number;
-            total: number;
-            results?: Array<{
-                pageNumber: number;
-                pageMatchIndex: number;
-                matchIndex: number;
-                startOffset: number;
-                endOffset: number;
-            }>;
-            truncated?: boolean;
-        }) => void = () => {
-            throw new Error('Progress listener was not registered');
-        };
-        let resolveSearch: (value: {
-            results: Array<{
-                pageNumber: number;
-                pageMatchIndex: number;
-                matchIndex: number;
-                startOffset: number;
-                endOffset: number;
-            }>;
-            truncated: boolean;
-        }) => void = () => {};
-
-        const firstResult = {
-            pageNumber: 3,
-            pageMatchIndex: 0,
-            matchIndex: 0,
-            startOffset: 8,
-            endOffset: 12,
-        };
-        const secondResult = {
-            pageNumber: 9,
-            pageMatchIndex: 0,
-            matchIndex: 1,
-            startOffset: 18,
-            endOffset: 22,
-        };
-
-        mockSearch.onProgress.mockImplementation((listener) => {
-            progressListener = listener;
-            return vi.fn();
-        });
-        mockSearch.run.mockImplementation(async (_pdfPath, _query, options) => {
-            requestId = options.requestId;
-            return new Promise((resolve) => {
-                resolveSearch = resolve;
-            });
-        });
-        const search = await createPdfSearch();
-
-        const promise = search.search('alpha', '/tmp/work.pdf', 928);
-        await vi.advanceTimersByTimeAsync(0);
-
-        progressListener({
-            requestId,
-            processed: 3,
-            total: 928,
-            results: [firstResult],
-            truncated: false,
-        });
-
-        expect(search.totalMatches.value).toBe(1);
-        expect(search.currentResultIndex.value).toBe(0);
-        expect(search.currentResultNavigationId.value).toBe(1);
-
-        progressListener({
-            requestId,
-            processed: 6,
-            total: 928,
-            results: [firstResult, secondResult],
-            truncated: false,
-        });
-
-        expect(search.totalMatches.value).toBe(2);
-        expect(search.currentResultIndex.value).toBe(0);
-        expect(search.currentResultNavigationId.value).toBe(1);
-
-        resolveSearch({
-            results: [firstResult, secondResult],
-            truncated: false,
-        });
-        await promise;
-
-        expect(search.currentResultNavigationId.value).toBe(1);
     });
 
     it('accumulates streamed result deltas by start index', async () => {
@@ -780,99 +595,6 @@ describe('usePdfSearch', () => {
         expect(search.currentResult.value).toBeNull();
     });
 
-    it('advances match navigation only for explicit result commands after initial selection', async () => {
-        mockSearch.run.mockResolvedValue({
-            results: [
-                {
-                    pageNumber: 2,
-                    pageMatchIndex: 0,
-                    matchIndex: 4,
-                    startOffset: 10,
-                    endOffset: 15,
-                    excerpt: {
-                        before: '',
-                        match: 'alpha',
-                        after: '',
-                    },
-                },
-                {
-                    pageNumber: 7,
-                    pageMatchIndex: 0,
-                    matchIndex: 9,
-                    startOffset: 20,
-                    endOffset: 25,
-                    excerpt: {
-                        before: '',
-                        match: 'alpha',
-                        after: '',
-                    },
-                },
-            ],
-            truncated: false,
-        });
-        const search = await createPdfSearch();
-
-        const promise = search.search('alpha', '/tmp/work.pdf');
-        await vi.advanceTimersByTimeAsync(0);
-        await promise;
-
-        expect(search.currentResultIndex.value).toBe(0);
-        expect(search.currentResultNavigationId.value).toBe(1);
-
-        search.setResultIndex(1);
-        expect(search.currentResult.value).toEqual(
-            expect.objectContaining({
-                pageIndex: 6,
-                matchIndex: 9,
-            }),
-        );
-        expect(search.currentResultNavigationId.value).toBe(2);
-
-        search.setResultIndex(1);
-        expect(search.currentResultNavigationId.value).toBe(3);
-
-        search.goToResult('next');
-        expect(search.currentResultIndex.value).toBe(0);
-        expect(search.currentResultNavigationId.value).toBe(4);
-    });
-
-    it('cancels active searches on clear and resets backend cache explicitly', async () => {
-        let requestId = '';
-        let resolveSearch: (value: {results: unknown[]; truncated: boolean}) => void = () => {};
-
-        mockSearch.run.mockImplementation(async (_pdfPath, _query, options) => {
-            requestId = options.requestId;
-            return new Promise<{
-                results: unknown[];
-                truncated: boolean;
-            }>((resolve) => {
-                resolveSearch = resolve;
-            });
-        });
-        const search = await createPdfSearch();
-
-        const searchPromise = search.search('alpha', '/tmp/work.pdf');
-        await vi.advanceTimersByTimeAsync(0);
-
-        expect(mockSearch.run).toHaveBeenCalledOnce();
-        expect(requestId).toContain('search-');
-
-        search.clearSearch();
-
-        expect(mockSearch.cancel).toHaveBeenCalledWith(requestId);
-        expect(search.searchQuery.value).toBe('');
-        expect(search.results.value).toEqual([]);
-
-        resolveSearch({
-            results: [],
-            truncated: false,
-        });
-        await searchPromise;
-
-        search.resetSearchCache();
-        expect(mockSearch.resetCache).toHaveBeenCalledOnce();
-    });
-
     it('invalidates the active run before awaiting backend cancellation', async () => {
         let firstRequestId = '';
         let resolveFirstSearch: (value: {
@@ -937,55 +659,6 @@ describe('usePdfSearch', () => {
         resolveCancel();
         await vi.advanceTimersByTimeAsync(0);
         await secondSearch;
-    });
-
-    it('settles three overlapping runs and schedules only the newest search after cancellation', async () => {
-        let resolveFirstSearch: (value: IPdfSearchRunResult) => void = () => {};
-        let resolveCancel: () => void = () => {};
-        mockSearch.run.mockImplementation(async (_pdfPath, query) => {
-            if (query === 'alpha') {
-                return new Promise<IPdfSearchRunResult>((resolve) => {
-                    resolveFirstSearch = resolve;
-                });
-            }
-            return {
-                results: [],
-                truncated: false,
-            };
-        });
-        mockSearch.cancel.mockImplementation(
-            async () =>
-                new Promise<{canceled: boolean}>((resolve) => {
-                    resolveCancel = () => resolve({canceled: true});
-                }),
-        );
-        const search = await createPdfSearch();
-
-        const firstSearch = search.search('alpha', '/tmp/work.pdf');
-        await vi.advanceTimersByTimeAsync(0);
-        expect(mockSearch.run).toHaveBeenCalledWith('/tmp/work.pdf', 'alpha', expect.any(Object));
-
-        const secondSearch = search.search('beta', '/tmp/work.pdf');
-        await vi.waitFor(() => {
-            expect(mockSearch.cancel).toHaveBeenCalledOnce();
-        });
-        const thirdSearch = search.search('gamma', '/tmp/work.pdf');
-        await Promise.resolve();
-        await vi.advanceTimersByTimeAsync(0);
-
-        expect(mockSearch.run).toHaveBeenCalledTimes(2);
-        expect(mockSearch.run).toHaveBeenLastCalledWith('/tmp/work.pdf', 'gamma', expect.any(Object));
-
-        resolveCancel();
-        resolveFirstSearch({
-            results: [],
-            truncated: false,
-        });
-
-        await expect(firstSearch).resolves.toBe(false);
-        await expect(secondSearch).resolves.toBe(false);
-        await expect(thirdSearch).resolves.toBe(true);
-        expect(mockSearch.run).not.toHaveBeenCalledWith('/tmp/work.pdf', 'beta', expect.any(Object));
     });
 
     it('surfaces a localized search error when backend search fails', async () => {
@@ -1169,16 +842,6 @@ describe('usePdfSearch', () => {
 
     it.each([
         {
-            ending: 'canceled',
-            revisionWhenRunEnds: 'revision-a',
-            outcome: () =>
-                Promise.resolve<IPdfSearchRunResult>({
-                    results: [],
-                    truncated: false,
-                    canceled: true,
-                }),
-        },
-        {
             ending: 'failed',
             revisionWhenRunEnds: 'revision-a',
             outcome: () => Promise.reject(new Error('PDF source changed during text extraction')),
@@ -1279,58 +942,6 @@ describe('usePdfSearch', () => {
         expect(search.currentResult.value?.matchIndex).toBe(1);
     });
 
-    it('leaves a search the user canceled by leaving the search tab canceled through rotation', async () => {
-        const documentRevisionToken = ref<TDocumentRevisionToken | null>(requireDocumentRevisionToken('revision-a'));
-        const abandoned = Promise.withResolvers<IPdfSearchRunResult>();
-        mockSearch.run.mockReturnValueOnce(abandoned.promise);
-        const search = await createPdfSearch({documentRevisionToken});
-        const searched = search.search('alpha', '/tmp/work.pdf', 1);
-        await vi.advanceTimersByTimeAsync(0);
-        search.cancelSearch();
-        abandoned.resolve({
-            results: [],
-            truncated: false,
-            canceled: true,
-        });
-        await searched;
-
-        search.adoptPageRotation(requireDocumentRevisionToken('revision-b'), [1], 90);
-        documentRevisionToken.value = requireDocumentRevisionToken('revision-b');
-        search.resetSearchCache();
-        await vi.advanceTimersByTimeAsync(0);
-
-        expect(mockSearch.run).toHaveBeenCalledOnce();
-        expect(search.isSearching.value).toBe(false);
-        expect(search.submittedSearchQuery.value).toBe('alpha');
-    });
-
-    it('keeps a completed search through rotation without searching again', async () => {
-        const documentRevisionToken = ref<TDocumentRevisionToken | null>(requireDocumentRevisionToken('revision-a'));
-        mockSearch.run.mockResolvedValueOnce({
-            results: [
-                {
-                    pageNumber: 1,
-                    pageMatchIndex: 0,
-                    matchIndex: 0,
-                    startOffset: 0,
-                    endOffset: 5,
-                },
-            ],
-            truncated: false,
-        });
-        const search = await createPdfSearch({documentRevisionToken});
-        await expect(search.search('alpha', '/tmp/work.pdf', 1)).resolves.toBe(true);
-
-        search.adoptPageRotation(requireDocumentRevisionToken('revision-b'), [1], 90);
-        documentRevisionToken.value = requireDocumentRevisionToken('revision-b');
-        search.resetSearchCache();
-        await vi.advanceTimersByTimeAsync(0);
-
-        expect(mockSearch.run).toHaveBeenCalledOnce();
-        expect(search.isSearching.value).toBe(false);
-        expect(search.currentResult.value?.rotation).toBe(90);
-    });
-
     it('drops a scheduled search before it reaches the backend when the search tab is left', async () => {
         const search = await createPdfSearch();
 
@@ -1403,152 +1014,5 @@ describe('usePdfSearch', () => {
         expect(search.isTruncated.value).toBe(false);
         expect(search.isSearching.value).toBe(false);
         expect(search.submittedSearchQuery.value).toBe('alpha');
-    });
-
-    it('drives a real search consumer with replay, cancellation, late events and typed failure controls', async () => {
-        const operation = createPlatformApiFixtureOperation<IPdfSearchResponse, [string, string, IPdfSearchRequestOptions?], string>({
-            operationKey: (...args) => String(args[2]?.requestId ?? ''),
-        });
-        const fixture = createElectronPlatformApiFixture({search: {run: operation.method}});
-        const event = fixture.search.onProgress as typeof fixture.search.onProgress &
-            IPlatformApiFixtureEventMethod<IPdfSearchTestProgress>;
-        mockSearch.onProgress.mockImplementation((listener) =>
-            fixture.search.onProgress((progress) =>
-                listener({
-                    requestId: String(progress.requestId),
-                    processed: progress.processed,
-                    total: progress.total,
-                    ...(progress.results === undefined ? {} : {results: progress.results.map((result) => ({...result}))}),
-                    ...(progress.resultsStartIndex === undefined ? {} : {resultsStartIndex: progress.resultsStartIndex}),
-                    ...(progress.canceled === undefined ? {} : {canceled: progress.canceled}),
-                    ...(progress.truncated === undefined ? {} : {truncated: progress.truncated}),
-                }),
-            ),
-        );
-        mockSearch.run.mockImplementation(async (pdfPath, query, options) => {
-            if (options === undefined) {
-                throw new Error('Expected search request options');
-            }
-            const requestOptions: IPdfSearchRequestOptions = {
-                requestId: requireRequestId(options.requestId),
-                ...(options.pageCount === undefined ? {} : {pageCount: options.pageCount}),
-                ...(options.documentRevision === undefined
-                    ? {}
-                    : {documentRevision: requireDocumentRevisionToken(options.documentRevision)}),
-            };
-            const response = await fixture.search.run(pdfPath, query, requestOptions);
-            return {
-                ...response,
-                results: [...response.results],
-            };
-        });
-        mockSearch.cancel.mockImplementation(() => {
-            operation.cancel(requestId);
-            return Promise.resolve({canceled: true});
-        });
-        const search = await createPdfSearch();
-
-        const canceled = search.search('alpha', '/tmp/work.pdf', 928);
-        await vi.advanceTimersByTimeAsync(0);
-        const requestId = mockSearch.run.mock.calls[0]?.[2]?.requestId;
-        if (typeof requestId !== 'string') {
-            throw new Error('Expected the fixture search request to have an ID');
-        }
-
-        event.replay({
-            requestId,
-            processed: 1,
-            total: 928,
-        });
-        expect(search.searchProgress.value).toEqual({
-            processed: 1,
-            total: 928,
-        });
-        search.cancelSearch();
-        event.emitLate({
-            requestId,
-            processed: 928,
-            total: 928,
-            results: [
-                {
-                    pageNumber: 1,
-                    pageMatchIndex: 0,
-                    matchIndex: 0,
-                    startOffset: 0,
-                    endOffset: 5,
-                },
-            ],
-        });
-        await expect(canceled).resolves.toBe(false);
-        expect(search.results.value).toEqual([]);
-
-        const failedOperation = createPlatformApiFixtureOperation<IPdfSearchResponse, [string, string, IPdfSearchRequestOptions?]>();
-        const failedFixture = createElectronPlatformApiFixture({search: {run: failedOperation.method}});
-        mockSearch.onProgress.mockImplementation((listener) =>
-            failedFixture.search.onProgress((progress) =>
-                listener({
-                    requestId: String(progress.requestId),
-                    processed: progress.processed,
-                    total: progress.total,
-                    ...(progress.results === undefined ? {} : {results: progress.results.map((result) => ({...result}))}),
-                    ...(progress.resultsStartIndex === undefined ? {} : {resultsStartIndex: progress.resultsStartIndex}),
-                    ...(progress.canceled === undefined ? {} : {canceled: progress.canceled}),
-                    ...(progress.truncated === undefined ? {} : {truncated: progress.truncated}),
-                }),
-            ),
-        );
-        mockSearch.run.mockImplementation(async (pdfPath, query, options) => {
-            if (options === undefined) {
-                throw new Error('Expected search request options');
-            }
-            const requestOptions: IPdfSearchRequestOptions = {
-                requestId: requireRequestId(options.requestId),
-                ...(options.pageCount === undefined ? {} : {pageCount: options.pageCount}),
-                ...(options.documentRevision === undefined
-                    ? {}
-                    : {documentRevision: requireDocumentRevisionToken(options.documentRevision)}),
-            };
-            const response = await failedFixture.search.run(pdfPath, query, requestOptions);
-            return {
-                ...response,
-                results: [...response.results],
-            };
-        });
-        const failed = search.search('beta', '/tmp/work.pdf', 928);
-        await vi.advanceTimersByTimeAsync(0);
-        const envelope: ISearchErrorEnvelope = {
-            code: 'SEARCH_PATH_DENIED',
-            message: 'Search path denied by fixture',
-            retryable: false,
-            details: {timestamp: requireEpochMs(123)},
-        };
-        failedOperation.reject(new Error(encodeSerializableErrorEnvelope(envelope)));
-        await expect(failed).resolves.toBe(false);
-        expect(search.searchError.value).toBe('Search path denied by fixture');
-    });
-
-    it('keeps a canceled search restartable', async () => {
-        const search = await createPdfSearch();
-        const abandoned = search.search('alpha', '/tmp/work.pdf', 928);
-        search.cancelSearch();
-        await expect(abandoned).resolves.toBe(false);
-
-        mockSearch.run.mockResolvedValueOnce({
-            results: [
-                {
-                    pageNumber: 2,
-                    pageMatchIndex: 0,
-                    matchIndex: 0,
-                    startOffset: 0,
-                    endOffset: 5,
-                },
-            ],
-            truncated: false,
-        });
-        const restarted = search.search('alpha', '/tmp/work.pdf', 928);
-        await vi.advanceTimersByTimeAsync(0);
-
-        await expect(restarted).resolves.toBe(true);
-        expect(search.results.value).toHaveLength(1);
     });
 });

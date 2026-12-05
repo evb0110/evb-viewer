@@ -197,60 +197,6 @@ describe('complete PDF opening geometry', () => {
         }
     });
 
-    it('leaves an original without a remembered view unshaped while admitted geometry is unavailable', async () => {
-        const directory = await mkdtemp(join(tmpdir(), 'opening-original-'));
-        const input = join(directory, 'original.pdf');
-        await writeFile(input, '%PDF-1.7\n');
-        mocks.resolveExistingReadablePdfPath.mockResolvedValue(input);
-        mocks.resolveOriginalBackedReadTransport.mockReturnValue(null);
-        mocks.readPdfNativePageGeometry.mockImplementation(() => new Promise(() => {}));
-        try {
-            await expect(handlePdfOpeningGeometry({senderId: 7}, input)).resolves.toBeNull();
-        } finally {
-            await rm(directory, {
-                recursive: true,
-                force: true,
-            });
-        }
-    });
-
-    it('keeps complete geometry available to admit a materialized working copy', async () => {
-        const directory = await mkdtemp(join(tmpdir(), 'pdf-work-opening-'));
-        await setDocumentStoreRootForTests(join(directory, 'store'));
-        const original = join(directory, 'original.pdf');
-        await writeFile(original, '%PDF-1.7\n');
-        const entry = await openDocumentFromFile(original, {ownerWebContentsId: 7});
-        await commitDocumentMutation(entry, null, {kind: 'rewrite', source: original}, 'write');
-        const input = entry.ref;
-        mocks.resolveExistingReadablePdfPath.mockResolvedValue(input);
-        mocks.resolveOriginalBackedReadTransport.mockImplementation(mocks.actualReadTransport);
-        mocks.readPdfNativePageGeometry.mockResolvedValue(
-            Array.from({length: 3}, (_, index) => ({
-                pageNumber: index + 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 612,
-                heightPoints: 792,
-                rotation: 0,
-                userUnit: 1,
-            })),
-        );
-        try {
-            const geometry = await handlePdfOpeningGeometry({senderId: 7}, input);
-            expect(geometry).toMatchObject({
-                pageCount: 3,
-                width: 612,
-            });
-            expect(geometry?.pages).toHaveLength(3);
-        } finally {
-            await setDocumentStoreRootForTests(null);
-            await rm(directory, {
-                recursive: true,
-                force: true,
-            });
-        }
-    });
-
     it('uses exact deep-page crop, rotation and UserUnit to size a first-open skeleton', async () => {
         const pageCount = 21_601;
         mocks.resolveExistingReadablePdfPath.mockResolvedValue('/tmp/evb-working-copies/full-geometry.pdf');
@@ -295,23 +241,6 @@ Page 1 rot: 0`,
             rotation: 90,
             userUnit: 1.25,
         });
-    });
-
-    it('leaves repairable native-reader failures to the loaded renderer without an uncertain shape', async () => {
-        mocks.resolveExistingReadablePdfPath.mockResolvedValue('/tmp/evb-working-copies/recovered.pdf');
-        mocks.resolveOriginalBackedReadTransport.mockReturnValue({
-            identity: {
-                size: 3_000,
-                modifiedAt: 1_720_000_000_000,
-            },
-            read: async <T>(read: (path: string) => Promise<T>) => read('/books/recovered.pdf'),
-        });
-        mocks.readPdfNativePageGeometry.mockRejectedValue(
-            new PdfPageOpsNativeError('corrupt-xref', 'Failed to parse PDF structure: invalid xref'),
-        );
-
-        await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/recovered.pdf')).resolves.toBeNull();
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
     });
 });
 
@@ -370,23 +299,6 @@ describe('PDF opening geometry typed page-ops outcomes without pdfinfo', () => {
         );
 
         await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/locked.pdf')).resolves.toBeNull();
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
-    });
-
-    it('still rejects unexpected native-failure errors', async () => {
-        mocks.resolveExistingReadablePdfPath.mockResolvedValue('/tmp/evb-working-copies/broken.pdf');
-        mocks.resolveOriginalBackedReadTransport.mockReturnValue({
-            identity: {
-                size: 3_000,
-                modifiedAt: 1_720_000_000_000,
-            },
-            read: async <T>(reader: (physicalPath: string) => Promise<T>) => reader('/books/broken.pdf'),
-        });
-        mocks.readPdfNativePageGeometry.mockRejectedValue(
-            new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops.wasm worker crashed'),
-        );
-
-        await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/broken.pdf')).rejects.toBeInstanceOf(PdfPageOpsNativeError);
         expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
     });
 });

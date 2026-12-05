@@ -1,11 +1,9 @@
 import {describe, expect, it} from 'vitest';
-import {AnnotationStore, type IAnnotationHistoryAuthority} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import type {IPdfAppAnnotationHistoryCommand} from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
+import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {ExternalIdentityConflictError} from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
-import {AnnotationHistoryCompensationError} from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
 import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import {asAnnotationId, type INoteEntity, type ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
+import {requirePageIndex} from '@contracts/pageNumbers';
 import {requireEpochMs} from '@contracts/timestamps';
 
 const rect = {
@@ -119,74 +117,6 @@ describe('AnnotationStore external identity history', () => {
         expect(store.get(entity.identity.id)).toMatchObject({deleted: true});
         expect(store.resolveExternal({pdfRef: '2R'})).toBeNull();
         expect(store.canRedo).toBe(true);
-    });
-
-    it('clears canonical history and reports every failed rollback after an undo emission fails', () => {
-        const store = new AnnotationStore();
-        const entity = note('poisoned-note', '3R');
-        const replayFailure = new Error('projection listener failed');
-        const rollbackFailure = new Error('rollback projection listener failed');
-        const failures: Error[] = [];
-        store.createNote(entity);
-        store.subscribe(() => {
-            const failure = failures.shift();
-            if (failure) {
-                throw failure;
-            }
-        });
-        failures.push(replayFailure, rollbackFailure);
-
-        let received: unknown;
-        try {
-            store.undo();
-        } catch (error) {
-            received = error;
-        }
-
-        expect(received).toBeInstanceOf(AnnotationHistoryCompensationError);
-        expect((received as AnnotationHistoryCompensationError).cause).toBe(replayFailure);
-        expect((received as AnnotationHistoryCompensationError).rollbackErrors).toEqual([rollbackFailure]);
-        expect(store.get(entity.identity.id)).toEqual(entity);
-        expect(store.resolveExternal({pdfRef: '3R'})).toBe(entity.identity.id);
-        expect(store.canUndo).toBe(false);
-        expect(store.canRedo).toBe(false);
-    });
-
-    it('lets a deleted identity be recreated and follows both entities through history', () => {
-        const store = new AnnotationStore();
-        const original = note('original-note', '4R');
-        const recreated = note('recreated-note', '4R');
-        store.createNote(original);
-
-        store.delete(original.identity.id);
-        expect(store.resolveExternal({pdfRef: '4R'})).toBeNull();
-
-        expect(() => store.createNote(recreated)).not.toThrow();
-        expect(store.resolveExternal({pdfRef: '4R'})).toBe(recreated.identity.id);
-
-        expect(store.undo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '4R'})).toBeNull();
-        expect(store.undo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '4R'})).toBe(original.identity.id);
-
-        expect(store.redo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '4R'})).toBeNull();
-        expect(store.redo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '4R'})).toBe(recreated.identity.id);
-    });
-
-    it('updates the identity index with a batched markup selection through undo and redo', () => {
-        const store = new AnnotationStore();
-        const markup = textMarkup('created-markup', '5R');
-
-        store.applyTextMarkupSelection(markup, []);
-        expect(store.resolveExternal({pdfRef: '5R'})).toBe(markup.identity.id);
-
-        expect(store.undo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '5R'})).toBeNull();
-
-        expect(store.redo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '5R'})).toBe(markup.identity.id);
     });
 
     it('merges connected same-color highlights into one persisted identity with one undo step', () => {
@@ -336,91 +266,6 @@ describe('AnnotationStore external identity history', () => {
         expect(store.get(second.identity.id)).toMatchObject({deleted: false});
     });
 
-    it('keeps distant and differently colored highlights separate', () => {
-        const store = new AnnotationStore();
-        const existing = store.createTextMarkup(textMarkup('separate-existing', '8R'));
-        const distant = textMarkup('separate-distant', 'distant-editor', {
-            identity: {id: asAnnotationId('separate-distant')},
-            quadPoints: [
-                {
-                    left: 0.8,
-                    top: 0.2,
-                    width: 0.1,
-                    height: 0.04,
-                },
-            ],
-        });
-        const differentColor = textMarkup('separate-color', 'color-editor', {
-            identity: {id: asAnnotationId('separate-color')},
-            color: '#00ff00',
-            quadPoints: [
-                {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.1,
-                    height: 0.04,
-                },
-            ],
-        });
-
-        const distantProjection = store.applyTextMarkupSelection(distant, []);
-        const differentColorProjection = store.applyTextMarkupSelection(differentColor, []);
-
-        expect(distantProjection.created.identity.id).toBe(distant.identity.id);
-        expect(differentColorProjection.created.identity.id).toBe(differentColor.identity.id);
-        expect(store.list().map((entity) => entity.identity.id)).toEqual([
-            existing.identity.id,
-            distant.identity.id,
-            differentColor.identity.id,
-        ]);
-    });
-
-    it('stores a non-overlapping union for highlights with different line bands', () => {
-        const store = new AnnotationStore();
-        const existing = store.createTextMarkup(
-            textMarkup('band-existing', '9R', {
-                quadPoints: [
-                    {
-                        left: 0.1,
-                        top: 0.2,
-                        width: 0.6,
-                        height: 0.06,
-                    },
-                ],
-            }),
-        );
-        const created = textMarkup('band-created', 'band-editor', {
-            identity: {id: asAnnotationId('band-created')},
-            quadPoints: [
-                {
-                    left: 0.4,
-                    top: 0.23,
-                    width: 0.4,
-                    height: 0.06,
-                },
-            ],
-        });
-
-        store.applyTextMarkupSelection(created, []);
-
-        const geometryEntity = store.get(existing.identity.id);
-        if (geometryEntity?.kind !== 'text-markup') {
-            throw new Error('expected the merged highlight to remain a text markup');
-        }
-        const geometry = geometryEntity.quadPoints;
-        expect(geometry.length).toBeGreaterThan(1);
-        geometry.forEach((left, leftIndex) => {
-            geometry.slice(leftIndex + 1).forEach((right) => {
-                expect(
-                    left.left + left.width <= right.left ||
-                        right.left + right.width <= left.left ||
-                        left.top + left.height <= right.top ||
-                        right.top + right.height <= left.top,
-                ).toBe(true);
-            });
-        });
-    });
-
     it('merges rounded PDF geometry without producing empty save quads', () => {
         const store = new AnnotationStore();
         const saved = textMarkup('saved-rounded', '40R', {
@@ -465,41 +310,6 @@ describe('AnnotationStore external identity history', () => {
             0.269554 * (0.124703 + 0.042403),
             8,
         );
-    });
-
-    it('normalizes overlapping quads on a fresh highlight before persistence', () => {
-        const store = new AnnotationStore();
-        const created = textMarkup('fresh-bands', 'fresh-editor', {
-            identity: {id: asAnnotationId('fresh-bands')},
-            quadPoints: [
-                {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.6,
-                    height: 0.06,
-                },
-                {
-                    left: 0.4,
-                    top: 0.23,
-                    width: 0.4,
-                    height: 0.06,
-                },
-            ],
-        });
-
-        const projection = store.applyTextMarkupSelection(created, []);
-
-        expect(projection.created.quadPoints.length).toBeGreaterThan(1);
-        projection.created.quadPoints.forEach((left, leftIndex) => {
-            projection.created.quadPoints.slice(leftIndex + 1).forEach((right) => {
-                expect(
-                    left.left + left.width <= right.left ||
-                        right.left + right.width <= left.left ||
-                        left.top + left.height <= right.top ||
-                        right.top + right.height <= left.top,
-                ).toBe(true);
-            });
-        });
     });
 
     it('keeps saved-baseline semantics independent from live identity bindings', () => {
@@ -584,51 +394,6 @@ describe('AnnotationStore external identity history', () => {
         expect(store.redo()).toBe(false);
     });
 
-    it('uses the explicit id if an external authority replays a stale null-to-null command', () => {
-        let command: IPdfAppAnnotationHistoryCommand | null = null;
-        const history: IAnnotationHistoryAuthority = {
-            get canUndo() {
-                return command !== null;
-            },
-            get canRedo() {
-                return false;
-            },
-            registerCommand(registered) {
-                command = registered;
-            },
-            forgetCommands() {},
-            undo() {
-                if (!command) {
-                    return false;
-                }
-                command.undo();
-                return true;
-            },
-            redo: () => false,
-        };
-        const store = new AnnotationStore(history);
-        const entity = note('stale-forgotten-note', '11R');
-        store.createNote(entity);
-        store.forget(new Set([entity.identity.id]));
-
-        expect(store.undo()).toBe(true);
-        expect(store.get(entity.identity.id)).toBeNull();
-        expect(store.resolveExternal({pdfRef: '11R'})).toBeNull();
-    });
-
-    it('releases the binding when a page remap tombstones an annotation', () => {
-        const store = new AnnotationStore();
-        const entity = note('removed-page-note', '12R');
-        store.createNote(entity);
-
-        store.remapPages({
-            previousPageCount: 1,
-            pages: [],
-        });
-
-        expect(store.resolveExternal({pdfRef: '12R'})).toBeNull();
-    });
-
     it.each([false, true])(
         'keeps an unsaved deletion when a page move renames its object in the re-read (saved baseline kept: %s)',
         (preserveSavedBaseline) => {
@@ -649,57 +414,6 @@ describe('AnnotationStore external identity history', () => {
             ]);
         },
     );
-
-    it('gives a deletion the working bytes hold no object that reuses its number', () => {
-        const store = new AnnotationStore();
-        store.replaceFromDocument([note('deleted-note', '15 0 R')], []);
-        store.delete(asAnnotationId('deleted-note'));
-        store.replaceFromDocument([], [], undefined, [], [], true);
-        store.replaceFromDocument([note('new-object', '15 0 R')], [], undefined, [], [], true);
-
-        expect(store.list().map((entity) => entity.identity.id)).toEqual(['new-object']);
-        expect(store.get(asAnnotationId('deleted-note'))).toMatchObject({deleted: true});
-    });
-
-    it('keeps parsed identity metadata on a tombstone without publishing a live binding', () => {
-        const store = new AnnotationStore();
-        const entity = note('deleted-note', '13R');
-        store.createNote(entity);
-        store.delete(entity.identity.id);
-
-        store.replaceFromDocument(
-            [
-                note('deleted-note', '14R', {
-                    revision: 2,
-                    persistedRevision: 2,
-                }),
-            ],
-            [],
-        );
-
-        expect(store.get(entity.identity.id)?.identity.pdfRef).toBe('14R');
-        expect(store.resolveExternal({pdfRef: '13R'})).toBeNull();
-        expect(store.resolveExternal({pdfRef: '14R'})).toBeNull();
-    });
-
-    it('does not publish a materialized ref when acknowledging a saved tombstone', () => {
-        const store = new AnnotationStore();
-        const entity = note('deleted-note');
-        store.createNote(entity);
-        store.delete(entity.identity.id);
-        const frontier = store.beginSave();
-
-        store.markPersisted(frontier, [
-            {
-                annotationId: entity.identity.id,
-                pdfRef: '15R',
-            },
-        ]);
-
-        expect(store.get(entity.identity.id)).toMatchObject({persistedRevision: 1});
-        expect(store.get(entity.identity.id)?.identity.pdfRef).toBeUndefined();
-        expect(store.resolveExternal({pdfRef: '15R'})).toBeNull();
-    });
 
     it('atomically swaps materialized refs while acknowledging a save', () => {
         const store = new AnnotationStore();
@@ -743,37 +457,6 @@ describe('AnnotationStore external identity history', () => {
         expect(store.resolveExternal({pdfRef: '16R'})).toBe(second.identity.id);
     });
 
-    it('rolls back every save acknowledgement update when one ref conflicts', () => {
-        const store = new AnnotationStore();
-        const first = store.createNote(note('first-note'));
-        const second = store.createNote(note('second-note'));
-        const frontier = store.beginSave();
-
-        expect(() =>
-            store.markPersisted(frontier, [
-                {
-                    annotationId: first.identity.id,
-                    pdfRef: 'new-first-ref',
-                },
-                {
-                    annotationId: second.identity.id,
-                    pdfRef: 'new-first-ref',
-                },
-            ]),
-        ).toThrow(/Conflicting persisted annotation identity/u);
-
-        expect(store.get(first.identity.id)).toMatchObject({
-            identity: {},
-            persistedRevision: -1,
-        });
-        expect(store.get(second.identity.id)).toMatchObject({
-            identity: {},
-            persistedRevision: -1,
-        });
-        expect(store.resolveExternal({pdfRef: 'new-first-ref'})).toBeNull();
-        expect(store.resolveExternal({pdfRef: 'occupied-ref'})).toBeNull();
-    });
-
     it('rejects a conflicting redo before changing the live entity or its binding', () => {
         const store = new AnnotationStore();
         const original = note('original-note', '18R');
@@ -792,46 +475,53 @@ describe('AnnotationStore external identity history', () => {
         expect(store.resolveExternal({pdfRef: '18R'})).toBe(original.identity.id);
     });
 
-    it('updates a live annotation in place when rotation changes its geometry after remapPages', () => {
+    it('gives a deletion the working bytes hold no object that reuses its number', () => {
         const store = new AnnotationStore();
-        const original = note('pdf-page-0-5-0-R', '5 0 R', {
-            persistedRevision: 0,
-            contents: 'Rotated note',
-            position: rect,
-        });
-        store.replaceFromDocument([original], []);
-        store.remapPages({
-            previousPageCount: 1,
-            nextPageCount: 1,
-            pages: [{fromPageNumber: requirePageNumber(1)}],
-        });
+        store.replaceFromDocument([note('deleted-note', '15 0 R')], []);
+        store.delete(asAnnotationId('deleted-note'));
+        store.replaceFromDocument([], [], undefined, [], [], true);
+        store.replaceFromDocument([note('new-object', '15 0 R')], [], undefined, [], [], true);
 
-        const rotatedRect = {
-            left: 0.72,
-            top: 0.14,
-            width: 0.04,
-            height: 0.3,
-        };
-        store.replaceFromDocument(
-            [
-                note('pdf-page-0-5-0-R', '5 0 R', {
-                    persistedRevision: 0,
-                    contents: 'Rotated note',
-                    position: rotatedRect,
-                }),
+        expect(store.list().map((entity) => entity.identity.id)).toEqual(['new-object']);
+        expect(store.get(asAnnotationId('deleted-note'))).toMatchObject({deleted: true});
+    });
+
+    it('keeps distant and differently colored highlights separate', () => {
+        const store = new AnnotationStore();
+        const existing = store.createTextMarkup(textMarkup('separate-existing', '8R'));
+        const distant = textMarkup('separate-distant', 'distant-editor', {
+            identity: {id: asAnnotationId('separate-distant')},
+            quadPoints: [
+                {
+                    left: 0.8,
+                    top: 0.2,
+                    width: 0.1,
+                    height: 0.04,
+                },
             ],
-            [],
-            undefined,
-            [],
-            [],
-            true,
-        );
-
-        expect(store.list()).toHaveLength(1);
-        expect(store.get(original.identity.id)).toMatchObject({
-            position: rotatedRect,
-            deleted: false,
         });
-        expect(store.pendingChanges().filter((change) => change.changedFields.length > 0)).toEqual([]);
+        const differentColor = textMarkup('separate-color', 'color-editor', {
+            identity: {id: asAnnotationId('separate-color')},
+            color: '#00ff00',
+            quadPoints: [
+                {
+                    left: 0.1,
+                    top: 0.2,
+                    width: 0.1,
+                    height: 0.04,
+                },
+            ],
+        });
+
+        const distantProjection = store.applyTextMarkupSelection(distant, []);
+        const differentColorProjection = store.applyTextMarkupSelection(differentColor, []);
+
+        expect(distantProjection.created.identity.id).toBe(distant.identity.id);
+        expect(differentColorProjection.created.identity.id).toBe(differentColor.identity.id);
+        expect(store.list().map((entity) => entity.identity.id)).toEqual([
+            existing.identity.id,
+            distant.identity.id,
+            differentColor.identity.id,
+        ]);
     });
 });

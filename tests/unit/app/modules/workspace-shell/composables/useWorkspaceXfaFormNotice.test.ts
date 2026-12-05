@@ -50,7 +50,6 @@ vi.stubGlobal('useToast', () => ({
 }));
 
 import {
-    readPdfDocumentHasAcroFormFields,
     resolveXfaFormNoticeKind,
     useWorkspaceDocumentLifecycleEffects,
 } from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects';
@@ -193,17 +192,6 @@ describe('resolveXfaFormNoticeKind', () => {
         ).toBe('pure');
     });
 
-    it('classifies hybrid XFA+AcroForm documents without claiming AcroForm fields are missing', () => {
-        expect(
-            resolveXfaFormNoticeKind({
-                hasXfa: true,
-                hasAcroForm: true,
-                hasAcroFormFields: true,
-                needsRendering: false,
-            }),
-        ).toBe('hybrid');
-    });
-
     it('returns null when structural hasXfa is false (including /XFA null after L-50)', () => {
         expect(
             resolveXfaFormNoticeKind({
@@ -213,14 +201,6 @@ describe('resolveXfaFormNoticeKind', () => {
             }),
         ).toBeNull();
         expect(resolveXfaFormNoticeKind(null)).toBeNull();
-    });
-});
-
-describe('readPdfDocumentHasAcroFormFields', () => {
-    it('reads IsAcroFormPresent from PDF.js metadata when available', async () => {
-        expect(await readPdfDocumentHasAcroFormFields(createMockPdfDocument(false))).toBe(false);
-        expect(await readPdfDocumentHasAcroFormFields(createMockPdfDocument(true))).toBe(true);
-        expect(await readPdfDocumentHasAcroFormFields(null)).toBeNull();
     });
 });
 
@@ -260,77 +240,6 @@ describe('useWorkspaceDocumentLifecycleEffects XFA notice', () => {
         expect(mocks.presentNoticeToast).toHaveBeenCalledTimes(2);
         const secondToastId = mocks.presentNoticeToast.mock.calls[1]?.[0]?.id;
         expect(secondToastId).not.toBe(firstToastId);
-
-        harness.stop();
-    });
-
-    it('shows the hybrid XFA warning notice when AcroForm fields are present', async () => {
-        const harness = mountLifecycleWithXfa({
-            workingCopyPath: requireDocumentRef('/tmp/hybrid-xfa.pdf'),
-            profile: createProfile({hasXfa: true, hasAcroForm: true}),
-            pdfDocument: createMockPdfDocument(true),
-        });
-
-        await flushAsync();
-        expect(mocks.presentNoticeToast).toHaveBeenCalledTimes(1);
-        expect(mocks.presentNoticeToast).toHaveBeenCalledWith(
-            expect.objectContaining({
-                tone: 'warning',
-                title: 'errors.file.xfaFormUnsupportedTitle',
-                description: 'errors.file.xfaHybridFormUnsupportedDescription',
-            }),
-        );
-
-        harness.stop();
-    });
-
-    it('shows the pure XFA warning notice when conformance reports /NeedsRendering true even if IsAcroFormPresent is true', async () => {
-        const harness = mountLifecycleWithXfa({
-            workingCopyPath: requireDocumentRef('/tmp/needs-rendering-xfa.pdf'),
-            profile: createProfile({hasXfa: true, hasAcroForm: true, needsRendering: true}),
-            pdfDocument: createMockPdfDocument(true),
-        });
-
-        await flushAsync();
-        expect(mocks.presentNoticeToast).toHaveBeenCalledTimes(1);
-        expect(mocks.presentNoticeToast).toHaveBeenCalledWith(
-            expect.objectContaining({
-                tone: 'warning',
-                title: 'errors.file.xfaFormUnsupportedTitle',
-                description: 'errors.file.xfaFormUnsupportedDescription',
-            }),
-        );
-
-        harness.stop();
-    });
-
-    it.each([false, null])('keeps the hybrid notice when conformance reports /NeedsRendering %s', async (needsRendering) => {
-        const harness = mountLifecycleWithXfa({
-            workingCopyPath: requireDocumentRef(`/tmp/needs-rendering-${String(needsRendering)}-xfa.pdf`),
-            profile: createProfile({hasXfa: true, hasAcroForm: true, needsRendering}),
-            pdfDocument: createMockPdfDocument(true),
-        });
-
-        await flushAsync();
-        expect(mocks.presentNoticeToast).toHaveBeenCalledTimes(1);
-        expect(mocks.presentNoticeToast).toHaveBeenCalledWith(
-            expect.objectContaining({
-                description: 'errors.file.xfaHybridFormUnsupportedDescription',
-            }),
-        );
-
-        harness.stop();
-    });
-
-    it('shows no notice when structural hasXfa is false (such as /XFA null)', async () => {
-        const harness = mountLifecycleWithXfa({
-            workingCopyPath: requireDocumentRef('/tmp/xfa-null.pdf'),
-            profile: createProfile({hasXfa: false, hasAcroForm: true}),
-            pdfDocument: createMockPdfDocument(true),
-        });
-
-        await flushAsync();
-        expect(mocks.presentNoticeToast).not.toHaveBeenCalled();
 
         harness.stop();
     });

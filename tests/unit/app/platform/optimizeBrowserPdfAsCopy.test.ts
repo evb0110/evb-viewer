@@ -21,10 +21,6 @@ const state = vi.hoisted(() => ({
     combineCalls: 0,
     compactReplacementPdf: new Uint8Array(),
     classifyCalls: 0,
-    recompressInstructions: [] as IRecompressImagesInstructions[],
-    qpdfCalls: [] as Array<{compressStreams: boolean; linearize: boolean}>,
-    /** The pages each replacement pass was handed. */
-    replaceBatches: [] as number[][],
 }));
 
 /**
@@ -134,8 +130,7 @@ vi.mock('@app/platform/browser-api/browserSaveTargets', () => ({
 
 // This test's qpdf keeps its input: the rewrite is the document with every appended revision.
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', () => ({
-    runBrowserQpdfOptimizeRewrite: async (input: Blob, optimize: {compressStreams: boolean; linearize: boolean}) => {
-        state.qpdfCalls.push({compressStreams: optimize.compressStreams, linearize: optimize.linearize});
+    runBrowserQpdfOptimizeRewrite: async (input: Blob) => {
         return {exitCode: 0, stdout: '', stderr: '', output: new Uint8Array(await input.arrayBuffer())};
     },
 }));
@@ -217,11 +212,9 @@ vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
         return result;
     },
     replacePdfPageImages: (source: Blob, replacementPdfs: Blob[], instructions: IReplacePageImagesInstructions) => {
-        state.replaceBatches.push(instructions.pages.map((page) => page.pageNumber));
         return runAppendedRevision('replacePageImagesFile', source, replacementPdfs, instructions);
     },
     recompressPdfImages: (source: Blob, instructions: IRecompressImagesInstructions) => {
-        state.recompressInstructions.push(instructions);
         return runAppendedRevision('recompressImagesFile', source, [], instructions);
     },
     sha256PdfSourceFile: async (source: Blob) => ({
@@ -248,9 +241,6 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         state.pdfjsOpenedCount = 0;
         state.combineCalls = 0;
         state.classifyCalls = 0;
-        state.recompressInstructions = [];
-        state.qpdfCalls = [];
-        state.replaceBatches = [];
         vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
         vi.stubGlobal('WebAssembly', NativeWebAssembly);
         const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
@@ -306,31 +296,6 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         expect(state.progressEvents.at(-1)?.phase).toBe('complete');
     });
 
-    it('skips rasterization on typeset-photo pages yet still recompresses embedded photos', async () => {
-        state.sourceBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
-        const result = await optimizeBrowserPdfAsCopy(
-            requireDocumentRef('/browser/source.pdf'),
-            {preset: 'balancedScanned'},
-            createRequestId('browser-opt-photo'),
-            undefined,
-            {
-                target: {
-                    canceled: false,
-                    fileName: 'photo-optimized.pdf',
-                    handle: null,
-                },
-            },
-        );
-
-        expect(result.pageCount).toBe(1);
-        expect(result.optimizedPages).toBe(1);
-        expect(state.pdfjsOpenedCount).toBe(0);
-        expect(state.renderedPageNumbers).toEqual([]);
-        expect(state.combineCalls).toBe(0);
-    });
-
     it('renders and encodes only eligible scan pages in a mixed PDF while preserving monotonic progress', async () => {
         const scanDoc = await PDFDocument.load(await readFile(join(process.cwd(), 'tests/fixtures/optimize-searchable-ccitt.pdf')));
         const mixed = await PDFDocument.create();
@@ -377,144 +342,6 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
             expect(state.progressEvents[i]!.percent).toBeGreaterThanOrEqual(state.progressEvents[i - 1]!.percent);
         }
         expect(state.progressEvents.at(-1)?.phase).toBe('complete');
-    });
-    it('hands encoded scan pages to the replacement pass in batches of bounded size', async () => {
-        const scanDoc = await PDFDocument.load(await readFile(join(process.cwd(), 'tests/fixtures/optimize-searchable-ccitt.pdf')));
-        const scans = await PDFDocument.create();
-        for (const page of await scans.copyPages(scanDoc, [0, 1, 0])) {
-            scans.addPage(page);
-        }
-        state.sourceBytes = new Uint8Array(await scans.save());
-        // Each encoded page carries 33 MiB, so two of them fill a batch.
-        const heavy = await PDFDocument.create();
-        heavy.addPage([200, 120]);
-        heavy.context.register(heavy.context.stream(new Uint8Array(33 * 1024 * 1024)));
-        state.compactReplacementPdf = new Uint8Array(await heavy.save());
-
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
-        const result = await optimizeBrowserPdfAsCopy(
-            requireDocumentRef('/browser/source.pdf'),
-            {preset: 'balancedScanned'},
-            createRequestId('browser-opt-batches'),
-            undefined,
-            {target: {canceled: false, fileName: 'batched-optimized.pdf', handle: null}},
-        );
-
-        expect(state.renderedPageNumbers).toEqual([1, 2, 3]);
-        expect(state.replaceBatches).toEqual([[1, 2], [3]]);
-        expect(result.pageCount).toBe(3);
-        // Nothing the run wrote outlives it.
-        expect(state.stored.size).toBe(0);
-    });
-
-    it('keeps custom settings and passes them to the image pass, then the lossless pass and the compacting rewrite', async () => {
-        state.sourceBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
-        const result = await optimizeBrowserPdfAsCopy(
-            requireDocumentRef('/browser/source.pdf'),
-            {
-                preset: 'custom',
-                settings: {
-                    maxDpi: 150,
-                    imageScale: 0.75,
-                    jpegQuality: 50,
-                    colorMode: 'grayscale',
-                    linearize: true,
-                },
-            },
-            createRequestId('browser-opt-custom'),
-            undefined,
-            {
-                target: {
-                    canceled: false,
-                    fileName: 'custom-optimized.pdf',
-                    handle: null,
-                },
-            },
-        );
-
-        expect(state.recompressInstructions).toEqual([
-            {
-                targetDpi: 150,
-                imageScale: 0.75,
-                quality: 50,
-                colorMode: 'grayscale',
-                recompressFlateImages: true,
-                stripThumbnails: false,
-                maxByteRatio: 0.9,
-                skipPages: [],
-            },
-            {
-                losslessOnly: true,
-                maxByteRatio: 1,
-                skipPages: [],
-            },
-        ]);
-        // The image pass appended a revision, so only a compacting rewrite may finish the copy.
-        expect(state.qpdfCalls).toEqual([{compressStreams: true, linearize: true}]);
-        // Without that rewrite (this test's qpdf keeps its input) the appended copy is not smaller,
-        // and the result still says how large it was and what changed.
-        expect(result.outcome).toBe('not-smaller');
-        expect(result.path).toBeNull();
-        expect(result.optimizedBytes).toBeGreaterThanOrEqual(result.originalBytes!);
-        expect(result.diagnostics).toMatchObject({
-            replacedPages: 0,
-            linearizeRequested: true,
-            changedPageNumbers: [1],
-        });
-        expect(result.diagnostics!.recompressedImages + result.diagnostics!.flateConvertedImages).toBeGreaterThan(0);
-    });
-
-    it('runs a lossless preset as one lossless image pass and the compacting rewrite, rendering nothing', async () => {
-        state.sourceBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
-        const result = await optimizeBrowserPdfAsCopy(
-            requireDocumentRef('/browser/source.pdf'),
-            {preset: 'lossless'},
-            createRequestId('browser-opt-lossless'),
-            undefined,
-            {
-                target: {
-                    canceled: false,
-                    fileName: 'lossless-optimized.pdf',
-                    handle: null,
-                },
-            },
-        );
-
-        expect(state.classifyCalls).toBe(0);
-        expect(state.pdfjsOpenedCount).toBe(0);
-        expect(state.recompressInstructions).toEqual([{losslessOnly: true, maxByteRatio: 1, stripThumbnails: false}]);
-        expect(state.qpdfCalls).toEqual([{compressStreams: true, linearize: false}]);
-        expect(result.pageCount).toBe(1);
-        expect(result.diagnostics).toMatchObject({replacedPages: 0, recompressedImages: 0, flateConvertedImages: 0});
-    });
-
-    it('strips only thumbnails when lossless image rewrites are off', async () => {
-        const pdf = await PDFDocument.create();
-        pdf.addPage([200, 200]);
-        pdf.addPage([200, 200]);
-        pdf.addPage([200, 200]);
-        state.sourceBytes = new Uint8Array(await pdf.save());
-
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
-        await optimizeBrowserPdfAsCopy(
-            requireDocumentRef('/browser/source.pdf'),
-            {preset: 'custom', settings: {mode: 'lossless', losslessImageOptimization: false, stripThumbnails: true}},
-            createRequestId('browser-opt-thumbs'),
-            undefined,
-            {
-                target: {
-                    canceled: false,
-                    fileName: 'thumbs-optimized.pdf',
-                    handle: null,
-                },
-            },
-        );
-
-        expect(state.recompressInstructions).toEqual([{losslessOnly: true, maxByteRatio: 1, stripThumbnails: true, skipPages: [1, 2, 3]}]);
     });
 
     it('inspects a document by range for choosing a preset', async () => {

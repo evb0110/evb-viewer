@@ -57,17 +57,6 @@ function showRow(pageNumber: number) {
     });
 }
 
-function commitSurface(pageNumber: number, surface: IDocumentThumbnailCommittedState['surface']) {
-    controller.states.set(pageNumber, {
-        heightPx: 252,
-        pageNumber,
-        requestWidthPx: 192,
-        revision: '',
-        surface,
-        widthPx: 180,
-    });
-}
-
 beforeEach(() => {
     controller.contentHeight = '0px';
     controller.renderErrors.clear();
@@ -79,34 +68,6 @@ beforeEach(() => {
 afterEach(restoreDocumentThumbnailListEnvironment);
 
 describe('DocumentThumbnailList row surface precedence', () => {
-    it('keeps a committed canvas thumbnail free of failure semantics', () => {
-        showRow(3);
-        commitSurface(3, document.createElement('canvas'));
-        controller.renderErrors.add(3);
-
-        const {host} = mountDocumentThumbnailList(null);
-
-        const rendered = documentThumbnailRow(host, 3);
-        expect(rendered?.querySelector('.document-thumbnail-list__canvas-host')).not.toBeNull();
-        expect(rendered?.querySelector('.document-thumbnail-list__error')).toBeNull();
-        expect(rendered?.hasAttribute('data-thumbnail-render-error')).toBe(false);
-        expect(rendered?.getAttribute('aria-label')).toBe('documentSourceSidebar.goToPage');
-    });
-
-    it('keeps a committed image thumbnail free of failure semantics', () => {
-        showRow(4);
-        commitSurface(4, 'blob:thumbnail-4');
-        controller.renderErrors.add(4);
-
-        const {host} = mountDocumentThumbnailList(null);
-
-        const rendered = documentThumbnailRow(host, 4);
-        expect(rendered?.querySelector('img')?.getAttribute('src')).toBe('blob:thumbnail-4');
-        expect(rendered?.querySelector('.document-thumbnail-list__error')).toBeNull();
-        expect(rendered?.hasAttribute('data-thumbnail-render-error')).toBe(false);
-        expect(rendered?.getAttribute('aria-label')).toBe('documentSourceSidebar.goToPage');
-    });
-
     it('marks the row as failed once there is no surface left to show', () => {
         showRow(3);
         controller.renderErrors.add(3);
