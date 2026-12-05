@@ -460,20 +460,9 @@ export default {
         cancelRefused: 'Não foi possível cancelar a limpeza. Tente novamente.',
         canceled: 'A limpeza de digitalização foi cancelada.',
         failed: 'Falha na limpeza de digitalização.',
-        progressPhases: {
-            label: 'Fases da limpeza',
-            analyze: 'Analisar páginas',
-            clean: 'Limpar páginas',
-            finish: 'Concluir PDF',
-        },
         activity: {
             title: 'Progresso da limpeza da digitalização',
             showDetails: 'Mostrar detalhes do progresso. {status}',
-            phase: {
-                analyze: 'Analisar',
-                clean: 'Limpar',
-                finish: 'Concluir',
-            },
             step: {
                 read: 'Ler imagens das páginas',
                 detect: 'Detectar layout da página',
@@ -522,7 +511,8 @@ export default {
                 render: 'Renderizando página limpa',
                 encode: 'Codificando saída',
             },
-            runStartsLater: 'Começa quando você clicar em Limpar',
+            cleanupQueued: 'Limpeza na fila',
+            cleanupQueuedHint: 'A limpeza está na fila e vai começar quando a análise terminar.',
             rechecked: '{count} verificadas de novo',
             etaSeconds: 'faltam cerca de {seconds} s',
             etaMinutes: 'faltam cerca de {minutes} min',

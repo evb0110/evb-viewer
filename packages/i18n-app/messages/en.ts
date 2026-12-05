@@ -1063,20 +1063,9 @@ export default {
         cancelRefused: 'Cleanup could not be canceled. Try again.',
         canceled: 'Scan cleanup was canceled.',
         failed: 'Scan cleanup failed.',
-        progressPhases: {
-            label: 'Cleanup phases',
-            analyze: 'Analyze pages',
-            clean: 'Clean pages',
-            finish: 'Finish PDF',
-        },
         activity: {
             title: 'Scan cleanup progress',
             showDetails: 'Show progress details. {status}',
-            phase: {
-                analyze: 'Analyze',
-                clean: 'Clean',
-                finish: 'Finish',
-            },
             step: {
                 read: 'Read page images',
                 detect: 'Detect page layout',
@@ -1125,7 +1114,8 @@ export default {
                 render: 'Rendering cleaned page',
                 encode: 'Encoding output',
             },
-            runStartsLater: 'Starts when you click Clean up',
+            cleanupQueued: 'Cleanup queued',
+            cleanupQueuedHint: 'Cleanup is queued and will start when analysis finishes.',
             rechecked: '{count} re-checked',
             etaSeconds: 'about {seconds} s left',
             etaMinutes: 'about {minutes} min left',

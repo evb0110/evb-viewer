@@ -466,20 +466,9 @@ export default {
         cancelRefused: 'Die Bereinigung konnte nicht abgebrochen werden. Versuchen Sie es erneut.',
         canceled: 'Die Scanbereinigung wurde abgebrochen.',
         failed: 'Die Scanbereinigung ist fehlgeschlagen.',
-        progressPhases: {
-            label: 'Bereinigungsphasen',
-            analyze: 'Seiten analysieren',
-            clean: 'Seiten bereinigen',
-            finish: 'PDF fertigstellen',
-        },
         activity: {
             title: 'Fortschritt der Scan-Bereinigung',
             showDetails: 'Fortschrittsdetails anzeigen. {status}',
-            phase: {
-                analyze: 'Analyse',
-                clean: 'Bereinigung',
-                finish: 'Abschluss',
-            },
             step: {
                 read: 'Seitenbilder lesen',
                 detect: 'Seitenlayout erkennen',
@@ -528,7 +517,8 @@ export default {
                 render: 'Bereinigte Seite wird gerendert',
                 encode: 'Ausgabe wird kodiert',
             },
-            runStartsLater: 'Beginnt, wenn Sie auf Bereinigen klicken',
+            cleanupQueued: 'Bereinigung eingeplant',
+            cleanupQueuedHint: 'Die Bereinigung ist eingeplant und beginnt, sobald die Analyse abgeschlossen ist.',
             rechecked: '{count} erneut geprüft',
             etaSeconds: 'noch etwa {seconds} s',
             etaMinutes: 'noch etwa {minutes} min',

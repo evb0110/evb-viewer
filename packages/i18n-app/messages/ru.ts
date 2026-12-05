@@ -1082,20 +1082,9 @@ export default {
         cancelRefused: 'Не удалось отменить очистку. Повторите попытку.',
         canceled: 'Очистка скана отменена.',
         failed: 'Не удалось очистить скан.',
-        progressPhases: {
-            label: 'Этапы очистки',
-            analyze: 'Анализ страниц',
-            clean: 'Очистка страниц',
-            finish: 'Завершение PDF',
-        },
         activity: {
             title: 'Ход очистки скана',
             showDetails: 'Показать подробности. {status}',
-            phase: {
-                analyze: 'Анализ',
-                clean: 'Очистка',
-                finish: 'Завершение',
-            },
             step: {
                 read: 'Чтение изображений страниц',
                 detect: 'Определение разметки',
@@ -1144,7 +1133,8 @@ export default {
                 render: 'Отрисовка очищенной страницы',
                 encode: 'Кодирование результата',
             },
-            runStartsLater: 'Начнётся после нажатия «Очистить»',
+            cleanupQueued: 'Очистка в очереди',
+            cleanupQueuedHint: 'Очистка в очереди и начнётся после завершения анализа.',
             rechecked: 'перепроверено: {count}',
             etaSeconds: 'осталось около {seconds} с',
             etaMinutes: 'осталось около {minutes} мин',

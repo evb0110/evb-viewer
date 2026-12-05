@@ -425,10 +425,6 @@ const translations: Record<string, string> = {
     'scanCleanup.pages.resetConfirm': 'Reset all page overrides?',
     'scanCleanup.pages.resetConfirmBody': 'Clear overrides',
     'scanCleanup.pages.resetAction': 'Reset',
-    'scanCleanup.progressPhases.label': 'Cleanup phases',
-    'scanCleanup.progressPhases.analyze': 'Analyze pages',
-    'scanCleanup.progressPhases.clean': 'Clean pages',
-    'scanCleanup.progressPhases.finish': 'Finish PDF',
     'scanCleanup.cancel': 'Cancel cleanup',
     'scanCleanup.canceling': 'Canceling…',
     'scanCleanup.finishing': 'Finishing…',
@@ -2873,7 +2869,7 @@ describe('Scan cleanup components', () => {
 
     it('reserves only the counter width in the run meter while a run waits for detection', () => {
         // Regression: the meter's count slot was sized to the whole pre-analysis
-        // sentence, which overflowed the meter and ellipsized the phase label
+        // sentence, which overflowed the meter and ellipsized the step name
         // although the visible line is short.
         workspaceSession.value = createWorkspaceEntrySession({
             detectionPending: ref(true),
@@ -2902,8 +2898,8 @@ describe('Scan cleanup components', () => {
         const meter = harness.host.querySelector(SCAN_CLEANUP_RUN_METER_SELECTOR);
         const count = meter?.querySelector('.scan-cleanup-activity-count');
 
-        expect(meter?.querySelector('.scan-cleanup-activity-phase')?.textContent).toBe('Analyze');
         expect(meter?.querySelector('.scan-cleanup-activity-detail')?.textContent).toBe('Detecting page layout');
+        expect(meter?.querySelector('.scan-cleanup-activity-queued')?.textContent).toContain('Cleanup queued');
         expect(count?.querySelector('.scan-cleanup-stable-width-value')?.textContent).toBe('1 of 158 pages');
         expect(count?.querySelector('.scan-cleanup-stable-width-sizer')?.textContent).toBe('158 of 158 pages');
     });
@@ -3118,6 +3114,12 @@ describe('Scan cleanup components', () => {
             completedUnits: 0,
             totalUnits: 12,
         });
+        const detectionJobProgress = ref<TScanCleanupProgress>({
+            stage: 'detecting',
+            completedUnits: 0,
+            totalUnits: 12,
+            percent: 0,
+        });
         const selectedPages = ref<ReadonlySet<number>>(new Set([7]));
         const previewPage = ref(7);
         const viewMode = ref<'original' | 'cleaned'>('cleaned');
@@ -3166,6 +3168,7 @@ describe('Scan cleanup components', () => {
             detectionError: ref(''),
             detectionPending: isDetecting,
             detectionProgress,
+            detectionJobProgress,
             inlineError: ref(''),
             isDetecting,
             isRunning,
@@ -3455,21 +3458,16 @@ describe('Scan cleanup components', () => {
         state.running = true;
         await nextTick();
         const meter = harness.host.querySelector(SCAN_CLEANUP_RUN_METER_SELECTOR);
-        expect(meter?.querySelector('.scan-cleanup-activity-phase')?.textContent).toBe('Clean');
-        expect(meter?.textContent).toContain('Cleaning pages');
+        expect(meter?.querySelector('.scan-cleanup-activity-detail')?.textContent).toBe('Cleaning pages');
+        expect(meter?.querySelector('.scan-cleanup-activity-queued')).toBeNull();
         expect(meter?.textContent).toContain('51 of 120 pages');
         expect(meter?.textContent).not.toContain('42%');
         const progressbar = meter?.querySelector('[role="progressbar"]');
         expect(progressbar?.getAttribute('aria-valuenow')).toBe('43');
         expect(progressbar?.getAttribute('aria-valuetext')).toContain('Cleaning pages');
-        // Analysis is behind the run: its segment is full, cleaning fills,
-        // finishing has not started.
-        expect(
-            Array.from(meter?.querySelectorAll<HTMLElement>('.scan-cleanup-activity-segment') ?? []).map(
-                (segment) => segment.dataset.state,
-            ),
-        ).toEqual(['done', 'active', 'waiting']);
-        expect(meter?.querySelector<HTMLElement>('[data-state="active"] .scan-cleanup-activity-fill')?.style.width).toBe('42.5%');
+        // One bar for the run, filled with the pages the count names.
+        expect(meter?.querySelectorAll('.scan-cleanup-activity-fill')).toHaveLength(1);
+        expect(meter?.querySelector<HTMLElement>('.scan-cleanup-activity-fill')?.style.width).toBe('42.5%');
         expect(meter?.querySelector('.scan-cleanup-activity-count .scan-cleanup-stable-width-sizer')?.textContent).toBe('120 of 120 pages');
         expect(harness.host.querySelector('.scan-cleanup-toolbar-status-slot')).toBeNull();
         expect(harness.host.querySelectorAll(SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR)).toHaveLength(1);
@@ -8638,19 +8636,59 @@ describe('Scan cleanup components', () => {
                     ),
             ),
         );
-        const meter = harness.host.querySelector(SCAN_CLEANUP_RUN_METER_SELECTOR);
-        const current = meter?.querySelector<HTMLElement>('.scan-cleanup-activity-segment[data-state="active"]');
+        const meter = harness.host.querySelector<HTMLElement>(SCAN_CLEANUP_RUN_METER_SELECTOR);
 
-        expect(meter?.querySelector('.scan-cleanup-activity-phase')?.textContent).toBe('Analyze');
+        expect(meter?.dataset.phase).toBe('analyze');
+        expect(meter?.querySelector('.scan-cleanup-activity-detail')?.textContent).toBe('Detecting page layout');
         expect(meter?.textContent).toContain('98 of 392 pages');
-        expect(current?.dataset.phase).toBe('analyze');
-        expect(current?.querySelector<HTMLElement>('.scan-cleanup-activity-fill')?.style.width).toBe('25%');
-        // Page images read ahead of the verdicts show behind the fill.
-        expect(current?.querySelector<HTMLElement>('.scan-cleanup-activity-buffer')?.style.width).toBe('28.6%');
-        expect(meter?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25');
-        // Progress belongs to the phase it measures: phases not yet reached
-        // carry no fill.
+        // The click is acknowledged in the same line, without replacing the
+        // analysis it waits for.
+        expect(meter?.querySelector('.scan-cleanup-activity-queued')?.textContent).toContain('Cleanup queued');
+        // One fill, matching the verdict count; read-ahead is not drawn.
         expect(meter?.querySelectorAll('.scan-cleanup-activity-fill')).toHaveLength(1);
+        expect(meter?.querySelector<HTMLElement>('.scan-cleanup-activity-fill')?.style.width).toBe('25%');
+        const progressbar = meter?.querySelector('[role="progressbar"]');
+        expect(progressbar?.getAttribute('aria-valuenow')).toBe('25');
+        expect(progressbar?.getAttribute('aria-valuetext')).toContain('Cleanup queued');
+    });
+
+    it('lists only the steps of the current job and explains a queued cleanup in the details', () => {
+        const activity = ref(analysisActivity(98, 392, {rasterizedUnits: 112}, true));
+        const harness = mount(defineComponent(() => () => h(ScanCleanupActivityMeter, {activity: activity.value})));
+        const details = harness.host.querySelector('.scan-cleanup-activity-details');
+
+        expect(
+            Array.from(details?.querySelectorAll<HTMLElement>('.scan-cleanup-activity-step') ?? []).map((step) => step.dataset.step),
+        ).toEqual(['read', 'detect', 'compare']);
+        expect(details?.querySelector('.scan-cleanup-activity-queued-hint')?.textContent).toContain(
+            'Cleanup is queued and will start when analysis finishes.',
+        );
+        expect(details?.querySelector('[data-step="read"] .scan-cleanup-activity-step-count')?.textContent).toBe('112 of 392 pages');
+    });
+
+    it('lists only the run steps once cleanup takes over from analysis', async () => {
+        const activity = ref(analysisActivity(98, 392, {rasterizedUnits: 112}, true));
+        const harness = mount(defineComponent(() => () => h(ScanCleanupActivityMeter, {activity: activity.value})));
+        activity.value = runActivity({
+            completedUnits: 3,
+            totalUnits: 392,
+            percent: 10,
+        });
+        await nextTick();
+
+        expect(
+            Array.from(harness.host.querySelectorAll<HTMLElement>('.scan-cleanup-activity-step')).map((step) => [
+                step.dataset.step,
+                step.dataset.state,
+            ]),
+        ).toEqual([
+            ['prepare', 'done'],
+            ['clean', 'active'],
+            ['build', 'waiting'],
+            ['open', 'waiting'],
+        ]);
+        expect(harness.host.querySelector('.scan-cleanup-activity-queued')).toBeNull();
+        expect(harness.host.querySelector('.scan-cleanup-activity-queued-hint')).toBeNull();
     });
 
     it('finishes with a stable user phase instead of object counts or a false percentage', () => {
@@ -8674,11 +8712,13 @@ describe('Scan cleanup components', () => {
         );
         const meter = harness.host.querySelector(SCAN_CLEANUP_RUN_METER_SELECTOR);
 
-        expect(meter?.querySelector('.scan-cleanup-activity-phase')?.textContent).toBe('Finish');
-        expect(meter?.textContent).toContain('Building PDF');
+        expect(meter?.querySelector('.scan-cleanup-activity-detail')?.textContent).toBe('Building PDF');
         expect(meter?.textContent).not.toContain('316');
         expect(meter?.textContent).not.toMatch(/\b98%\b/);
-        expect(meter?.querySelector<HTMLElement>('[data-state="active"] .scan-cleanup-activity-fill')?.style.width).toBe('30.2%');
+        // Building has no measured size, so the bar sweeps instead of
+        // showing a synthetic fill.
+        expect(meter?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBeNull();
+        expect(meter?.querySelector('.scan-cleanup-activity-fill.is-indeterminate')).not.toBeNull();
     });
 
     it('shows the thickness control only for bilevel output', async () => {

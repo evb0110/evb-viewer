@@ -12,22 +12,27 @@ export interface IScanCleanupActivityTimeline {
 }
 
 /**
- * When each step of the current activity started and finished, as this
- * renderer observed it. A step first seen already done has no timing: it
- * finished before the activity was being watched, and a zero duration would
- * misreport it. The record ends with the activity.
+ * When each step of the current job started and finished, as this renderer
+ * observed it. A step first seen already done has no timing: it finished
+ * before the job was being watched, and a zero duration would misreport it.
+ * The record ends with the activity, and starts over when a cleanup run takes
+ * over from analysis, so the run's elapsed time is its own.
  */
 export const useScanCleanupActivityTimeline = (activity: Readonly<Ref<IScanCleanupActivity | null>>, now: () => number = Date.now) => {
     const timeline = shallowRef<IScanCleanupActivityTimeline | null>(null);
+    let runActive = false;
     watch(
         activity,
         (next) => {
+            const nextRunActive = next !== null && next.run && !next.queuedRun;
+            const jobChanged = nextRunActive !== runActive;
+            runActive = nextRunActive;
             if (next === null) {
                 timeline.value = null;
                 return;
             }
             const at = now();
-            const current = timeline.value;
+            const current = jobChanged ? null : timeline.value;
             const steps: IScanCleanupActivityTimeline['steps'] = {};
             let changed = current === null;
             for (const step of next.steps) {
