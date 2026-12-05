@@ -7,6 +7,7 @@ use std::{
 };
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NetpbmProbe {
     pub magic: String,

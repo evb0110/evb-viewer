@@ -314,6 +314,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tiff",
+ "ts-rs",
  "zune-jpeg",
 ]
 

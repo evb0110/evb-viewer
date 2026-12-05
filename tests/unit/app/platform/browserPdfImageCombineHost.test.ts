@@ -210,7 +210,7 @@ describe('browser evb_host imports', () => {
             errorPtr: () => RESULT,
             errorLen: () => errorLength,
         };
-        return module.callImageCombineHost(tool, {operation: {kind: 'scripted'}}, session);
+        return module.callImageCombineHost(tool, {operation: {kind: 'pdf-session-abort'}}, session);
     }
 
     const lastError = (host: THost, memory: WebAssembly.Memory, maxLength = 1024) => {
