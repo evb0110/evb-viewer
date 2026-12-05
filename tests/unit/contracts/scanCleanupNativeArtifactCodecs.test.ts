@@ -45,6 +45,7 @@ import {
     type IScanCleanupInkPlanningPage,
 } from '@contracts/scan-cleanup/scanCleanupInkCalibration';
 import {describe, expect, it, vi} from 'vitest';
+import {createScanCleanupInkFrameEngine} from '@tests/helpers/scanCleanupInkFrameEngine';
 
 const rect = {
     xPx: 0,
@@ -1261,7 +1262,7 @@ describe('scan-cleanup WASM ink calibration codec and host-neutral orchestration
                 },
             ],
             documentInkPrior: {status: 'none'},
-            runEngine: engineSkipped,
+            engine: createScanCleanupInkFrameEngine(engineSkipped),
         });
         expect(loadSkipped).not.toHaveBeenCalled();
         expect(engineSkipped).not.toHaveBeenCalled();
@@ -1303,11 +1304,11 @@ describe('scan-cleanup WASM ink calibration codec and host-neutral orchestration
                 },
             ],
             documentInkPrior: calibratedPrior,
-            runEngine: (frame) => {
+            engine: createScanCleanupInkFrameEngine((frame) => {
                 const header = readWasmRequestHeader(frame);
                 expect(header.operation).toBe(SCAN_CLEANUP_WASM_OP_SAMPLE_INK);
                 return buildWasmResultFrame('', JSON.stringify({sample: sampleA}));
-            },
+            }),
         });
         expect(loadEligible).toHaveBeenCalledTimes(1);
         expect(loadIneligible).not.toHaveBeenCalled();
@@ -1389,7 +1390,7 @@ describe('scan-cleanup WASM ink calibration codec and host-neutral orchestration
         const branchB = await resolveScanCleanupInkCalibration({
             pages: branchBPages,
             inkCalibrationPages: calTargets,
-            runEngine: (frame) => {
+            engine: createScanCleanupInkFrameEngine((frame) => {
                 const header = readWasmRequestHeader(frame);
                 if (header.operation === SCAN_CLEANUP_WASM_OP_SAMPLE_INK) {
                     const pageIndex = Number(header.json.sourcePageIndex);
@@ -1398,7 +1399,7 @@ describe('scan-cleanup WASM ink calibration codec and host-neutral orchestration
                 }
                 expect(header.operation).toBe(SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR);
                 return buildWasmResultFrame('', JSON.stringify({documentInkPrior: calibratedPrior}));
-            },
+            }),
         });
         expect(planningCachedHitLoad).not.toHaveBeenCalled();
         expect(planningCachedNullLoad).not.toHaveBeenCalled();
@@ -1422,13 +1423,13 @@ describe('scan-cleanup WASM ink calibration codec and host-neutral orchestration
         // Branch (c): neither prior nor calibration list -> resolvedDocumentInkPrior is absent (undefined).
         const branchC = await resolveScanCleanupInkCalibration({
             pages: [branchBPages[0]!],
-            runEngine: (frame) => {
+            engine: createScanCleanupInkFrameEngine((frame) => {
                 const header = readWasmRequestHeader(frame);
                 if (header.operation === SCAN_CLEANUP_WASM_OP_SAMPLE_INK) {
                     return buildWasmResultFrame('', JSON.stringify({sample: sampleA}));
                 }
                 return buildWasmResultFrame('', JSON.stringify({documentInkPrior: calibratedPrior}));
-            },
+            }),
         });
         expect('resolvedDocumentInkPrior' in branchC).toBe(false);
         expect(branchC.resolvedDocumentInkPrior).toBeUndefined();
@@ -1489,10 +1490,10 @@ describe('scan-cleanup WASM ink calibration codec and host-neutral orchestration
             pages: [],
             inkCalibrationPages: targets,
             concurrency: 2,
-            runEngine: () => {
+            engine: createScanCleanupInkFrameEngine(() => {
                 engineCalls += 1;
                 return buildWasmResultFrame('', JSON.stringify({sample: null}));
-            },
+            }),
         }).then(
             () => {
                 settled = true;

@@ -97,6 +97,11 @@ export interface ICreateStoredDocumentOptions extends IEntryOptions {
     ref?: TDocumentRef | undefined;
     mimeType: string;
     storageMode?: 'handle';
+    /**
+     * Whether a full origin store may keep the document in memory instead (the default). False refuses with
+     * `QuotaExceededError`, for data too large to copy into memory.
+     */
+    memoryFallback?: boolean;
 }
 
 interface IWriteOptions {
@@ -164,6 +169,15 @@ export class BrowserDocumentStore {
             this.storesPromise = null;
         }
         return res;
+    }
+
+    /**
+     * Whether new documents get files in the origin private file system, which a worker can write by position.
+     * Without one, documents live in memory and a worker returns what it writes as bytes.
+     */
+    public async keepsFiles() {
+        const {durable} = await this.stores();
+        return durable !== null && isOpfsStorePort(durable.port);
     }
 
     private durableEntries() {
@@ -369,7 +383,9 @@ export class BrowserDocumentStore {
             return ref;
         }
         const source = data instanceof ReadableStream ? streamWriter(data) : bytesBlob(data);
-        const entry = await this.createEntry(ref, {source, imported: meta.kind !== 'working'}, meta);
+        const entry = await this.createEntry(ref, {source, imported: meta.kind !== 'working'}, meta, {
+            memoryFallback: options.memoryFallback ?? true,
+        });
         entry.saveHandle = options.saveHandle ?? null;
         return ref;
     }
@@ -1005,7 +1021,12 @@ export class BrowserDocumentStore {
         return release;
     }
 
-    private async createEntry(ref: TDocumentRef, init: Omit<TDocumentInit, 'ext' | 'id'>, meta: TEntryMeta) {
+    private async createEntry(
+        ref: TDocumentRef,
+        init: Omit<TDocumentInit, 'ext' | 'id'>,
+        meta: TEntryMeta,
+        {memoryFallback = true}: {memoryFallback?: boolean} = {},
+    ) {
         const {durable, memory} = await this.stores();
         const id = browserDocumentRefId(ref);
         const release = await this.lock(id, 0);
@@ -1019,7 +1040,7 @@ export class BrowserDocumentStore {
             try {
                 doc = await createDocument(store, documentInit);
             } catch (error) {
-                if (!durable || !isErrorName(error, 'QuotaExceededError')) {
+                if (!durable || !memoryFallback || !isErrorName(error, 'QuotaExceededError')) {
                     throw error;
                 }
                 await cleanNew();

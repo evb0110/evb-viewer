@@ -198,6 +198,13 @@ describe('browser large image import', () => {
             },
         });
         const consoleProblems = collectConsoleProblems(page);
+        // The combine worker loads the file-backed engine, which reads the stored images by range.
+        const engineRequests: string[] = [];
+        page.context().on('request', (request) => {
+            if (request.url().includes('/wasm/evb-pdf-image-combine')) {
+                engineRequests.push(new URL(request.url()).pathname);
+            }
+        });
         try {
             await page.addInitScript(() => {
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
@@ -272,6 +279,7 @@ describe('browser large image import', () => {
             expect(pageSizes[0]!.width / pageSizes[0]!.height).toBeCloseTo(0.5, 2);
             expect(pageSizes[1]!.width / pageSizes[1]!.height).toBeCloseTo(1.4, 2);
             expect(pageSizes[2]!.width / pageSizes[2]!.height).toBeCloseTo(1.0, 2);
+            expect(engineRequests).toContain('/wasm/evb-pdf-image-combine-host.wasm');
             expect(consoleProblems).toEqual([]);
         } finally {
             await page.context().close();

@@ -48,6 +48,8 @@ export interface INativeWasmToolDescriptor {
     maxOutputBytes: number;
     /** Builds host imports; `getMemory` resolves to the instantiated tool's linear memory once loaded. */
     imports?: (getMemory: () => WebAssembly.Memory) => WebAssembly.Imports;
+    /** An export the module must answer with `version`, naming the host import ABI it was built for. */
+    abiVersion?: {export: string; version: number};
     /** Error code surfaced when a WebAssembly RuntimeError traps inside `run`. Defaults to `'panic'`. */
     trapErrorCode?: INativeErrorEnvelope['code'];
     /**
@@ -104,11 +106,17 @@ function isWasmRuntimeError(error: unknown): boolean {
 /** The tool's exports, or null when the module is not this tool's ABI. */
 export function readNativeWasmTool(
     exports: WebAssembly.Exports,
-    descriptor: Pick<INativeWasmToolDescriptor, 'prefix' | 'runExport'>,
+    descriptor: Pick<INativeWasmToolDescriptor, 'prefix' | 'runExport' | 'abiVersion'>,
 ): INativeWasmTool | null {
     const {prefix} = descriptor;
     const memory = exports.memory;
     const allocationAbiVersion = exports.evb_wasm_request_allocation_abi_version;
+    if (descriptor.abiVersion) {
+        const hostAbiVersion = exports[descriptor.abiVersion.export];
+        if (!isWasmFunction(hostAbiVersion) || hostAbiVersion() !== descriptor.abiVersion.version) {
+            return null;
+        }
+    }
     const functions = [
         exports[`${prefix}_alloc`],
         exports[`${prefix}_free`],

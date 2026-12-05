@@ -607,9 +607,10 @@ async function writeBytesAfterPermission(handle: FileSystemFileHandle, data: Uin
     throwIfAborted(signal);
     const writable = await handle.createWritable();
     try {
-        // A Blob, such as a stored file, streams from where it is.
+        // A Blob, such as a stored file, streams from where it is; a cancel during it still discards the file.
         if (data instanceof Blob) {
             await writable.write(data);
+            throwIfAborted(signal);
         } else {
             await writeBrowserFileChunks(writable, data, signal);
         }

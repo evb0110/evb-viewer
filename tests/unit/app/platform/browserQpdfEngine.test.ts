@@ -4,96 +4,18 @@ import {pathToFileURL} from 'node:url';
 import {decodePDFRawStream, PDFDocument, PDFName, PDFRawStream, PDFStream, PDFString} from 'pdf-lib';
 import {afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import {mountQpdfFileOutput, type IQpdfFileStream, type IQpdfFileSystem} from '@app/platform/browser-api/browserQpdfFileSystem';
+import {
+    SparseBlob,
+    SparseSyncAccessHandle,
+    stubFileReaderSync,
+    stubOriginPrivateFileSystem,
+    SyncReadableBlob,
+} from '@tests/helpers/browserStoreFakes';
 
 const SEEK_SET = 0;
 const SEEK_CUR = 1;
 const SEEK_END = 2;
 const GiB = 1024 ** 3;
-
-/**
- * A seekable `FileSystemSyncAccessHandle` over sparse chunks, so a test can write past 4 GiB without holding it.
- * `quota` bounds the file: past it a write throws `QuotaExceededError`, or with `shortWrites` stores fewer bytes.
- */
-class SparseSyncAccessHandle {
-    public chunks: {at: number; bytes: Uint8Array}[] = [];
-    public size = 0;
-    public closed = false;
-    public flushes = 0;
-    public quota = Number.POSITIVE_INFINITY;
-    public shortWrites = false;
-    public failFlush = false;
-    public failWrite: Error | null = null;
-
-    private assertOpen() {
-        if (this.closed) {
-            throw new DOMException('The handle is closed', 'InvalidStateError');
-        }
-    }
-
-    public read(view: Uint8Array, {at}: {at: number}) {
-        this.assertOpen();
-        const count = Math.max(0, Math.min(view.byteLength, this.size - at));
-        view.fill(0, 0, count);
-        for (const chunk of this.chunks) {
-            const from = Math.max(at, chunk.at);
-            const to = Math.min(at + count, chunk.at + chunk.bytes.byteLength);
-            if (from < to) {
-                view.set(chunk.bytes.subarray(from - chunk.at, to - chunk.at), from - at);
-            }
-        }
-        return count;
-    }
-
-    public write(view: Uint8Array, {at}: {at: number}) {
-        this.assertOpen();
-        if (this.failWrite) {
-            throw this.failWrite;
-        }
-        let length = view.byteLength;
-        if (at + length > this.quota) {
-            if (!this.shortWrites) {
-                throw new DOMException("The browser's storage is full", 'QuotaExceededError');
-            }
-            length = Math.max(0, this.quota - at);
-        }
-        this.chunks.push({at, bytes: view.slice(0, length)});
-        this.size = Math.max(this.size, at + length);
-        return length;
-    }
-
-    public truncate(size: number) {
-        this.assertOpen();
-        if (size > this.quota) {
-            throw new DOMException("The browser's storage is full", 'QuotaExceededError');
-        }
-        this.chunks = this.chunks
-            .filter((chunk) => chunk.at < size)
-            .map((chunk) => ({at: chunk.at, bytes: chunk.bytes.subarray(0, size - chunk.at)}));
-        this.size = size;
-    }
-
-    public flush() {
-        this.assertOpen();
-        if (this.failFlush) {
-            throw new DOMException("The browser's storage is full", 'QuotaExceededError');
-        }
-        this.flushes += 1;
-    }
-
-    public close() {
-        this.closed = true;
-    }
-
-    /** The whole file, for files small enough to hold. */
-    public content() {
-        const bytes = new Uint8Array(this.size);
-        const open = this.closed;
-        this.closed = false;
-        this.read(bytes, {at: 0});
-        this.closed = open;
-        return bytes;
-    }
-}
 
 /** The Emscripten file system calls a test drives directly, as qpdf's libc does. */
 interface IEmscriptenFs extends IQpdfFileSystem {
@@ -267,54 +189,6 @@ describe('qpdf store-file output mount', () => {
     });
 });
 
-/** A Blob whose slices a test reads synchronously, as `FileReaderSync` reads a Blob in a worker; Node has none. */
-class SyncReadableBlob extends Blob {
-    public constructor(public readonly content: Uint8Array) {
-        super([content as BlobPart]);
-    }
-
-    public read() {
-        return this.content.slice();
-    }
-
-    public override slice(start = 0, end = this.size) {
-        return new SyncReadableBlob(this.content.subarray(start, end));
-    }
-}
-
-/** A sparse Blob: `size` bytes, zeros except `segments`, read by slice without ever being held whole. */
-class SparseBlob extends Blob {
-    public constructor(
-        private readonly totalSize: number,
-        private readonly segments: readonly {at: number; bytes: Uint8Array}[],
-        private readonly from = 0,
-    ) {
-        super([]);
-    }
-
-    public override get size() {
-        return this.totalSize - this.from;
-    }
-
-    public read() {
-        const bytes = new Uint8Array(this.size);
-        for (const segment of this.segments) {
-            const start = Math.max(segment.at, this.from);
-            const end = Math.min(segment.at + segment.bytes.byteLength, this.totalSize);
-            if (start < end) {
-                bytes.set(segment.bytes.subarray(start - segment.at, end - segment.at), start - this.from);
-            }
-        }
-        return bytes;
-    }
-
-    public override slice(start = 0, end = this.size) {
-        const from = this.from + start;
-        const to = Math.min(this.from + end, this.totalSize);
-        return new SparseBlob(to, this.segments, from);
-    }
-}
-
 /**
  * Desktop's sparse single-page PDF (`desktopQpdfWasm.test.ts`): `gapBytes` of zeros after the header, which qpdf
  * seeks over by its cross-reference, then a page whose one content stream holds `streamBytes`.
@@ -384,11 +258,6 @@ async function readMarkedPages(bytes: Uint8Array) {
     };
 }
 
-interface IStoreFile {
-    handle: SparseSyncAccessHandle;
-    locked: boolean;
-}
-
 interface IPostedReply {
     id: number;
     ok: boolean;
@@ -422,64 +291,8 @@ describe('browser qpdf engine worker', () => {
             },
         });
         vi.stubGlobal('fetch', async () => new Response(qpdfWasm.slice(), {headers: {'content-type': 'application/wasm'}}));
-        vi.stubGlobal(
-            'FileReaderSync',
-            class {
-                public readAsArrayBuffer(blob: Blob) {
-                    if (!(blob instanceof SyncReadableBlob || blob instanceof SparseBlob)) {
-                        throw new TypeError('The engine read a Blob it was not given');
-                    }
-                    return blob.read().buffer;
-                }
-            },
-        );
-        // The origin private file system: one `scratch` directory of store files.
-        const files = new Map<string, IStoreFile>();
-        const fileHandle = (name: string, create: boolean) => {
-            let file = files.get(name);
-            if (!file) {
-                if (!create) {
-                    throw new DOMException(name, 'NotFoundError');
-                }
-                file = {handle: new SparseSyncAccessHandle(), locked: false};
-                files.set(name, file);
-            }
-            const entry = file;
-            return {
-                kind: 'file',
-                async createSyncAccessHandle() {
-                    if (entry.locked) {
-                        throw new DOMException('Another handle holds the file', 'NoModificationAllowedError');
-                    }
-                    entry.locked = true;
-                    entry.handle.closed = false;
-                    const close = entry.handle.close.bind(entry.handle);
-                    entry.handle.close = () => {
-                        close();
-                        entry.locked = false;
-                    };
-                    return entry.handle;
-                },
-                async getFile() {
-                    return new File([entry.handle.content() as BlobPart], name);
-                },
-            };
-        };
-        const scratch = {
-            getFileHandle: async (name: string, options?: {create?: boolean}) => fileHandle(name, options?.create ?? false),
-        };
-        vi.stubGlobal('navigator', {
-            storage: {
-                getDirectory: async () => ({
-                    getDirectoryHandle: async (name: string) => {
-                        if (name !== 'scratch') {
-                            throw new DOMException(name, 'NotFoundError');
-                        }
-                        return scratch;
-                    },
-                }),
-            },
-        });
+        stubFileReaderSync();
+        const files = stubOriginPrivateFileSystem();
         await import('@app/platform/browser-api/browserQpdfEngine.worker');
         const qpdfListener = listener!;
         let nextId = 1;

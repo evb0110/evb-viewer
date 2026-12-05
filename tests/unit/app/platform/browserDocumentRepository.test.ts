@@ -3,12 +3,19 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, expect, it, vi} from 'vitest';
 import {BrowserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
+import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import {createBrowserScanCleanupConversionOwner} from '@app/platform/browser-api/createBrowserScanCleanupConversionOwner';
+import * as scanCleanupSources from '@app/platform/browser-api/browserScanCleanupSources';
+import * as scanCleanupConversion from '@app/platform/browser-api/runBrowserScanCleanupConversion';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import type {IScanCleanupStartRequest, TScanCleanupJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {browserPublication, rememberFileHandle} from '@app/platform/browser/browserPublication';
 import {contentWitness} from '@document-store/contentWitness';
 import {openDocument} from '@document-store/documentDirectory';
 import {createNodeStorePort} from '@document-store/nodeStorePort';
 import {BROWSER_DOCUMENT_CHUNK_SIZE} from '@app/platform/browser/browserDocumentConstants';
 import {createMemoryStorePort, storeFileBlob} from '@app/platform/browser/browserStorePort';
+import {cast} from '@tests/helpers/cast';
 import {createFileSystemFileHandle, FakeIndexedDbFactory, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -260,6 +267,78 @@ it('refuses a streamed document the full browser store cut short, rather than ke
     );
     expect(await memory.port.list('documents')).toEqual([]);
     expect(repo.openEntries()).toEqual([]);
+});
+
+function fullDurableRepository(repo: BrowserDocumentStore) {
+    const quotaError = new DOMException('No space to publish the PDF', 'QuotaExceededError');
+    const durable = {port: createMemoryStorePort(), publication: browserPublication};
+    const memory = {port: createMemoryStorePort(), publication: browserPublication};
+    const durableCopy = vi.spyOn(durable.port, 'copyIn').mockRejectedValue(quotaError);
+    const memoryCopy = vi.spyOn(memory.port, 'copyIn');
+    vi.spyOn(repo, 'stores').mockResolvedValue({durable, memory});
+    return {quotaError, durableCopy, memoryCopy};
+}
+
+it('propagates QuotaExceededError when createStoredDocument disables memory fallback', async () => {
+    const repo = new BrowserDocumentStore();
+    repositories.push(repo);
+    const {quotaError, durableCopy, memoryCopy} = fullDurableRepository(repo);
+    const pdf = new Blob([encode('%PDF-')]);
+    const arrayBuffer = vi.spyOn(pdf, 'arrayBuffer');
+
+    await expect(repo.createStoredDocument('output.pdf', pdf, {mimeType: 'application/pdf', memoryFallback: false})).rejects.toBe(
+        quotaError,
+    );
+    expect(durableCopy).toHaveBeenCalledExactlyOnceWith(pdf, expect.any(String));
+    expect(memoryCopy).not.toHaveBeenCalled();
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(repo.openEntries()).toEqual([]);
+});
+
+it.each([
+    {description: 'an OPFS-backed result', writesFiles: true, size: 5},
+    {description: 'a result larger than 2 GiB', writesFiles: false, size: 2 * 1024 ** 3 + 1},
+])('fails Scan Cleanup publication on quota exhaustion for $description', async ({writesFiles, size}) => {
+    const {quotaError, durableCopy, memoryCopy} = fullDurableRepository(browserDocumentStore);
+    const pdf = new Blob([encode('%PDF-')]);
+    vi.spyOn(pdf, 'size', 'get').mockReturnValue(size);
+    const arrayBuffer = vi.spyOn(pdf, 'arrayBuffer');
+    const releaseOutput = vi.fn(async () => undefined);
+    const releaseSource = vi.fn();
+    vi.spyOn(scanCleanupSources, 'borrowBrowserScanCleanupSource').mockReturnValue(
+        cast({opened: Promise.resolve({}), release: releaseSource}),
+    );
+    vi.spyOn(scanCleanupConversion, 'runBrowserScanCleanupConversion').mockResolvedValue({
+        pdf,
+        summary: cast({inputPages: 1}),
+        release: releaseOutput,
+        writesFiles,
+    });
+    const owner = createBrowserScanCleanupConversionOwner(cast({}));
+    const request = cast<IScanCleanupStartRequest>({
+        ownerId: 'scan-cleanup-quota-test',
+        sourcePdfPath: 'browser://documents/quota-input/input.pdf',
+        documentRevision: requireDocumentRevisionToken('drt1:browser:quota-input:1'),
+        options: {pageOverrides: {}},
+    });
+    const terminal = Promise.withResolvers<TScanCleanupJobState>();
+    const unsubscribe = owner.onJobState((state) => {
+        if (state.status === 'failed' || state.status === 'completed') {
+            terminal.resolve(state);
+        }
+    });
+    try {
+        const started = await owner.start(request);
+        expect(started.started).toBe(true);
+        await expect(terminal.promise).resolves.toMatchObject({status: 'failed', error: quotaError.message});
+        expect(durableCopy).toHaveBeenCalledExactlyOnceWith(pdf, expect.any(String));
+        expect(memoryCopy).not.toHaveBeenCalled();
+        expect(arrayBuffer).not.toHaveBeenCalled();
+        expect(releaseOutput).toHaveBeenCalledOnce();
+        expect(releaseSource).toHaveBeenCalledOnce();
+    } finally {
+        unsubscribe();
+    }
 });
 
 it('leaves the document openable with its old bytes when replacing its content fails, and replaces it cleanly otherwise, a file or not', async () => {

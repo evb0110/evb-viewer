@@ -437,6 +437,44 @@ async function loadCoreWithWasm() {
     };
 }
 
+/**
+ * An image pass as `browserPageOps.worker` runs it: host-file operation 36 or 37 over `source` and its
+ * attachments, each a `RangeBlob` read only by range, with the appended revision kept in a memory sink.
+ */
+async function runAppendedRevision(
+    operation: 'recompressImagesFile' | 'replacePageImagesFile',
+    source: Uint8Array,
+    instructions: unknown,
+    attachments: Uint8Array[] = [],
+) {
+    await loadRangeWasmRunner();
+    const engine = await import('@app/platform/browser/pdfPageEngine');
+    const {OPERATION_CODES} = await import('@contracts/browserPageOpsWasm.generated');
+    const document = rangeBlob(source);
+    const sink = engine.createMemorySink(0);
+    const result = await engine.runAppendedRevisionFile(
+        {
+            operation: OPERATION_CODES[operation],
+            source: document,
+            attachments: attachments.map(rangeBlob),
+            instructions,
+        },
+        sink,
+    );
+    expect(document.log.wholeReads).toBe(0);
+    if (isBrowserPageOpsWasmFailure(result)) {
+        return result;
+    }
+    return {...result, data: sink.finish(result.length)!.slice(0, result.length)};
+}
+
+function requireAppended<T>(result: T | IBrowserPageOpsWasmFailure) {
+    if (isBrowserPageOpsWasmFailure(result)) {
+        throw new Error(result.error.message);
+    }
+    return result;
+}
+
 describe('browser page-ops WASM fast path', () => {
     beforeEach(() => {
         vi.resetModules();
@@ -2706,22 +2744,33 @@ describe('browser page-ops WASM fast path', () => {
             height: 218,
         });
         const data = new Uint8Array(await document.save());
-        const core = await loadCoreWithWasm();
+        const recompress = async (instructions: unknown) =>
+            requireAppended(await runAppendedRevision('recompressImagesFile', data, instructions)) as {
+                pageCount: number;
+                length: number;
+                data: Uint8Array;
+                report: {
+                    pages: number[];
+                    images: Array<{outcome: string; objectNumber: number; sourceBytes: number; recompressedBytes: number}>;
+                };
+            };
 
-        const kept = await core.recompressPdfImages(data, {
+        const kept = await recompress({
             targetDpi: 72,
             quality: 60,
             maxByteRatio: 0.0001,
         });
+        expect(kept.length).toBe(0);
         expect(kept.data.byteLength).toBe(0);
         expect(kept.report.pages).toEqual([]);
         expect(kept.report.images.map((entry) => entry.outcome)).toEqual(['not-smaller']);
 
-        const recompressed = await core.recompressPdfImages(data, {
+        const recompressed = await recompress({
             targetDpi: 72,
             quality: 60,
             maxByteRatio: 0.9,
         });
+        expect(recompressed.length).toBe(recompressed.data.byteLength);
         expect(recompressed.pageCount).toBe(1);
         expect(recompressed.report.pages).toEqual([1]);
         const [entry] = recompressed.report.images;
@@ -2773,18 +2822,25 @@ describe('browser page-ops WASM fast path', () => {
         const data = new Uint8Array(await source.save());
         const replacement = await PDFDocument.create();
         replacement.addPage([200, 218]);
-        const core = await loadCoreWithWasm();
-        const result = await core.replacePdfPageImages(data, [new Uint8Array(await replacement.save())], {
-            maxByteRatio: 0.9,
-            pages: [
+        const result = requireAppended(
+            await runAppendedRevision(
+                'replacePageImagesFile',
+                data,
                 {
-                    pageNumber: 1,
-                    replacement: 0,
-                    replacementPageNumber: 1,
+                    maxByteRatio: 0.9,
+                    pages: [
+                        {
+                            pageNumber: 1,
+                            replacement: 0,
+                            replacementPageNumber: 1,
+                        },
+                    ],
                 },
-            ],
-        });
+                [new Uint8Array(await replacement.save())],
+            ),
+        ) as {length: number; data: Uint8Array; report: {pages: Array<{outcome: string}>}};
         expect(result.report.pages[0]?.outcome).toBe(outcome);
+        expect(result.length).toBe(0);
         expect(result.data.byteLength).toBe(0);
     });
 
@@ -2808,9 +2864,7 @@ describe('browser page-ops WASM fast path', () => {
             color: rgb(0.9, 0.9, 0.9),
         });
         const replacementData = new Uint8Array(await replacement.save());
-        const core = await loadCoreWithWasm();
-
-        const replaced = await core.replacePdfPageImages(data, [replacementData], {
+        const instructions = {
             maxByteRatio: 0.9,
             pages: [
                 {
@@ -2819,26 +2873,26 @@ describe('browser page-ops WASM fast path', () => {
                     replacementPageNumber: 1,
                 },
             ],
-        });
+        };
+
+        const replaced = requireAppended(await runAppendedRevision('replacePageImagesFile', data, instructions, [replacementData])) as {
+            length: number;
+            data: Uint8Array;
+            report: {pages: Array<{outcome: string}>};
+        };
         expect(replaced.report.pages.map((page) => page.outcome)).toEqual(['replaced']);
+        expect(replaced.length).toBe(replaced.data.byteLength);
         expect(replaced.data.byteLength).toBeGreaterThan(0);
         const saved = new Uint8Array(data.byteLength + replaced.data.byteLength);
         saved.set(data);
         saved.set(replaced.data, data.byteLength);
         expect((await PDFDocument.load(saved)).getPageCount()).toBe(1);
 
-        await expect(
-            core.replacePdfPageImages(data, [], {
-                maxByteRatio: 0.9,
-                pages: [
-                    {
-                        pageNumber: 1,
-                        replacement: 0,
-                        replacementPageNumber: 1,
-                    },
-                ],
-            }),
-        ).rejects.toThrow('does not carry');
+        await expect(runAppendedRevision('replacePageImagesFile', data, instructions)).resolves.toMatchObject({
+            status: 'failed',
+            error: {message: expect.stringContaining('does not carry')},
+        });
+        const core = await loadCoreWithWasm();
         await expect(
             core.overlayPdfTextLayers(data, data, {
                 pages: [

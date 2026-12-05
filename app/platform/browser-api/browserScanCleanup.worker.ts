@@ -14,8 +14,10 @@ import {
     analyzeBrowserScanCleanupPage,
     planBrowserScanCleanupAnalysis,
     readBrowserScanCleanupEngineDigest,
+    reduceBrowserScanCleanupInkPrior,
     renderBrowserScanCleanupPage,
     renderBrowserScanCleanupPreview,
+    sampleBrowserScanCleanupInk,
 } from '@app/platform/browser-api/browserScanCleanupWasm';
 import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
@@ -139,6 +141,10 @@ async function handle(
             return analyzeBrowserScanCleanupPage(request.payload, emitProgress);
         case 'plan-analysis':
             return planBrowserScanCleanupAnalysis(request.payload);
+        case 'sample-ink':
+            return sampleBrowserScanCleanupInk(request.payload);
+        case 'reduce-ink-prior':
+            return reduceBrowserScanCleanupInkPrior(request.payload);
     }
 }
 

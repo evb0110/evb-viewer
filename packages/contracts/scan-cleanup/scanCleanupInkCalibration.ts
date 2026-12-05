@@ -1,18 +1,16 @@
-import {
-    decodeScanCleanupWasmReduceInkPriorResult,
-    decodeScanCleanupWasmSampleInkResult,
-    encodeScanCleanupWasmReduceInkPriorRequest,
-    encodeScanCleanupWasmSampleInkRequest,
-    type IScanCleanupWasmTrustedMrcLayers,
-    type TScanCleanupWasmDocumentInkPrior,
-    type TScanCleanupWasmDocumentInkSample,
-    type TScanCleanupWasmRenderInkConsistency,
+import type {
+    IScanCleanupWasmSampleInkRequest,
+    IScanCleanupWasmTrustedMrcLayers,
+    TScanCleanupWasmDocumentInkPrior,
+    TScanCleanupWasmDocumentInkSample,
+    TScanCleanupWasmReduceInkPriorRequest,
+    TScanCleanupWasmRenderInkConsistency,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import type {OutputMode} from '@contracts/scan-cleanup/nativeWire.generated';
 
 /**
- * Host-neutral document ink calibration over an injected scan-cleanup WASM
- * runner. Mirrors the three branches in `batch_cli.rs:555-633`:
+ * Host-neutral document ink calibration over an injected scan-cleanup engine
+ * (its `sample-ink` and `reduce-ink-prior` calls). Mirrors the three branches in `batch_cli.rs:555-633`:
  *  (a) a given prior: sample only planning pages that need one;
  *  (b) a calibration list: sample every calibration page, reduce, and reuse
  *      cached samples for planning pages keyed by `(sourcePageIndex, selection, background)`;
@@ -53,12 +51,18 @@ export interface IScanCleanupInkPlanningPage extends IScanCleanupInkEligibilityI
     trustedMrc?: IScanCleanupInkTrustedMrcSource;
 }
 
+/** The engine's two calibration calls (WASM ops 4 and 5), however a host runs them; `signal` ends a call's lane. */
+export interface IScanCleanupInkEngine {
+    sampleInk(request: IScanCleanupWasmSampleInkRequest, signal?: AbortSignal): Promise<TScanCleanupWasmDocumentInkSample | null>;
+    reduceInkPrior(request: TScanCleanupWasmReduceInkPriorRequest, signal?: AbortSignal): Promise<TScanCleanupWasmDocumentInkPrior>;
+}
+
 export interface IResolveScanCleanupInkCalibrationOptions {
     pages: readonly IScanCleanupInkPlanningPage[];
     documentInkPrior?: TScanCleanupWasmDocumentInkPrior | undefined;
     inkCalibrationPages?: readonly IScanCleanupInkCalibrationTarget[] | undefined;
-    /** Executes one encoded WASM request frame (op 4 or op 5) and returns the raw result frame. */
-    runEngine: (requestFrame: Uint8Array<ArrayBuffer>) => Promise<Uint8Array> | Uint8Array;
+    /** Runs the engine's sample and reduce calls. */
+    engine: IScanCleanupInkEngine;
     /** Maximum concurrent sample calls (defaults to 1). */
     concurrency?: number | undefined;
     /** Optional cancellation signal checked before each engine call. */
@@ -149,59 +153,59 @@ async function mapWithConcurrency<TInput, TOutput>(
 
 async function sampleCalibrationTarget(
     target: IScanCleanupInkCalibrationTarget,
-    runEngine: IResolveScanCleanupInkCalibrationOptions['runEngine'],
+    engine: IScanCleanupInkEngine,
     signal: AbortSignal | undefined,
 ): Promise<TScanCleanupWasmDocumentInkSample | null> {
     signal?.throwIfAborted();
     const trustedMrc = await target.loadTrustedMrc();
     signal?.throwIfAborted();
-    const requestFrame = encodeScanCleanupWasmSampleInkRequest({
-        page: {
-            sourcePageIndex: target.sourcePageIndex,
-            outputMode: 'bw',
-            sourceHasBilevelLayer: true,
-            thickness: 0,
-            maxPixels: target.maxPixels,
-            maxDimensionPx: target.maxDimensionPx,
+    return engine.sampleInk(
+        {
+            page: {
+                sourcePageIndex: target.sourcePageIndex,
+                outputMode: 'bw',
+                sourceHasBilevelLayer: true,
+                thickness: 0,
+                maxPixels: target.maxPixels,
+                maxDimensionPx: target.maxDimensionPx,
+            },
+            trustedMrc,
         },
-        trustedMrc,
-    });
-    const output = await runEngine(requestFrame);
-    return decodeScanCleanupWasmSampleInkResult(output).sample;
+        signal,
+    );
 }
 
 async function samplePlanningPage(
     page: IScanCleanupInkPlanningPage & {trustedMrc: IScanCleanupInkTrustedMrcSource},
-    runEngine: IResolveScanCleanupInkCalibrationOptions['runEngine'],
+    engine: IScanCleanupInkEngine,
     signal: AbortSignal | undefined,
 ): Promise<TScanCleanupWasmDocumentInkSample | null> {
     signal?.throwIfAborted();
     const trustedMrc = await page.trustedMrc.loadTrustedMrc();
     signal?.throwIfAborted();
-    const requestFrame = encodeScanCleanupWasmSampleInkRequest({
-        page: {
-            sourcePageIndex: page.sourcePageIndex,
-            outputMode: page.outputMode,
-            sourceHasBilevelLayer: page.sourceHasBilevelLayer,
-            thickness: page.thickness,
-            maxPixels: page.maxPixels,
-            maxDimensionPx: page.maxDimensionPx,
+    return engine.sampleInk(
+        {
+            page: {
+                sourcePageIndex: page.sourcePageIndex,
+                outputMode: page.outputMode,
+                sourceHasBilevelLayer: page.sourceHasBilevelLayer,
+                thickness: page.thickness,
+                maxPixels: page.maxPixels,
+                maxDimensionPx: page.maxDimensionPx,
+            },
+            trustedMrc,
         },
-        trustedMrc,
-    });
-    const output = await runEngine(requestFrame);
-    return decodeScanCleanupWasmSampleInkResult(output).sample;
+        signal,
+    );
 }
 
 async function reduceInkPrior(
     samples: Array<TScanCleanupWasmDocumentInkSample | null>,
-    runEngine: IResolveScanCleanupInkCalibrationOptions['runEngine'],
+    engine: IScanCleanupInkEngine,
     signal: AbortSignal | undefined,
 ): Promise<TScanCleanupWasmDocumentInkPrior> {
     signal?.throwIfAborted();
-    const requestFrame = encodeScanCleanupWasmReduceInkPriorRequest({samples});
-    const output = await runEngine(requestFrame);
-    return decodeScanCleanupWasmReduceInkPriorResult(output).documentInkPrior;
+    return engine.reduceInkPrior({samples}, signal);
 }
 
 function buildPageInkConsistencies(
@@ -224,7 +228,7 @@ function buildPageInkConsistencies(
 export async function resolveScanCleanupInkCalibration(
     options: IResolveScanCleanupInkCalibrationOptions,
 ): Promise<IScanCleanupInkCalibrationResult> {
-    const {pages, documentInkPrior, inkCalibrationPages, runEngine, concurrency = 1, signal} = options;
+    const {pages, documentInkPrior, inkCalibrationPages, engine, concurrency = 1, signal} = options;
     signal?.throwIfAborted();
 
     const anyPlanningPageNeedsSample = pages.some(pageNeedsInkSample);
@@ -241,7 +245,7 @@ export async function resolveScanCleanupInkCalibration(
             if (!pageNeedsInkSample(page)) {
                 return null;
             }
-            return samplePlanningPage(page, runEngine, laneSignal);
+            return samplePlanningPage(page, engine, laneSignal);
         });
         return {
             pageInkConsistencies: buildPageInkConsistencies(samples, documentInkPrior),
@@ -252,9 +256,9 @@ export async function resolveScanCleanupInkCalibration(
     // Branch (b): a calibration page list covering the batch.
     if (inkCalibrationPages !== undefined) {
         const calSamples = await mapWithConcurrency(inkCalibrationPages, concurrency, signal, (target, _index, laneSignal) =>
-            sampleCalibrationTarget(target, runEngine, laneSignal),
+            sampleCalibrationTarget(target, engine, laneSignal),
         );
-        const reducedPrior = await reduceInkPrior(calSamples, runEngine, signal);
+        const reducedPrior = await reduceInkPrior(calSamples, engine, signal);
         if (reducedPrior.status !== 'calibrated' || !anyPlanningPageNeedsSample) {
             return {
                 pageInkConsistencies: pages.map(() => undefined),
@@ -277,7 +281,7 @@ export async function resolveScanCleanupInkCalibration(
             if (cachedSamples.has(key)) {
                 return cachedSamples.get(key) ?? null;
             }
-            return samplePlanningPage(page, runEngine, laneSignal);
+            return samplePlanningPage(page, engine, laneSignal);
         });
         return {
             pageInkConsistencies: buildPageInkConsistencies(samples, reducedPrior),
@@ -295,9 +299,9 @@ export async function resolveScanCleanupInkCalibration(
         if (!pageNeedsInkSample(page)) {
             return null;
         }
-        return samplePlanningPage(page, runEngine, laneSignal);
+        return samplePlanningPage(page, engine, laneSignal);
     });
-    const reducedPrior = await reduceInkPrior(samples, runEngine, signal);
+    const reducedPrior = await reduceInkPrior(samples, engine, signal);
     return {
         pageInkConsistencies: buildPageInkConsistencies(samples, reducedPrior),
     };

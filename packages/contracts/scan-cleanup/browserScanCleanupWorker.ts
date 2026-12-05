@@ -11,8 +11,12 @@ import type {
     IScanCleanupWasmRenderPageResult,
     IScanCleanupWasmRenderPreviewRequest,
     IScanCleanupWasmRenderPreviewResult,
+    IScanCleanupWasmReduceInkPriorResult,
+    IScanCleanupWasmSampleInkRequest,
+    IScanCleanupWasmSampleInkResult,
     TScanCleanupWasmPlanAnalysisRequest,
     TScanCleanupWasmPlanAnalysisResult,
+    TScanCleanupWasmReduceInkPriorRequest,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 
 /**
@@ -43,6 +47,10 @@ export interface IBrowserScanCleanupWorkerRequestMap {
     'render-page': IScanCleanupWasmRenderPageRequest;
     'analyze-page': IScanCleanupWasmAnalyzeRequest;
     'plan-analysis': TScanCleanupWasmPlanAnalysisRequest;
+    /** Samples one producer MRC page's ink for document calibration (engine op 4). */
+    'sample-ink': IScanCleanupWasmSampleInkRequest;
+    /** Reduces the sampled pages to the document's ink prior (engine op 5). */
+    'reduce-ink-prior': TScanCleanupWasmReduceInkPriorRequest;
 }
 
 export interface IBrowserScanCleanupWorkerResultMap {
@@ -52,6 +60,8 @@ export interface IBrowserScanCleanupWorkerResultMap {
     'render-page': TScanCleanupWasmOutcome<IScanCleanupWasmRenderPageResult>;
     'analyze-page': TScanCleanupWasmOutcome<IScanCleanupWasmAnalyzeResult>;
     'plan-analysis': TScanCleanupWasmOutcome<TScanCleanupWasmPlanAnalysisResult>;
+    'sample-ink': TScanCleanupWasmOutcome<IScanCleanupWasmSampleInkResult>;
+    'reduce-ink-prior': TScanCleanupWasmOutcome<IScanCleanupWasmReduceInkPriorResult>;
 }
 
 export type TBrowserScanCleanupWorkerRequestType = keyof IBrowserScanCleanupWorkerRequestMap;
@@ -63,6 +73,8 @@ export const BROWSER_SCAN_CLEANUP_WORKER_REQUEST_TYPES = [
     'render-page',
     'analyze-page',
     'plan-analysis',
+    'sample-ink',
+    'reduce-ink-prior',
 ] as const satisfies readonly TBrowserScanCleanupWorkerRequestType[];
 
 export type TBrowserScanCleanupWorkerRequest = {

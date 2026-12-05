@@ -22,12 +22,12 @@ import type {
     IReplacePageImagesInstructions,
 } from '@contracts/browserPageOpsWriters';
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {INSTRUCTED_REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';
 import {BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS} from '@contracts/browserPdfCombineWorker';
 import {isAbortError} from '@contracts/isAbortError';
+import {SerializableError} from '@contracts/serializableError';
 import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
+import {extractQpdfWarnings, isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS} from '@pdf-core/qpdfCommands';
 import {
     LOSSLESS_MAX_BYTE_RATIO,
     PDF_OPTIMIZE_ENCODE_TIMEOUT_MS,
@@ -42,33 +42,33 @@ import {
 } from '@pdf-core/pdfOptimization';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {createBrowserStoreStagedArtifact, sha256Hex} from '@app/platform/browser/browserStagedArtifact';
+import {createBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
 import {
     analyzeBrowserPdfConformance,
     analyzeBrowserPdfConformanceData,
-    validateBrowserPdfData,
+    validateBrowserPdfFile,
 } from '@app/platform/browser-api/browserPdfValidation';
-import {
-    finishBrowserPdfOptimizeCandidate,
-    savePdfAsFromWorkingCopy,
-    type IBrowserFinalizedPublication,
-} from '@app/platform/browser-api/browserSaveTargets';
+import {savePdfAsFromWorkingCopy, type IBrowserFinalizedPublication} from '@app/platform/browser-api/browserSaveTargets';
 import {BrowserFileWriteOutcomeError, pickSaveTarget} from '@app/platform/browser-api/browserFilePickerAdapter';
 import {BrowserOcrRasterTooLargeError} from '@app/platform/browser-api/browserOcrRaster';
 import {renderBrowserPdfRaster, streamBrowserPdfRasterTiles} from '@app/platform/browser-api/browserPdfRaster';
 import {runBrowserPdfCombineWorkerRequest} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
+import {runBrowserQpdfOptimizeRewrite} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {
     classifyPdfPageImages,
     inspectPdfOptimize,
     readPdfPageCount,
     recompressPdfImages,
     replacePdfPageImages,
+    sha256PdfSourceFile,
+    type TAppendedPdfRevision,
 } from '@app/platform/browser-api/browserPageOpsCore';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
 import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
 import {buildPdfSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
 import {ensurePdfExtension, getOptimizedPdfName} from '@app/platform/browser-api/browserFileName';
 import {emitBrowserPdfOptimizeProgress} from '@app/platform/browser-api/documentsMenuCapability';
+import {getErrorMessage} from '@app/utils/error';
 
 type TRevisionToken = NonNullable<IDocumentMutationRevisionOptions['expectedDocumentRevisionToken']>;
 type TPickedSaveTarget = IBrowserFinalizedPublication['target'];
@@ -86,7 +86,8 @@ interface IOptimizedWorkingCopy {
     outcome: 'ready' | 'not-smaller' | 'invalid';
     revision: TRevisionToken;
     sourceRef: string;
-    bytes: Uint8Array;
+    /** The candidate's transient store document, the caller's to keep or remove; null unless `ready`. */
+    stagedRef: TDocumentRef | null;
     validation: IPdfValidationResult | null;
     sizes: {
         preset: IPdfOptimizeOptions['preset'];
@@ -116,8 +117,8 @@ interface IStagedCandidate {
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 /**
- * A lossy run holds the source, the document with each appended revision, the
- * copy qpdf rewrites and qpdf's output at once: about four times the source.
+ * Without store files a lossy run holds the document, each appended revision and qpdf's output in memory: about
+ * four times the document, as the byte pipeline it replaces did.
  */
 const OPTIMIZE_WORKING_SET_COPIES = 4;
 /** Browsers report at most 8 GiB; Firefox reports nothing. */
@@ -125,9 +126,17 @@ const UNKNOWN_DEVICE_MEMORY_GIB = 4;
 const MAX_REPORTED_DEVICE_MEMORY_GIB = 8;
 /** A page whose images are at most this much finer than the cap is recompressed rather than rendered again. */
 const DIRECT_RECOMPRESS_DPI_SLACK = 1.2;
+/** Encoded scan pages are handed to one replacement pass at a time once they reach this many bytes. */
+const REPLACEMENT_BATCH_BYTES = 64 * MIB;
 /** A preview pair over the byte cap is rendered again this much smaller, a few times at most. */
 const PREVIEW_SHRINK_FACTOR = 0.75;
 const PREVIEW_MAX_ATTEMPTS = 4;
+const TRANSIENT_PDF_OUTPUT = {
+    mimeType: 'application/pdf',
+    saveKind: 'pdf',
+    kind: 'output',
+    retention: 'transient',
+} as const;
 
 const stagedCandidates = new Map<string, IStagedCandidate>();
 const stagedCandidateIdByPath = new Map<TDocumentRef, string>();
@@ -161,10 +170,9 @@ export function resolveBrowserOptimizeMemoryBudgetBytes(
 }
 
 /**
- * Books a run's working set before it reads the whole document. A lossy run
- * that would take the runs in flight past the budget is refused; a lossless
- * run is bounded by the qpdf input limit alone, but its bytes count against
- * the runs after it. Returns the release.
+ * Books the working set of a run whose passes keep their output in memory, because the store keeps no files. A
+ * lossy run that would take the runs in flight past the budget is refused; a lossless run is bounded by the qpdf
+ * input limit alone, but its bytes count against the runs after it. Returns the release.
  */
 function reserveOptimizeMemory(sourceBytes: number, enforceBudget: boolean) {
     const bytes = sourceBytes * OPTIMIZE_WORKING_SET_COPIES;
@@ -183,40 +191,71 @@ function reserveOptimizeMemory(sourceBytes: number, enforceBudget: boolean) {
     };
 }
 
-/** The size of one instructed page-ops request, exactly as the engine frames it. */
-function instructedRequestBytes(base: Uint8Array, instructionsJsonBytes: number, attachmentBytes = 0) {
-    return INSTRUCTED_REQUEST_HEADER.bytes + base.byteLength + instructionsJsonBytes + attachmentBytes;
-}
+/**
+ * The transient store documents one run writes: each appended revision and the candidate. Each is a file a
+ * worker writes by position, or bytes when the store keeps no files. Whatever the run did not hand over is
+ * removed when it ends, however it ends.
+ */
+class OptimizeScratch {
+    private readonly refs = new Set<TDocumentRef>();
 
-function jsonBytes(value: unknown) {
-    return new TextEncoder().encode(JSON.stringify(value)).byteLength;
-}
+    public constructor(private readonly fileName: string) {}
 
-function assertInstructedRequestFits(bytes: number) {
-    if (bytes > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
-        throw buildBrowserByteLimitError('Optimize PDF', BROWSER_PAGE_OPS_MAX_REQUEST_BYTES, 'inputs');
+    /**
+     * A new document `write` fills: it gets the store path of the document's file, or null when the store keeps
+     * no files and it returns the bytes instead. Returns the document and its bytes, read by range.
+     */
+    public async write(label: string, write: (output: string | null) => Promise<Uint8Array | undefined>) {
+        const ref = await browserDocumentStore.createStoredDocument(
+            `${this.fileName}.${label}.pdf`,
+            new Uint8Array(),
+            TRANSIENT_PDF_OUTPUT,
+        );
+        this.refs.add(ref);
+        await browserDocumentStore.rewrite(ref, null, (_empty, output) => write(output), {imported: true});
+        return {ref, blob: await browserDocumentStore.readableBlob(ref)};
+    }
+
+    public async discard(ref: TDocumentRef) {
+        this.refs.delete(ref);
+        await browserDocumentStore.remove(ref).catch(() => undefined);
+    }
+
+    /** Hands `ref` to the caller, who removes it. */
+    public take(ref: TDocumentRef) {
+        this.refs.delete(ref);
+        return ref;
+    }
+
+    public async release() {
+        await Promise.all([...this.refs].map((ref) => this.discard(ref)));
     }
 }
 
 /**
- * A writer returns the revision to append; an empty one leaves `base` as it
- * is. The whole document must fit the next consumer before it is allocated.
+ * Runs an image pass over `base` and appends what it wrote: the result is `base` and the revision, joined by
+ * reference, so neither is copied. A pass that changed nothing leaves `base` and keeps no document.
  */
-function append(base: Uint8Array, suffix: Uint8Array, nextConsumerMaxBytes: number) {
-    if (!suffix.byteLength) {
-        return base;
+async function appendPass<TRevision extends TAppendedPdfRevision<'recompressImages' | 'replacePageImages'>>(
+    scratch: OptimizeScratch,
+    label: string,
+    base: Blob,
+    pass: (output: string | null) => Promise<TRevision>,
+) {
+    let result: TRevision | undefined;
+    const revision = await scratch.write(label, async (output) => {
+        result = await pass(output);
+        return output === null ? (result.data ?? new Uint8Array()) : undefined;
+    });
+    if (!result || revision.blob.size !== result.length) {
+        await scratch.discard(revision.ref);
+        throw new Error(`Optimize PDF stored ${String(revision.blob.size)} bytes of a ${String(result?.length)}-byte revision`);
     }
-    if (base.byteLength + suffix.byteLength > nextConsumerMaxBytes) {
-        throw buildBrowserByteLimitError('Optimize PDF', nextConsumerMaxBytes, 'inputs');
+    if (result.length === 0) {
+        await scratch.discard(revision.ref);
+        return {blob: base, result};
     }
-    const next = new Uint8Array(base.byteLength + suffix.byteLength);
-    next.set(base);
-    next.set(suffix, base.byteLength);
-    return next;
-}
-
-function toPdfBlob(bytes: Uint8Array) {
-    return new Blob([bytes as Uint8Array<ArrayBuffer>], {type: 'application/pdf'});
+    return {blob: new Blob([base, revision.blob], {type: 'application/pdf'}), result};
 }
 
 function readNetpbmSize(image: Uint8Array) {
@@ -329,15 +368,16 @@ function isDirectRecompressPage(page: IClassifyPageImagesReport['pages'][number]
 }
 
 /**
- * Desktop's raster pass in the browser: each scan page rendered at its own
- * DPI (never finer than scanned, never past the cap) and encoded one at a
- * time, so one raw page is resident, then one page-replacement pass.
+ * Desktop's raster pass in the browser: each scan page rendered at its own DPI (never finer than scanned, never
+ * past the cap) and encoded one at a time, so one raw page is resident. The encoded pages go to the
+ * page-replacement pass in batches of a bounded size, each appending its revision to the document.
  */
 async function replaceScanPages(
-    source: Uint8Array,
+    source: Blob,
     settings: IResolvedPdfOptimizeSettings,
     pageRaster: NonNullable<IResolvedPdfOptimizeSettings['pageRaster']>,
     run: IOptimizeRun,
+    scratch: OptimizeScratch,
 ) {
     const classification = await classifyPdfPageImages(source, [], passOptions(run));
     const renderDpiByPage = new Map<number, number>();
@@ -350,8 +390,8 @@ async function replaceScanPages(
             renderDpiByPage.set(page.pageNumber, dpi);
         }
     }
-    const attachments: Uint8Array[] = [];
-    const pages: IReplacePageImagesInstructions['pages'] = [];
+    let current = source;
+    const replacedPages: number[] = [];
     let pageCount = classification.pageCount;
     run.pages = {
         total: pageCount,
@@ -364,84 +404,62 @@ async function replaceScanPages(
         emit(run, 'rendering', pageCount, pageCount);
         run.pages.assembled = pageCount;
         emit(run, 'assembling', pageCount, pageCount);
-    } else {
-        const pdf = await loadBrowserPdfjsDocument(new Blob([source.slice()], {type: 'application/pdf'}), {
-            signal: run.signal,
-        });
-        try {
-            pageCount = pdf.numPages;
-            run.pages.total = pageCount;
-            let instructionsBytes = jsonBytes({maxByteRatio: settings.maxByteRatio, pages: []});
-            let attachmentBytes = 0;
-            for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-                run.signal.throwIfAborted();
-                const dpi = renderDpiByPage.get(pageNumber);
-                if (dpi === undefined) {
+        return {blob: current, replacedPages, pageCount};
+    }
+    let batch: {pages: IReplacePageImagesInstructions['pages']; pdfs: Blob[]; bytes: number} = {pages: [], pdfs: [], bytes: 0};
+    const flush = async () => {
+        if (!batch.pages.length) {
+            return;
+        }
+        const {pages, pdfs} = batch;
+        batch = {pages: [], pdfs: [], bytes: 0};
+        const base = current;
+        const instructions = {maxByteRatio: settings.maxByteRatio, pages};
+        const appended = await appendPass(scratch, 'replaced-pages', base, (output) =>
+            replacePdfPageImages(base, pdfs, instructions, output, passOptions(run)),
+        );
+        current = appended.blob;
+        replacedPages.push(...appended.result.report.pages.filter((page) => page.outcome === 'replaced').map((page) => page.pageNumber));
+    };
+    const pdf = await loadBrowserPdfjsDocument(source, {signal: run.signal});
+    try {
+        pageCount = pdf.numPages;
+        run.pages.total = pageCount;
+        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+            run.signal.throwIfAborted();
+            const dpi = renderDpiByPage.get(pageNumber);
+            if (dpi === undefined) {
+                run.pages.rendered = pageNumber;
+                emit(run, 'rendering', pageNumber, pageCount);
+                run.pages.assembled = pageNumber;
+                emit(run, 'assembling', pageNumber, pageCount);
+                continue;
+            }
+            let encoded: Uint8Array;
+            try {
+                encoded = await encodePage(pdf, pageNumber, dpi, pageRaster.encoding, run);
+            } catch (error) {
+                if (error instanceof BrowserOcrRasterTooLargeError) {
                     run.pages.rendered = pageNumber;
                     emit(run, 'rendering', pageNumber, pageCount);
                     run.pages.assembled = pageNumber;
                     emit(run, 'assembling', pageNumber, pageCount);
                     continue;
                 }
-                let encoded: Uint8Array;
-                try {
-                    encoded = await encodePage(pdf, pageNumber, dpi, pageRaster.encoding, run);
-                } catch (error) {
-                    if (error instanceof BrowserOcrRasterTooLargeError) {
-                        run.pages.rendered = pageNumber;
-                        emit(run, 'rendering', pageNumber, pageCount);
-                        run.pages.assembled = pageNumber;
-                        emit(run, 'assembling', pageNumber, pageCount);
-                        continue;
-                    }
-                    throw error;
-                }
-                const mapping = {
-                    pageNumber,
-                    replacement: attachments.length,
-                    replacementPageNumber: 1,
-                };
-                const nextInstructionsBytes = instructionsBytes + jsonBytes(mapping) + (pages.length ? 1 : 0);
-                const nextAttachmentBytes = attachmentBytes + 4 + encoded.byteLength;
-                // The replacement request carries the base and every encoded page;
-                // past the engine's frame, the remaining pages keep their content.
-                if (instructedRequestBytes(source, nextInstructionsBytes, nextAttachmentBytes) > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
-                    break;
-                }
-                attachments.push(encoded);
-                pages.push(mapping);
-                instructionsBytes = nextInstructionsBytes;
-                attachmentBytes = nextAttachmentBytes;
+                throw error;
             }
-        } finally {
-            await pdf.loadingTask.destroy().catch(() => undefined);
+            batch.pages.push({pageNumber, replacement: batch.pdfs.length, replacementPageNumber: 1});
+            batch.pdfs.push(new Blob([encoded as Uint8Array<ArrayBuffer>], {type: 'application/pdf'}));
+            batch.bytes += encoded.byteLength;
+            if (batch.bytes >= REPLACEMENT_BATCH_BYTES) {
+                await flush();
+            }
         }
+        await flush();
+    } finally {
+        await pdf.loadingTask.destroy().catch(() => undefined);
     }
-    if (!pages.length) {
-        return {
-            bytes: source,
-            replacedPages: [] as number[],
-            pageCount,
-        };
-    }
-    const instructions = {
-        maxByteRatio: settings.maxByteRatio,
-        pages,
-    };
-    assertInstructedRequestFits(
-        instructedRequestBytes(
-            source,
-            jsonBytes(instructions),
-            attachments.reduce((total, attachment) => total + 4 + attachment.byteLength, 0),
-        ),
-    );
-    const replaced = await replacePdfPageImages(source, attachments, instructions, passOptions(run));
-    attachments.length = 0;
-    return {
-        bytes: append(source, replaced.data, BROWSER_QPDF_MAX_INPUT_BYTES),
-        replacedPages: replaced.report.pages.filter((page) => page.outcome === 'replaced').map((page) => page.pageNumber),
-        pageCount,
-    };
+    return {blob: current, replacedPages, pageCount};
 }
 
 function createDiagnostics(linearizeRequested: boolean) {
@@ -460,25 +478,82 @@ function createDiagnostics(linearizeRequested: boolean) {
     };
 }
 
+/** The envelope code a worker failure carries across the boundary, such as `too-large`. */
+function errorCode(error: unknown) {
+    const code: unknown = error instanceof Error ? Reflect.get(error, 'code') : undefined;
+    return typeof code === 'string' ? code : undefined;
+}
+
+/** Why qpdf left no compacted copy, with the file the reader knows. */
+function compactFailure(fileName: string, error: unknown) {
+    const message = `Optimize PDF could not compact ${fileName}: ${getErrorMessage(error)}`;
+    // A stream past wasm32 limits stays typed, as desktop's `too-large`; a full store stays a full store.
+    if (errorCode(error) === 'too-large') {
+        return new SerializableError({code: 'too-large', message});
+    }
+    if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+        return error;
+    }
+    return new Error(message, {cause: error});
+}
+
 /**
- * Optimize PDF's passes over one document's bytes, shared by the staged
- * candidate and the legacy copy: scan pages rendered again (lossy runs over
- * every page), embedded images recompressed, lossless image rewrites, then the
- * compacting qpdf rewrite. A pass that appended a revision makes the rewrite
- * mandatory, so the superseded objects are dropped.
+ * Optimize PDF's closing structure pass, desktop's `rewritePdfForOptimize`: qpdf's optimize rewrite
+ * (`getQpdfOptimizeRewriteArgs`) of `input`, read by range, written straight into the candidate's store file.
+ * It must succeed, so superseded objects never reach the candidate. Without store files the rewrite is returned
+ * as bytes, within the engine's contiguous ceiling.
  */
-async function runOptimizePasses(source: Uint8Array, settings: IResolvedPdfOptimizeSettings, run: IOptimizeRun) {
+async function compactCandidate(input: Blob, settings: IResolvedPdfOptimizeSettings, run: IOptimizeRun, scratch: OptimizeScratch) {
+    const flags = {compressStreams: settings.qpdf.compressStreams, linearize: settings.qpdf.linearize};
+    const options = {timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, signal: run.signal};
+    const assertRewrote = (result: {exitCode: number; stderr: string; output: Blob | Uint8Array | null}) => {
+        const size = result.output instanceof Blob ? result.output.size : (result.output?.byteLength ?? 0);
+        if (!isQpdfSuccessExitCode(result.exitCode) || size === 0) {
+            throw new Error(
+                `qpdf exited with code ${String(result.exitCode)}: ${extractQpdfWarnings(result.stderr).join('; ') || 'no output'}`,
+            );
+        }
+    };
+    try {
+        return await scratch.write('optimized', async (output) => {
+            if (output === null) {
+                if (input.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+                    throw buildBrowserByteLimitError('Optimize PDF', BROWSER_QPDF_MAX_INPUT_BYTES, 'documents', 'without browser storage');
+                }
+                const result = await runBrowserQpdfOptimizeRewrite(input, flags, options);
+                assertRewrote(result);
+                return result.output!;
+            }
+            assertRewrote(await runBrowserQpdfOptimizeRewrite(input, flags, {...options, outputFile: output}));
+            return undefined;
+        });
+    } catch (error) {
+        run.signal.throwIfAborted();
+        if (isAbortError(error) || errorCode(error) === 'browser-byte-limit') {
+            throw error;
+        }
+        throw compactFailure(run.fileName, error);
+    }
+}
+
+/**
+ * Optimize PDF's passes over one document, read by range: scan pages rendered again (lossy runs over every page),
+ * embedded images recompressed, lossless image rewrites, then the compacting qpdf rewrite into the candidate.
+ * Each image pass appends its revision to what the pass before it left, so a run holds no copy of the document;
+ * the closing rewrite always runs and drops what the revisions superseded.
+ */
+async function runOptimizePasses(source: Blob, settings: IResolvedPdfOptimizeSettings, run: IOptimizeRun, scratch: OptimizeScratch) {
     const tally = createDiagnostics(settings.linearize);
-    let bytes = source;
+    let current = source;
     let replacedPages: number[] = [];
     let pageCount: number;
     if (settings.pageRaster) {
-        const replaced = await replaceScanPages(source, settings, settings.pageRaster, run);
-        bytes = replaced.bytes;
+        const replaced = await replaceScanPages(source, settings, settings.pageRaster, run, scratch);
+        current = replaced.blob;
         replacedPages = replaced.replacedPages;
         pageCount = replaced.pageCount;
     } else {
-        pageCount = await readPdfPageCount(toPdfBlob(source), {signal: run.signal});
+        pageCount = await readPdfPageCount(source, {signal: run.signal});
         run.pages = {
             total: pageCount,
             rendered: pageCount,
@@ -489,10 +564,12 @@ async function runOptimizePasses(source: Uint8Array, settings: IResolvedPdfOptim
     replacedPages.forEach((page) => tally.changedPages.add(page));
     emit(run, 'compressingImages', pageCount, pageCount);
 
-    const recompress = async (instructions: IRecompressImagesInstructions) => {
-        assertInstructedRequestFits(instructedRequestBytes(bytes, jsonBytes(instructions)));
-        const result = await recompressPdfImages(bytes, instructions, passOptions(run));
-        bytes = append(bytes, result.data, BROWSER_QPDF_MAX_INPUT_BYTES);
+    const recompress = async (label: string, instructions: IRecompressImagesInstructions) => {
+        const base = current;
+        const {blob, result} = await appendPass(scratch, label, base, (output) =>
+            recompressPdfImages(base, instructions, output, passOptions(run)),
+        );
+        current = blob;
         const {summary} = result.report;
         if (summary) {
             tally.diagnostics.recompressedImages += summary.jpegRecompressed;
@@ -507,7 +584,7 @@ async function runOptimizePasses(source: Uint8Array, settings: IResolvedPdfOptim
     };
     if (settings.mode === 'lossless') {
         if (settings.losslessImageOptimization || settings.stripThumbnails) {
-            await recompress({
+            await recompress('lossless-images', {
                 losslessOnly: true,
                 maxByteRatio: LOSSLESS_MAX_BYTE_RATIO,
                 stripThumbnails: settings.stripThumbnails,
@@ -516,7 +593,7 @@ async function runOptimizePasses(source: Uint8Array, settings: IResolvedPdfOptim
             });
         }
     } else {
-        await recompress({
+        await recompress('recompressed-images', {
             targetDpi: settings.maxDpi,
             quality: settings.jpegQuality,
             colorMode: settings.imageColorMode,
@@ -527,7 +604,7 @@ async function runOptimizePasses(source: Uint8Array, settings: IResolvedPdfOptim
             skipPages: replacedPages,
         });
         if (settings.losslessImageOptimization) {
-            await recompress({
+            await recompress('lossless-images', {
                 losslessOnly: true,
                 maxByteRatio: LOSSLESS_MAX_BYTE_RATIO,
                 skipPages: replacedPages,
@@ -536,18 +613,12 @@ async function runOptimizePasses(source: Uint8Array, settings: IResolvedPdfOptim
     }
 
     emit(run, 'optimizing', pageCount, pageCount);
-    const compacted = await finishBrowserPdfOptimizeCandidate(bytes, {
-        fileName: run.fileName,
-        compressStreams: settings.qpdf.compressStreams,
-        linearize: settings.qpdf.linearize,
-        requireRewrite: true,
-        signal: run.signal,
-    });
+    const candidate = await compactCandidate(current, settings, run, scratch);
     tally.diagnostics.changedPageNumbers = [...tally.changedPages]
         .sort((left, right) => left - right)
         .slice(0, PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS);
     return {
-        bytes: compacted ?? bytes,
+        candidate,
         pageCount,
         optimizedPages: tally.changedPages.size,
         diagnostics: tally.diagnostics,
@@ -569,9 +640,10 @@ function toOptimizeOptions(options: IPdfOptimizeOptions): IPdfOptimizeOptions {
 }
 
 /**
- * Optimizes the working copy's bytes as they were when it started, pinned to
- * that revision: refused for a PDF whose kind a rewrite would end, and kept
- * only when strictly smaller and valid. The signal cancels every phase.
+ * Optimizes the working copy's bytes as they were when it started, pinned to that revision and read by range:
+ * refused for a PDF whose kind a rewrite would end, and kept only when strictly smaller and valid. A ready
+ * candidate is handed over as its transient store document; every other document the run wrote is removed when
+ * it ends, however it ends. The signal cancels every phase.
  */
 async function optimizeWorkingCopy(
     path: TDocumentRef,
@@ -582,17 +654,20 @@ async function optimizeWorkingCopy(
     const settings = resolvePdfOptimizeSettings(toOptimizeOptions(options));
     emit(run, 'preparing', 0, 1);
 
-    // Capture the frontier once; every pass reads these bytes, and publication
+    // Capture the frontier once; every pass reads this revision's file, and publication
     // is checked against this revision and source.
     const pinned = await browserDocumentStore.readableRevision(path, expectedRevision(revisionOptions));
     const revision = pinned.token as TRevisionToken;
+    const source = pinned.blob;
     const sourceRef = await browserDocumentStore.getSourceRef(path);
-    if (pinned.blob.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
-        throw buildBrowserByteLimitError('Optimize PDF', BROWSER_QPDF_MAX_INPUT_BYTES, 'documents');
+    // With store files every pass reads and writes files; without them its output is held in memory.
+    const keepsFiles = await browserDocumentStore.keepsFiles();
+    if (!keepsFiles && source.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+        throw buildBrowserByteLimitError('Optimize PDF', BROWSER_QPDF_MAX_INPUT_BYTES, 'documents', 'without browser storage');
     }
-    const release = reserveOptimizeMemory(pinned.blob.size, settings.mode === 'lossy');
+    const release = keepsFiles ? () => undefined : reserveOptimizeMemory(source.size, settings.mode === 'lossy');
+    const scratch = new OptimizeScratch(run.fileName);
     try {
-        const source = new Uint8Array(await pinned.blob.arrayBuffer());
         await browserDocumentStore.assertDocumentRevisionCurrent(path, revision);
         run.signal.throwIfAborted();
 
@@ -601,48 +676,40 @@ async function optimizeWorkingCopy(
             throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
         }
 
-        const optimized = await runOptimizePasses(source, settings, run);
+        const optimized = await runOptimizePasses(source, settings, run, scratch);
+        const {candidate} = optimized;
         const sizes = {
             preset: options.preset,
-            originalBytes: source.byteLength,
-            optimizedBytes: optimized.bytes.byteLength,
+            originalBytes: source.size,
+            optimizedBytes: candidate.blob.size,
             optimizedPages: optimized.optimizedPages,
             pageCount: optimized.pageCount,
             diagnostics: optimized.diagnostics,
         };
         // The strict size gate runs before the full check, which a larger copy does not need.
-        if (optimized.bytes.byteLength >= source.byteLength) {
+        if (candidate.blob.size >= source.size) {
             emit(run, 'complete', 1, 1);
-            return {outcome: 'not-smaller', revision, sourceRef, bytes: optimized.bytes, validation: null, sizes};
+            return {outcome: 'not-smaller', revision, sourceRef, stagedRef: null, validation: null, sizes};
         }
         emit(run, 'validating', optimized.pageCount, optimized.pageCount);
-        const validation = await validateBrowserPdfData(optimized.bytes, {
+        const validation = await validateBrowserPdfFile(candidate.blob, {
             fileName: run.fileName,
             signal: run.signal,
         });
-        if (validation.isValid) {
-            emit(run, 'complete', 1, 1);
+        if (!validation.isValid) {
+            return {outcome: 'invalid', revision, sourceRef, stagedRef: null, validation, sizes};
         }
-        return {
-            outcome: validation.isValid ? 'ready' : 'invalid',
-            revision,
-            sourceRef,
-            bytes: optimized.bytes,
-            validation,
-            sizes,
-        };
+        emit(run, 'complete', 1, 1);
+        return {outcome: 'ready', revision, sourceRef, stagedRef: scratch.take(candidate.ref), validation, sizes};
     } finally {
+        await scratch.release();
         release();
     }
 }
 
-async function stageOptimizedBytes(fileName: string, bytes: Uint8Array) {
-    return browserDocumentStore.createStoredDocument(`${fileName}.staged-optimize.pdf`, bytes, {
-        mimeType: 'application/pdf',
-        saveKind: 'pdf',
-        kind: 'output',
-        retention: 'transient',
-    });
+/** The SHA-256 of a staged candidate, read by range in a worker. */
+async function sha256OfStaged(stagedRef: TDocumentRef, signal: AbortSignal) {
+    return (await sha256PdfSourceFile(await browserDocumentStore.readableBlob(stagedRef), {signal})).sha256;
 }
 
 async function publishStaged(
@@ -721,11 +788,11 @@ export async function optimizeBrowserPdfAsCopy(
             ...(optimized.outcome === 'invalid' ? {optimizedBytes: null} : {}),
         };
     }
-    const stagedRef = await stageOptimizedBytes(target.fileName, optimized.bytes);
+    const stagedRef = optimized.stagedRef!;
     try {
         const savedRef = await publishStaged(
             path,
-            {stagedRef, sha256: await sha256Hex(optimized.bytes), validation: optimized.validation!},
+            {stagedRef, sha256: await sha256OfStaged(stagedRef, signal), validation: optimized.validation!},
             optimized.revision,
             {
                 kind: 'finalized',
@@ -795,26 +862,23 @@ export async function prepareBrowserOptimizedPdfCandidate(
                 validation: optimized.validation,
             };
         }
-        const sha256 = await sha256Hex(optimized.bytes);
-        controller.signal.throwIfAborted();
-        const stagedRef = await stageOptimizedBytes(run.fileName, optimized.bytes);
-        const candidate: IStagedCandidate = {
-            id: crypto.randomUUID(),
-            path,
-            revision: optimized.revision,
-            sourceRef: optimized.sourceRef,
-            stagedRef,
-            sha256,
-            validation: optimized.validation!,
-            sizes: optimized.sizes,
-            saving: false,
-            previews: new AbortController(),
-        };
+        const stagedRef = optimized.stagedRef!;
         let registered = false;
         try {
-            if (controller.signal.aborted) {
-                controller.signal.throwIfAborted();
-            }
+            const sha256 = await sha256OfStaged(stagedRef, controller.signal);
+            controller.signal.throwIfAborted();
+            const candidate: IStagedCandidate = {
+                id: crypto.randomUUID(),
+                path,
+                revision: optimized.revision,
+                sourceRef: optimized.sourceRef,
+                stagedRef,
+                sha256,
+                validation: optimized.validation!,
+                sizes: optimized.sizes,
+                saving: false,
+                previews: new AbortController(),
+            };
             // A run for the same path that finished meanwhile is superseded by this one.
             // Loop until no other candidate is indexed on `path` when registration commits synchronously.
             while (true) {
@@ -838,17 +902,17 @@ export async function prepareBrowserOptimizedPdfCandidate(
             stagedCandidates.set(candidate.id, candidate);
             stagedCandidateIdByPath.set(path, candidate.id);
             registered = true;
+            return {
+                ...candidate.sizes,
+                outcome: 'ready',
+                candidateId: candidate.id,
+                validation: candidate.validation,
+            };
         } finally {
             if (!registered) {
                 await browserDocumentStore.remove(stagedRef).catch(() => undefined);
             }
         }
-        return {
-            ...candidate.sizes,
-            outcome: 'ready',
-            candidateId: candidate.id,
-            validation: candidate.validation,
-        };
     } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) {
             const {path: _path, ...cancelled} = cancelledResult(options.preset);

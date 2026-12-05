@@ -156,8 +156,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-      # Desktop-only host-I/O WASM stays outside browser-wasm so web/Yandex deploys
-      # never pick it up, while desktop unit and Electron builds consume it directly.
+      # Desktop's copy of the file-backed image combiner (resources/wasm), the same
+      # build browser-wasm carries in public/wasm, for desktop unit and Electron builds.
       - name: Share desktop WASM builds
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

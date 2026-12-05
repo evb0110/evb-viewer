@@ -53,7 +53,6 @@ import {
     openPickedIndirectDjvu,
 } from '@app/platform/browser-api/browserDjvuComponents';
 import {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {appendPdfMutationsToStoreFile} from '@app/platform/browser/browserStorePort';
 import {decodeBrowserPdfAnnotationsOutput} from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
 import {browserSettingsCapability} from '@app/platform/browser-api/browserSettingsCapability';
@@ -730,7 +729,7 @@ export function createBrowserDocumentsFileCapability(
             }
             return refs;
         },
-        async createCombinedPdfFromFiles(files, options) {
+        async createCombinedPdfWorkingCopyFromFiles(files, fileName, options) {
             const refs: string[] = [];
             for (const file of files) {
                 const ref = await browserDocumentStore.registerFile(file, {
@@ -743,12 +742,14 @@ export function createBrowserDocumentsFileCapability(
             }
 
             try {
-                // The capability answers bytes, so the combined document is read back whole, as the engine returned it.
-                const combined = await createBrowserCombinedPdfFromPaths(refs, options);
+                // The combine writes the working copy where it is stored, so its pages are never read back whole.
+                const workingPath = await createBrowserCombinedPdfFromPaths(refs, options, {fileName, kind: 'working'});
                 try {
-                    return await browserDocumentStore.read(combined, {maxBytes: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES});
-                } finally {
-                    await browserDocumentStore.remove(combined);
+                    assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath));
+                    return workingPath;
+                } catch (error) {
+                    await browserDocumentStore.remove(workingPath).catch(() => undefined);
+                    throw error;
                 }
             } finally {
                 await cleanupTransientOpenRefs(refs);

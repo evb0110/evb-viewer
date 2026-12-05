@@ -200,12 +200,13 @@ async function combineElectronFiles(options: ICombinePdfFilesOptions): Promise<T
 async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TOpenFileResult> {
     let latestProgress: IDocumentsBatchProgress | null = null;
     const documentPicker = getDocumentPickerCapability();
-    if (!documentPicker.createCombinedPdfFromFiles) {
+    if (!documentPicker.createCombinedPdfWorkingCopyFromFiles) {
         throw new Error(options.openErrorMessage);
     }
 
-    const combinedPdf = await documentPicker.createCombinedPdfFromFiles(
+    const workingPath = await documentPicker.createCombinedPdfWorkingCopyFromFiles(
         options.files.map((entry) => entry.file),
+        options.outputName,
         {
             onProgress: (nextProgress) => {
                 latestProgress = toMonotonicInProgress(nextProgress, latestProgress);
@@ -214,11 +215,10 @@ async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TO
             ...(options.signal ? {signal: options.signal} : {}),
         },
     );
-    throwIfCombineAborted(options.signal);
-    const documentWorkingCopy = getDocumentWorkingCopyCapability();
-    const workingPath = await documentWorkingCopy.createWorkingCopyFromData(options.outputName, combinedPdf);
     if (options.signal?.aborted) {
-        await documentWorkingCopy.cleanupFile(workingPath).catch(() => undefined);
+        await getDocumentWorkingCopyCapability()
+            .cleanupFile(workingPath)
+            .catch(() => undefined);
         throw getCombineAbortReason(options.signal);
     }
     emitCompleteProgress(options, latestProgress);

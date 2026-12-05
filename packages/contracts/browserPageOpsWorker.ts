@@ -128,6 +128,124 @@ function isFramedScanCleanupRaster(value: {data: Uint8Array; report: v.InferOutp
     );
 }
 
+const generationNumberSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(0xffff));
+const mrcLayerRoleSchema = v.picklist(['background', 'foreground', 'selectionMask']);
+const mrcDecodePolaritySchema = v.picklist(['default', 'inverted']);
+const finiteNumberSchema = v.pipe(v.number(), v.finite());
+
+/**
+ * The I2 descriptor `extractMrcLayerFile` (op 47) validates against the source before it copies one selected
+ * raw stream: its page, role, object, straight filter, dimensions, exact stream length and, for a selection
+ * mask, its foreground parent and `/Decode` polarity. Desktop's `extract-mrc-layer --request-json` takes it.
+ */
+export const EXTRACT_MRC_LAYER_REQUEST_SCHEMA = v.strictObject({
+    pageNumber: positiveIntegerSchema,
+    role: mrcLayerRoleSchema,
+    objectNumber: positiveIntegerSchema,
+    generationNumber: generationNumberSchema,
+    expectedFilter: v.picklist(['JPXDecode', 'JBIG2Decode']),
+    expectedWidthPx: positiveIntegerSchema,
+    expectedHeightPx: positiveIntegerSchema,
+    expectedBitsPerComponent: positiveIntegerSchema,
+    expectedStreamLength: positiveIntegerSchema,
+    parentObjectNumber: v.optional(positiveIntegerSchema),
+    parentGenerationNumber: v.optional(generationNumberSchema),
+    expectedDecodePolarity: v.optional(mrcDecodePolaritySchema),
+    expectedPlacement: v.optional(
+        v.strictTuple([
+            finiteNumberSchema,
+            finiteNumberSchema,
+            finiteNumberSchema,
+            finiteNumberSchema,
+            finiteNumberSchema,
+            finiteNumberSchema,
+        ]),
+    ),
+});
+
+/** What op 47 reports: the stream it copied, or why it copied nothing (`jbig2-globals` among them). */
+const EXTRACT_MRC_LAYER_REPORT_SCHEMA = v.variant('status', [
+    v.strictObject({
+        status: v.literal('extracted'),
+        pageNumber: positiveIntegerSchema,
+        role: mrcLayerRoleSchema,
+        objectNumber: positiveIntegerSchema,
+        generationNumber: generationNumberSchema,
+        filter: v.picklist(['JPXDecode', 'JBIG2Decode']),
+        widthPx: positiveIntegerSchema,
+        heightPx: positiveIntegerSchema,
+        bitsPerComponent: positiveIntegerSchema,
+        decodePolarity: v.optional(mrcDecodePolaritySchema),
+        byteLength: positiveIntegerSchema,
+    }),
+    v.strictObject({
+        status: v.literal('unsupported'),
+        reason: v.string(),
+    }),
+]);
+
+/**
+ * One layer of a page's three-plane MRC selection, decoded by `extractMrcDecodedFile` (op 49, I3): the
+ * background as PNG or P6 PPM, the foreground as its raw JP2, the selection as a normalized gray8 PNG.
+ * `maxPixels` bounds the layer and the sink the worker writes it to.
+ */
+export const EXTRACT_MRC_DECODED_REQUEST_SCHEMA = v.strictObject({
+    pageNumber: positiveIntegerSchema,
+    layer: mrcLayerRoleSchema,
+    backgroundFormat: v.optional(v.picklist(['png', 'ppm'])),
+    maxPixels: positiveIntegerSchema,
+    maxMemoryBytes: v.optional(positiveIntegerSchema),
+});
+
+/** What op 49 reports for its layer, as desktop's single-layer `extract-mrc-decoded` prints it. */
+const EXTRACT_MRC_DECODED_REPORT_SCHEMA = v.variant('status', [
+    v.strictObject({
+        status: v.literal('extracted'),
+        pageNumber: positiveIntegerSchema,
+        layer: mrcLayerRoleSchema,
+        format: v.picklist(['png', 'ppm', 'jp2']),
+        objectNumber: positiveIntegerSchema,
+        generationNumber: generationNumberSchema,
+        parentObjectNumber: v.optional(positiveIntegerSchema),
+        parentGenerationNumber: v.optional(generationNumberSchema),
+        widthPx: positiveIntegerSchema,
+        heightPx: positiveIntegerSchema,
+        bitsPerComponent: positiveIntegerSchema,
+        channels: positiveIntegerSchema,
+        dpi: positiveIntegerSchema,
+        physicalDpi: finiteNumberSchema,
+        userUnit: finiteNumberSchema,
+        backgroundDpi: positiveIntegerSchema,
+        backgroundPhysicalDpi: finiteNumberSchema,
+        backgroundWidthPx: positiveIntegerSchema,
+        backgroundHeightPx: positiveIntegerSchema,
+        foregroundDpi: positiveIntegerSchema,
+        foregroundPhysicalDpi: finiteNumberSchema,
+        foregroundWidthPx: positiveIntegerSchema,
+        foregroundHeightPx: positiveIntegerSchema,
+        selectionMaskDecode: v.literal('default'),
+        sourceDecodePolarity: mrcDecodePolaritySchema,
+        sampleCompatibility: v.picklist(['exact', 'near']),
+        byteLength: positiveIntegerSchema,
+        estimatedMemoryBytes: nonNegativeIntegerSchema,
+    }),
+    v.strictObject({
+        status: v.literal('unsupported'),
+        reason: v.string(),
+    }),
+    v.strictObject({
+        status: v.literal('failed'),
+        code: v.string(),
+        message: v.string(),
+    }),
+]);
+
+/** An extracted layer is exactly the bytes its report counts; any other outcome wrote none. */
+function holdsReportedLayerBytes<T extends {data: Uint8Array; report: {status: string}}>(value: T) {
+    const report: {status: string; byteLength?: unknown} = value.report;
+    return report.status === 'extracted' ? value.data.byteLength === report.byteLength : value.data.byteLength === 0;
+}
+
 const blobSourceSchema = v.object({source: v.instance(Blob)});
 
 const workerRequestPayloadSchemas = {
@@ -209,9 +327,33 @@ const workerRequestPayloadSchemas = {
         request: SCAN_CLEANUP_RASTER_REQUEST_SCHEMA,
         sessionId: v.optional(positiveIntegerSchema),
     }),
+    /** One raw MRC layer stream of `source`, validated and copied by range (`extractMrcLayerFile`, I2). */
+    extractMrcLayer: v.object({
+        source: v.instance(Blob),
+        request: EXTRACT_MRC_LAYER_REQUEST_SCHEMA,
+    }),
+    /**
+     * One decoded layer of a page's MRC selection (`extractMrcDecodedFile`, I3), read from `source` by range.
+     * `sessionId` reuses the parsed source of the revision's inspection session, as `renderScanCleanupRaster` does.
+     */
+    extractMrcDecoded: v.object({
+        source: v.instance(Blob),
+        request: EXTRACT_MRC_DECODED_REQUEST_SCHEMA,
+        sessionId: v.optional(positiveIntegerSchema),
+    }),
     splitPages: v.object({
         data: pdfBytesSchema,
         instructions: SPLIT_PAGES_INSTRUCTIONS_SCHEMA,
+    }),
+    /**
+     * Desktop's file-backed `split-pages` (op 38): `source` read by range, the output written to the store
+     * path `output`, or returned when null. Above its load budget the engine appends an incremental revision
+     * to `source` instead of rewriting it, and the output holds only that revision (see `appendedTo`).
+     */
+    splitPagesFile: v.object({
+        source: v.instance(Blob),
+        instructions: SPLIT_PAGES_INSTRUCTIONS_SCHEMA,
+        output: v.nullable(v.string()),
     }),
     // `data` is the staged output; `sourceData` the document its text comes from.
     overlayText: v.object({
@@ -219,14 +361,36 @@ const workerRequestPayloadSchemas = {
         sourceData: pdfBytesSchema,
         instructions: OVERLAY_TEXT_INSTRUCTIONS_SCHEMA,
     }),
-    recompressImages: v.object({
-        data: pdfBytesSchema,
-        instructions: RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA,
+    /**
+     * Desktop's file-backed `overlay-text` (op 39): the text of `source` laid over `target`, both read by
+     * range, written to the store path `output` or returned when null. Above its load budget the engine
+     * appends incremental revisions to `target`, and the output holds only those (see `appendedTo`).
+     */
+    overlayTextFile: v.object({
+        target: v.instance(Blob),
+        source: v.instance(Blob),
+        instructions: OVERLAY_TEXT_INSTRUCTIONS_SCHEMA,
+        output: v.nullable(v.string()),
     }),
+    /**
+     * Desktop's `recompress-images` (host-file operation 36) over `source`, read by range. The revision it appends
+     * is written from the start of the new file at the store path `output`, or returned as bytes when `output` is
+     * null (a store that keeps no files).
+     */
+    recompressImages: v.object({
+        source: v.instance(Blob),
+        instructions: RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA,
+        output: v.nullable(v.string()),
+    }),
+    /**
+     * Desktop's `replace-page-images` (host-file operation 37) over `source`, read by range, with each replacement
+     * PDF a Blob its instructions name by index. The appended revision goes to `output` as `recompressImages`'s does.
+     */
     replacePageImages: v.object({
-        data: pdfBytesSchema,
+        source: v.instance(Blob),
         instructions: REPLACE_PAGE_IMAGES_INSTRUCTIONS_SCHEMA,
-        replacementPdfs: v.array(pdfBytesSchema),
+        replacementPdfs: v.array(v.instance(Blob)),
+        output: v.nullable(v.string()),
     }),
     /** No pages classifies every page. */
     classifyPageImages: v.object({
@@ -273,6 +437,25 @@ const reportedPdfResultSchema = <TReport extends v.GenericSchema>(report: TRepor
         ...pageMutationResultSchema.entries,
         report,
     });
+/**
+ * A revision appended to a document read by range: `length` is the revision's own byte length (0 when the pass
+ * changed nothing), written to the request's store file, or returned as `data` when it named none.
+ */
+const appendedRevisionResultSchema = <TReport extends v.GenericSchema>(report: TReport) =>
+    v.union([
+        v.pipe(
+            v.object({
+                status: v.literal('written'),
+                pageCount: positiveIntegerSchema,
+                length: nonNegativeIntegerSchema,
+                report,
+                data: v.optional(pdfBytesSchema),
+            }),
+            v.check((value) => value.data === undefined || value.data.byteLength === value.length),
+        ),
+        v.object({status: v.literal('storage-full')}),
+        BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
+    ]);
 const pdfaMetadataReasonSchema = v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']);
 const conformanceFactsSchema = v.object({
     isSigned: v.boolean(),
@@ -332,6 +515,28 @@ export function isBrowserPageOpsWasmFailure(value: unknown): value is IBrowserPa
         isRecord(value) && value.status === 'failed' && v.safeParse(BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA, value, {abortEarly: true}).success
     );
 }
+
+/**
+ * What a file-backed split or overlay wrote: the output's page count and length, and its bytes when the
+ * request named no file. `appendedTo` is 0 for a whole new document; otherwise the engine appended to its
+ * first source, which is the output's first `appendedTo` bytes, and the written bytes are what follows them.
+ */
+const SCAN_CLEANUP_PAGE_OPS_FILE_RESULT_SCHEMA = v.union([
+    v.pipe(
+        v.object({
+            status: v.literal('written'),
+            pageCount: positiveIntegerSchema,
+            length: positiveIntegerSchema,
+            appendedTo: nonNegativeIntegerSchema,
+            report: SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA,
+            data: v.optional(pdfBytesSchema),
+        }),
+        v.check((value) => value.appendedTo <= value.length),
+        v.check((value) => value.data === undefined || value.data.byteLength === value.length - value.appendedTo),
+    ),
+    v.object({status: v.literal('storage-full')}),
+    BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
+]);
 
 const workerResultSchemas = {
     textBoxAppearance: v.union([
@@ -402,10 +607,34 @@ const workerResultSchemas = {
         ),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
+    // `data` is the copied raw stream, empty when the engine declined the layer.
+    extractMrcLayer: v.union([
+        v.pipe(
+            v.object({
+                data: pdfBytesSchema,
+                report: EXTRACT_MRC_LAYER_REPORT_SCHEMA,
+            }),
+            v.check(holdsReportedLayerBytes),
+        ),
+        BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
+    ]),
+    // `data` is the decoded layer file, empty unless it was extracted.
+    extractMrcDecoded: v.union([
+        v.pipe(
+            v.object({
+                data: pdfBytesSchema,
+                report: EXTRACT_MRC_DECODED_REPORT_SCHEMA,
+            }),
+            v.check(holdsReportedLayerBytes),
+        ),
+        BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
+    ]),
     splitPages: v.union([reportedPdfResultSchema(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     overlayText: v.union([reportedPdfResultSchema(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    recompressImages: v.union([reportedPdfResultSchema(RECOMPRESS_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    replacePageImages: v.union([reportedPdfResultSchema(REPLACE_PAGE_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    splitPagesFile: SCAN_CLEANUP_PAGE_OPS_FILE_RESULT_SCHEMA,
+    overlayTextFile: SCAN_CLEANUP_PAGE_OPS_FILE_RESULT_SCHEMA,
+    recompressImages: appendedRevisionResultSchema(RECOMPRESS_IMAGES_REPORT_SCHEMA),
+    replacePageImages: appendedRevisionResultSchema(REPLACE_PAGE_IMAGES_REPORT_SCHEMA),
     classifyPageImages: v.union([CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     inspectPdfOptimize: v.union([INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     sha256SourceFile: v.union([sha256SourceFileResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),

@@ -12,13 +12,17 @@ import {
     BROWSER_SCAN_CLEANUP_WASM_PATH,
     decodeScanCleanupWasmAnalyzeResult,
     decodeScanCleanupWasmPlanAnalysisResult,
+    decodeScanCleanupWasmReduceInkPriorResult,
     decodeScanCleanupWasmRenderPageResult,
     decodeScanCleanupWasmRenderPreviewResult,
+    decodeScanCleanupWasmSampleInkResult,
     decodeScanCleanupWasmSubPageStage,
     encodeScanCleanupWasmAnalyzeRequest,
     encodeScanCleanupWasmPlanAnalysisRequest,
+    encodeScanCleanupWasmReduceInkPriorRequest,
     encodeScanCleanupWasmRenderPageRequest,
     encodeScanCleanupWasmRenderPreviewRequest,
+    encodeScanCleanupWasmSampleInkRequest,
     type IScanCleanupWasmAnalyzeRequest,
     type IScanCleanupWasmAnalyzeResult,
     type IScanCleanupWasmPlane,
@@ -26,11 +30,15 @@ import {
     type IScanCleanupWasmRenderPageResult,
     type IScanCleanupWasmRenderPreviewRequest,
     type IScanCleanupWasmRenderPreviewResult,
+    type IScanCleanupWasmReduceInkPriorResult,
+    type IScanCleanupWasmSampleInkRequest,
+    type IScanCleanupWasmSampleInkResult,
     type IScanCleanupWasmSubPageProgress,
     type TScanCleanupEncodedRaster,
     type TScanCleanupWasmPlanAnalysisRequest,
     type TScanCleanupWasmPlanAnalysisResult,
     type TScanCleanupWasmPreviewEncoding,
+    type TScanCleanupWasmReduceInkPriorRequest,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import {
     SCAN_CLEANUP_WASM_MAX_OUTPUT_BYTES,
@@ -186,6 +194,23 @@ export function analyzeBrowserScanCleanupPage(
 export function planBrowserScanCleanupAnalysis(request: TScanCleanupWasmPlanAnalysisRequest) {
     return run(() => encodeScanCleanupWasmPlanAnalysisRequest(request), decodeScanCleanupWasmPlanAnalysisResult) satisfies Promise<
         TBrowserScanCleanupOutcome<TScanCleanupWasmPlanAnalysisResult>
+    >;
+}
+
+/**
+ * Samples one producer MRC page for document-wide ink calibration from its
+ * trusted selection and background, as desktop's `sample-ink` engine call does.
+ */
+export function sampleBrowserScanCleanupInk(request: IScanCleanupWasmSampleInkRequest) {
+    return run(() => encodeScanCleanupWasmSampleInkRequest(request), decodeScanCleanupWasmSampleInkResult) satisfies Promise<
+        TBrowserScanCleanupOutcome<IScanCleanupWasmSampleInkResult>
+    >;
+}
+
+/** Reduces page ink samples into the document's ink prior, as desktop's `reduce-ink-prior` engine call does. */
+export function reduceBrowserScanCleanupInkPrior(request: TScanCleanupWasmReduceInkPriorRequest) {
+    return run(() => encodeScanCleanupWasmReduceInkPriorRequest(request), decodeScanCleanupWasmReduceInkPriorResult) satisfies Promise<
+        TBrowserScanCleanupOutcome<IScanCleanupWasmReduceInkPriorResult>
     >;
 }
 

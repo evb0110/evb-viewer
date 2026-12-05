@@ -21,14 +21,13 @@ const mocks = vi.hoisted(() => {
         hasElectronAPI: vi.fn(() => true),
         documentPicker: {
             getPathsForFiles: vi.fn(),
-            createCombinedPdfFromFiles: vi.fn(),
+            createCombinedPdfWorkingCopyFromFiles: vi.fn(),
         },
         documentOpen: {
             openDocumentDirectBatch: vi.fn(),
             cancelOpenDocumentDirectBatch: vi.fn(async () => true),
         },
         documentWorkingCopy: {
-            createWorkingCopyFromData: vi.fn(),
             cleanupFile: vi.fn(async () => undefined),
         },
         failure: {
@@ -75,8 +74,7 @@ describe('combinePdfFiles', () => {
             workingPath: '/tmp/combined-working.pdf',
             isGenerated: true,
         });
-        mocks.documentPicker.createCombinedPdfFromFiles.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        mocks.documentWorkingCopy.createWorkingCopyFromData.mockResolvedValue('browser://documents/working/combined.pdf');
+        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockResolvedValue('browser://documents/working/combined.pdf');
         mocks.logError.mockReturnValue(mocks.failure);
     });
 
@@ -185,9 +183,8 @@ describe('combinePdfFiles', () => {
         mocks.hasElectronAPI.mockReturnValue(false);
         const firstFile = createFile('first.pdf');
         const secondFile = createFile('second.png');
-        const combinedBytes = new Uint8Array([4, 5, 6]);
-        mocks.documentPicker.createCombinedPdfFromFiles.mockImplementation(
-            async (_files: File[], options: {onProgress?: (progress: IDocumentsBatchProgress) => void}) => {
+        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockImplementation(
+            async (_files: File[], _fileName: string, options: {onProgress?: (progress: IDocumentsBatchProgress) => void}) => {
                 options.onProgress?.({
                     processed: 1,
                     total: 2,
@@ -195,7 +192,7 @@ describe('combinePdfFiles', () => {
                     elapsedMs: 10,
                     estimatedRemainingMs: 10,
                 });
-                return combinedBytes;
+                return 'browser://documents/working/combined.pdf';
             },
         );
 
@@ -211,10 +208,10 @@ describe('combinePdfFiles', () => {
             originalPath: 'browser://documents/working/combined.pdf',
             isGenerated: true,
         });
-        expect(mocks.documentPicker.createCombinedPdfFromFiles).toHaveBeenCalledWith([firstFile, secondFile], {
+        // The combine writes the working copy itself; nothing reads its bytes back.
+        expect(mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles).toHaveBeenCalledWith([firstFile, secondFile], 'combined.pdf', {
             onProgress: expect.any(Function),
         });
-        expect(mocks.documentWorkingCopy.createWorkingCopyFromData).toHaveBeenCalledWith('combined.pdf', combinedBytes);
     });
 
     it('keeps fallback progress monotonic and reserves 100 percent for completion', async () => {
@@ -353,7 +350,7 @@ describe('combinePdfFiles', () => {
         mocks.hasElectronAPI.mockReturnValue(false);
         const controller = new AbortController();
         const workingCopyDeferred: {resolve?: (path: string) => void} = {};
-        mocks.documentWorkingCopy.createWorkingCopyFromData.mockImplementationOnce(
+        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockImplementationOnce(
             () =>
                 new Promise((resolve) => {
                     workingCopyDeferred.resolve = resolve;
@@ -367,7 +364,7 @@ describe('combinePdfFiles', () => {
             signal: controller.signal,
         });
         await vi.waitFor(() => {
-            expect(mocks.documentWorkingCopy.createWorkingCopyFromData).toHaveBeenCalledOnce();
+            expect(mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles).toHaveBeenCalledOnce();
         });
 
         controller.abort(new DOMException('Canceled', 'AbortError'));
@@ -383,7 +380,7 @@ describe('combinePdfFiles', () => {
             createFile('scan.png', 32 * 1024 * 1024 + 1),
             ...Array.from({length: 600}, (_, index) => createFile(`doc-${index}.pdf`)),
         ];
-        mocks.documentPicker.createCombinedPdfFromFiles.mockResolvedValue(new Uint8Array([4]));
+        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockResolvedValue('browser://documents/working/combined.pdf');
 
         await expect(
             combinePdfFiles({
@@ -392,7 +389,9 @@ describe('combinePdfFiles', () => {
                 openErrorMessage: 'open failed',
             }),
         ).resolves.toMatchObject({kind: 'pdf'});
-        expect(mocks.documentPicker.createCombinedPdfFromFiles).toHaveBeenCalledWith(files, {onProgress: expect.any(Function)});
+        expect(mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles).toHaveBeenCalledWith(files, 'combined.pdf', {
+            onProgress: expect.any(Function),
+        });
     });
 
     it('owns a genuine combine fault once and carries its receipt to the controller', async () => {
@@ -416,7 +415,7 @@ describe('combinePdfFiles', () => {
         mocks.hasElectronAPI.mockReturnValue(false);
         const workerFailure = new Error('worker failed');
         Object.defineProperty(workerFailure, 'failure', {value: mocks.failure});
-        mocks.documentPicker.createCombinedPdfFromFiles.mockRejectedValue(workerFailure);
+        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockRejectedValue(workerFailure);
 
         const error = await combinePdfFiles({
             files: [{file: createFile('first.pdf')}],

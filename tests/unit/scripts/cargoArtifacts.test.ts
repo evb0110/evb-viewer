@@ -620,13 +620,20 @@ describe('Cargo artifact staging', () => {
         expect(
             getWasmArtifactsByCrateName('pdf-image-combine').map((artifact) => [
                 artifact.publicRelativePath,
+                artifact.desktopRelativePath ?? null,
                 artifact.rustTarget,
                 artifact.cargoFeatures ?? [],
                 artifact.cargoTargetDir ?? null,
             ]),
         ).toEqual([
-            ['public/wasm/evb-pdf-image-combine.wasm', 'wasm32-unknown-unknown', [], null],
-            ['resources/wasm/evb-pdf-image-combine-host.wasm', 'wasm32-unknown-unknown', ['wasm-host-io'], 'native/target/wasm-host'],
+            ['public/wasm/evb-pdf-image-combine.wasm', null, 'wasm32-unknown-unknown', [], null],
+            [
+                'public/wasm/evb-pdf-image-combine-host.wasm',
+                'resources/wasm/evb-pdf-image-combine-host.wasm',
+                'wasm32-unknown-unknown',
+                ['wasm-host-io'],
+                'native/target/wasm-host',
+            ],
         ]);
         expect(getWasmArtifactsByCrateName('scan-cleanup').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
             ['public/wasm/evb-scan-cleanup.wasm', 'wasm32-unknown-unknown'],

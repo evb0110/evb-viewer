@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {SavePublicationError} from '@document-store/saveDocument';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -9,12 +11,22 @@ import {BrowserFileWriteOutcomeError} from '@app/platform/browser-api/browserFil
 import type * as BrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
 import {cast} from '@tests/helpers/cast';
 
-const qpdfMock = vi.hoisted(() => ({runBrowserQpdfCommand: vi.fn(), runBrowserQpdfOptimizeRewrite: vi.fn()}));
+const qpdfMock = vi.hoisted(() => ({runBrowserQpdfCommand: vi.fn()}));
 
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => ({
     ...(await importOriginal<typeof BrowserQpdfEngineClient>()),
     runBrowserQpdfCommand: (...args: unknown[]) => qpdfMock.runBrowserQpdfCommand(...args),
-    runBrowserQpdfOptimizeRewrite: (...args: unknown[]) => qpdfMock.runBrowserQpdfOptimizeRewrite(...args),
+}));
+
+// The engine's range SHA-256 runs in a worker; here it is the same digest over the Blob's bytes.
+vi.mock('@app/platform/browser-api/browserPageOpsCore', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@app/platform/browser-api/browserPageOpsCore')>()),
+    sha256PdfSourceFile: async (source: Blob) => ({
+        sha256: createHash('sha256')
+            .update(new Uint8Array(await source.arrayBuffer()))
+            .digest('hex'),
+        byteLength: source.size,
+    }),
 }));
 
 describe('finishBrowserPdfCandidate', () => {
@@ -106,58 +118,6 @@ describe('finishBrowserPdfCandidate', () => {
     });
 });
 
-describe('finishBrowserPdfOptimizeCandidate', () => {
-    const source = Uint8Array.from({length: 10}, (_, index) => index + 1);
-    const run = (output: Uint8Array | null, exitCode = 0) => ({exitCode, stdout: '', stderr: exitCode === 2 ? 'damaged' : '', output});
-    const flags = {fileName: 'book.pdf', compressStreams: true, linearize: false};
-
-    beforeEach(() => {
-        qpdfMock.runBrowserQpdfOptimizeRewrite.mockReset();
-    });
-
-    it('keeps a smaller rewrite, built from its two flags on a copy of the input', async () => {
-        const rewritten = Uint8Array.of(1, 2, 3);
-        qpdfMock.runBrowserQpdfOptimizeRewrite.mockResolvedValue(run(rewritten));
-        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
-
-        await expect(finishBrowserPdfOptimizeCandidate(source, flags)).resolves.toBe(rewritten);
-        const [input, optimize] = qpdfMock.runBrowserQpdfOptimizeRewrite.mock.calls[0]!;
-        expect(input).not.toBe(source);
-        expect(input).toEqual(source);
-        expect(optimize).toEqual({compressStreams: true, linearize: false});
-    });
-
-    it('keeps the input over a larger rewrite unless linearizing was asked for', async () => {
-        const larger = new Uint8Array(20);
-        qpdfMock.runBrowserQpdfOptimizeRewrite.mockResolvedValue(run(larger));
-        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
-
-        await expect(finishBrowserPdfOptimizeCandidate(source, flags)).resolves.toBeNull();
-        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, linearize: true})).resolves.toBe(larger);
-    });
-
-    it('keeps the input after a failed rewrite, unless an appended revision makes the rewrite required', async () => {
-        qpdfMock.runBrowserQpdfOptimizeRewrite.mockResolvedValue(run(null, 2));
-        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
-
-        await expect(finishBrowserPdfOptimizeCandidate(source, flags)).resolves.toBeNull();
-        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, requireRewrite: true})).rejects.toThrow(
-            'Optimize PDF could not compact book.pdf: qpdf exited with code 2: damaged',
-        );
-        qpdfMock.runBrowserQpdfOptimizeRewrite.mockRejectedValue(new Error('engine stopped'));
-        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, requireRewrite: true})).rejects.toThrow('engine stopped');
-    });
-
-    it('throws an abort instead of keeping the input', async () => {
-        const {finishBrowserPdfOptimizeCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
-
-        await expect(finishBrowserPdfOptimizeCandidate(source, {...flags, signal: AbortSignal.abort()})).rejects.toMatchObject({
-            name: 'AbortError',
-        });
-        expect(qpdfMock.runBrowserQpdfOptimizeRewrite).not.toHaveBeenCalled();
-    });
-});
-
 describe('browser save target publication facts', () => {
     const workingRef = requireDocumentRef('browser://documents/work-doc/document.pdf');
     const sourceRef = requireDocumentRef('browser://documents/source-doc/document.pdf');
@@ -189,8 +149,35 @@ describe('browser save target publication facts', () => {
         vi.spyOn(browserDocumentStore, 'getDocumentRevision').mockResolvedValue(revision);
     }
 
+    async function stagedOptimizeOutput(blob: Blob, bytes: Uint8Array) {
+        const ref = requireDocumentRef('browser://documents/staged-out/document.pdf');
+        const stagedRevision = {
+            ...revision,
+            token: requireDocumentRevisionToken('drt1:browser:staged-out:1'),
+            documentRef: ref,
+            contentRevision: 1,
+        };
+        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
+        vi.spyOn(browserDocumentStore, 'getSaveTarget').mockResolvedValue({saveName: 'paper.pdf', saveKind: 'pdf', saveHandle: null});
+        vi.spyOn(browserDocumentStore, 'getDocumentRevision').mockResolvedValue(stagedRevision);
+        vi.spyOn(browserDocumentStore, 'readableBlob').mockResolvedValue(blob);
+        vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({size: bytes.byteLength, modifiedAt: 1});
+        return createBrowserStoreStagedArtifact(browserDocumentStore, ref, {
+            leaseId: 'lease-1',
+            sha256: await sha256Hex(bytes),
+            validations: {
+                qpdfCheck: true,
+                qpdfResult: {isValid: true, tool: 'qpdf', errors: [], warnings: []},
+                tailCheck: false,
+                semanticCheck: false,
+                fsynced: false,
+            },
+        });
+    }
+
     afterEach(() => {
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
     });
 
     it('returns ok=true with externalWriteCommitted=true and refresh-failed warning when manifest acknowledgement fails after publish', async () => {
@@ -306,32 +293,8 @@ describe('browser save target publication facts', () => {
             createWritable: vi.fn(async () => writable),
         });
         const stagedBytes = Uint8Array.of(37, 80, 68, 70);
-        const stagedRef = requireDocumentRef('browser://documents/staged-out/document.pdf');
-        const stagedRevision = {
-            version: 1 as const,
-            token: requireDocumentRevisionToken('drt1:browser:staged-out:1'),
-            documentRef: stagedRef,
-            authority: 'browser-document-store' as const,
-            contentRevision: 1,
-            mintedAt: requireEpochMs(1),
-        };
-        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
-        vi.spyOn(browserDocumentStore, 'getSaveTarget').mockResolvedValue({saveName: 'paper.pdf', saveKind: 'pdf', saveHandle: null});
-        vi.spyOn(browserDocumentStore, 'getDocumentRevision').mockResolvedValue(stagedRevision);
-        vi.spyOn(browserDocumentStore, 'read').mockResolvedValue(stagedBytes);
-        vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({size: stagedBytes.byteLength, modifiedAt: 1});
+        const stagedOutput = await stagedOptimizeOutput(new Blob([stagedBytes]), stagedBytes);
         vi.spyOn(browserDocumentStore, 'createStoredDocument').mockRejectedValue(new Error('OPFS adoption failed'));
-        const stagedOutput = await createBrowserStoreStagedArtifact(browserDocumentStore, stagedRef, {
-            leaseId: 'lease-1',
-            sha256: await sha256Hex(stagedBytes),
-            validations: {
-                qpdfCheck: true,
-                qpdfResult: {isValid: true, tool: 'qpdf', errors: [], warnings: []},
-                tailCheck: false,
-                semanticCheck: false,
-                fsynced: false,
-            },
-        });
         const {savePdfAsFromWorkingCopy} = await import('@app/platform/browser-api/browserSaveTargets');
 
         let caught: unknown;
@@ -358,5 +321,61 @@ describe('browser save target publication facts', () => {
                 'Saved copy "saved-copy.pdf" was written, but browser document adoption failed: OPFS adoption failed',
             ),
         });
+    });
+
+    it('lets Optimize Save Copy finish downloading after its staged file is removed', async () => {
+        let removed = false;
+        // Slices of an OPFS File keep reading the same file until it is removed.
+        class StagedFileBlob extends Blob {
+            public override slice(start?: number, end?: number, type?: string): Blob {
+                return new StagedFileBlob([super.slice(start, end)], type === undefined ? {} : {type});
+            }
+
+            public override async arrayBuffer() {
+                if (removed) {
+                    throw new DOMException('The staged file was removed', 'NotReadableError');
+                }
+                return super.arrayBuffer();
+            }
+        }
+        const bytes = new TextEncoder().encode('%PDF-1.7\noptimized candidate\n%%EOF\n');
+        const stagedBlob = new StagedFileBlob([bytes]);
+        const stagedOutput = await stagedOptimizeOutput(stagedBlob, bytes);
+        const adoptedRef = requireDocumentRef('browser://documents/adopted/saved-copy.pdf');
+        vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
+        vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
+        const remove = vi.spyOn(browserDocumentStore, 'remove').mockImplementation(async () => {
+            removed = true;
+        });
+        const anchor = {click: vi.fn(), remove: vi.fn(), style: {}, download: ''};
+        vi.stubGlobal('document', {createElement: () => anchor, body: {append: vi.fn()}});
+        vi.stubGlobal('window', {setTimeout: vi.fn()});
+        const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:optimized-download');
+
+        const {savePdfAsFromWorkingCopy} = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(
+            savePdfAsFromWorkingCopy(
+                workingRef,
+                {stagedOutput, forbidOverwriteOriginal: true},
+                {expectedDocumentRevisionToken: revision.token},
+                {
+                    kind: 'finalized',
+                    sourceRef,
+                    signal: new AbortController().signal,
+                    target: {canceled: false, fileName: 'saved-copy.pdf', handle: null},
+                },
+            ),
+        ).resolves.toBe(adoptedRef);
+        expect(anchor.click).toHaveBeenCalledOnce();
+        expect(anchor.download).toBe('saved-copy.pdf');
+        expect(objectUrl).toHaveBeenCalledOnce();
+
+        // Optimize removes the candidate after Save As returns; the browser reads the URL afterwards.
+        await browserDocumentStore.remove(stagedOutput.path);
+        expect(remove).toHaveBeenCalledExactlyOnceWith(stagedOutput.path);
+        await expect(stagedBlob.arrayBuffer()).rejects.toMatchObject({name: 'NotReadableError'});
+        const downloaded = objectUrl.mock.calls[0]![0];
+        assert(downloaded instanceof Blob);
+        expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(bytes);
     });
 });

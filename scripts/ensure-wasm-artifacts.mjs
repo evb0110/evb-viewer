@@ -109,28 +109,24 @@ function readRecordedBuildIds(root) {
  * The WASM files that are missing or were built from other inputs,
  * with the build identity each one must carry. Without native/ sources there
  * is no identity to compare, so only presence counts and the build ID is null.
+ * Desktop copies follow their browser file (`syncDesktopWasmCopies`).
  * @param {string} [root]
- * @param {{browserOnly?: boolean, env?: NodeJS.ProcessEnv}} [options]
+ * @param {{env?: NodeJS.ProcessEnv}} [options]
  * @returns {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null}>}
  */
-export function findWasmArtifactsToBuild(root = projectRoot, {browserOnly = false, env = process.env} = {}) {
+export function findWasmArtifactsToBuild(root = projectRoot, {env = process.env} = {}) {
     const isPresent = (artifact) => existsSync(path.join(root, artifact.publicRelativePath));
-    const artifacts = browserOnly ? WASM_ARTIFACTS.filter((artifact) => !artifact.desktopOnly) : WASM_ARTIFACTS;
     if (!existsSync(path.join(root, 'native', 'Cargo.toml'))) {
-        return artifacts
-            .filter((artifact) => !artifact.desktopOnly && !isPresent(artifact))
-            .map((artifact) => ({
-                artifact,
-                buildId: null,
-            }));
+        return WASM_ARTIFACTS.filter((artifact) => !isPresent(artifact)).map((artifact) => ({
+            artifact,
+            buildId: null,
+        }));
     }
     const recorded = readRecordedBuildIds(root);
-    return artifacts
-        .map((artifact) => ({
-            artifact,
-            buildId: computeWasmBuildIdentity(root, artifact, env),
-        }))
-        .filter(({artifact, buildId}) => !isPresent(artifact) || recorded[artifact.id] !== buildId);
+    return WASM_ARTIFACTS.map((artifact) => ({
+        artifact,
+        buildId: computeWasmBuildIdentity(root, artifact, env),
+    })).filter(({artifact, buildId}) => !isPresent(artifact) || recorded[artifact.id] !== buildId);
 }
 
 const PREBUILT_WASM_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
@@ -237,7 +233,7 @@ export async function ensurePrebuiltWasmFiles(root = projectRoot, {env = process
  */
 export function assertWasmArtifactsCurrent(root) {
     const stale = [
-        ...findWasmArtifactsToBuild(root, {browserOnly: true}).map(({artifact}) => artifact.publicRelativePath),
+        ...findWasmArtifactsToBuild(root).map(({artifact}) => artifact.publicRelativePath),
         ...PREBUILT_WASM_FILES.flatMap((file) => findStalePrebuiltWasmPaths(root, file)),
     ];
     if (stale.length > 0) {
@@ -395,28 +391,47 @@ export function storeCachedWasmArtifact({artifact, cacheDir, cacheKey, root}) {
 }
 
 /**
+ * Copies each artifact's browser build to its desktop path (`desktopRelativePath`) where that copy is missing or
+ * differs, so the file Electron packages is always the one the browser deploys.
+ * @param {string} [root]
+ */
+export function syncDesktopWasmCopies(root = projectRoot) {
+    for (const artifact of WASM_ARTIFACTS) {
+        if (!artifact.desktopRelativePath) {
+            continue;
+        }
+        const bytes = readLocalCacheFile(path.join(root, artifact.publicRelativePath));
+        if (!bytes) {
+            continue;
+        }
+        const desktopPath = path.join(root, artifact.desktopRelativePath);
+        const current = readLocalCacheFile(desktopPath);
+        if (current && Buffer.compare(current, bytes) === 0) {
+            continue;
+        }
+        writePrebuiltWasmBytes(desktopPath, bytes);
+        console.log(`Staged ${artifact.label} for desktop: ${artifact.desktopRelativePath}`);
+    }
+}
+
+/**
  * Builds the WASM files that are missing or were built from other
  * native sources, and fetches the prebuilt ones that are missing or differ from
  * their pin. A web deploy uploads prebuilt files without native/, so there
- * they only have to exist.
+ * they only have to exist. `browserOnly` leaves the desktop copies alone.
  * @param {{browserOnly?: boolean, env?: NodeJS.ProcessEnv}} [options]
  */
 export async function ensureWasmArtifacts({browserOnly = false, env = process.env} = {}) {
-    for (const artifact of WASM_ARTIFACTS) {
-        if (!artifact.desktopOnly) {
-            continue;
-        }
-        const canonicalPath = path.join(projectRoot, artifact.publicRelativePath);
-        const legacyPublicPath = path.join(projectRoot, 'public', 'wasm', path.basename(artifact.publicRelativePath));
-        if (legacyPublicPath !== canonicalPath && existsSync(legacyPublicPath)) {
-            await rm(legacyPublicPath, {force: true});
-        }
+    await ensureBrowserWasmArtifacts({env});
+    if (!browserOnly) {
+        syncDesktopWasmCopies(projectRoot);
     }
+}
+
+/** @param {{env: NodeJS.ProcessEnv}} options */
+async function ensureBrowserWasmArtifacts({env}) {
     await ensurePrebuiltWasmFiles(projectRoot, {env});
-    const stale = findWasmArtifactsToBuild(projectRoot, {
-        browserOnly,
-        env,
-    });
+    const stale = findWasmArtifactsToBuild(projectRoot, {env});
     if (!existsSync(path.join(projectRoot, 'native', 'Cargo.toml'))) {
         if (stale.length > 0) {
             throw new Error(

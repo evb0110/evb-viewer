@@ -25,11 +25,16 @@ import {
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
-import {classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {
+    classifyBrowserDirectWasmImage,
+    exifOrientationRotationDegrees,
+    readBrowserRasterImageMetadata,
+} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';
 import {createPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
+import {combineImageFilesIntoStoreFile, readImageCombineHostDigest} from '@app/platform/browser-api/browserPdfImageCombineHost';
 
 const MAX_INPUT_BYTES = BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES;
 function assertImageDimensions(width: number, height: number, fileName: string) {
@@ -104,29 +109,9 @@ function validateWorkerInput(input: IBrowserPdfCombineInput) {
     assertImageDimensions(metadata.width, metadata.height, input.fileName);
 }
 
-function getExifRotationDegrees(input: IBrowserPdfCombineInput): 0 | 90 | 180 | 270 | 360 | 450 | 540 | 630 {
+function getExifRotationDegrees(input: IBrowserPdfCombineInput) {
     const metadata = readBrowserRasterImageMetadata(input.data, getBrowserFileExtension(input.fileName));
-    if (!metadata) {
-        return 0;
-    }
-    switch (metadata.orientation) {
-        case 1:
-            return 0;
-        case 2:
-            return 360;
-        case 3:
-            return 180;
-        case 4:
-            return 540;
-        case 5:
-            return 450;
-        case 6:
-            return 90;
-        case 7:
-            return 630;
-        case 8:
-            return 270;
-    }
+    return metadata ? exifOrientationRotationDegrees(metadata.orientation) : 0;
 }
 
 function buildExifRotationPreprocessing(inputs: IBrowserPdfCombineInput[]): IBrowserPdfCombineWasmImagePreprocessing | undefined {
@@ -223,7 +208,7 @@ function addInputBytes(total: number, input: IBrowserPdfCombineInput, isPageSpec
     return total + input.data.byteLength;
 }
 
-async function handleCombinePdfsRequest(request: TBrowserPdfCombineWorkerRequest) {
+async function handleCombinePdfsRequest(request: Extract<TBrowserPdfCombineWorkerRequest, {type: 'combinePdfs'}>) {
     let totalInputBytes = 0;
     for (const input of request.payload.inputs) {
         totalInputBytes = addInputBytes(totalInputBytes, input);
@@ -276,7 +261,13 @@ async function handleCombinePdfsRequest(request: TBrowserPdfCombineWorkerRequest
 
 /** Posts a response; a success names the engine module that produced it. */
 async function postResponse(message: TBrowserPdfCombineWorkerResponse, transfer: Transferable[] = []) {
-    const engineSha256 = message.ok ? await readPdfImageCombineEngineDigest()?.catch(() => null) : null;
+    const digest =
+        message.ok && message.type === 'combineImageFiles'
+            ? readImageCombineHostDigest()
+            : message.ok
+              ? readPdfImageCombineEngineDigest()
+              : null;
+    const engineSha256 = await digest?.catch(() => null);
     self.postMessage(
         typeof engineSha256 === 'string'
             ? {
@@ -286,6 +277,17 @@ async function postResponse(message: TBrowserPdfCombineWorkerResponse, transfer:
             : message,
         transfer,
     );
+}
+
+async function handleRequest(request: TBrowserPdfCombineWorkerRequest): Promise<TBrowserPdfCombineWorkerResponse> {
+    if (request.type === 'combineImageFiles') {
+        const data = await combineImageFilesIntoStoreFile(request.payload.inputs, request.payload.output, {
+            onProgress: (processed, total) => self.postMessage({id: request.id, type: 'progress', processed, total}),
+        });
+        return {id: request.id, type: request.type, ok: true, data};
+    }
+    const data = await handleCombinePdfsRequest(request);
+    return {id: request.id, type: request.type, ok: true, data: data.data};
 }
 
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
@@ -306,14 +308,8 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     }
 
     try {
-        const data = await handleCombinePdfsRequest(request);
-        const response = {
-            id: request.id,
-            type: request.type,
-            ok: true,
-            data: data.data,
-        } satisfies TBrowserPdfCombineWorkerResponse;
-        await postResponse(response, [data.data.buffer]);
+        const response = await handleRequest(request);
+        await postResponse(response, response.ok && response.type === 'combinePdfs' ? [response.data.buffer] : []);
     } catch (error) {
         const errorEnvelope = findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA);
         const response = {

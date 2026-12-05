@@ -292,6 +292,24 @@ describe('web deploy assets check', () => {
         }
     });
 
+    it('refuses a deployed combiner whose imports differ from the ones it declares', async () => {
+        const tempRoot = await createTempProject();
+        try {
+            // The host build exports the in-memory combiner's ABI too, so only its `evb_host` imports tell it apart.
+            const fallback = path.join(tempRoot, 'nuxt-output/public/wasm/evb-pdf-image-combine.wasm');
+            await rm(fallback);
+            await copyFile(path.join(wasmFixtureRoot, 'wasm/evb-pdf-image-combine-host.wasm'), fallback);
+            await expect(validateWebDeployAssets({env: {}, projectRoot: tempRoot})).rejects.toThrow(
+                'evb-pdf-image-combine.wasm imports [evb_host.evb_host_input_close, evb_host.evb_host_input_len',
+            );
+        } finally {
+            await rm(tempRoot, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
     it('checks Vercel Build Output static assets', async () => {
         const tempRoot = await createTempProject();
         try {

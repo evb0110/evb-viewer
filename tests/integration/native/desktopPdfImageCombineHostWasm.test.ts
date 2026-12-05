@@ -221,8 +221,13 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         expect(hostExports.has('evb_pdf_image_combine_build_pdf_host')).toBe(true);
         expect(PDF_IMAGE_COMBINE_HOST_ABI_VERSION).toBe(1);
 
-        // S1: Desktop-only host WASM is staged in resources/wasm and never in public/wasm.
-        expect(existsSync(join(PROJECT_ROOT, 'public/wasm/evb-pdf-image-combine-host.wasm'))).toBe(false);
+        // Desktop packages its copy from resources/wasm; the browser deploys the same build from public/wasm and
+        // desktop never resolves that one.
+        const publicHostPath = join(PROJECT_ROOT, 'public/wasm/evb-pdf-image-combine-host.wasm');
+        const desktopHostPath = join(PROJECT_ROOT, 'resources/wasm/evb-pdf-image-combine-host.wasm');
+        if (existsSync(publicHostPath) && existsSync(desktopHostPath)) {
+            expect(readFileSync(publicHostPath).equals(readFileSync(desktopHostPath))).toBe(true);
+        }
         const devRoot = join(workDir, 'dev-resolution');
         mkdirSync(join(devRoot, 'public', 'wasm'), {recursive: true});
         mkdirSync(join(devRoot, 'resources', 'wasm'), {recursive: true});

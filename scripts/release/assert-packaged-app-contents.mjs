@@ -32,8 +32,8 @@ export const REQUIRED_ASAR_ENTRIES = [
     '/nuxt-output/public/electron/index.html',
     '/nuxt-output/public/_nuxt',
     ...WASM_ARTIFACTS.map((artifact) =>
-        artifact.desktopOnly
-            ? `/${artifact.publicRelativePath}`
+        artifact.desktopRelativePath
+            ? `/${artifact.desktopRelativePath}`
             : `/nuxt-output/public/${artifact.publicRelativePath.replace('public/', '')}`,
     ).filter((entry) => !WEB_ONLY_WASM_ENTRIES.includes(entry)),
     // Desktop OCR, DjVu, and qpdf run the same WASM engines as the browser, in worker threads.

@@ -64,6 +64,7 @@ import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup
 import {resolveCliNativeToolPath, runCliNativeToolCommand, runCliScanCleanupSidecar} from '@scripts/scanCleanupCliAdapters';
 import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
 import {isPathWithinRoot} from '@tests/helpers/isPathWithinRoot';
+import {createScanCleanupInkFrameEngine} from '@tests/helpers/scanCleanupInkFrameEngine';
 import {
     resolveReusablePagePlan,
     resolveReusablePagePlanResult,
@@ -8375,7 +8376,7 @@ import(workerData.hostUrl).then((host) => {
                 }));
                 const calibration = await resolveScanCleanupInkCalibration({
                     pages: planningPages,
-                    runEngine,
+                    engine: createScanCleanupInkFrameEngine(runEngine),
                 });
                 expect(calibration.resolvedDocumentInkPrior).toBeUndefined();
                 expect(calibration.pageInkConsistencies[0]).toBeDefined();
@@ -8703,7 +8704,7 @@ import(workerData.hostUrl).then((host) => {
                     const chunk0Calibration = await resolveScanCleanupInkCalibration({
                         pages: makePlanningPages(chunk0Indices, (index) => chunk0PlanningLoads.push(index)),
                         inkCalibrationPages: makeCalibrationTargets(),
-                        runEngine,
+                        engine: createScanCleanupInkFrameEngine(runEngine),
                     });
                     expect(chunk0PlanningLoads).toEqual([]);
                     expect(chunk0Calibration.resolvedDocumentInkPrior).toMatchObject({
@@ -8724,7 +8725,7 @@ import(workerData.hostUrl).then((host) => {
                     const chunk1Calibration = await resolveScanCleanupInkCalibration({
                         pages: makePlanningPages(chunk1Indices),
                         documentInkPrior: chunk0Calibration.resolvedDocumentInkPrior,
-                        runEngine,
+                        engine: createScanCleanupInkFrameEngine(runEngine),
                     });
                     expect(chunk1Calibration.resolvedDocumentInkPrior).toEqual(chunk0Calibration.resolvedDocumentInkPrior);
                     for (let offset = 0; offset < chunk1Indices.length; offset += 1) {
@@ -8748,7 +8749,7 @@ import(workerData.hostUrl).then((host) => {
                     const noneCalibration = await resolveScanCleanupInkCalibration({
                         pages: makePlanningPages(allIndices, (index) => noneLoads.push(index)),
                         documentInkPrior: {status: 'none'},
-                        runEngine,
+                        engine: createScanCleanupInkFrameEngine(runEngine),
                     });
                     expect(noneLoads).toEqual([]);
                     expect(noneCalibration.resolvedDocumentInkPrior).toEqual({status: 'none'});

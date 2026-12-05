@@ -794,7 +794,12 @@ export interface IDocumentsFileCapability {
      */
     getPathsForFiles: (files: File[]) => TDocumentRef[];
     registerFilesForOpen: (files: File[]) => Promise<TDocumentRef[]>;
-    createCombinedPdfFromFiles?: (files: File[], options?: ICreateCombinedPdfFromFilesOptions) => Promise<Uint8Array>;
+    /** Combines picked files into a new working copy named `fileName`, written where it is stored; returns its path. */
+    createCombinedPdfWorkingCopyFromFiles?: (
+        files: File[],
+        fileName: string,
+        options?: ICreateCombinedPdfFromFilesOptions,
+    ) => Promise<TDocumentRef>;
 }
 
 export interface IDocumentsPickerCapability extends Pick<
@@ -805,7 +810,7 @@ export interface IDocumentsPickerCapability extends Pick<
     | 'getPathForFile'
     | 'getPathsForFiles'
     | 'registerFilesForOpen'
-    | 'createCombinedPdfFromFiles'
+    | 'createCombinedPdfWorkingCopyFromFiles'
 > {}
 
 export interface IDocumentsOpenCapability extends Pick<

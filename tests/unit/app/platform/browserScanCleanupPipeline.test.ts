@@ -14,6 +14,7 @@ import {
 } from '@app/platform/browser-api/browserScanCleanupRasterCache';
 import {cast} from '@tests/helpers/cast';
 import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS} from '@contracts/browserPageOpsWorker';
+import {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 import * as v from 'valibot';
 
 const mocks = vi.hoisted(() => ({
@@ -22,9 +23,7 @@ const mocks = vi.hoisted(() => ({
     runBrowserPageOpsWorkerRequest: vi.fn(),
     runBrowserQpdfCommand: vi.fn(),
     createOrderedPdfMerge: vi.fn(),
-    overlayPdfTextLayers: vi.fn(),
     sha256PdfSourceFile: vi.fn(),
-    splitPdfPages: vi.fn(),
     resolveBrowserPageLanes: vi.fn(() => ({
         producerConcurrency: 2,
         maxChunkPages: 2,
@@ -48,16 +47,14 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
     runBrowserPdfCombineWorkerRequest: mocks.runBrowserPdfCombineWorkerRequest,
 }));
 
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    BrowserPageOpsWorkerUnavailableError: class BrowserPageOpsWorkerUnavailableError extends Error {},
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async () => ({
+    ...(await import('@app/platform/browser-api/browserPageOpsWorkerUnavailableError')),
     runBrowserPageOpsWorkerRequest: mocks.runBrowserPageOpsWorkerRequest,
 }));
 
 vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
     createOrderedPdfMerge: mocks.createOrderedPdfMerge,
-    overlayPdfTextLayers: mocks.overlayPdfTextLayers,
     sha256PdfSourceFile: mocks.sha256PdfSourceFile,
-    splitPdfPages: mocks.splitPdfPages,
 }));
 
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', () => ({
@@ -205,13 +202,28 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 if (type === 'ocrTextVisibility') {
                     return {pages: []};
                 }
+                if (type === 'overlayTextFile') {
+                    return {
+                        status: 'written',
+                        appendedTo: 0,
+                        length: 2,
+                        pageCount: 2,
+                        data: new Uint8Array([9, 9]),
+                        report: {accessibilityTagsRemoved: false, textOmittedSourcePages: []},
+                    };
+                }
                 return {status: 'failed', error: {code: 'unsupported', message: 'unused'}};
             },
         );
 
         mocks.runBrowserScanCleanupWorkerRequest.mockImplementation(
-            async (_type: string, payload: {page: {sourcePageIndex: number}}, _signal: AbortSignal, onIdentity?: (sha: string) => void) => {
-                onIdentity?.('scan-cleanup-sha');
+            async (
+                _type: string,
+                payload: {page: {sourcePageIndex: number}},
+                _signal: AbortSignal,
+                onIdentity?: (sha: string, role: 'scanCleanup') => void,
+            ) => {
+                onIdentity?.('scan-cleanup-sha', 'scanCleanup');
                 const pageNumber = payload.page.sourcePageIndex + 1;
                 return {
                     status: 'ok',
@@ -277,23 +289,15 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
 
         mocks.createOrderedPdfMerge.mockReturnValue({
             append: (bytes: Uint8Array) => appended.push(bytes),
-            merge: async () => {
+            get count() {
+                return appended.length;
+            },
+            mergeInto: async () => {
                 stageAtMerge = progressEvents.at(-1)?.stage;
                 return new Uint8Array([9, 9]);
             },
         });
-        mocks.overlayPdfTextLayers.mockImplementation(
-            async (assembled: Uint8Array, _source: Uint8Array, _req: unknown, opts?: {onEngineIdentity?: (sha: string) => void}) => {
-                opts?.onEngineIdentity?.('page-ops-sha');
-                return {
-                    data: assembled,
-                    report: {
-                        accessibilityTagsRemoved: false,
-                        textOmittedSourcePages: [],
-                    },
-                };
-            },
-        );
+        mocks.sha256PdfSourceFile.mockResolvedValueOnce({sha256: 'a'.repeat(64), byteLength: 4});
         mocks.runBrowserQpdfCommand.mockResolvedValue({
             exitCode: 0,
             stdout: '',
@@ -354,15 +358,15 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         );
 
         page1CombineGate.resolve({data: new Uint8Array([11])});
-        await conversion;
+        await (await conversion).release();
 
         // Pages still assemble into the output PDF in strict document order.
         expect(appended).toEqual([new Uint8Array([11]), new Uint8Array([22])]);
-        // Assembling is emitted before output.merge() runs.
+        // Assembling is emitted before the drawn pages are merged.
         expect(stageAtMerge).toBe('assembling');
     });
 
-    it('defers readSource until assembly, transfers assembled/source buffers without redundant copies, and validates qpdf via Blob', async () => {
+    it('hands the assembled target and source revision to the range overlay and validates its Blob with qpdf', async () => {
         const {runBrowserScanCleanupConversion} = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
         const sourceBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
         const expectedSha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', sourceBytes)), (byte) =>
@@ -375,17 +379,21 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         });
         mocks.sha256PdfSourceFile.mockImplementationOnce(async (blob: Blob) => {
             events.push('hashSource');
-            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
-            return {sha256: Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join(''), byteLength: blob.size};
+            return {sha256: expectedSha256, byteLength: blob.size};
         });
         const assembledBytes = new Uint8Array([1, 2, 3, 4]);
         const overlaidBytes = new Uint8Array([5, 6, 7, 8, 9]);
 
         const sourceBlob = new Blob([sourceBytes]);
+        const sourceArrayBuffer = vi.spyOn(sourceBlob, 'arrayBuffer');
         const inspectedBlobs: unknown[] = [];
 
         mocks.runBrowserPageOpsWorkerRequest.mockImplementation(
-            async (type: string, payload: {source?: unknown}, opts?: {onEngineIdentity?: (sha: string) => void}) => {
+            async (
+                type: string,
+                payload: {source?: Blob; target?: Blob; output?: string | null; instructions?: {provenanceStampHex?: string}},
+                opts?: {onEngineIdentity?: (sha: string) => void},
+            ) => {
                 opts?.onEngineIdentity?.('page-ops-sha');
                 if (type === 'renderScanCleanupRaster') {
                     events.push('renderRaster');
@@ -402,12 +410,34 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     inspectedBlobs.push(payload.source);
                     return {pages: []};
                 }
+                if (type === 'overlayTextFile') {
+                    events.push('overlay');
+                    expect(payload.source).toBe(sourceBlob);
+                    expect(payload.target).toBeInstanceOf(Blob);
+                    expect(new Uint8Array(await payload.target!.arrayBuffer())).toEqual(assembledBytes);
+                    expect(payload.output).toBeNull();
+                    const stampJson = Buffer.from(payload.instructions?.provenanceStampHex ?? '', 'hex').toString('utf8');
+                    expect(stampJson).toContain(expectedSha256);
+                    return {
+                        status: 'written',
+                        appendedTo: 0,
+                        length: overlaidBytes.byteLength,
+                        pageCount: 1,
+                        data: overlaidBytes,
+                        report: {accessibilityTagsRemoved: false, textOmittedSourcePages: []},
+                    };
+                }
                 return {status: 'failed', error: {code: 'unsupported', message: 'unused'}};
             },
         );
         mocks.runBrowserScanCleanupWorkerRequest.mockImplementation(
-            async (_type: string, payload: {page: {sourcePageIndex: number}}, _signal: AbortSignal, onIdentity?: (sha: string) => void) => {
-                onIdentity?.('scan-cleanup-sha');
+            async (
+                _type: string,
+                payload: {page: {sourcePageIndex: number}},
+                _signal: AbortSignal,
+                onIdentity?: (sha: string, role: 'scanCleanup') => void,
+            ) => {
+                onIdentity?.('scan-cleanup-sha', 'scanCleanup');
                 return {
                     status: 'ok',
                     result: {
@@ -463,35 +493,13 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             },
         );
         mocks.createOrderedPdfMerge.mockReturnValue({
-            append: vi.fn(),
-            merge: async () => {
+            count: 1,
+            append: vi.fn(() => 1),
+            mergeInto: async () => {
                 events.push('merge');
                 return assembledBytes;
             },
         });
-        mocks.overlayPdfTextLayers.mockImplementation(
-            async (
-                data: Uint8Array,
-                sourceData: Uint8Array,
-                instructions: {provenanceStampHex?: string},
-                opts?: {onEngineIdentity?: (sha: string) => void; transferInput?: boolean},
-            ) => {
-                events.push('overlay');
-                opts?.onEngineIdentity?.('page-ops-sha');
-                expect(data).toBe(assembledBytes);
-                expect(sourceData).toBe(sourceBytes);
-                expect(opts?.transferInput).toBe(true);
-                const stampJson = Buffer.from(instructions.provenanceStampHex ?? '', 'hex').toString('utf8');
-                expect(stampJson).toContain(expectedSha256);
-                return {
-                    data: overlaidBytes,
-                    report: {
-                        accessibilityTagsRemoved: false,
-                        textOmittedSourcePages: [],
-                    },
-                };
-            },
-        );
         mocks.runBrowserQpdfCommand.mockImplementation(async (_command: string, input: unknown) => {
             events.push('qpdfCheck');
             expect(input).toBeInstanceOf(Blob);
@@ -539,25 +547,30 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             onProgress: () => undefined,
         });
 
-        expect(readSource).toHaveBeenCalledOnce();
+        expect(readSource).not.toHaveBeenCalled();
+        expect(sourceArrayBuffer).not.toHaveBeenCalled();
         expect(events).toEqual([
             'renderRaster',
             'renderRaster',
             'combinePdfs',
             'merge',
-            'readSource',
             'hashSource',
             'overlay',
             'ocrTextVisibility',
             'qpdfCheck',
         ]);
         expect(inspectedBlobs).toEqual([sourceBlob]);
-        expect(mocks.sha256PdfSourceFile).toHaveBeenCalledExactlyOnceWith(sourceBlob, {signal: expect.any(AbortSignal)});
+        // The page-ops module that hashes the source binds its identity before the stamp names it.
+        expect(mocks.sha256PdfSourceFile).toHaveBeenCalledExactlyOnceWith(sourceBlob, {
+            signal: expect.any(AbortSignal),
+            onEngineIdentity: expect.any(Function),
+        });
         expect(result.pdf).toBeInstanceOf(Blob);
         expect(new Uint8Array(await result.pdf.arrayBuffer())).toEqual(overlaidBytes);
+        await result.release();
     });
 
-    it('defers readSource until assembly in lossless mode, transfers sourceBytes to splitPdfPages, and validates qpdf via Blob', async () => {
+    it('uses the original Blob for Lossless split when only the range hash fails', async () => {
         const {runBrowserScanCleanupConversion} = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
         const sourceBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x4c]);
         const expectedSha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', sourceBytes)), (byte) =>
@@ -571,8 +584,14 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             return sourceBytes;
         });
 
+        const sourceBlob = new Blob([sourceBytes]);
+        const sourceArrayBuffer = vi.spyOn(sourceBlob, 'arrayBuffer');
         mocks.runBrowserPageOpsWorkerRequest.mockImplementation(
-            async (type: string, _payload: unknown, opts?: {onEngineIdentity?: (sha: string) => void}) => {
+            async (
+                type: string,
+                payload: {source?: Blob; output?: string | null; instructions?: {provenanceStampHex?: string}},
+                opts?: {onEngineIdentity?: (sha: string) => void},
+            ) => {
                 opts?.onEngineIdentity?.('page-ops-sha');
                 if (type === 'renderScanCleanupRaster') {
                     events.push('renderRaster');
@@ -582,6 +601,21 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     return {
                         data: ppm,
                         report: renderedP6Report(10, 10),
+                    };
+                }
+                if (type === 'splitPagesFile') {
+                    events.push(type);
+                    expect(payload.source).toBe(sourceBlob);
+                    expect(payload.output).toBeNull();
+                    const stampJson = Buffer.from(payload.instructions?.provenanceStampHex ?? '', 'hex').toString('utf8');
+                    expect(stampJson).toContain(expectedSha256);
+                    return {
+                        status: 'written',
+                        appendedTo: 0,
+                        length: splitBytes.byteLength,
+                        pageCount: 1,
+                        data: splitBytes,
+                        report: {accessibilityTagsRemoved: false, textOmittedSourcePages: []},
                     };
                 }
                 return {status: 'failed', error: {code: 'unsupported', message: 'unused'}};
@@ -611,8 +645,8 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             ],
         };
         mocks.runBrowserScanCleanupWorkerRequest.mockImplementation(
-            async (type: string, _payload: unknown, _signal: AbortSignal, onIdentity?: (sha: string) => void) => {
-                onIdentity?.('scan-cleanup-sha');
+            async (type: string, _payload: unknown, _signal: AbortSignal, onIdentity?: (sha: string, role: 'scanCleanup') => void) => {
+                onIdentity?.('scan-cleanup-sha', 'scanCleanup');
                 if (type === 'plan-analysis') {
                     planCalls += 1;
                     if (planCalls === 1) {
@@ -643,25 +677,6 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 };
             },
         );
-        mocks.splitPdfPages.mockImplementation(
-            async (
-                data: Uint8Array,
-                instructions: {provenanceStampHex?: string},
-                opts?: {onEngineIdentity?: (sha: string) => void; transferInput?: boolean},
-            ) => {
-                events.push('splitPages');
-                opts?.onEngineIdentity?.('page-ops-sha');
-                expect(data).toBe(sourceBytes);
-                expect(opts?.transferInput).toBe(true);
-                const stampJson = Buffer.from(instructions.provenanceStampHex ?? '', 'hex').toString('utf8');
-                expect(stampJson).toContain(expectedSha256);
-                return {
-                    data: splitBytes,
-                    pageCount: 1,
-                    report: {accessibilityTagsRemoved: false, textOmittedSourcePages: []},
-                };
-            },
-        );
         mocks.runBrowserQpdfCommand.mockImplementation(async (_command: string, input: unknown) => {
             events.push('qpdfCheck');
             expect(input).toBeInstanceOf(Blob);
@@ -669,7 +684,9 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             return {exitCode: 0, stdout: '', stderr: '', output: null};
         });
 
-        mocks.sha256PdfSourceFile.mockRejectedValueOnce(new Error('The browser page operation sha256SourceFile requires a worker'));
+        mocks.sha256PdfSourceFile.mockRejectedValueOnce(
+            new BrowserPageOpsWorkerUnavailableError('The browser page operation sha256SourceFile requires a worker'),
+        );
         const result = await runBrowserScanCleanupConversion({
             request: {
                 sourcePdfPath: '/source/lossless.pdf',
@@ -697,7 +714,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
                 annotatedPages: new Set(),
-                source: new Blob([sourceBytes]),
+                source: sourceBlob,
                 pdf: {} as never,
             },
             readSource,
@@ -706,11 +723,13 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         });
 
         expect(readSource).toHaveBeenCalledOnce();
-        expect(events).toEqual(['renderRaster', 'analyzePage', 'readSource', 'splitPages', 'qpdfCheck']);
+        expect(sourceArrayBuffer).not.toHaveBeenCalled();
+        expect(events).toEqual(['renderRaster', 'analyzePage', 'readSource', 'splitPagesFile', 'qpdfCheck']);
         // The stamp hash falls back to WebCrypto over the bytes in hand when the worker cannot hash.
         expect(mocks.sha256PdfSourceFile).toHaveBeenCalledOnce();
         expect(result.pdf).toBeInstanceOf(Blob);
         expect(new Uint8Array(await result.pdf.arrayBuffer())).toEqual(splitBytes);
+        await result.release();
     });
 
     it('preserves base.source.ppm across base preview and mixed detail fallback while avoiding redundant raster copies', async () => {
@@ -1511,7 +1530,6 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
     it('propagates worker-unavailable without calling Blob.arrayBuffer() on a large Blob (S1)', async () => {
         const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
         const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
-        const {BrowserPageOpsWorkerUnavailableError} = await import('@app/platform/browser-api/browserPageOpsWorkerUnavailableError');
         const {borrowBrowserScanCleanupSource} = await import('@app/platform/browser-api/browserScanCleanupSources');
         const ref = 'browser://documents/worker-unavailable-large.pdf';
         const token = requireDocumentRevisionToken('drt1:browser:worker-unavailable:1');

@@ -45,8 +45,6 @@ const EXCLUDED_WORKSPACE_ENTRIES = new Set([
     // The extension loads the revisioned OCR pair rather than the mutable aliases.
     'wasm/evb-tesseract.mjs',
     'wasm/evb-tesseract.wasm',
-    // Desktop-only host-I/O WASM must never be packaged even from cached workspace builds.
-    'wasm/evb-pdf-image-combine-host.wasm',
 ]);
 /** @type {Record<string, string>} */
 const CHROME_LOCALE_BY_APP_LOCALE = {

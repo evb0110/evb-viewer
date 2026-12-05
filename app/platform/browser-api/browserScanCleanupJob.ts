@@ -90,6 +90,12 @@ import {
 import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {resolveReusablePagePlan} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import {
+    resolveSourceMrcReuseRejection,
+    shouldExtractTrustedMrcForeground,
+} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
+import {extractBrowserPreviewMrcLayers} from '@app/platform/browser-api/browserScanCleanupMrcLayers';
+import type {TBrowserScanCleanupEngineRole} from '@app/platform/browser-api/browserScanCleanupWorkerClient';
 import type {IPageRasterDetectionResult} from '@evb/scan-cleanup/core/sourceRasterFacts';
 
 /**
@@ -516,6 +522,26 @@ interface IBaseRenderPlan {
     retainBase: boolean;
 }
 
+/**
+ * Whether a preview shows the page through its own compact MRC layers: the
+ * settings leave its source foreground intact and its geometry proves the
+ * layers show it, the rule desktop's preview and conversion share.
+ */
+function previewReusesSourceMrc(request: IScanCleanupPreviewRequest, source: IBrowserScanCleanupSource, pageSize: IPdfPageSize) {
+    const pageOverride = getScanCleanupPageOverride(request.options.pageOverrides, request.pageNumber);
+    const raster = source.rasterFacts.rasterByPage.get(request.pageNumber);
+    return (
+        shouldExtractTrustedMrcForeground(request.options.outputMode, pageOverride.outputModeOverride) &&
+        request.options.thickness === 0 &&
+        request.options.autoDewarp !== true &&
+        pageOverride.rotationDegrees === 0 &&
+        (pageOverride.manualZones?.picture.length ?? 0) === 0 &&
+        (pageOverride.manualZones?.fill.length ?? 0) === 0 &&
+        raster?.hasBilevelLayer === true &&
+        resolveSourceMrcReuseRejection(pageSize, raster) === undefined
+    );
+}
+
 async function renderBase(
     input: IRenderBrowserScanCleanupPreviewInput,
     pageSize: IPdfPageSize,
@@ -523,6 +549,12 @@ async function renderBase(
 ): Promise<IBrowserScanCleanupPreviewRendering> {
     const {request, source, signal} = input;
     const totalPages = source.pageSizes.length;
+    // The page's own layers are read while its rasters paint; a page the engine declines is reconstructed.
+    const sourceMrcPromise =
+        !plan.lossless && previewReusesSourceMrc(request, source, pageSize)
+            ? extractBrowserPreviewMrcLayers(source, pageSize, signal)
+            : Promise.resolve(null);
+    sourceMrcPromise.catch(() => undefined);
     const rasterAt = async (dpi: number, rendered: readonly IPageRaster[]) =>
         rendered.find((candidate) => candidate.dpi === dpi) ??
         renderPageRaster(source, pageSize, dpi, SCAN_CLEANUP_RASTER_MAX_PIXELS, signal);
@@ -610,6 +642,7 @@ async function renderBase(
         };
     }
     const activeRaster = raster!;
+    const sourceMrc = await sourceMrcPromise;
     const engineRequest: IScanCleanupWasmRenderPreviewRequest = {
         input: plan.retainBase || plan.rendered.includes(activeRaster) ? copy(activeRaster.ppm) : activeRaster.ppm,
         page: {
@@ -630,6 +663,7 @@ async function renderBase(
                       raster: !plan.retainBase && plan.rendered.includes(canonical) ? copy(canonical.ppm) : canonical.ppm,
                       dpi: analysisDpi,
                   },
+        ...(sourceMrc === null ? {} : {trustedMrc: sourceMrc.trustedMrc}),
         planeEncoding: 'png',
     };
     // A preview runs alone: on a threaded engine it takes the spare cores.
@@ -842,7 +876,7 @@ export interface IRunBrowserScanCleanupAnalysisInput {
     onPageStage?: (job: AnalysisJob, progress: IScanCleanupWasmSubPageProgress) => void;
     onAnalyzed?: (job: AnalysisJob, result: IScanCleanupWasmAnalyzeResult) => Promise<void> | void;
     signal: AbortSignal;
-    onEngineIdentity?: (sha256: string) => void;
+    onEngineIdentity?: (sha256: string, role: TBrowserScanCleanupEngineRole) => void;
 }
 
 /**

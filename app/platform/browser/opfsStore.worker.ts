@@ -164,14 +164,31 @@ async function writeAtomic(path: string, bytes: Uint8Array) {
     }
 }
 
+/** How long a removal waits for a file a stopped worker still holds: termination releases its handles later. */
+const REMOVE_LOCKED_WAIT_MS = 10_000;
+const REMOVE_RETRY_MS = 100;
+
+/** Another context holds the file: Chromium refuses to remove a file with an open access handle. */
+function isHeld(error: unknown) {
+    return error instanceof DOMException && (error.name === 'NoModificationAllowedError' || error.name === 'InvalidModificationError');
+}
+
 async function remove(path: string) {
     const {dirs, name} = split(path);
-    try {
-        await (await directory(dirs, false)).removeEntry(name, {recursive: true});
-    } catch (error) {
-        if (!isMissing(error)) {
-            throw error;
+    const deadline = Date.now() + REMOVE_LOCKED_WAIT_MS;
+    for (;;) {
+        try {
+            await (await directory(dirs, false)).removeEntry(name, {recursive: true});
+            return;
+        } catch (error) {
+            if (isMissing(error)) {
+                return;
+            }
+            if (!isHeld(error) || Date.now() >= deadline) {
+                throw error;
+            }
         }
+        await new Promise((resolve) => setTimeout(resolve, REMOVE_RETRY_MS));
     }
 }
 

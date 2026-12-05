@@ -45,12 +45,12 @@ function readPdfStructuralFacts(source: Blob, signal?: AbortSignal) {
     );
 }
 
-/** Strict facts: failure must never authorize a rewrite or a timeout fallback. */
+/** Strict facts, read from bytes or by range from a Blob: failure must never authorize a rewrite or a timeout fallback. */
 export async function analyzeBrowserPdfConformanceData(
-    data: Uint8Array,
+    data: Uint8Array | Blob,
     options: IPdfConformanceAnalysisOptions & {signal?: AbortSignal} = {},
 ): Promise<IPdfConformanceProfile> {
-    const facts = await readPdfStructuralFacts(new Blob([data as BlobPart]), options.signal);
+    const facts = await readPdfStructuralFacts(data instanceof Blob ? data : new Blob([data as BlobPart]), options.signal);
     return createPdfConformanceProfile(facts);
 }
 
@@ -181,6 +181,21 @@ export async function validateBrowserPdfData(
         () => Promise.resolve(data),
         options.signal,
     );
+}
+
+/**
+ * Desktop's full check of a PDF file: qpdf reads `source`, one revision's Blob, by range in its worker, so a
+ * document of any size is checked without a copy of it in memory.
+ */
+export function validateBrowserPdfFile(
+    source: Blob,
+    options: {
+        fileName?: string;
+        signal?: AbortSignal;
+    } = {},
+): Promise<IPdfValidationResult> {
+    const read = () => Promise.resolve(source);
+    return validateQpdfInput(source.size, read, options.fileName ?? 'document.pdf', undefined, read, options.signal);
 }
 
 /**

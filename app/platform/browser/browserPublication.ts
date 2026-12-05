@@ -162,6 +162,23 @@ export async function publishSourceBlob(source: IPublishSource, type: string) {
     return new Blob(parts, {type});
 }
 
+/**
+ * `blob` copied into an independent Blob one bounded chunk at a time, as `publishSourceBlob` copies a store file,
+ * so a download still reading it survives the removal of the store file `blob` reads.
+ */
+export async function snapshotBlob(blob: Blob, type: string) {
+    const parts: Blob[] = [];
+    for (let offset = 0; offset < blob.size; offset += PUBLISH_CHUNK_BYTES) {
+        const end = Math.min(blob.size, offset + PUBLISH_CHUNK_BYTES);
+        const buffer = await blob.slice(offset, end).arrayBuffer();
+        if (buffer.byteLength !== end - offset) {
+            throw new Error(`Published source ended at ${offset + buffer.byteLength} of ${blob.size} bytes`);
+        }
+        parts.push(new Blob([buffer]));
+    }
+    return new Blob(parts, {type});
+}
+
 /** Dispatching the anchor publishes the download; nothing can take it back. */
 export function downloadBlob(blob: Blob, fileName: string) {
     const href = URL.createObjectURL(blob);
