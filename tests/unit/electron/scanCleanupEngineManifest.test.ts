@@ -1207,6 +1207,9 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                         manifestPath,
                         journalPath: getScanCleanupPublicationJournalPath(manifestPath),
                     }) + '\\n');
+                    // A bare unsettled await lets Node exit (code 13) once the
+                    // loop empties, racing the parent's SIGKILL; a timer holds it.
+                    setInterval(() => undefined, 60_000);
                     await new Promise(() => undefined);
                 }
             });
