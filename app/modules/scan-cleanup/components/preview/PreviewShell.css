@@ -34,7 +34,7 @@
     align-items: center;
 }
 
-.preview-viewport,
+.preview-viewport-layout,
 .cutter-stage,
 .preview-loading {
     width: 100%;
@@ -451,7 +451,6 @@
 .content-overlay,
 .placement-control {
     position: absolute;
-    display: block;
     touch-action: none;
 }
 

@@ -188,11 +188,12 @@ describe('Noto Sans unicode-range subsets and toolbar-menu stylesheet dedup', ()
         const partialReferences: string[] = [];
         for (const file of styleSources) {
             const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
+            const normalizedFile = file.split(path.sep).join('/');
             if (/\.toolbar-menu-(?:panel|item)\s*\{/u.test(source)) {
-                owners.push(file);
+                owners.push(normalizedFile);
             }
             if (source.includes('toolbar-menu-shared')) {
-                partialReferences.push(file);
+                partialReferences.push(normalizedFile);
             }
         }
 

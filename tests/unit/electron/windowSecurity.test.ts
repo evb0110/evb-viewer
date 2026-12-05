@@ -26,6 +26,7 @@ vi.mock('electron', () => ({
     dialog: {showMessageBox: mocks.showMessageBox},
     ipcMain: new EventEmitter(),
     nativeTheme: {shouldUseDarkColors: false},
+    screen: {getDisplayMatching: vi.fn(() => ({scaleFactor: 1}))},
     shell: {openExternal: mocks.openExternal},
 }));
 vi.mock('@electron/config', () => ({
@@ -42,7 +43,10 @@ vi.mock('@electron/settings', () => ({loadSettings: mocks.loadSettings}));
 vi.mock('@electron/te', () => ({te: (key: string) => key}));
 vi.mock('@electron/utils/createLogger', () => ({createLogger: createLoggerMock}));
 vi.mock('@electron/window/createWindowStartupOptions', () => ({
-    createWindowStartupOptions: () => ({additionalArguments: mocks.additionalArguments}),
+    createWindowStartupOptions: () => ({
+        additionalArguments: mocks.additionalArguments,
+        bounds: {x: 0, y: 0, width: 1200, height: 800},
+    }),
 }));
 vi.mock('@electron/window/windowCloseHandshake', () => ({attachNativeWindowCloseHandshake: vi.fn()}));
 
