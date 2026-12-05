@@ -86,7 +86,8 @@ async function readLinuxProcessIdentity(pid: number): Promise<IProcessIdentity |
 }
 
 // Native process identity host (`evb-windows-job-launcher --process-start-time-host`):
-// answers start-time (`<pid>`) and full identity (`identity <pid>`) queries
+// answers start-time (`<pid>`), full identity (`identity <pid>`), and on
+// Windows, running start-time (`running <pid>`) queries
 // over stdin/stdout using OS syscalls directly (Win32 GetProcessTimes +
 // NtQueryInformationProcess on Windows; sysctl + proc_pidpath on macOS),
 // replacing both PowerShell and osascript shell-outs. Its pipes keep this
@@ -316,7 +317,14 @@ export const OWN_PROFILE = 'own';
 // run of this process's own could still be on; another profile's lock decides
 // for it; an unknown one is kept.
 export async function isRecordedProcessRunning(pid: number, startTime: string | null | undefined, profile?: string) {
-    const observed = typeof startTime === 'string' ? await readProcessStartTime(pid) : isProcessAlive(pid) ? null : '';
+    let observed: string | null;
+    if (typeof startTime === 'string' && process.platform === 'win32' && Number.isInteger(pid) && pid > 0) {
+        const response = await queryNativeIdentityHost(`running ${String(pid)}`);
+        // An older helper answers an unknown command with a blank line.
+        observed = response === 'gone' ? '' : response || null;
+    } else {
+        observed = typeof startTime === 'string' ? await readProcessStartTime(pid) : isProcessAlive(pid) ? null : '';
+    }
     if (observed === '') {
         return false;
     }

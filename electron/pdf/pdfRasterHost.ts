@@ -62,7 +62,7 @@ import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime, startTimesMatch} from '@electron/utils/processIdentity';
+import {isRecordedProcessRunning, readProcessStartTime, startTimesMatch} from '@electron/utils/processIdentity';
 
 const logger = createLogger('pdf-raster-host');
 
@@ -144,7 +144,7 @@ export class PdfRasterHostError extends Error {
 export interface IPdfRasterHostProcessOps {
     getAllWebContents: () => ReadonlyArray<Pick<WebContents, 'id' | 'isDestroyed' | 'getOSProcessId'>>;
     readProcessStartTime: (pid: number) => Promise<string | null>;
-    isRecordedProcessRunning: (pid: number, startTime: string | null | undefined, profile?: string) => Promise<boolean>;
+    isRecordedProcessRunning: (pid: number, startTime: string) => Promise<boolean>;
     killPid: (pid: number, signal: NodeJS.Signals) => void;
     delay: (ms: number) => Promise<void>;
     now: () => number;
@@ -153,6 +153,7 @@ export interface IPdfRasterHostProcessOps {
 const defaultProcessOps: IPdfRasterHostProcessOps = {
     getAllWebContents: () => electronWebContents.getAllWebContents(),
     readProcessStartTime,
+    // Exact renderer proof must keep access-denied process identities unproven.
     isRecordedProcessRunning,
     killPid: (pid, signal) => {
         process.kill(pid, signal);
@@ -800,7 +801,7 @@ export async function proveExclusiveRendererExit(
     const waitUntilExited = async (timeoutMs: number) => {
         const deadline = ops.now() + Math.max(0, timeoutMs);
         while (true) {
-            const running = await ops.isRecordedProcessRunning(rendererPid, rendererStartTime, OWN_PROFILE);
+            const running = await ops.isRecordedProcessRunning(rendererPid, rendererStartTime);
             if (!running) {
                 return true;
             }
@@ -837,7 +838,7 @@ export async function proveExclusiveRendererExit(
         if (await waitUntilExited(sigtermWaitMs)) {
             return true;
         }
-    } else if (!(await ops.isRecordedProcessRunning(rendererPid, rendererStartTime, OWN_PROFILE))) {
+    } else if (!(await ops.isRecordedProcessRunning(rendererPid, rendererStartTime))) {
         return true;
     }
 
@@ -852,7 +853,7 @@ export async function proveExclusiveRendererExit(
         }
     }
 
-    return !(await ops.isRecordedProcessRunning(rendererPid, rendererStartTime, OWN_PROFILE));
+    return !(await ops.isRecordedProcessRunning(rendererPid, rendererStartTime));
 }
 
 const DEFAULT_LATE_EXIT_POLL_INTERVAL_MS = 250;
@@ -884,7 +885,7 @@ function watchLateExclusiveRendererExit(
         };
         const checkExit = async () => {
             try {
-                const running = await processOps.isRecordedProcessRunning(rendererPid, rendererStartTime, OWN_PROFILE);
+                const running = await processOps.isRecordedProcessRunning(rendererPid, rendererStartTime);
                 if (!running) {
                     resolve(true);
                     return;
