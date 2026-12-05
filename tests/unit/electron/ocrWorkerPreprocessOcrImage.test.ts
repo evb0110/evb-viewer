@@ -303,6 +303,34 @@ describe('tryPreprocessOcrImage', () => {
         });
     });
 
+    it('rejects a non-PNM rendered page with a typed error before preprocessing', async () => {
+        const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 2, 0, 0, 0, 1]);
+        mocks.open.mockResolvedValue({
+            read: async (buffer: Buffer, offset: number, length: number, position: number) => {
+                const bytesRead = pngHeader.copy(buffer, offset, position, Math.min(pngHeader.length, position + length));
+                return {bytesRead};
+            },
+            close: async () => undefined,
+        });
+        mocks.readFile.mockResolvedValue(pngHeader);
+        const {prepareOcrPageRaster, prepareOcrPageRasterFile} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const {OcrRasterFormatError} = await import('@electron/features/ocr/main/ocrEngineImage');
+        const input = {
+            renderedPath: '/tmp/page.png',
+            pageNumber: 1,
+            dpi: 300,
+            log: mocks.log,
+            signal: new AbortController().signal,
+        };
+
+        await expect(prepareOcrPageRasterFile({...input, cleanupMode: 'clean'})).rejects.toBeInstanceOf(OcrRasterFormatError);
+        await expect(prepareOcrPageRaster({...input, cleanupMode: undefined})).rejects.toMatchObject({
+            code: 'OCR_RASTER_NOT_PNM',
+            path: '/tmp/page.png',
+        });
+        expect(mocks.runScanCleanupEngineCall).not.toHaveBeenCalled();
+    });
+
     it('propagates preprocessing aborts instead of falling back', async () => {
         const abortError = new DOMException('aborted', 'AbortError');
         mocks.runScanCleanupEngineCall.mockRejectedValue(abortError);

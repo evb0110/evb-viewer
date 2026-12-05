@@ -1,10 +1,11 @@
 import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {encode as encodePng} from 'fast-png';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {decodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {runProductionOcrQualityCase} from '@electron/features/ocr/pipeline/runProductionOcrQualityCase';
-import type {IOcrEngineResult} from '@ocr-core/tesseractEngine';
+import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {tesseractHocr, tesseractHocrLine} from '@tests/helpers/tesseractHocr';
 
 const WIDTH = 400;
@@ -25,7 +26,7 @@ describe('runProductionOcrQualityCase', () => {
         await rm(root, {recursive: true, force: true});
     });
 
-    const run = (hocr: string | Error) =>
+    const run = (hocr: string | Error, onRequest?: (request: IOcrEngineRequest) => void) =>
         runProductionOcrQualityCase({
             dpi: 300,
             inputPath,
@@ -33,7 +34,8 @@ describe('runProductionOcrQualityCase', () => {
             outputDirectory: join(root, 'out'),
             recognitionOptions: {},
             tessdataDirectory: root,
-            runEngine: async (): Promise<IOcrEngineResult> => {
+            runEngine: async (request): Promise<IOcrEngineResult> => {
+                onRequest?.(request);
                 if (hocr instanceof Error) {
                     throw hocr;
                 }
@@ -60,6 +62,19 @@ describe('runProductionOcrQualityCase', () => {
         expect(result).toMatchObject({text: 'Quality page', wordCount: 2, imageWidth: WIDTH, imageHeight: HEIGHT});
         const layer = decodeOcrStructuredPageLayer(await readFile(result.layerPath!));
         expect(layer?.blocks[0]?.lines[0]?.words.map((word) => word.text)).toEqual(['Quality', 'page']);
+    });
+
+    it('hands production OCR a PNG corpus page as the same pixels in PNM', async () => {
+        const pixels = new Uint8Array(WIDTH * HEIGHT * 3).fill(255);
+        pixels.set([10, 20, 30]);
+        inputPath = join(root, 'page.png');
+        await writeFile(inputPath, encodePng({width: WIDTH, height: HEIGHT, data: pixels, channels: 3, depth: 8}));
+        const images: Uint8Array[] = [];
+        const result = await run(tesseractHocrLine(WIDTH, HEIGHT, ['Quality']), (request) => images.push(request.image));
+        expect(result).toMatchObject({text: 'Quality', imageWidth: WIDTH, imageHeight: HEIGHT});
+        const header = Buffer.from(`P6\n${WIDTH} ${HEIGHT}\n255\n`);
+        expect(images.length).toBeGreaterThan(0);
+        expect(Buffer.from(images[0]!)).toEqual(Buffer.concat([header, pixels]));
     });
 
     it('fails a page recognition could not read', async () => {

@@ -1,9 +1,8 @@
 import {open, readFile, rm, stat} from 'fs/promises';
-import {decode as decodePng} from 'fast-png';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {encodePnm, readPnmSize} from '@ocr-core/ppmRaster';
 import type {IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import type {IOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import {readOcrPnmRasterSize} from '@electron/features/ocr/main/ocrEngineImage';
 import {resolveOcrPreprocessResources} from '@electron/features/ocr/main/ocrRuntimePolicy';
 import type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
 import {
@@ -221,23 +220,8 @@ export async function tryPreprocessOcrImage(
 
 const RASTER_HEADER_PROBE_BYTES = 64;
 
-function isPngIhdrHeader(header: Buffer, bytesRead: number) {
-    return (
-        bytesRead >= 24 &&
-        header[0] === 0x89 &&
-        header[1] === 0x50 &&
-        header[2] === 0x4e &&
-        header[3] === 0x47 &&
-        header[4] === 0x0d &&
-        header[5] === 0x0a &&
-        header[6] === 0x1a &&
-        header[7] === 0x0a &&
-        header.toString('ascii', 12, 16) === 'IHDR'
-    );
-}
-
 /**
- * Inspects a rendered PNM or PNG raster's dimensions by reading only its header
+ * Inspects a rendered PNM raster's dimensions by reading only its header
  * bytes instead of loading a 15-35 MiB raw PPM into memory.
  */
 export async function readOcrRasterDimensions(path: string): Promise<{
@@ -248,46 +232,18 @@ export async function readOcrRasterDimensions(path: string): Promise<{
     try {
         const header = Buffer.alloc(RASTER_HEADER_PROBE_BYTES);
         const {bytesRead} = await handle.read(header, 0, header.length, 0);
-        if (bytesRead > 0 && header[0] === 0x50) {
-            return readPnmSize(header.subarray(0, bytesRead));
-        }
-        if (isPngIhdrHeader(header, bytesRead)) {
-            const width = header.readUInt32BE(16);
-            const height = header.readUInt32BE(20);
-            if (width > 0 && height > 0) {
-                return {
-                    width,
-                    height,
-                };
-            }
-        }
+        return readOcrPnmRasterSize(header.subarray(0, bytesRead), path);
     } finally {
         await handle.close();
     }
-    const decoded = decodePng(await readFile(path));
-    return {
-        width: decoded.width,
-        height: decoded.height,
-    };
 }
 
-/** A rendered page file (Poppler's PPM, or a PNG) as the PNM the engine reads. */
+/** A rendered or cleaned page file (Poppler's PPM, or the engine's PNM) as the engine reads it. */
 async function readOcrRasterFile(path: string) {
     const bytes = await readFile(path);
-    if (bytes[0] === 0x50) {
-        return {
-            ...readPnmSize(bytes),
-            image: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-        };
-    }
-    const png = decodePng(bytes);
-    if (png.depth !== 8 || (png.channels !== 1 && png.channels !== 3)) {
-        throw new Error(`OCR raster is an unsupported ${png.depth}-bit, ${png.channels}-channel PNG`);
-    }
     return {
-        width: png.width,
-        height: png.height,
-        image: encodePnm(png.width, png.height, png.channels, png.data as Uint8Array),
+        ...readOcrPnmRasterSize(bytes, path),
+        image: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
     };
 }
 
