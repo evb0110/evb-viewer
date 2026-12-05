@@ -21,10 +21,9 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {PDFDocument} from 'pdf-lib';
-import * as utifModule from 'utif';
+import UTIF from 'utif';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {buildTiffImageIfd, encodeTiffIfds} from '@pdf-core';
-import type {ITiffEncoderModule} from '@pdf-core/tiffEncoding';
+import {buildTiffImageIfd, writeClassicUncompressedIfds} from '@pdf-core';
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
 import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
@@ -43,7 +42,6 @@ import {
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {ensureHostWasmBuilt} from './ensureHostWasmFixture';
 
-const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
 const PROJECT_ROOT = resolve(process.cwd());
 const FOUR_GIB = 4 * 1024 * 1024 * 1024;
 const TEN_GIB = 10 * 1024 * 1024 * 1024;
@@ -114,18 +112,16 @@ function createTwoFrameTiffBytes(): Uint8Array {
             t277: [3],
         };
     };
-    const header = encodeTiffIfds(
+    const header = writeClassicUncompressedIfds(
         pages.map((page) => buildRgbIfd(page, 0)),
-        UTIF,
     );
-    const encoded = encodeTiffIfds(
+    const encoded = writeClassicUncompressedIfds(
         pages.map((page, index) =>
             buildRgbIfd(
                 page,
                 header.byteLength + pages.slice(0, index).reduce((sum, prev) => sum + prev.dataLength, 0),
             ),
         ),
-        UTIF,
     );
     const bytes = new Uint8Array(encoded.byteLength + 21);
     bytes.set(encoded);

@@ -1,21 +1,16 @@
 import {describe, expect, it} from 'vitest';
-import * as utifModule from 'utif';
-import {buildTiffImageIfd, encodeTiffIfds} from '@pdf-core';
-import {encodeMultiPageTiffHeader, estimateMultiPageTiffByteLength, splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
+import UTIF from 'utif';
+import {buildTiffImageIfd, writeClassicUncompressedIfds} from '@pdf-core';
+import {
+    encodeClassicDeflateTiffIfdBlock,
+    encodeMultiPageTiffHeader,
+    estimateMultiPageTiffByteLength,
+    measureClassicIfdBytes,
+    splitTiffPageDescriptorsForClassicLimit,
+} from '@pdf-core/tiffEncoding';
 import {encode as encodePng, decode as decodePng} from 'fast-png';
 import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
 import {addJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
-
-interface IUtifEncoderModule {
-    _binBE: {
-        writeUint(buffer: Uint8Array, offset: number, value: number): void;
-        writeUshort(buffer: Uint8Array, offset: number, value: number): void;
-    };
-    _writeIFD(bin: IUtifEncoderModule['_binBE'], data: Uint8Array, offset: number, ifd: Record<string, unknown>): [number, number];
-    ttypes: Record<number, number | undefined>;
-}
-
-const UTIF = utifModule as typeof utifModule & IUtifEncoderModule;
 
 describe('tiff encoding helpers', () => {
     it('partitions a 600-page book at the real Classic TIFF limit without allocating rasters', () => {
@@ -27,38 +22,21 @@ describe('tiff encoding helpers', () => {
             dpiX: 144,
             dpiY: 144,
         }));
-        const groups = splitTiffPageDescriptorsForClassicLimit(pages, UTIF);
+        const groups = splitTiffPageDescriptorsForClassicLimit(pages);
         expect(groups.map((group) => group.length)).toEqual([553, 47]);
         expect(groups.flat()).toEqual(pages);
         expect(groups.flat().every((page, index) => page === pages[index])).toBe(true);
         for (const group of groups) {
-            expect(estimateMultiPageTiffByteLength(group, UTIF)).toBeLessThanOrEqual(0xffffffff);
+            expect(estimateMultiPageTiffByteLength(group)).toBeLessThanOrEqual(0xffffffff);
         }
-        expect(estimateMultiPageTiffByteLength([...groups[0]!, groups[1]![0]!], UTIF)).toBeGreaterThan(0xffffffff);
-        expect(() =>
-            encodeMultiPageTiffHeader(
-                [
-                    {
-                        width: 32768,
-                        height: 32768,
-                        dataLength: 2 ** 32,
-                    },
-                ],
-                UTIF,
-            ),
-        ).toThrow('Classic TIFF');
-        expect(() =>
-            splitTiffPageDescriptorsForClassicLimit(
-                [
-                    {
-                        width: 32768,
-                        height: 32768,
-                        dataLength: 2 ** 32,
-                    },
-                ],
-                UTIF,
-            ),
-        ).toThrow('A single TIFF page');
+        expect(estimateMultiPageTiffByteLength([...groups[0]!, groups[1]![0]!])).toBeGreaterThan(0xffffffff);
+        const oversizedPage = {
+            width: 32768,
+            height: 32768,
+            dataLength: 2 ** 32,
+        };
+        expect(() => encodeMultiPageTiffHeader([oversizedPage])).toThrow('Classic TIFF');
+        expect(() => splitTiffPageDescriptorsForClassicLimit([oversizedPage])).toThrow('A single TIFF page');
     });
 
     it('packs an exact two-page boundary and decodes all ordered pixels, densities and strip offsets', () => {
@@ -70,14 +48,14 @@ describe('tiff encoding helpers', () => {
             dpiY: 144 + index,
             marker: index + 1,
         }));
-        const limit = estimateMultiPageTiffByteLength(pages.slice(0, 2), UTIF);
-        const groups = splitTiffPageDescriptorsForClassicLimit(pages, UTIF, limit);
+        const limit = estimateMultiPageTiffByteLength(pages.slice(0, 2));
+        const groups = splitTiffPageDescriptorsForClassicLimit(pages, limit);
         expect(groups.map((group) => group.length)).toEqual([2, 2, 1]);
-        expect(splitTiffPageDescriptorsForClassicLimit([], UTIF)).toEqual([]);
-        expect(splitTiffPageDescriptorsForClassicLimit([pages[0]!], UTIF)).toEqual([[pages[0]]]);
+        expect(splitTiffPageDescriptorsForClassicLimit([])).toEqual([]);
+        expect(splitTiffPageDescriptorsForClassicLimit([pages[0]!])).toEqual([[pages[0]]]);
         const decodedMarkers: number[] = [];
         for (const group of groups) {
-            const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(group, UTIF);
+            const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(group);
             expect(firstDataOffset % 8).toBe(0);
             expect(totalByteLength).toBeLessThanOrEqual(limit);
             const bytes = new Uint8Array(totalByteLength);
@@ -109,6 +87,54 @@ describe('tiff encoding helpers', () => {
         expect(decodedMarkers).toEqual([1, 2, 3, 4, 5]);
     });
 
+    it('labels uncompressed RGBA pages as unassociated alpha and keeps straight samples', () => {
+        // A saturated straight-alpha ramp: a reader that took these samples as
+        // premultiplied would brighten the partially transparent pixels.
+        const rgba = Uint8Array.of(255, 0, 128, 0, 255, 0, 128, 85, 255, 0, 128, 170, 255, 0, 128, 255);
+        const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader([{width: 4, height: 1, dataLength: rgba.byteLength}]);
+        const bytes = new Uint8Array(totalByteLength);
+        bytes.set(header);
+        bytes.set(rgba, firstDataOffset);
+
+        const [frame] = UTIF.decode(bytes);
+        expect(frame?.t277).toEqual([4]);
+        expect(frame?.t338).toEqual([2]);
+        UTIF.decodeImage(bytes, frame!);
+        expect(Array.from(UTIF.toRGBA8(frame!))).toEqual(Array.from(rgba));
+    });
+
+    it('labels staged Deflate RGBA pages as unassociated alpha', () => {
+        const block = encodeClassicDeflateTiffIfdBlock({
+            width: 4,
+            height: 1,
+            rowsPerStrip: 64,
+            stripOffsets: [8n],
+            stripByteLengths: [12],
+            ifdOffset: 20n,
+        });
+        const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+        const entries = Array.from({length: view.getUint16(0, false)}, (_, index) => ({
+            tag: view.getUint16(2 + index * 12, false),
+            count: view.getUint32(2 + index * 12 + 4, false),
+            value: view.getUint16(2 + index * 12 + 8, false),
+        }));
+        expect(entries.find((entry) => entry.tag === 338)).toEqual({tag: 338, count: 1, value: 2});
+    });
+
+    it('writes IFD entries in ascending tag order and measures their exact size', () => {
+        const {t305, t256, ...rest} = buildTiffImageIfd({width: 70_000, height: 1, dataLength: 280_000}, 8);
+        const reordered = {t305, ...rest, t256};
+        const bytes = writeClassicUncompressedIfds([reordered]);
+        expect(bytes.byteLength).toBe(8 + measureClassicIfdBytes(reordered));
+
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const tags = Array.from({length: view.getUint16(8, false)}, (_, index) => view.getUint16(10 + index * 12, false));
+        expect(tags).toEqual([...tags].sort((left, right) => left - right));
+        // Widths above 65535 need a LONG ImageWidth.
+        expect(UTIF.decode(bytes)[0]?.t256).toEqual([70_000]);
+        expect(() => writeClassicUncompressedIfds([{t999: [1]}])).toThrow('Unsupported TIFF tag type for tag 999');
+    });
+
     it('encodes a multi-page TIFF header', () => {
         const ifds = [
             buildTiffImageIfd(
@@ -129,7 +155,7 @@ describe('tiff encoding helpers', () => {
             ),
         ];
 
-        const bytes = encodeTiffIfds(ifds, UTIF);
+        const bytes = writeClassicUncompressedIfds(ifds);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const firstIfdOffset = view.getUint32(4, false);
         const firstIfdEntryCount = view.getUint16(firstIfdOffset, false);
@@ -168,7 +194,7 @@ describe('tiff encoding helpers', () => {
             ),
         ];
 
-        const frames = UTIF.decode(encodeTiffIfds(ifds, UTIF));
+        const frames = UTIF.decode(writeClassicUncompressedIfds(ifds));
 
         // ResolutionUnit 2 is inches; a page without a density keeps the 72 DPI default.
         expect(frames.map((frame) => [frame.t282, frame.t283, frame.t296])).toEqual([

@@ -514,7 +514,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         expect(decoded[0]!.predictor).toBe(2);
         expect(decoded[0]!.samplesPerPixel).toBe(4);
         expect(decoded[0]!.bitsPerSample).toEqual([8, 8, 8, 8]);
-        expect(decoded[0]!.extraSamples).toBe(1);
+        expect(decoded[0]!.extraSamples).toBe(2);
         expect(decoded[0]!.resolutionUnit).toBe(2);
         expect(decoded[0]!.dpiX).toBe(240);
         expect(decoded[0]!.dpiY).toBe(360);
@@ -536,7 +536,8 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         expect(utifFrames[0]!.t257).toEqual([300]);
         expect(utifFrames[0]!.t259).toEqual([8]);
         expect(utifFrames[0]!.t317).toEqual([2]);
-        expect(utifFrames[0]!.t338).toEqual([1]);
+        // Unassociated (straight) alpha, as Canvas getImageData returns it.
+        expect(utifFrames.map((frame) => frame.t338)).toEqual([[2], [2]]);
 
         await session.cleanup();
         expect(root.openHandleCount).toBe(0);

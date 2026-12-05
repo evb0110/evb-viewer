@@ -21,7 +21,6 @@ vi.mock('worker_threads', () => ({
     workerData: mocks.workerData,
 }));
 const entrypoints = [
-    [() => import('@electron/features/image-export/main/tiffCombineWorker'), 'Invalid TIFF combine worker payload'],
     [() => import('@electron/features/scan-cleanup/engine/scanCleanupEngineWorker'), 'Invalid scan-cleanup engine worker payload'],
 ] as const;
 
@@ -30,7 +29,7 @@ const cancellationListeners: boolean[] = [];
 
 beforeAll(async () => {
     // Cold module loading is setup. Keep each entrypoint's result separately
-    // so an error from one worker cannot stand in for the other two.
+    // so an error from one worker cannot stand in for another.
     for (const [load] of entrypoints) {
         mocks.postMessage.mockClear();
         mocks.on.mockClear();
@@ -51,6 +50,6 @@ describe('Node worker entrypoints', () => {
                 }),
             ]),
         );
-        expect(cancellationListeners).toEqual([true, true]);
+        expect(cancellationListeners).toEqual([true]);
     });
 });

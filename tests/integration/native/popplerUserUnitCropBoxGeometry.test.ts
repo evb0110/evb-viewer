@@ -7,7 +7,7 @@ import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFString, rgb} from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import * as utifModule from 'utif';
+import UTIF from 'utif';
 import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -20,7 +20,7 @@ import {
     resolvePdfRasterDimensions,
     type TPdfPageQuarterRotation,
 } from '@pdf-core/popplerPageGeometry';
-import {readTiffResolutionDpi, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
+import {readTiffResolutionDpi} from '@pdf-core/tiffEncoding';
 import {getBrowserOcrRasterSize} from '@app/platform/browser-api/browserOcrRaster';
 import {readBrowserTiffFrameDpi} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {readImageDpi} from '@electron/image/imageDpi';
@@ -307,7 +307,6 @@ const {createOcrPageSizeSource} = await import('@electron/features/ocr/pipeline/
 const {planOcrPageRaster} = await import('@electron/features/ocr/pipeline/popplerStage');
 const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
 
-const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
 
 try {
     configureMainJobBroker(getHostResourceProfileSnapshot());

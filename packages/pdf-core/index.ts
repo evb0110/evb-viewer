@@ -153,13 +153,12 @@ export type {
 } from '@contracts/nativePdfMutations';
 export {
     buildTiffImageIfd,
-    encodeTiffIfds,
-    getTiffValueCount,
-    measureTiffIfdSize,
+    measureClassicIfdBytes,
     readTiffResolutionDpi,
     rewriteTiffResolutionDpi,
+    writeClassicUncompressedIfds,
 } from '@pdf-core/tiffEncoding';
-export type {ITiffImageDescriptor} from '@pdf-core/tiffEncoding';
+export type {ITiffImageDescriptor, TClassicTiffIfd} from '@pdf-core/tiffEncoding';
 export {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 export {
     normalizePdfPageRotation,

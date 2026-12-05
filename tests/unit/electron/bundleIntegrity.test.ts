@@ -61,7 +61,6 @@ type TMetafileImportKind = Metafile['outputs'][string]['imports'][number]['kind'
 
 const REQUIRED_SYMBOLS_BY_WORKER: Partial<Record<TWorkerBundleId, string[]>> = {
     'djvu-engine': ['evb-djvulibre.wasm', 'renderPageToFile'],
-    'image-export-tiff': ['combinePagesIntoMultiPageTiffLocal'],
     'ocr-engine-host': ['OCR engine host started without a parent port'],
 };
 

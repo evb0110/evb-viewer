@@ -3,7 +3,6 @@ import {te} from '@electron/te';
 import {copyFile, mkdtemp, mkdir, open, rename, rm, stat, unlink} from 'fs/promises';
 import {basename, dirname, join} from 'path';
 import {fileURLToPath} from 'url';
-import type {ResourceLimits} from 'worker_threads';
 import {sortBy, uniq} from 'es-toolkit/array';
 import {clamp} from 'es-toolkit/math';
 import {createAbortError} from '@contracts/isAbortError';
@@ -32,24 +31,14 @@ import {isReservedTempPath} from '@electron/utils/pathValidator';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {chainJobBrokerRunContext, mainJobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {
-    resolvePdfImageCombineResidentBytes,
-    resolvePdfImageCombineThreads,
-    runWithAdmittedExecutionTimeout,
-} from '@electron/native-tools/pdfImageCombineBudget';
+import {resolvePdfImageCombineResidentBytes, runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
 import {createLogger} from '@electron/utils/createLogger';
 import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
-import {
-    combinePagesIntoMultiPageTiffLocal,
-    readTiffPageDescriptors,
-} from '@electron/features/image-export/main/combinePagesIntoMultiPageTiffLocal';
-import {assertReadableRenderedPpmFile, convertRenderedPpmToPngJs} from '@electron/features/image-export/main/convertPpmToPngJs';
-import {resolveUnpackedWorkerPath, runResultWorkerTask} from '@electron/utils/workerTask';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {atomicReplace, makeSiblingTempPath, moveFileToMissingPath} from '@electron/utils/atomicReplace';
 import {copyFileAtomic} from '@electron/file-access/documentFileWriteAtomic';
 import {
     runPdfImageCombineHostConvertImageInWorker,
+    runPdfImageCombineHostTiffInWorker,
     tryResolvePdfImageCombineHostWasmPath,
     type THostConvertImageFormat,
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
@@ -89,9 +78,6 @@ import {
     scalePdfSourceDpiForUserUnit,
 } from '@pdf-core/popplerPageGeometry';
 import {splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
-import UTIF from 'utif';
-import {canUseLocalTiffCombineFallback} from '@electron/features/image-export/main/canUseLocalTiffCombineFallback';
-import {TiffCombineWorkerStartupError} from '@electron/features/image-export/main/tiffCombineWorkerStartupError';
 import {
     IMAGE_EXPORT_FORMATS,
     buildMultiPageTiffOutputSuffixes,
@@ -103,6 +89,9 @@ export type {TImageExportFormat} from '@pdf-core/imageExportFileName';
 interface IRenderedPageFile {
     page: number;
     path: string;
+    /** Raster size the host renderer verified against the page's PNM header. */
+    width: number;
+    height: number;
 }
 interface IExportPdfOptions {
     cancelGroup?: string;
@@ -140,20 +129,7 @@ const PDF_DERIVED_VIEW_REMOVE_CROP_MIN_MEMORY_BYTES = 128 * 1024 * 1024;
 const PDF_EXPORT_PPM_CONVERT_MAX_CONCURRENCY = 12;
 const PDF_EXPORT_RENDER_CHUNK_PAGES = 25;
 const PDF_EXPORT_PNG_RENDER_CHUNK_PAGES = 5;
-const TIFF_COMBINE_WORKER_TIMEOUT_MS = 10 * 60 * 1000;
-const TIFF_COMBINE_WORKER_FILENAME = WORKER_BUNDLES_BY_ID['image-export-tiff'].fileName;
-const TIFF_COMBINE_WORKER_RESOURCE_LIMITS: ResourceLimits = {
-    maxOldGenerationSizeMb: 384,
-    maxYoungGenerationSizeMb: 64,
-    stackSizeMb: 8,
-};
-const PPM_TO_PNG_WORKER_RESOURCE_LIMITS: ResourceLimits = {
-    maxOldGenerationSizeMb: 512,
-    maxYoungGenerationSizeMb: 64,
-    stackSizeMb: 8,
-};
-const TIFF_COMBINE_LOCAL_FALLBACK_MAX_PAGES = 2;
-const TIFF_COMBINE_LOCAL_FALLBACK_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+const TIFF_COMBINE_TIMEOUT_MS = 10 * 60 * 1000;
 
 interface IConvertPpmOptions {
     outputPath?: string;
@@ -297,6 +273,65 @@ async function verifyConvertedImageOutputFile(
     }
 }
 
+interface IAdmittedHostWasmTask {
+    label: string;
+    timeoutMs: number;
+    ownerId: string;
+    kind: string;
+    nativeProcesses: number;
+    ioWeight: number;
+}
+
+// Runs one host-I/O Wasm worker under broker admission and an execution
+// deadline. When the worker's exit is not proven, its termination proofs go to
+// the managed scratch owner, which then keeps every path the worker may touch.
+async function runAdmittedHostWasmTask<T>(
+    task: IAdmittedHostWasmTask,
+    signal: AbortSignal | undefined,
+    brokerRun: IJobBrokerRunContext | undefined,
+    work: (executionSignal: AbortSignal, onTerminationProof: (proof: Promise<boolean>) => void) => Promise<T>,
+): Promise<T> {
+    throwIfAborted(signal);
+    const scratchProofSink = captureManagedScratchTerminationProofSink();
+    const runTracked = async (targetBrokerRun: IJobBrokerRunContext) => {
+        const proofs: Promise<boolean>[] = [];
+        const trackedRun = chainJobBrokerRunContext(targetBrokerRun, (proof) => {
+            proofs.push(proof);
+        });
+        try {
+            return await runWithAdmittedExecutionTimeout({timeoutMs: task.timeoutMs, label: task.label, signal}, (executionSignal) =>
+                work(executionSignal, trackedRun.onTerminationProof),
+            );
+        } catch (error) {
+            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                for (const proof of proofs) {
+                    scratchProofSink?.(proof);
+                }
+            }
+            throw error;
+        }
+    };
+    const activeBrokerRun = brokerRun && brokerRun.broker.isActive(brokerRun.lease) ? brokerRun : undefined;
+    if (activeBrokerRun) {
+        return runTracked(activeBrokerRun);
+    }
+    return mainJobBroker.run(
+        {
+            ownerId: task.ownerId,
+            kind: task.kind,
+            priority: 'user',
+            resources: {
+                cpuTokens: 1,
+                estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
+                nativeProcesses: task.nativeProcesses,
+                ioWeight: task.ioWeight,
+            },
+            ...(signal ? {signal} : {}),
+        },
+        runTracked,
+    );
+}
+
 async function runHostWasmConvertImage(
     wasmPath: string,
     format: THostConvertImageFormat,
@@ -308,205 +343,40 @@ async function runHostWasmConvertImage(
     brokerRun?: IJobBrokerRunContext,
     jpegQuality?: number,
 ): Promise<number | undefined> {
-    throwIfAborted(signal);
-    const executeConvert = (activeBrokerRun: IJobBrokerRunContext) =>
-        runWithAdmittedExecutionTimeout(
-            {
-                timeoutMs: IMAGE_EXPORT_RENDER_TIMEOUT_MS,
-                label: `evb-pdf-image-combine-host(ppm-to-${format})`,
-                signal,
-            },
-            async (executionSignal) => {
-                const result = await runPdfImageCombineHostConvertImageInWorker({
-                    wasmPath,
-                    format,
-                    inputPath: sourcePath,
-                    outputPath,
-                    dpi: Math.max(1, Math.round(dpi)),
-                    ...(jpegQuality === undefined ? {} : {jpegQuality}),
-                    signal: executionSignal,
-                    onTerminationProof: activeBrokerRun.onTerminationProof,
-                });
-                return result?.bytesWritten;
-            },
-        );
-    const scratchProofSink = captureManagedScratchTerminationProofSink();
-    const runTrackedConvert = async (targetBrokerRun: IJobBrokerRunContext) => {
-        const convertProofs: Promise<boolean>[] = [];
-        const trackedRun = chainJobBrokerRunContext(targetBrokerRun, (proof) => {
-            convertProofs.push(proof);
-        });
-        try {
-            return await executeConvert(trackedRun);
-        } catch (error) {
-            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                for (const proof of convertProofs) {
-                    scratchProofSink?.(proof);
-                }
-            }
-            throw error;
-        }
-    };
-    const activeBrokerRun = brokerRun && brokerRun.broker.isActive(brokerRun.lease) ? brokerRun : undefined;
-    if (activeBrokerRun) {
-        return runTrackedConvert(activeBrokerRun);
-    }
-    return mainJobBroker.run(
+    return runAdmittedHostWasmTask(
         {
+            label: `evb-pdf-image-combine-host(ppm-to-${format})`,
+            timeoutMs: IMAGE_EXPORT_RENDER_TIMEOUT_MS,
             ownerId: cancelGroup ?? `pdf-ppm-to-${format}`,
             kind: 'pdf-image-combine-convert',
-            priority: 'user',
-            resources: {
-                cpuTokens: 1,
-                estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
-                nativeProcesses: 0,
-                ioWeight: 1,
-            },
-            ...(signal ? {signal} : {}),
+            nativeProcesses: 0,
+            ioWeight: 1,
         },
-        (leafBrokerRun) => runTrackedConvert(leafBrokerRun),
+        signal,
+        brokerRun,
+        async (executionSignal, onTerminationProof) => {
+            const result = await runPdfImageCombineHostConvertImageInWorker({
+                wasmPath,
+                format,
+                inputPath: sourcePath,
+                outputPath,
+                dpi: Math.max(1, Math.round(dpi)),
+                ...(jpegQuality === undefined ? {} : {jpegQuality}),
+                signal: executionSignal,
+                onTerminationProof,
+            });
+            return result?.bytesWritten;
+        },
     );
 }
 
-async function tryConvertRenderedPpmToPngHostWasm(
-    sourcePath: string,
-    pngPath: string,
-    signal?: AbortSignal,
-    cancelGroup?: string,
-    dpi = DEFAULT_RENDER_DPI,
-    brokerRun?: IJobBrokerRunContext,
-    pageNumber?: number,
-) {
-    const wasmPath = resolveImageExportHostCombineWasmPath();
-    if (!wasmPath) {
-        return false;
-    }
-
-    try {
-        const bytesWritten = await runHostWasmConvertImage(wasmPath, 'png', sourcePath, pngPath, dpi, signal, cancelGroup, brokerRun);
-        await verifyConvertedImageOutputFile(pngPath, 'png', pageNumber, bytesWritten);
-        await unlink(sourcePath).catch(() => undefined);
-        return true;
-    } catch (error) {
-        // A worker not proven dead may still write pngPath or read sourcePath, so
-        // the fallback must not start beside it. The scratch owner keeps both.
-        rethrowIfAbortedOrUnproven(error, signal);
-        if (error instanceof RangeError) {
-            await rm(pngPath, {force: true}).catch(() => undefined);
-            throw error;
-        }
-        if (error instanceof Error && error.name === 'NativeToolBuildMismatchError') {
-            throw error;
-        }
-        logger.debug('Host WASM PPM-to-PNG conversion failed, falling back to JS encoder', {error: getErrorMessage(error)});
-        await rm(pngPath, {force: true}).catch(() => undefined);
-        return false;
-    }
-}
-
-const PPM_TO_PNG_FALLBACK_MIN_RESIDENT_BYTES = 128 * 1024 * 1024;
-// JS fast-png encoding + grayscale scan + pHYs rewrite + worker V8 overhead peaks around 5-6x raw PPM size.
-const PPM_TO_PNG_FALLBACK_BUFFER_MULTIPLIER = 6;
-
-function resolvePpmToPngFallbackResidentBytes(sourceBytes: number) {
-    const capacityBytes = mainJobBroker.getSnapshot().capacity.estimatedResidentBytes;
-    const peakBytes = Math.max(PPM_TO_PNG_FALLBACK_MIN_RESIDENT_BYTES, sourceBytes * PPM_TO_PNG_FALLBACK_BUFFER_MULTIPLIER);
-    return Math.min(peakBytes, capacityBytes);
-}
-
-async function runPpmToPngFallbackInWorker(workerPath: string, sourcePath: string, pngPath: string, dpi: number, signal?: AbortSignal) {
-    // JS-only worker spawns no native children; omitting createCancelMessage lets
-    // runResultWorkerTask await worker.terminate() directly without marking the
-    // abort as an unproven native termination.
-    await runResultWorkerTask<undefined>({
-        workerPath,
-        workerData: {
-            task: 'ppm-to-png',
-            sourcePath,
-            pngPath,
-            dpi,
-        },
-        invalidPayloadMessage: 'PPM-to-PNG fallback worker returned an invalid payload',
-        createStartError: (message) => new TiffCombineWorkerStartupError(`PPM-to-PNG fallback worker failed to start: ${message}`),
-        createStartupError: (message) =>
-            new TiffCombineWorkerStartupError(`PPM-to-PNG fallback worker failed before becoming ready: ${message}`),
-        createStartupExitError: (code) =>
-            new TiffCombineWorkerStartupError(`PPM-to-PNG fallback worker exited during startup with code ${code}`),
-        createWorkerExitError: (code) => new Error(`PPM-to-PNG fallback worker exited with code ${code}`),
-        decodeResult: (data: unknown) => (data === undefined ? undefined : null),
-        invalidResultMessage: 'PPM-to-PNG fallback worker returned an invalid result',
-        resourceLimits: PPM_TO_PNG_WORKER_RESOURCE_LIMITS,
-        ...(signal ? {signal} : {}),
-        timeoutMs: IMAGE_EXPORT_RENDER_TIMEOUT_MS,
-    });
-}
-
-async function convertRenderedPpmToPng(
-    sourcePath: string,
-    signal?: AbortSignal,
-    cancelGroup?: string,
-    dpi = DEFAULT_RENDER_DPI,
-    brokerRun?: IJobBrokerRunContext,
-    convertOptions?: IConvertPpmOptions,
-) {
-    const pngPath = convertOptions?.outputPath ?? sourcePath.replace(/\.ppm$/i, '.png');
-    if (await tryConvertRenderedPpmToPngHostWasm(sourcePath, pngPath, signal, cancelGroup, dpi, brokerRun, convertOptions?.pageNumber)) {
-        return pngPath;
-    }
-
-    throwIfAborted(signal);
-    const sourceSizeBytes = await assertReadableRenderedPpmFile(sourcePath);
-    throwIfAborted(signal);
-
-    const runFallback = async () => {
-        const workerPath = resolveTiffCombineWorkerPath();
-        if (existsSync(workerPath)) {
-            try {
-                await runPpmToPngFallbackInWorker(workerPath, sourcePath, pngPath, dpi, signal);
-                throwIfAborted(signal);
-                await verifyConvertedImageOutputFile(pngPath, 'png', convertOptions?.pageNumber);
-                return pngPath;
-            } catch (error) {
-                await rm(pngPath, {force: true}).catch(() => undefined);
-                if (!(error instanceof TiffCombineWorkerStartupError) || signal?.aborted || isAbortError(error)) {
-                    throw error;
-                }
-                logger.warn('PPM-to-PNG fallback worker unavailable, encoding on current thread', {error: error.message});
-            }
-        }
-
-        try {
-            const writtenPath = await convertRenderedPpmToPngJs(sourcePath, pngPath, dpi, signal);
-            await verifyConvertedImageOutputFile(writtenPath, 'png', convertOptions?.pageNumber);
-            return writtenPath;
-        } catch (error) {
-            await rm(pngPath, {force: true}).catch(() => undefined);
-            throw error;
-        }
-    };
-
-    if (brokerRun) {
-        return runFallback();
-    }
-
-    return mainJobBroker.run(
-        {
-            ownerId: cancelGroup ?? 'pdf-ppm-to-png-fallback',
-            kind: 'pdf-ppm-to-png-fallback',
-            priority: 'user',
-            resources: {
-                cpuTokens: 1,
-                estimatedResidentBytes: resolvePpmToPngFallbackResidentBytes(sourceSizeBytes),
-                nativeProcesses: 0,
-                ioWeight: 1,
-            },
-            ...(signal ? {signal} : {}),
-        },
-        runFallback,
-    );
-}
-
-async function convertRenderedPpmToImageHostWasm(
+/**
+ * Encodes one rendered PPM page as PNG, JPEG or single-page TIFF through the
+ * host Wasm engine. Every format shares one contract: no JavaScript encoder
+ * stands in when the engine is missing or fails, and a failed attempt removes
+ * its output unless the worker's exit is unproven.
+ */
+export async function convertRenderedPpmToImage(
     sourcePath: string,
     format: TImageExportFormat,
     signal?: AbortSignal,
@@ -543,21 +413,6 @@ async function convertRenderedPpmToImageHostWasm(
         }
         throw error;
     }
-}
-
-export async function convertRenderedPpmToImage(
-    sourcePath: string,
-    format: TImageExportFormat,
-    signal?: AbortSignal,
-    cancelGroup?: string,
-    dpi = DEFAULT_RENDER_DPI,
-    brokerRun?: IJobBrokerRunContext,
-    convertOptions?: IConvertPpmOptions,
-) {
-    if (format === 'png') {
-        return convertRenderedPpmToPng(sourcePath, signal, cancelGroup, dpi, brokerRun, convertOptions);
-    }
-    return convertRenderedPpmToImageHostWasm(sourcePath, format, signal, cancelGroup, dpi, brokerRun, convertOptions);
 }
 
 // The target is a recorded stage, which promotion flushes before it replaces anything.
@@ -1342,7 +1197,7 @@ async function renderPdfToTempPages(
         );
     }
 
-    const renderedP6Pages: Array<{page: number; path: string}> = [];
+    const renderedP6Pages: IRenderedPageFile[] = [];
     let cleanupHostOutputs: (() => Promise<void>) | undefined;
     const scratchProofSink = captureManagedScratchTerminationProofSink();
 
@@ -1415,6 +1270,8 @@ async function renderPdfToTempPages(
                     renderedP6Pages.push({
                         page: entry.pageNumber,
                         path: rendered.outputPath,
+                        width: rendered.width,
+                        height: rendered.height,
                     });
                 }
 
@@ -1469,10 +1326,9 @@ async function renderPdfToTempPages(
     );
 
     const extension = format === 'jpeg' ? 'jpg' : format === 'tiff' ? 'tif' : 'png';
-    const pageFiles = sortBy(renderedP6Pages, ['page']).map(({page, path}) => ({
-        page,
-        path,
-        outputPath: join(tempDir, `page-${page}.${extension}`),
+    const pageFiles = sortBy(renderedP6Pages, ['page']).map((rendered) => ({
+        ...rendered,
+        outputPath: join(tempDir, `page-${rendered.page}.${extension}`),
     }));
 
     if (pageFiles.length === 0) {
@@ -1503,7 +1359,7 @@ async function renderPdfToTempPages(
             const pageFile = pageFiles[index]!;
             try {
                 throwIfAborted(batchAbortController.signal);
-                pageFile.path = await convertRenderedPpmToImageHostWasm(
+                pageFile.path = await convertRenderedPpmToImage(
                     pageFile.path,
                     format,
                     batchAbortController.signal,
@@ -1549,7 +1405,7 @@ async function renderPdfToTempPages(
         }
     }
 
-    return pageFiles.map(({page, path}) => ({page, path}));
+    return pageFiles.map(({page, path, width, height}) => ({page, path, width, height}));
 }
 
 function normalizePageNumbers(pageNumbers: number[] | undefined): number[] | null {
@@ -1795,150 +1651,57 @@ export async function exportPdfPagesAsImages(
     );
 }
 
-function resolveTiffCombineWorkerPath() {
-    return resolveUnpackedWorkerPath(__dirname, TIFF_COMBINE_WORKER_FILENAME);
-}
-
-function getTiffCombineFallbackDisabledError() {
-    const maxMb = Math.floor(TIFF_COMBINE_LOCAL_FALLBACK_MAX_TOTAL_BYTES / (1024 * 1024));
-    return new Error(
-        `TIFF combine worker unavailable and local fallback is disabled for exports larger than ${TIFF_COMBINE_LOCAL_FALLBACK_MAX_PAGES} pages or ${maxMb}MB`,
-    );
-}
-
-async function runLocalTiffCombine(
-    pagePaths: string[],
-    outputPath: string,
-    tempPath: string,
-    signal?: AbortSignal,
-    deleteSourcePages = false,
-    defaultDpi = DEFAULT_RENDER_DPI,
-    cancelGroup?: string,
-) {
-    throwIfAborted(signal);
-    await measureElectronPerfAsync(
-        'image-export:tiffCombineLocal',
-        () =>
-            combinePagesIntoMultiPageTiffLocal(pagePaths, outputPath, {
-                deleteSourcePages,
-                defaultDpi,
-                tempPath,
-                ...(cancelGroup ? {cancelGroup} : {}),
-                ...(signal ? {signal} : {}),
-            }),
-        {
-            thresholdMs: 25,
-            details: {
-                pageCount: pagePaths.length,
-                outputPath,
-            },
-        },
-    );
-    throwIfAborted(signal);
-}
-
+/**
+ * Combines rendered single-page TIFFs into one Deflate multi-page TIFF part
+ * through the host Wasm engine, with no JavaScript writer behind it, and
+ * removes the consumed page files once the part is published.
+ */
 async function combinePagesIntoMultiPageTiff(
     pagePaths: string[],
     outputPath: string,
-    tempPath: string,
+    stagedOutputPath: string,
+    dpi: number,
     signal?: AbortSignal,
-    deleteSourcePages = false,
-    defaultDpi = DEFAULT_RENDER_DPI,
     cancelGroup?: string,
 ) {
-    const workerPath = resolveTiffCombineWorkerPath();
-
-    if (!existsSync(workerPath)) {
-        if (
-            !(await canUseLocalTiffCombineFallback(
-                pagePaths,
-                TIFF_COMBINE_LOCAL_FALLBACK_MAX_PAGES,
-                TIFF_COMBINE_LOCAL_FALLBACK_MAX_TOTAL_BYTES,
-            ))
-        ) {
-            logger.warn('TIFF combine worker unavailable, refusing unsafe local fallback', {workerPath});
-            throw getTiffCombineFallbackDisabledError();
-        }
-
-        logger.warn('TIFF combine worker missing, falling back to local combine', {workerPath});
-        await runLocalTiffCombine(pagePaths, outputPath, tempPath, signal, deleteSourcePages, defaultDpi, cancelGroup);
-        return;
+    const wasmPath = resolveImageExportHostCombineWasmPath();
+    if (!wasmPath) {
+        throw new Error('Native TIFF output service is unavailable for image export');
     }
-
-    try {
-        await mainJobBroker.run(
-            {
-                ownerId: cancelGroup ?? `pdf-tiff-export:${outputPath}`,
-                kind: 'pdf-tiff-combine',
-                priority: 'user',
-                resources: {
-                    cpuTokens: 1,
-                    estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
-                    nativeProcesses: 1,
-                    ioWeight: 3,
-                },
-                ...(signal ? {signal} : {}),
-            },
-            ({lease, onTerminationProof}) =>
-                measureElectronPerfAsync(
-                    'image-export:tiffCombineWorker',
-                    () =>
-                        runResultWorkerTask<undefined>({
-                            workerPath,
-                            workerData: {
-                                deleteSourcePages,
-                                defaultDpi,
-                                pagePaths,
-                                outputPath,
-                                tempPath,
-                                combineThreads: resolvePdfImageCombineThreads(lease.resources),
-                            },
-                            invalidPayloadMessage: 'TIFF combine worker returned an invalid payload',
-                            createStartError: (message) =>
-                                new TiffCombineWorkerStartupError(`TIFF combine worker failed to start: ${message}`),
-                            createStartupError: (message) =>
-                                new TiffCombineWorkerStartupError(`TIFF combine worker failed before becoming ready: ${message}`),
-                            createStartupExitError: (code) =>
-                                new TiffCombineWorkerStartupError(`TIFF combine worker exited during startup with code ${code}`),
-                            createWorkerExitError: (code) => new Error(`TIFF combine worker exited with code ${code}`),
-                            decodeResult: (data: unknown) => (data === undefined ? undefined : null),
-                            invalidResultMessage: 'TIFF combine worker returned an invalid result',
-                            resourceLimits: TIFF_COMBINE_WORKER_RESOURCE_LIMITS,
-                            ...(signal ? {signal} : {}),
-                            createCancelMessage: () => ({type: 'cancel'}),
-                            cooperativeCancelDelayMs: 1_500,
-                            timeoutMs: TIFF_COMBINE_WORKER_TIMEOUT_MS,
-                            onTerminationProof,
-                        }),
-                    {
-                        thresholdMs: 25,
-                        details: {
-                            pageCount: pagePaths.length,
-                            outputPath,
-                        },
+    await runAdmittedHostWasmTask(
+        {
+            label: 'evb-pdf-image-combine-host(combine-tiff)',
+            timeoutMs: TIFF_COMBINE_TIMEOUT_MS,
+            ownerId: cancelGroup ?? `pdf-tiff-export:${outputPath}`,
+            kind: 'pdf-tiff-combine',
+            nativeProcesses: 1,
+            ioWeight: 3,
+        },
+        signal,
+        undefined,
+        (executionSignal, onTerminationProof) =>
+            measureElectronPerfAsync(
+                'image-export:tiffCombine',
+                () =>
+                    runPdfImageCombineHostTiffInWorker({
+                        wasmPath,
+                        inputPaths: pagePaths,
+                        outputPath,
+                        stagedOutputPath,
+                        dpi,
+                        signal: executionSignal,
+                        onTerminationProof,
+                    }),
+                {
+                    thresholdMs: 25,
+                    details: {
+                        pageCount: pagePaths.length,
+                        outputPath,
                     },
-                ),
-        );
-    } catch (error) {
-        if (!(error instanceof TiffCombineWorkerStartupError)) {
-            throw error;
-        }
-
-        if (
-            !(await canUseLocalTiffCombineFallback(
-                pagePaths,
-                TIFF_COMBINE_LOCAL_FALLBACK_MAX_PAGES,
-                TIFF_COMBINE_LOCAL_FALLBACK_MAX_TOTAL_BYTES,
-            ))
-        ) {
-            logger.warn('TIFF combine worker unavailable, refusing unsafe local fallback', {error: error.message});
-            throw getTiffCombineFallbackDisabledError();
-        }
-
-        logger.warn('TIFF combine worker unavailable, falling back to local combine', {error: error.message});
-        await runLocalTiffCombine(pagePaths, outputPath, tempPath, signal, deleteSourcePages, defaultDpi, cancelGroup);
-    }
-
+                },
+            ),
+    );
+    await Promise.all(pagePaths.map((pagePath) => rm(pagePath, {force: true}).catch(() => undefined)));
     throwIfAborted(signal);
 }
 
@@ -2042,14 +1805,20 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
                             (renderedPageCount / pageCount) * 90 + (combinedPageCount / pageCount) * 9,
                         );
 
-                        for (const tiffPageGroup of splitTiffPageDescriptorsForClassicLimit(
-                            await readTiffPageDescriptors(
-                                renderedPageFiles.map((pageFile) => pageFile.path),
-                                options.signal,
-                                renderDpi,
-                            ),
-                            UTIF,
-                        )) {
+                        // Desktop keeps the conservative split policy: each part is
+                        // sized on uncompressed RGBA from the verified render
+                        // geometry before the Deflate combine runs, so part counts
+                        // are fixed up front. Browser export instead splits on
+                        // actual compressed bytes and may emit fewer parts.
+                        const tiffPages = renderedPageFiles.map(({path, width, height}) => ({
+                            path,
+                            width,
+                            height,
+                            dataLength: width * height * 4,
+                            dpiX: renderDpi,
+                            dpiY: renderDpi,
+                        }));
+                        for (const tiffPageGroup of splitTiffPageDescriptorsForClassicLimit(tiffPages)) {
                             throwIfAborted(options.signal);
                             const stagedPath = makeSiblingTempPath(targetPath);
                             const writerPath = makeSiblingTempPath(stagedPath);
@@ -2059,9 +1828,8 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
                                 tiffPageGroup.map((page) => page.path),
                                 stagedPath,
                                 writerPath,
-                                options.signal,
-                                true,
                                 renderDpi,
+                                options.signal,
                                 options.cancelGroup,
                             );
                             combinedPageCount += tiffPageGroup.length;

@@ -1,5 +1,5 @@
 /**
- * @typedef {'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'image-export-tiff' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine' | 'scan-cleanup-engine' | 'scan-cleanup-engine-threads-controller' | 'scan-cleanup-engine-thread'} TWorkerBundleId
+ * @typedef {'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine' | 'scan-cleanup-engine' | 'scan-cleanup-engine-threads-controller' | 'scan-cleanup-engine-thread'} TWorkerBundleId
  */
 
 /**
@@ -32,13 +32,6 @@ export const WORKER_BUNDLES = [
         id: 'pdf-page-ops',
         entryPoint: 'electron/native-tools/pdfPageOpsWorker.ts',
         fileName: 'pdf-page-ops-worker.js',
-        format: 'esm',
-        unpacked: true,
-    },
-    {
-        id: 'image-export-tiff',
-        entryPoint: 'electron/features/image-export/main/tiffCombineWorker.ts',
-        fileName: 'image-export-tiff-worker.js',
         format: 'esm',
         unpacked: true,
     },

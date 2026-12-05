@@ -1,6 +1,5 @@
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
-import type * as UTIFModule from 'utif';
 import {range, sumBy, clamp} from 'es-toolkit/math';
 import {isAbortError} from '@contracts/isAbortError';
 import {
@@ -29,7 +28,7 @@ import {
 import {buildImageExportPickerTypes, buildTiffSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
 import {encodeMultiPageTiffHeader, splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
 import {crc32, encodeUtf8, makeCentralHeader, makeEndOfCentralDirectory, makeLocalHeader} from '@app/utils/docxStreaming';
-import type {ITiffEncoderModule, ITiffImageDescriptor} from '@pdf-core/tiffEncoding';
+import type {ITiffImageDescriptor} from '@pdf-core/tiffEncoding';
 import {addJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
 import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
@@ -49,7 +48,6 @@ import {
     type TImageExportFormat as TBrowserImageExportFormat,
 } from '@pdf-core/imageExportFileName';
 type TBrowserImageExportProgressPayload = Omit<IImageExportProgress, 'format' | 'requestId'>;
-type TUtifModule = typeof UTIFModule;
 
 interface IRenderedPdfPage {
     rgba: Uint8Array;
@@ -83,7 +81,6 @@ class BrowserImageExportPageBudgetError extends RangeError {
 }
 
 const imageExportProgressListeners = new Set<(progress: IImageExportProgress) => void>();
-let utifModulePromise: Promise<TUtifModule> | null = null;
 
 function assertBrowserImageExportSource(path: TDocumentRef) {
     if (!isNativeLegacyDocumentRef(path)) {
@@ -93,11 +90,6 @@ function assertBrowserImageExportSource(path: TDocumentRef) {
     throw new PdfCombineCapabilityError('native-unavailable', `Browser image export cannot process a native document path: ${path}`, {
         operation: 'image-export',
     });
-}
-
-function loadUtifEncoder(): Promise<ITiffEncoderModule> {
-    utifModulePromise ??= import('utif');
-    return utifModulePromise.then((module) => module.default);
 }
 
 function normalizeBrowserExportRequestId(requestId: unknown): TRequestId | null {
@@ -244,7 +236,6 @@ async function encodeCanvasAs(canvas: HTMLCanvasElement, format: TBrowserImageEx
                     dpiY: dpi,
                 },
             ],
-            await loadUtifEncoder(),
             () =>
                 Promise.resolve({
                     rgba,
@@ -305,8 +296,8 @@ async function collectTiffPageDescriptors(
     return descriptors;
 }
 
-function createMultiPageTiffOutput(pageDescriptors: IBrowserTiffPageDescriptor[], encoder: ITiffEncoderModule) {
-    const {header, firstDataOffset} = encodeMultiPageTiffHeader(pageDescriptors, encoder);
+function createMultiPageTiffOutput(pageDescriptors: IBrowserTiffPageDescriptor[]) {
+    const {header, firstDataOffset} = encodeMultiPageTiffHeader(pageDescriptors);
     const output = new Uint8Array(firstDataOffset + sumBy(pageDescriptors, (descriptor) => descriptor.dataLength));
     output.set(header);
     return {
@@ -321,14 +312,13 @@ type TTiffPageRenderer = (pageNumber: number) => Promise<Pick<IRenderedPdfPage, 
 // in memory at a time. The header's offsets are fixed before any page renders.
 async function writeRenderedTiff(
     pageDescriptors: IBrowserTiffPageDescriptor[],
-    encoder: ITiffEncoderModule,
     renderPage: TTiffPageRenderer,
     sink: IBrowserOutputSink,
     onPageWritten?: (processed: number) => void,
     signal?: AbortSignal,
 ) {
     signal?.throwIfAborted();
-    const {header, firstDataOffset} = encodeMultiPageTiffHeader(pageDescriptors, encoder);
+    const {header, firstDataOffset} = encodeMultiPageTiffHeader(pageDescriptors);
     await sink.write(header);
     const paddingLength = firstDataOffset - header.length;
     if (paddingLength > 0) {
@@ -358,11 +348,10 @@ async function writeRenderedTiff(
 
 async function encodeRenderedTiffToBytes(
     pageDescriptors: IBrowserTiffPageDescriptor[],
-    encoder: ITiffEncoderModule,
     renderPage: TTiffPageRenderer,
     onPageWritten?: (processed: number) => void,
 ) {
-    const {output, firstDataOffset} = createMultiPageTiffOutput(pageDescriptors, encoder);
+    const {output, firstDataOffset} = createMultiPageTiffOutput(pageDescriptors);
     let offset = firstDataOffset;
 
     for (let index = 0; index < pageDescriptors.length; index += 1) {
@@ -1081,8 +1070,7 @@ export async function exportRenderedPagesAsTiff(
         };
     }
 
-    const encoder = await loadUtifEncoder();
-    const groups = splitTiffPageDescriptorsForClassicLimit(pageDescriptors, encoder);
+    const groups = splitTiffPageDescriptorsForClassicLimit(pageDescriptors);
     const suffixes = buildMultiPageTiffOutputSuffixes(groups.length);
     let processedPages = 0;
 
@@ -1096,15 +1084,7 @@ export async function exportRenderedPagesAsTiff(
                 index + 1,
                 claimed,
                 signal,
-                (sink) =>
-                    writeRenderedTiff(
-                        group,
-                        encoder,
-                        renderPage,
-                        sink,
-                        (processed) => emitPageProgress(processedPages + processed),
-                        signal,
-                    ),
+                (sink) => writeRenderedTiff(group, renderPage, sink, (processed) => emitPageProgress(processedPages + processed), signal),
             );
             outputRefs.push(outputRef);
             processedPages += group.length;

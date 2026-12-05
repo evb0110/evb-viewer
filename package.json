@@ -122,7 +122,6 @@
     "h3": "1.15.11",
     "marked": "17.0.6",
     "pdfjs-dist": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz",
-    "utif": "^3.1.0",
     "valibot": "1.5.0",
     "vue": "3.5.43"
   },
@@ -179,6 +178,7 @@
     "typescript7": "npm:typescript@7.0.2",
     "unhead": "3.4.1",
     "unplugin-auto-import": "^21.1.0",
+    "utif": "^3.1.0",
     "vitest": "^5.0.5",
     "vue-i18n": "11.4.14",
     "vue-router": "^5.3.1",
