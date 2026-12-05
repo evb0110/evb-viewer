@@ -93,7 +93,8 @@ import {
     sha256PdfSourceFile,
     splitPdfPages,
 } from '@app/platform/browser-api/browserPageOpsCore';
-import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
+import {runBrowserQpdfCommand, runBrowserQpdfCompactInterleave} from '@app/platform/browser-api/browserQpdfEngineClient';
+import type {IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
 import {
     renderPageRaster,
     runBrowserScanCleanupAnalysis,
@@ -608,8 +609,10 @@ async function runRasterConversion(
                     });
                     // Drop unselected planes from the worker output before combining.
                     rendered = null;
+                    // A retained source page is copied from the source at assembly, not drawn.
+                    const drawnOutputs = prepared.pageOutputs.filter((pageOutput) => pageOutput.preservedSource === undefined);
                     let combinedData: Uint8Array | null = null;
-                    if (prepared.pageOutputs.length > 0) {
+                    if (drawnOutputs.length > 0) {
                         const combineInputs = [...prepared.planes].map(([fileName, data]) => ({
                             fileName,
                             data,
@@ -620,7 +623,7 @@ async function runRasterConversion(
                             {
                                 inputs: combineInputs,
                                 wasmImagePreprocessing: {
-                                    compactManifestLines: prepared.pageOutputs.map((pageOutput) =>
+                                    compactManifestLines: drawnOutputs.map((pageOutput) =>
                                         serializeScanCleanupCombinePage(planScanCleanupCombinePage(pageOutput, undefined)),
                                     ),
                                 },
@@ -687,7 +690,9 @@ async function runRasterConversion(
                             })),
                         );
                         skippedNonAffine.push(...textPlan.skippedNonAffine);
-                        output.append(combinedData!);
+                        if (combinedData !== null) {
+                            output.append(combinedData);
+                        }
                         outputPages.push(...prepared.pageOutputs);
                     }
                 }
@@ -703,9 +708,12 @@ async function runRasterConversion(
         });
     }
     summary.outputPages = outputPages.length;
+    const retainsSourcePages = outputPages.some((page) => page.preservedSource !== undefined);
+    const drawsPages = outputPages.some((page) => page.preservedSource === undefined);
+    const stampedEngines: TEngineRole[] = drawsPages ? ['scanCleanup', 'pdfImageCombine', 'pdfPageOps'] : ['scanCleanup', 'pdfPageOps'];
     emitProgress('assembling', 0, 2, []);
     let assembled: Uint8Array | null = await output.merge();
-    if (assembled === null || outputPages.length === 0) {
+    if (outputPages.length === 0 || (drawsPages && assembled === null)) {
         throw new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
     }
     const refusedAnnotatedPage = skippedNonAffine.find((pageNumber) => context.source.annotatedPages.has(pageNumber));
@@ -728,14 +736,19 @@ async function runRasterConversion(
         pageMetadataBySource,
         outputMappings,
         buildIds: composeScanCleanupStampBuildIds({
-            nativeBinarySha256s: context.engines.settled(['scanCleanup', 'pdfImageCombine', 'pdfPageOps']),
-            assemblerBackend: 'browser-wasm-pdf-image-combine',
+            nativeBinarySha256s: context.engines.settled(stampedEngines),
+            // As desktop names it: page-ops assembles a run that retains source pages.
+            assemblerBackend: retainsSourcePages ? 'browser-wasm-pdf-page-ops' : 'browser-wasm-pdf-image-combine',
             transportMode: 'browser-wasm-encoded',
         }),
     });
+    if (retainsSourcePages) {
+        assembled = await assembleWithCompactSourcePages(context, outputPages, assembled, sourceBytes, stampHex);
+    }
     emitProgress('assembling', 1, 2);
     const overlaidPromise = overlayPdfTextLayers(
-        assembled,
+        // Present: the retained-page assembly, or the merge of a run that draws every page.
+        assembled!,
         sourceBytes,
         {
             pages: textPages,
@@ -753,7 +766,7 @@ async function runRasterConversion(
     const overlaid = await overlaidPromise;
     summary.accessibilityTagsRemoved = overlaid.report.accessibilityTagsRemoved;
     emitProgress('assembling', 2, 2);
-    context.engines.settled(['scanCleanup', 'pdfImageCombine', 'pdfPageOps']);
+    context.engines.settled(stampedEngines);
     const omittedSourcePages = [...skippedNonAffine, ...overlaid.report.textOmittedSourcePages];
     const omittedSourceBlob =
         omittedSourcePages.length > 0 && context.source.source === undefined ? new Blob([asArrayBufferView(sourceBytes)]) : null;
@@ -768,6 +781,85 @@ async function runRasterConversion(
     });
     assertScanCleanupCompactSourceBudget(overlaid.data.byteLength, budget);
     return new Blob([asArrayBufferView(overlaid.data)], {type: 'application/pdf'});
+}
+
+/**
+ * The output's pages in order as qpdf page runs: retained pages are the
+ * preserved split's (primary), drawn pages the rasterized PDF's (secondary),
+ * each numbered by its place in its own PDF.
+ */
+function compactInterleaveRuns(outputPages: readonly TRenderedOutput[]) {
+    const runs: IBrowserQpdfInterleaveRun[] = [];
+    const nextPage = {primary: 1, secondary: 1};
+    for (const outputPage of outputPages) {
+        const source = outputPage.preservedSource === undefined ? 'secondary' : 'primary';
+        const page = nextPage[source]++;
+        const run = runs.at(-1);
+        if (run?.source === source) {
+            run.lastPage = page;
+        } else {
+            runs.push({source, firstPage: page, lastPage: page});
+        }
+    }
+    return runs;
+}
+
+/**
+ * Desktop's `assembleWithCompactSourcePages`: the retained source pages are
+ * split with assembly placement and the run's stamp, then qpdf interleaves them
+ * with the drawn pages in output order, coalescing each page's content streams
+ * so readers that draw only a page's first stream see the whole page. The
+ * split is the primary input, so the output takes its catalog and stamp and
+ * each retained page's annotations once. The final overlay names the retained
+ * pages link-only, which rebinds their links now that the order is final.
+ */
+async function assembleWithCompactSourcePages(
+    context: IBrowserConversionContext,
+    outputPages: readonly TRenderedOutput[],
+    drawn: Uint8Array | null,
+    sourceBytes: Uint8Array,
+    provenanceStampHex: string,
+) {
+    const instructions = buildScanCleanupPageOpsInstructions(
+        outputPages.flatMap(({preservedSource: page}) =>
+            page === undefined
+                ? []
+                : [
+                      {
+                          sourcePageIndex: page.sourcePageIndex,
+                          rotationQuarterTurns: page.rotationQuarterTurns,
+                          outputs: [
+                              {
+                                  cropRect: page.cropRect,
+                                  contentTransform: page.contentTransform,
+                                  ...(page.sourceClipRect ? {sourceClipRect: page.sourceClipRect} : {}),
+                              },
+                          ],
+                      },
+                  ],
+        ),
+        provenanceStampHex,
+        'assembly',
+    );
+    // The overlay reads the source again, so the split gets a copy.
+    const split = await splitPdfPages(sourceBytes, instructions, {
+        signal: context.signal,
+        requireWorker: true,
+        admissionPriority: 'batch',
+        onEngineIdentity: context.engines.observe('pdfPageOps'),
+    });
+    context.engines.throwIfChanged();
+    // With no drawn page every run is the split's; qpdf still coalesces its pages.
+    const interleaved = await runBrowserQpdfCompactInterleave(split.data, drawn ?? split.data, compactInterleaveRuns(outputPages), {
+        signal: context.signal,
+    });
+    context.signal.throwIfAborted();
+    if (!isQpdfSuccessExitCode(interleaved.exitCode) || interleaved.output === null) {
+        throw new ScanCleanupContractError(
+            `qpdf could not assemble the retained source pages (exit ${String(interleaved.exitCode)}): ${interleaved.stderr.trim()}`,
+        );
+    }
+    return interleaved.output;
 }
 
 interface IPrepareRenderedPageInput {
@@ -892,20 +984,36 @@ function prepareRenderedPage(context: IBrowserConversionContext, input: IPrepare
                 (metadata.outputMode === 'auto' ? undefined : metadata.outputMode) ?? input.resolvePageOutputMode(pageNumber) ?? 'color',
             metadata,
         };
-        if (
-            resolveCompactSourcePreservation(
-                request,
-                pageNumber,
-                pageMetadata,
-                renderedOutput,
-                input.pageGeometry,
-                input.detectedRaster,
-            ) !== undefined
-        ) {
-            throw new ScanCleanupContractError(
-                `Page ${String(pageNumber)} keeps its compact source page in Auto, which the browser cannot assemble yet. ` +
-                    'Choose Color, Gray, B&W or Keep original images, or clean it in the desktop app.',
-            );
+        const preservedSource = resolveCompactSourcePreservation(
+            request,
+            pageNumber,
+            pageMetadata,
+            renderedOutput,
+            input.pageGeometry,
+            input.detectedRaster,
+        );
+        if (preservedSource !== undefined) {
+            // The browser renders no trusted MRC layers, so only a page cleanup left
+            // unchanged keeps its source; any other reason would need what it lacks.
+            if (preservedSource.reason !== 'auto-color-compact-layered-no-raster-change') {
+                throw new ScanCleanupContractError(
+                    `Page ${String(pageNumber)} keeps its compact source page in Auto for a reason the browser cannot assemble ` +
+                        `(${preservedSource.reason}). Choose Color, Gray, B&W or Keep original images, or clean it in the desktop app.`,
+                );
+            }
+            // The source page replaces the drawn output, so none of its planes is combined.
+            for (const planeName of [
+                renderedOutput.path,
+                renderedOutput.bilevelPath,
+                renderedOutput.backgroundPath,
+                renderedOutput.foregroundMaskPath,
+                renderedOutput.foregroundAlphaPath,
+            ]) {
+                if (planeName !== undefined) {
+                    planes.delete(planeName);
+                }
+            }
+            renderedOutput.preservedSource = preservedSource;
         }
         pageOutputs.push(renderedOutput);
         if (!metadata.skewApplied) {
