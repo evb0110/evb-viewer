@@ -304,7 +304,9 @@ describe('tryPreprocessOcrImage', () => {
     });
 
     it('rejects a non-PNM rendered page with a typed error before preprocessing', async () => {
-        const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 2, 0, 0, 0, 1]);
+        const pngHeader = Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 2, 0, 0, 0, 1,
+        ]);
         mocks.open.mockResolvedValue({
             read: async (buffer: Buffer, offset: number, length: number, position: number) => {
                 const bytesRead = pngHeader.copy(buffer, offset, position, Math.min(pngHeader.length, position + length));
