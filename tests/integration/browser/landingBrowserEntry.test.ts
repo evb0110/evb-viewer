@@ -175,6 +175,10 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
     try {
         for (const hostname of ['evb-viewer.vercel.app', 'evb-viewer.com']) {
             await page.route(`https://${hostname}/**`, async (route) => {
+                if (route.request().headers()['sec-purpose'] === 'prefetch') {
+                    await route.abort().catch(() => {});
+                    return;
+                }
                 const url = new URL(route.request().url());
                 try {
                     const response = await route.fetch({
