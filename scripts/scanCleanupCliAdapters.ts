@@ -17,7 +17,8 @@ import {
 import {isNativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {getCheckedWasmMemoryView, WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
+import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
+import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactManifest';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
@@ -161,18 +162,6 @@ export function buildCliRawMaskEvidenceManifest(
     };
 }
 
-interface ICliPdfCombineWasmExports {
-    memory: WebAssembly.Memory;
-    evb_wasm_request_allocation_abi_version: () => number;
-    evb_pdf_image_combine_alloc: (length: number) => number;
-    evb_pdf_image_combine_free: (pointer: number, byteLength: number) => void;
-    evb_pdf_image_combine_build_pdf: (pointer: number, length: number) => number;
-    evb_pdf_image_combine_output_ptr: () => number;
-    evb_pdf_image_combine_output_len: () => number;
-    evb_pdf_image_combine_error_ptr: () => number;
-    evb_pdf_image_combine_error_len: () => number;
-}
-
 type TCliPdfCombineWasmPageKind = 'image' | 'mask' | 'layered' | 'layered-color';
 
 interface ICliPdfCombineWasmInput {
@@ -192,7 +181,7 @@ const CLI_PDF_COMBINE_WASM_PAGE_KIND_CODES: Record<TCliPdfCombineWasmPageKind, n
 const CLI_PDF_COMBINE_WASM_REQUEST_HEADER_BYTES = 4 + 6 * 4;
 const CLI_PDF_COMBINE_WASM_PAGE_SPEC_HEADER_BYTES = 4 + 2 * 8 + 2 * 4;
 const CLI_WASM_IMAGE_SAMPLE_LIMIT = 200_000;
-let cliPdfCombineWasmExportsPromise: Promise<ICliPdfCombineWasmExports | null> | null = null;
+let cliPdfCombineWasmExportsPromise: Promise<INativeWasmStandardExports | null> | null = null;
 
 type TCliPdfCombineWasmPageInput =
     | {
@@ -247,22 +236,8 @@ async function loadCliPdfCombineWasm() {
                 const bytes = await readFile(CLI_PDF_COMBINE_WASM_PATH);
                 const instantiated = await WebAssembly.instantiate(bytes);
                 const exports = instantiated instanceof WebAssembly.Instance ? instantiated.exports : instantiated.instance.exports;
-                const value = exports as Partial<ICliPdfCombineWasmExports>;
-                if (
-                    !(value.memory instanceof WebAssembly.Memory) ||
-                    typeof value.evb_wasm_request_allocation_abi_version !== 'function' ||
-                    value.evb_wasm_request_allocation_abi_version() !== WASM_REQUEST_ALLOCATION_ABI_VERSION ||
-                    typeof value.evb_pdf_image_combine_alloc !== 'function' ||
-                    typeof value.evb_pdf_image_combine_free !== 'function' ||
-                    typeof value.evb_pdf_image_combine_build_pdf !== 'function' ||
-                    typeof value.evb_pdf_image_combine_output_ptr !== 'function' ||
-                    typeof value.evb_pdf_image_combine_output_len !== 'function' ||
-                    typeof value.evb_pdf_image_combine_error_ptr !== 'function' ||
-                    typeof value.evb_pdf_image_combine_error_len !== 'function'
-                ) {
-                    return null;
-                }
-                return value as ICliPdfCombineWasmExports;
+                const admitted = admitNativeWasmTool(exports, {prefix: 'evb_pdf_image_combine', runExport: 'build_pdf'});
+                return admitted.ok ? admitted.tool : null;
             } catch {
                 return null;
             }
@@ -327,7 +302,7 @@ function buildCliWasmPageRequest(page: ICliPdfCombineWasmPage, inputs: ICliPdfCo
     return request;
 }
 
-function readCliWasmBytes(exports: ICliPdfCombineWasmExports, pointer: number, length: number) {
+function readCliWasmBytes(exports: INativeWasmStandardExports, pointer: number, length: number) {
     return getCheckedWasmMemoryView(exports.memory, pointer, length, 'CLI PDF image combine WASM').slice();
 }
 
@@ -445,7 +420,7 @@ export async function writeCliWasmPdfPage(
         dataByPath.set(path, await readFile(path));
     }
     const request = buildCliWasmPageRequest(normalizedPage, cliWasmPageInputs(normalizedPage, dataByPath));
-    const pointer = exports.evb_pdf_image_combine_alloc(request.byteLength);
+    const pointer = exports.alloc(request.byteLength);
     if (pointer === 0) {
         throw new Error('CLI PDF image combine WASM allocation failed');
     }
@@ -457,24 +432,24 @@ export async function writeCliWasmPdfPage(
             'CLI PDF image combine WASM allocation',
         );
         requestMemory.set(request);
-        const resultCode = exports.evb_pdf_image_combine_build_pdf(pointer, request.byteLength);
+        const resultCode = exports.run(pointer, request.byteLength);
         if (resultCode !== 0) {
-            const errorPointer = exports.evb_pdf_image_combine_error_ptr();
-            const errorLength = exports.evb_pdf_image_combine_error_len();
+            const errorPointer = exports.errorPtr();
+            const errorLength = exports.errorLen();
             const error =
                 errorLength === 0
                     ? `code ${String(resultCode)}`
                     : new TextDecoder().decode(readCliWasmBytes(exports, errorPointer, errorLength));
             throw new Error(`CLI PDF image combine WASM failed: ${error}`);
         }
-        const outputLength = exports.evb_pdf_image_combine_output_len();
+        const outputLength = exports.outputLen();
         if (outputLength === 0) {
             throw new Error('CLI PDF image combine WASM returned an empty PDF');
         }
-        await writeFile(outputPath, readCliWasmBytes(exports, exports.evb_pdf_image_combine_output_ptr(), outputLength));
+        await writeFile(outputPath, readCliWasmBytes(exports, exports.outputPtr(), outputLength));
         return true;
     } finally {
-        exports.evb_pdf_image_combine_free(pointer, request.byteLength);
+        exports.free(pointer, request.byteLength);
     }
 }
 

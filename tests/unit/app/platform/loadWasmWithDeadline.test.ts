@@ -242,8 +242,8 @@ function memoryGrowingExports(prefix: string, growOn: (memory: WebAssembly.Memor
     return {
         memory,
         evb_wasm_request_allocation_abi_version: () => WASM_REQUEST_ALLOCATION_ABI_VERSION,
-        [`${prefix}_alloc`]: () => TOOL_POINTER,
-        [`${prefix}_free`]: () => undefined,
+        [`${prefix}_alloc`]: (_byteLength: number) => TOOL_POINTER,
+        [`${prefix}_free`]: (_pointer: number, _byteLength: number) => undefined,
         [`${prefix}_run`]: (pointer: number, length: number) => {
             if (growOn(memory, pointer)) {
                 memory.grow(Math.ceil((wasmMemoryHighWaterBytes() + 1 - memory.buffer.byteLength) / WASM_PAGE_BYTES));
@@ -438,15 +438,15 @@ const ERROR_POINTER = 64;
 function sharedMemoryExports(prefix: string, code: number, envelope?: string) {
     const memory = new WebAssembly.Memory({initial: 1, maximum: 16, shared: true});
     const encoded = new TextEncoder().encode(envelope ?? '');
-    const free = vi.fn();
+    const free = vi.fn((_pointer: number, _byteLength: number) => undefined);
     return {
         free,
         exports: {
             memory,
             evb_wasm_request_allocation_abi_version: () => WASM_REQUEST_ALLOCATION_ABI_VERSION,
-            [`${prefix}_alloc`]: () => TOOL_POINTER,
+            [`${prefix}_alloc`]: (_byteLength: number) => TOOL_POINTER,
             [`${prefix}_free`]: free,
-            [`${prefix}_run`]: () => {
+            [`${prefix}_run`]: (_pointer: number, _byteLength: number) => {
                 new Uint8Array(memory.buffer, ERROR_POINTER, encoded.byteLength).set(encoded);
                 return code;
             },
@@ -521,7 +521,15 @@ describe('a native tool on a threaded build', () => {
  * load and start messages as `nativeWasmThread.worker.ts` does, or reports
  * that its thread could not be instantiated.
  */
-function stubThreadedBuild({runCode, failThreadStart = false}: {runCode: () => number; failThreadStart?: boolean}) {
+function stubThreadedBuild({
+    runCode,
+    failThreadStart = false,
+    allocationAbiVersion = WASM_REQUEST_ALLOCATION_ABI_VERSION,
+}: {
+    runCode: () => number;
+    failThreadStart?: boolean;
+    allocationAbiVersion?: number;
+}) {
     const threadWorkers: Array<{
         name: string;
         starts: Array<{threadId: number; faultPointer: number}>;
@@ -566,25 +574,28 @@ function stubThreadedBuild({runCode, failThreadStart = false}: {runCode: () => n
         vi.fn(async () => new Response(new Uint8Array(8))),
     );
     const compile = vi.spyOn(WebAssembly, 'compile').mockImplementation(async () => ({}) as WebAssembly.Module);
-    const free = vi.fn();
+    const free = vi.fn((_pointer: number, _byteLength: number) => undefined);
+    const initialize = vi.fn(() => undefined);
+    const faultPointer = vi.fn(() => 8);
+    const readAllocationAbiVersion = vi.fn(() => allocationAbiVersion);
     vi.spyOn(WebAssembly, 'instantiate').mockImplementation((async (_module: unknown, imports: WebAssembly.Imports) => {
         const memory = (imports.env as {memory: WebAssembly.Memory}).memory;
         const spawn = (imports.wasi as Record<string, (startArg: number) => number>)['thread-spawn']!;
         return {
             exports: {
                 memory,
-                _initialize: () => undefined,
-                evb_wasm_request_allocation_abi_version: () => WASM_REQUEST_ALLOCATION_ABI_VERSION,
-                evb_test_thread_fault_ptr: () => 8,
+                _initialize: initialize,
+                evb_wasm_request_allocation_abi_version: readAllocationAbiVersion,
+                evb_test_thread_fault_ptr: faultPointer,
                 evb_test_start_threads: (count: number) => {
                     for (let index = 0; index < count; index += 1) {
                         spawn(1000 + index);
                     }
                     return count;
                 },
-                evb_test_alloc: () => TOOL_POINTER,
+                evb_test_alloc: (_byteLength: number) => TOOL_POINTER,
                 evb_test_free: free,
-                evb_test_run: () => runCode(),
+                evb_test_run: (_pointer: number, _byteLength: number) => runCode(),
                 evb_test_output_ptr: () => TOOL_POINTER,
                 evb_test_output_len: () => 1,
                 evb_test_error_ptr: () => 0,
@@ -596,6 +607,9 @@ function stubThreadedBuild({runCode, failThreadStart = false}: {runCode: () => n
         threadWorkers,
         compile,
         free,
+        initialize,
+        faultPointer,
+        readAllocationAbiVersion,
     };
 }
 
@@ -615,6 +629,20 @@ describe('a native tool on its threaded build', () => {
         vi.resetModules();
     });
 
+    it('rejects an incompatible allocation ABI before initializing or starting threads', async () => {
+        const build = stubThreadedBuild({runCode: () => 0, allocationAbiVersion: WASM_REQUEST_ALLOCATION_ABI_VERSION + 1});
+        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+
+        await expect(createNativeWasmToolLoader(THREADED_TEST_TOOL).load()).rejects.toMatchObject({
+            name: 'NativeWasmThreadStartError',
+            message: expect.stringContaining('evb_wasm_request_allocation_abi_version'),
+        });
+        expect(build.initialize).not.toHaveBeenCalled();
+        expect(build.faultPointer).not.toHaveBeenCalled();
+        expect(build.threadWorkers.flatMap((worker) => worker.starts)).toEqual([]);
+        expect(build.threadWorkers.every((worker) => worker.terminated)).toBe(true);
+    });
+
     it('starts each thread once with its own id after the threads report ready, and reuses the instance', async () => {
         const build = stubThreadedBuild({runCode: () => 0});
         const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
@@ -622,6 +650,7 @@ describe('a native tool on its threaded build', () => {
 
         expect(await tool.call(Uint8Array.of(1))).toMatchObject({status: 'succeeded'});
         expect(await tool.call(Uint8Array.of(2))).toMatchObject({status: 'succeeded'});
+        expect(build.readAllocationAbiVersion).toHaveBeenCalledOnce();
         expect(build.threadWorkers.map((worker) => worker.name)).toEqual(Array(3).fill('test tool thread'));
         expect(build.threadWorkers.flatMap((worker) => worker.starts)).toEqual([1, 2, 3].map((threadId) => ({threadId, faultPointer: 8})));
         expect(build.threadWorkers.some((worker) => worker.terminated)).toBe(false);

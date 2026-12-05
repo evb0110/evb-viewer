@@ -49,6 +49,7 @@ export interface INativeWasmToolDescriptor extends INativeWasmToolAbi {
     threads?: INativeWasmThreadsDescriptor;
 }
 
+
 function failure(code: INativeErrorEnvelope['code'], message: string): TNativeWasmCallResult {
     return {
         status: 'failed',
@@ -69,14 +70,7 @@ function failure(code: INativeErrorEnvelope['code'], message: string): TNativeWa
 export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor) {
     let pending: Promise<INativeWasmTool> | null = null;
     let loaded: INativeWasmTool | null = null;
-    const threaded =
-        descriptor.threads === undefined
-            ? null
-            : createNativeWasmThreadedInstances({
-                  prefix: descriptor.prefix,
-                  label: descriptor.label,
-                  threads: descriptor.threads,
-              });
+    const threaded = descriptor.threads === undefined ? null : createNativeWasmThreadedInstances(descriptor, descriptor.threads);
     const modulePath = descriptor.threads?.path ?? descriptor.path;
 
     async function instantiate(): Promise<INativeWasmTool> {
@@ -84,17 +78,7 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
             throw new Error('This browser cannot run WebAssembly');
         }
         if (threaded !== null) {
-            const instance = await threaded.instantiate();
-            const tool = readNativeWasmTool(instance.exports, descriptor);
-            if (!tool) {
-                instance.dispose();
-                throw new Error(`The ${descriptor.label} does not match this version of the app`);
-            }
-            return {
-                ...tool,
-                dispose: instance.dispose,
-                readFault: instance.readFault,
-            };
+            return threaded.instantiate();
         }
         let memory: WebAssembly.Memory | null = null;
         const instantiated = await loadWasmWithDeadline(resolveWasmUrl(descriptor.path), descriptor.imports?.(() => memory!) ?? {});
