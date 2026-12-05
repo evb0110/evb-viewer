@@ -18,7 +18,7 @@ export default {
                 binarization: 'Binarização: {value}',
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
-                thickness: 'Espessura do texto: {value}',
+                thickness: 'Limiar P&B: {value}',
                 crop: 'Corte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
@@ -159,12 +159,13 @@ export default {
             autoDewarp: 'Corrigir automaticamente a curvatura da página (experimental)',
             autoDewarpDepth: 'Profundidade da curvatura da página',
             autoDewarpDepthAutomatic: 'Automática',
-        },
-        thickness: {
-            control: 'Espessura do texto',
-            thinner: 'Mais fino',
-            default: 'Predefinido',
-            thicker: 'Mais grosso',
+            bwThreshold: {
+                label: 'Limiar P&B',
+                lessInk: 'Menos tinta',
+                moreInk: 'Mais tinta',
+                previewUnaffected: 'Esta página usa o modo «{mode}». O limiar P&B não tem efeito nesta página.',
+                previewUnresolved: 'O modo de saída desta página ainda não está determinado.',
+            },
         },
         crop: {
             label: 'Corte cada página de saída de acordo com o seu conteúdo',

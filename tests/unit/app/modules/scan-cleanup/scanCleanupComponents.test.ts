@@ -162,7 +162,6 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                 outputItems: session.outputItems,
                 readingOrderItems: session.readingOrderItems,
                 resetPageOverrides: session.resetPageOverrides,
-                thicknessLabel: session.thicknessLabel,
                 updateMargin: session.updateDocumentMargin ?? vi.fn(),
                 values: session.settings,
                 editDocumentSettings: (_pages: Iterable<number | string>, change: () => void) => change(),
@@ -373,9 +372,9 @@ const translations: Record<string, string> = {
     'scanCleanup.preview.page': 'Page {page} of {total}',
     'scanCleanup.settings.manualSkew': 'Deskew angle',
     'scanCleanup.settings.manualSkewRange': '{min}° to {max}°',
-    'scanCleanup.thickness.control': 'Text thickness',
-    'scanCleanup.thickness.thinner': 'Thinner',
-    'scanCleanup.thickness.thicker': 'Thicker',
+    'scanCleanup.advanced.title': EN_MESSAGES.scanCleanup.advanced.title,
+    'scanCleanup.settingsBadges.items.thickness': EN_MESSAGES.scanCleanup.settingsBadges.items.thickness,
+    ...flattenMessages('scanCleanup.advanced.bwThreshold', EN_MESSAGES.scanCleanup.advanced.bwThreshold),
     'scanCleanup.advanced.autoDewarpDepth': EN_MESSAGES.scanCleanup.advanced.autoDewarpDepth,
 
     'scanCleanup.settings.manual': 'Manual',
@@ -680,12 +679,18 @@ const DropdownMenuStub = defineComponent({
                 ),
             ]),
 });
+// Like `UCollapsible` with `unmount-on-hide` off: its trigger toggles `open`,
+// and closed content stays mounted but hidden.
 const CollapsibleStub = defineComponent({
     props: {open: Boolean},
+    emits: ['update:open'],
     setup:
-        (props, {slots}) =>
+        (props, {emit, slots}) =>
         () =>
-            h('div', [slots.default?.({open: props.open}), slots.content?.()]),
+            h('div', [
+                h('div', {onClick: () => emit('update:open', !props.open)}, slots.default?.({open: props.open})),
+                h('div', {hidden: !props.open}, slots.content?.()),
+            ]),
 });
 const TabsStub = defineComponent({
     props: {
@@ -1053,7 +1058,7 @@ function settingsPanelProps(
         showReadingOrder: true,
         selectedCount: 1,
         settings,
-        thicknessLabel: '0',
+        previewOutputMode: 'bw',
         totalPages: 392,
         ...overrides,
     } as never;
@@ -1428,7 +1433,6 @@ function createWorkspaceEntrySession(overrides: Record<string, unknown> = {}) {
             skipBlankPages: false,
             pageOverrides: {},
         }),
-        thicknessLabel: ref('0'),
         updateCurrentManualContentBox: vi.fn(),
         updateCurrentManualSplit: vi.fn(),
         updateCurrentPlacement: vi.fn(),
@@ -1598,8 +1602,49 @@ describe('Scan cleanup components', () => {
         workspaceSession.value = session;
         const harness = mount(defineComponent(() => () => h(ScanCleanupWorkspace, {sourcePath: null, totalPages: 1})));
         await nextTick();
-        expect(harness.host.querySelector('[aria-label="Text thickness"]')).toBeNull();
+        expect(harness.host.querySelector('[aria-label="B&W threshold"]')).toBeNull();
         expect(harness.host.querySelector('select:has(option[value="cautious"])')).toBeNull();
+    });
+
+    it('describes the B&W threshold for the page on screen, both ways around a page override', async () => {
+        const session = createWorkspaceEntrySession();
+        session.settings.outputMode = 'bw';
+        const grayscalePage = createScanCleanupPageOverride({outputModeOverride: 'grayscale'});
+        session.settings.pageOverrides = {'1': grayscalePage};
+        (session.currentPageOverride as Ref<unknown>).value = grayscalePage;
+        workspaceSession.value = session;
+        const harness = mount(defineComponent(() => () => h(ScanCleanupWorkspace, {sourcePath: null, totalPages: 2})));
+        await nextTick();
+        const note = () => harness.host.querySelector('[data-bw-threshold-note]')?.textContent ?? null;
+
+        expect(harness.host.querySelector('[aria-label="B&W threshold"]'), 'page 2 is still black and white').not.toBeNull();
+        expect(note()).toBe('This page uses Grayscale. The B&W threshold has no effect on this page.');
+
+        session.settings.outputMode = 'grayscale';
+        const bwPage = createScanCleanupPageOverride({outputModeOverride: 'bw'});
+        session.settings.pageOverrides = {'1': bwPage};
+        (session.currentPageOverride as Ref<unknown>).value = bwPage;
+        await nextTick();
+        expect(harness.host.querySelector('[aria-label="B&W threshold"]')).not.toBeNull();
+        expect(note()).toBeNull();
+    });
+
+    it('waits for Auto to decide the page on screen before describing the B&W threshold', async () => {
+        const recommendedOutputModeByPage = ref(new Map<number, 'bw' | 'grayscale'>());
+        const session = createWorkspaceEntrySession({recommendedOutputModeByPage});
+        session.settings.outputMode = 'auto';
+        workspaceSession.value = session;
+        const harness = mount(defineComponent(() => () => h(ScanCleanupWorkspace, {sourcePath: null, totalPages: 2})));
+        await nextTick();
+        const note = () => harness.host.querySelector('[data-bw-threshold-note]')?.textContent ?? null;
+
+        expect(note()).toBe('Output mode is undetermined for this page.');
+        recommendedOutputModeByPage.value = new Map([[1, 'grayscale']]);
+        await nextTick();
+        expect(note()).toBe('This page uses Grayscale. The B&W threshold has no effect on this page.');
+        recommendedOutputModeByPage.value = new Map([[1, 'bw']]);
+        await nextTick();
+        expect(note()).toBeNull();
     });
 
     it('advances the step elapsed clock beside its ETA without new progress for six seconds', async () => {
@@ -3248,7 +3293,6 @@ describe('Scan cleanup components', () => {
                 skipBlankPages: false,
                 pageOverrides: {},
             }),
-            thicknessLabel: ref('0'),
             updateCurrentManualSplit: vi.fn(),
             updateCurrentManualContentBox: vi.fn(),
             updateCurrentPlacement: vi.fn(),
@@ -3684,7 +3728,6 @@ describe('Scan cleanup components', () => {
             settingsTab: selection.settingsTab,
             resetPageTabOverrides: resetScopeOverrides,
             settings,
-            thicknessLabel: ref('0'),
             updateCurrentManualContentBox: selection.updateCurrentManualContentBox,
             updateCurrentManualSplit: selection.updateCurrentManualSplit,
             updateCurrentPlacement: selection.updateCurrentPlacement,
@@ -8681,7 +8724,7 @@ describe('Scan cleanup components', () => {
         expect(meter?.querySelector<HTMLElement>('[data-state="active"] .scan-cleanup-activity-fill')?.style.width).toBe('30.2%');
     });
 
-    it('shows the thickness control only for bilevel output', async () => {
+    it('shows the B&W threshold only for bilevel output', async () => {
         const settings = reactive({
             preserveOriginalQuality: false,
             layoutMode: 'auto' as const,
@@ -8704,16 +8747,16 @@ describe('Scan cleanup components', () => {
         const scope = ref<'all' | 'page' | 'selected'>('all');
         const harness = mount(defineComponent({setup: () => () => h(ScanCleanupSettingsPanel, settingsPanelProps(settings, scope.value))}));
 
-        const slider = harness.host.querySelector('[aria-label="Text thickness"]');
+        const slider = harness.host.querySelector('[aria-label="B&W threshold"]');
         expect(slider).not.toBeNull();
         for (const mode of ['grayscale', 'color', 'bw'] as const) {
             settings.outputMode = mode;
             await nextTick();
-            expect(harness.host.querySelector('[aria-label="Text thickness"]') !== null).toBe(mode === 'bw');
+            expect(harness.host.querySelector('[aria-label="B&W threshold"]') !== null).toBe(mode === 'bw');
         }
     });
 
-    it('enables thickness and speckle removal when a page is black and white under a gray or color document', async () => {
+    it('enables the B&W threshold and speckle removal when a page is black and white under a gray or color document', async () => {
         const settings = reactive({
             preserveOriginalQuality: false,
             layoutMode: 'auto' as const,
@@ -8740,7 +8783,7 @@ describe('Scan cleanup components', () => {
             }),
         );
         const disabled = () => ({
-            thickness: harness.host.querySelector('[aria-label="Text thickness"]') === null,
+            thickness: harness.host.querySelector('[aria-label="B&W threshold"]') === null,
             despeckle: harness.host.querySelector<HTMLSelectElement>('select:has(option[value="cautious"])') === null,
         });
         expect(disabled()).toEqual({
@@ -8780,6 +8823,178 @@ describe('Scan cleanup components', () => {
                 despeckle: true,
             });
         }
+    });
+
+    describe('B&W threshold', () => {
+        function thresholdSettings(values: {outputMode?: 'auto' | 'bw' | 'grayscale' | 'color' | 'mixed'; thickness?: number} = {}) {
+            return reactive({
+                preserveOriginalQuality: false,
+                layoutMode: 'auto' as const,
+                outputMode: values.outputMode ?? 'bw',
+                readingOrder: 'ltr' as const,
+                thickness: values.thickness ?? 0,
+                crop: true,
+                matchPageSize: true,
+                pageAlignment: 'center' as const,
+                marginsMm: {
+                    leftMm: 0,
+                    topMm: 0,
+                    rightMm: 0,
+                    bottomMm: 0,
+                },
+                despeckle: true,
+                skipBlankPages: false,
+                pageOverrides: {} as TScanCleanupPageOverrides,
+            });
+        }
+
+        function mountThreshold(
+            settings: ReturnType<typeof thresholdSettings>,
+            previewOutputMode: Ref<'bw' | 'mixed' | 'grayscale' | 'color' | undefined> = ref('bw'),
+            totalPages = ref(392),
+        ) {
+            const harness = mount(
+                defineComponent({
+                    setup: () => () =>
+                        h(
+                            ScanCleanupSettingsPanel,
+                            settingsPanelProps(settings, 'all', {
+                                previewOutputMode: previewOutputMode.value,
+                                totalPages: totalPages.value,
+                            }),
+                        ),
+                }),
+            );
+            const host = harness.host;
+            return {
+                host,
+                row: () => host.querySelector<HTMLElement>('[data-bw-threshold]'),
+                slider: () => host.querySelector<HTMLElement>('[aria-label="B&W threshold"]'),
+                note: () => host.querySelector<HTMLElement>('[data-bw-threshold-note]')?.textContent ?? null,
+                trigger: () => host.querySelector<HTMLButtonElement>('.scan-cleanup-advanced-toggle')!,
+                badge: () => host.querySelector<HTMLElement>('[data-advanced-badge]'),
+            };
+        }
+
+        // What a screen reader names the trigger: its text, minus what it hides.
+        function accessibleText(element: Element): string {
+            return [...element.childNodes]
+                .map((node) => {
+                    if (node.nodeType === Node.TEXT_NODE) {
+                        return node.textContent ?? '';
+                    }
+                    return node instanceof Element && node.getAttribute('aria-hidden') !== 'true' ? accessibleText(node) : '';
+                })
+                .join('')
+                .trim();
+        }
+
+        it('lives in Advanced, after Binarization and before Speckle removal, with its signed scale', () => {
+            const view = mountThreshold(thresholdSettings({thickness: -3}));
+
+            expect(view.host.querySelector('[data-settings-group="output"] [aria-label="B&W threshold"]')).toBeNull();
+            const advanced = view.host.querySelector('.scan-cleanup-advanced-content')!;
+            const fields = [...advanced.children];
+            const binarization = fields.findIndex((field) => field.querySelector('select:has(option[value="otsu"])') !== null);
+            const threshold = fields.indexOf(view.row()!);
+            const despeckle = fields.findIndex((field) => field.querySelector('select:has(option[value="cautious"])') !== null);
+            expect(binarization).toBeGreaterThanOrEqual(0);
+            expect(threshold).toBe(binarization + 1);
+            expect(despeckle).toBe(threshold + 1);
+            expect(view.row()?.querySelector('.scan-cleanup-field-name')?.textContent).toBe('B&W threshold');
+            expect(view.row()?.querySelector('[data-bw-threshold-value]')?.textContent).toBe('-3');
+            expect(view.row()?.querySelector('.scan-cleanup-bw-threshold-scale')?.textContent).toBe('Less inkMore ink');
+        });
+
+        it('says what the threshold does to the page on screen', async () => {
+            const previewOutputMode = ref<'bw' | 'mixed' | 'grayscale' | 'color' | undefined>('bw');
+            const view = mountThreshold(thresholdSettings({outputMode: 'auto'}), previewOutputMode);
+            const expected = {
+                bw: null,
+                mixed: null,
+                grayscale: 'This page uses Grayscale. The B&W threshold has no effect on this page.',
+                color: 'This page uses Color. The B&W threshold has no effect on this page.',
+            } as const;
+
+            for (const [mode, note] of Object.entries(expected) as Array<[keyof typeof expected, string | null]>) {
+                previewOutputMode.value = mode;
+                await nextTick();
+                expect(view.note(), mode).toBe(note);
+                const describedBy = view.slider()?.getAttribute('aria-describedby');
+                expect(describedBy ? view.host.querySelector(`[id="${describedBy}"]`)?.textContent : null, mode).toBe(note);
+                expect(view.slider(), `${mode} keeps the document slider editable`).not.toBeNull();
+            }
+
+            // Auto has not decided the page yet: say so, then follow the decision.
+            previewOutputMode.value = undefined;
+            await nextTick();
+            expect(view.note()).toBe('Output mode is undetermined for this page.');
+            previewOutputMode.value = 'grayscale';
+            await nextTick();
+            expect(view.note()).toBe(expected.grayscale);
+            previewOutputMode.value = 'bw';
+            await nextTick();
+            expect(view.note()).toBeNull();
+        });
+
+        it('keeps a saved threshold in reach after every page leaves black and white, until it is back at 0', async () => {
+            const settings = thresholdSettings({outputMode: 'grayscale', thickness: 2});
+            const view = mountThreshold(settings, ref('grayscale'));
+
+            expect(view.slider()).not.toBeNull();
+            expect(view.row()?.querySelector('[data-bw-threshold-value]')?.textContent).toBe('+2');
+            expect(view.note()).toBe('This page uses Grayscale. The B&W threshold has no effect on this page.');
+
+            settings.outputMode = 'color';
+            await nextTick();
+            expect(view.slider()).not.toBeNull();
+
+            settings.thickness = 0;
+            await nextTick();
+            expect(view.row(), 'nothing left to reset, and no page can use it').toBeNull();
+        });
+
+        it('stays available document-wide while another page is black and white', async () => {
+            const settings = thresholdSettings({outputMode: 'bw'});
+            settings.pageOverrides = {'1': createScanCleanupPageOverride({outputModeOverride: 'grayscale'})};
+            const view = mountThreshold(settings, ref('grayscale'), ref(2));
+
+            expect(view.slider()).not.toBeNull();
+            expect(view.note()).toBe('This page uses Grayscale. The B&W threshold has no effect on this page.');
+        });
+
+        it('marks a changed threshold on the closed Advanced trigger without renaming it', async () => {
+            const settings = thresholdSettings({thickness: 2});
+            const view = mountThreshold(settings);
+
+            expect(view.trigger().getAttribute('aria-expanded')).toBe('false');
+            expect(view.row()?.closest('[hidden]'), 'Advanced starts closed').not.toBeNull();
+            expect(view.badge()?.textContent).toBe('B&W threshold: +2');
+            expect(view.badge()?.getAttribute('aria-hidden')).toBe('true');
+            expect(accessibleText(view.trigger())).toBe('Advanced');
+            expect(view.trigger().getAttribute('aria-describedby')).toBe(view.badge()?.id);
+
+            view.trigger().click();
+            await nextTick();
+            expect(view.trigger().getAttribute('aria-expanded')).toBe('true');
+            expect(view.row()?.closest('[hidden]')).toBeNull();
+            expect(view.badge(), 'the open section shows the value itself').toBeNull();
+            expect(view.trigger().hasAttribute('aria-describedby')).toBe(false);
+
+            view.trigger().click();
+            await nextTick();
+            expect(view.badge()?.textContent).toBe('B&W threshold: +2');
+
+            settings.thickness = -3;
+            await nextTick();
+            expect(view.badge()?.textContent).toBe('B&W threshold: -3');
+
+            settings.thickness = 0;
+            await nextTick();
+            expect(view.badge()).toBeNull();
+            expect(view.trigger().hasAttribute('aria-describedby')).toBe(false);
+            expect(accessibleText(view.trigger())).toBe('Advanced');
+        });
     });
 
     it('commits a manually entered margin through the settings control', async () => {
