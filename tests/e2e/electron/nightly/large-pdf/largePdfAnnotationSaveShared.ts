@@ -217,10 +217,13 @@ export async function expectCleanAnnotationHydration(page: Page) {
 }
 
 export async function qpdfCheck(filePath: string) {
-    await runDesktopQpdfWasm(['--check', filePath], {
-        timeoutMs: 120_000,
-        commandLabel: 'qpdf(e2e-large-check)',
-    });
+    await runDesktopQpdfWasm(
+        {command: 'check', inputPath: filePath},
+        {
+            timeoutMs: 120_000,
+            commandLabel: 'qpdf(e2e-large-check)',
+        },
+    );
 }
 
 export async function readQpdfObject(
@@ -232,11 +235,16 @@ export async function readQpdfObject(
     streamData: 'filtered' | 'none' | 'raw' = 'raw',
 ) {
     const {stdout} = await runDesktopQpdfWasm(
-        [
-            `--show-object=${objectRef.objectNumber},${objectRef.generationNumber}`,
-            ...(streamData === 'filtered' ? ['--filtered-stream-data'] : streamData === 'raw' ? ['--raw-stream-data'] : []),
-            filePath,
-        ],
+        {
+            command: 'inspect',
+            inspect: {
+                kind: 'object',
+                inputPath: filePath,
+                objectNumber: String(objectRef.objectNumber),
+                generation: String(objectRef.generationNumber),
+                ...(streamData === 'none' ? {} : {stream: streamData}),
+            },
+        },
         {
             timeoutMs: 120_000,
             commandLabel: 'qpdf(e2e-large-read-object)',

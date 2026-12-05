@@ -3,6 +3,7 @@ import type * as TFsModule from 'node:fs';
 import type * as TWasmRunnerModule from '@node-runtime/pdfPageOpsWasmRunner';
 import type * as TQpdfRunnerModule from '@node-runtime/qpdfWasmRunner';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 interface IMockWorkerRecord {
@@ -13,7 +14,7 @@ interface IMockWorkerRecord {
     }>;
     terminateCalls: number;
     terminateImpl?: () => Promise<number>;
-    reply: (id: number, stdout?: string, linearMemoryBytes?: number) => void;
+    reply: (id: number, stdout?: string, linearMemoryBytes?: number, sample?: IWasmLinearMemorySample) => void;
 }
 
 const mocks = vi.hoisted<{
@@ -64,11 +65,12 @@ vi.mock('node:worker_threads', () => ({
                 messages: [],
                 terminateCalls: 0,
                 ...(terminateImpl ? {terminateImpl} : {}),
-                reply: (id: number, stdout = '{}', linearMemoryBytes?: number) => {
+                reply: (id: number, stdout = '{}', linearMemoryBytes?: number, sample?: IWasmLinearMemorySample) => {
                     this.emit('message', {
                         id,
                         ok: true,
                         ...(linearMemoryBytes === undefined ? {} : {linearMemoryBytes}),
+                        ...sample,
                         data: {
                             stdout,
                             stderr: '',
@@ -207,7 +209,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
             '--page',
             '1',
         ]);
-        const qpdfTask = runDesktopQpdfWasm(['--show-npages', '/fake/a.pdf']);
+        const qpdfTask = runDesktopQpdfWasm({command: 'page-count', inputPath: '/fake/a.pdf'});
         await Promise.resolve();
         await Promise.resolve();
 
@@ -260,7 +262,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
                 mocks.workers[0]!.reply(mocks.workers[0]!.messages[0]!.id, '{}');
                 await pageOpsPromise;
 
-                const qpdfPromise = runDesktopQpdfWasm(['--show-npages', '/fake/a.pdf'], {brokerRun});
+                const qpdfPromise = runDesktopQpdfWasm({command: 'page-count', inputPath: '/fake/a.pdf'}, {brokerRun});
                 await vi.waitFor(() => expect(mocks.workers).toHaveLength(2));
                 expect(broker.getSnapshot()).toMatchObject({active: 1, queued: 0});
                 mocks.workers[1]!.reply(mocks.workers[1]!.messages[0]!.id, '3\n');
@@ -303,7 +305,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
         // When worker termination fails to prove exit, the broker retains the charge.
         mocks.nextTerminateImpl = () => Promise.reject(new Error('terminate failed'));
         const qpdfAbort = new AbortController();
-        const qpdfPromise = runDesktopQpdfWasm(['--check', '/fake/a.pdf'], {signal: qpdfAbort.signal});
+        const qpdfPromise = runDesktopQpdfWasm({command: 'check', inputPath: '/fake/a.pdf'}, {signal: qpdfAbort.signal});
         await vi.waitFor(() => expect(mocks.workers).toHaveLength(2));
         qpdfAbort.abort(new DOMException('aborted', 'AbortError'));
         await expect(qpdfPromise).rejects.toThrow('aborted');
@@ -335,7 +337,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
             },
         });
         try {
-            const task = runDesktopQpdfWasm(['--check', '/fake/a.pdf'], {cancelGroup: 'qpdf-wait-group'});
+            const task = runDesktopQpdfWasm({command: 'check', inputPath: '/fake/a.pdf'}, {cancelGroup: 'qpdf-wait-group'});
             await Promise.resolve();
             expect(mocks.workers).toHaveLength(0);
             expect(broker.getSnapshot().queued).toBe(1);
@@ -735,12 +737,18 @@ describe('WASM worker JobBroker admission and settlement', () => {
         );
     });
 
-    it('retires workers whose linearMemoryBytes exceeds 256 MiB after awaiting exit and marks unproven retirement failure (S2)', async () => {
+    it.each([
+        {replyFormat: 'legacy reply', withSample: false},
+        {replyFormat: 'reply with a request sample', withSample: true},
+    ])('retires above 256 MiB after awaiting exit and marks unproven retirement failure (S2, $replyFormat)', async ({withSample}) => {
         const {JobBroker} = await import('@electron/resources/jobBroker');
         const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
         const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
         const MIB = 1024 * 1024;
         const wasmPath = '/fake/evb-pdf-page-ops.wasm';
+        const smallRequest = ['page-geometry', '--input', '/fake/a.pdf', '--page', '1'];
+        const sample = (peak: number, retained: number): IWasmLinearMemorySample | undefined =>
+            withSample ? {scope: 'page-ops', generation: 1, peakLinearBytes: peak * MIB, retainedLinearBytes: retained * MIB} : undefined;
 
         const broker = new JobBroker({
             cpuTokens: 2,
@@ -754,6 +762,15 @@ describe('WASM worker JobBroker admission and settlement', () => {
         // and the subsequent request spawns a fresh worker.
         const terminateGate = Promise.withResolvers<number>();
         mocks.nextTerminateImpl = () => terminateGate.promise;
+        const atLimit = runDesktopPageOpsWasm(wasmPath, smallRequest);
+        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
+        const worker0 = mocks.workers[0]!;
+        // Deliberately disagree with the legacy field to catch accidental
+        // retirement on a new telemetry field.
+        worker0.reply(worker0.messages[0]!.id, '{}', 256 * MIB, sample(320, 320));
+        await expect(atLimit).resolves.toMatchObject({stdout: '{}', exitCode: 0});
+        expect(worker0.terminateCalls).toBe(0);
+
         const highWaterTask = runDesktopPageOpsWasm(wasmPath, [
             'render-scan-cleanup-raster',
             '--input',
@@ -763,14 +780,13 @@ describe('WASM worker JobBroker admission and settlement', () => {
             '--request-json',
             JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 48_000_000}),
         ]);
-        await vi.waitFor(() => expect(mocks.workers).toHaveLength(1));
-        const worker0 = mocks.workers[0]!;
+        await vi.waitFor(() => expect(worker0.messages).toHaveLength(2));
         let highWaterResolved = false;
         void highWaterTask.then(() => {
             highWaterResolved = true;
         });
 
-        worker0.reply(worker0.messages[0]!.id, '{"status":"rendered"}', 324 * MIB);
+        worker0.reply(worker0.messages[1]!.id, '{"status":"rendered"}', 324 * MIB, sample(64, 64));
         await Promise.resolve();
         await Promise.resolve();
         expect(worker0.terminateCalls).toBe(1);
@@ -782,16 +798,16 @@ describe('WASM worker JobBroker admission and settlement', () => {
         await vi.waitFor(() => expect(broker.getSnapshot().active).toBe(0));
 
         // Next call must spawn a brand-new worker (worker0 was retired).
-        const followUp = runDesktopPageOpsWasm(wasmPath, ['page-geometry', '--input', '/fake/a.pdf', '--page', '1']);
+        const followUp = runDesktopPageOpsWasm(wasmPath, smallRequest);
         await vi.waitFor(() => expect(mocks.workers).toHaveLength(2));
-        mocks.workers[1]!.reply(mocks.workers[1]!.messages[0]!.id, '{}', 64 * MIB);
-        await followUp;
+        mocks.workers[1]!.reply(mocks.workers[1]!.messages[0]!.id, '{}', 64 * MIB, sample(64, 64));
+        await expect(followUp).resolves.toMatchObject({stdout: '{}', exitCode: 0});
 
         // 2. Failed high-water retirement termination rejects with unproven termination marker and retains broker charge.
         mocks.workers[1]!.terminateImpl = () => Promise.reject(new Error('retirement terminate failed'));
         const failedRetireTask = runDesktopPageOpsWasm(wasmPath, ['page-geometry', '--input', '/fake/b.pdf', '--page', '1']);
         await vi.waitFor(() => expect(mocks.workers[1]!.messages).toHaveLength(2));
-        mocks.workers[1]!.reply(mocks.workers[1]!.messages[1]!.id, '{}', 300 * MIB);
+        mocks.workers[1]!.reply(mocks.workers[1]!.messages[1]!.id, '{}', 300 * MIB, sample(300, 0));
 
         let caught: unknown;
         try {

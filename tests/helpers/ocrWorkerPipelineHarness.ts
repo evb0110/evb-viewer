@@ -276,10 +276,13 @@ export async function createOcrWorkerPipelineHarness(
 
 /** Probe Wasm tool readiness for pipeline tests (zero Poppler requirement). */
 export async function hasOcrWorkerPipelineTools() {
-    return runDesktopQpdfWasm(['--version'], {
-        timeoutMs: 10_000,
-        commandLabel: 'qpdf(ocr-harness-probe)',
-    })
+    return runDesktopQpdfWasm(
+        {command: 'inspect', inspect: {kind: 'version'}},
+        {
+            timeoutMs: 10_000,
+            commandLabel: 'qpdf(ocr-harness-probe)',
+        },
+    )
         .then(() => true)
         .catch(() => false);
 }

@@ -25,12 +25,13 @@ import {
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {copyFileAtomic} from '@electron/file-access/documentFileWriteAtomic';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 
 const NATIVE_INTEGRATION_TIMEOUT_MS = 120_000;
 
-async function runQpdf(args: string[]) {
-    return runDesktopQpdfWasm(args, {
+async function runQpdf(command: TQpdfCommand) {
+    return runDesktopQpdfWasm(command, {
         maxStdoutBytes: 256 * 1024,
         maxStderrBytes: 256 * 1024,
         timeoutMs: NATIVE_INTEGRATION_TIMEOUT_MS,
@@ -114,24 +115,12 @@ describe('native PDF save integration', () => {
             timeoutMs: NATIVE_INTEGRATION_TIMEOUT_MS,
         });
         expect((await stat(nativeOutputPath)).size).toBeGreaterThan((await stat(inputPath)).size);
-        await expect(runQpdf([
-            '--check',
-            nativeOutputPath,
-        ])).resolves.toBeTruthy();
-        await expect(runQpdf([
-            '--show-npages',
-            nativeOutputPath,
-        ])).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
+        await expect(runQpdf({command: 'check', inputPath: nativeOutputPath})).resolves.toBeTruthy();
+        await expect(runQpdf({command: 'page-count', inputPath: nativeOutputPath})).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
 
         await copyFileAtomic(nativeOutputPath, publishedPath);
-        await expect(runQpdf([
-            '--check',
-            publishedPath,
-        ])).resolves.toBeTruthy();
-        await expect(runQpdf([
-            '--show-npages',
-            publishedPath,
-        ])).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
+        await expect(runQpdf({command: 'check', inputPath: publishedPath})).resolves.toBeTruthy();
+        await expect(runQpdf({command: 'page-count', inputPath: publishedPath})).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
         await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({getPageCount: expect.any(Function)});
         const publishedBeforeFailure = await readFile(publishedPath);
 
@@ -150,14 +139,8 @@ describe('native PDF save integration', () => {
         await expect(access(failedOutputPath)).rejects.toMatchObject({code: 'ENOENT'});
 
         await expect(copyFileAtomic(failedOutputPath, publishedPath, {durable: true})).rejects.toBeTruthy();
-        await expect(runQpdf([
-            '--check',
-            publishedPath,
-        ])).resolves.toBeTruthy();
-        await expect(runQpdf([
-            '--show-npages',
-            publishedPath,
-        ])).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
+        await expect(runQpdf({command: 'check', inputPath: publishedPath})).resolves.toBeTruthy();
+        await expect(runQpdf({command: 'page-count', inputPath: publishedPath})).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
         await expect(readFile(publishedPath)).resolves.toEqual(publishedBeforeFailure);
         await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({getPageCount: expect.any(Function)});
 

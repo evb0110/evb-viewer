@@ -219,17 +219,20 @@ describe('browser Optimize PDF over store files in Chromium', () => {
             expect(saved.error).toBeUndefined();
             expect(saved).toMatchObject({result: {outcome: 'saved'}, size: optimizedBytes, wholeReads: []});
 
-            // Independent readers: native qpdf and Poppler read the saved copy outside the browser.
+            // Desktop qpdf and Poppler read the saved copy outside the browser.
             const downloading = page.waitForEvent('download', {timeout: 120_000});
             await call(page, 'download', 'aggregate-optimized.pdf');
             const target = join(temporaryDirectory, 'aggregate-optimized.pdf');
             await (await downloading).saveAs(target);
             try {
                 expect((await stat(target)).size).toBe(optimizedBytes);
-                const check = await runDesktopQpdfWasm(['--check', target], {
-                    allowedExitCodes: [0, 3],
-                    commandLabel: 'qpdf(browser-optimize-acceptance-check)',
-                });
+                const check = await runDesktopQpdfWasm(
+                    {command: 'check', inputPath: target},
+                    {
+                        allowedExitCodes: [0, 3],
+                        commandLabel: 'qpdf(browser-optimize-acceptance-check)',
+                    },
+                );
                 expect(check.exitCode, check.stderr).toBe(0);
                 expect(check.stdout).toContain('No syntax or stream encoding errors found');
                 const {stdout: info} = await run(resolveExternalPdfOracle('pdfinfo'), [target]);

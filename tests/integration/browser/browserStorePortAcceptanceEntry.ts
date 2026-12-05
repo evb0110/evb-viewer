@@ -1,9 +1,9 @@
 // fallow-ignore-file unused-file -- bundled by browserStorePortAcceptance.test.ts for every browser engine.
 
-import {createWorkerStorePort} from '@app/platform/browser/browserStorePort';
+import {createWorkerStorePort, openBrowserStorePort, writeWithCombineScratch} from '@app/platform/browser/browserStorePort';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {contentWitness} from '@document-store/contentWitness';
-import {createDocument, type IDocumentStore, openDocument} from '@document-store/documentDirectory';
+import {createDocument, forkDocument, type IDocumentStore, openDocument} from '@document-store/documentDirectory';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -17,6 +17,33 @@ const publication: IDocumentStore['publication'] = {
 
 function openPort() {
     return createWorkerStorePort(new Worker('/opfs-store-worker.js', {type: 'module'}));
+}
+
+const probePaused = Promise.withResolvers<void>();
+let pausedWorker: Worker | undefined;
+
+async function probePort(mode: 'normal' | 'pause' | 'denied' | 'crash') {
+    const faults: string[] = [];
+    const {port, durable} = await openBrowserStorePort(
+        () => {
+            const worker = new Worker(`/opfs-store-worker.js?${mode}`, {type: 'module'});
+            if (mode === 'pause') {
+                pausedWorker = worker;
+                worker.addEventListener('message', (event) => {
+                    if (event.data === 'probe-paused') {
+                        probePaused.resolve();
+                    }
+                });
+            }
+            return worker;
+        },
+        (error) => faults.push(error.name),
+    );
+    const path = 'acceptance/probe-marker';
+    if (mode === 'normal' || !durable) {
+        await port.writeAtomic(path, Uint8Array.of(57));
+    }
+    return {durable, marker: Array.from(await port.read(path)), faults};
 }
 
 function settle<T>(promise: Promise<T>) {
@@ -139,6 +166,77 @@ async function exclusive() {
     };
 }
 
+async function forkPrefix(fault: string) {
+    const worker = new Worker('/opfs-store-worker.js?fork', {type: 'module'});
+    const port = createWorkerStorePort(worker);
+    const store: IDocumentStore = {port, publication};
+    const reads: number[][] = [];
+    worker.addEventListener('message', ({data}) => {
+        if (Array.isArray(data.copyRead)) {
+            reads.push(data.copyRead);
+        }
+    });
+    const bytes = Uint8Array.from({length: 4 * 1024 * 1024 + 17}, (_, index) => index % 251);
+    const tail = encoder.encode('the redo tail must stay in the source');
+    const source = await createDocument(store, {ext: 'pdf', source: new Blob([bytes]), imported: true});
+    await source.mutate(1, {kind: 'append', bytes: tail, drafts: 'keep'});
+    await source.restore(2, 1);
+    await source.setDrafts(1, {note: 'keep this draft'});
+    const revision = source.state().current!;
+    const original = await opfsFileHandle(source.path(revision.file));
+    const id = 'fork-prefix';
+    worker.postMessage(fault);
+    const result = await settle(forkDocument(store, source.id, id));
+    worker.postMessage('off');
+    const targetExistsAfterFailure = !result.ok && (await port.list('documents')).includes(id);
+    const fork = result.ok ? result.value : await forkDocument(store, source.id, id);
+    const physicalSize = (await (await opfsFileHandle(fork.path(revision.file))).getFile()).size;
+    await fork.close();
+    const reopened = await openDocument(store, id);
+    const copied = await reopened.read(0, bytes.length);
+    const drafts = reopened.state().drafts;
+    await reopened.mutate(revision.id, {kind: 'append', bytes: Uint8Array.of(0), drafts: 'keep'});
+    await reopened.close();
+    const originalBlob = await original.getFile();
+    const sourceBytes = await source.read(0, bytes.length);
+    const sourceIntact =
+        sourceBytes.length === bytes.length &&
+        sourceBytes.every((byte, index) => byte === bytes[index]) &&
+        decoder.decode(await originalBlob.slice(bytes.length).arrayBuffer()) === decoder.decode(tail) &&
+        JSON.stringify(source.state().drafts) === JSON.stringify(drafts);
+    await source.close();
+    worker.terminate();
+    return {
+        reads,
+        errorName: result.ok ? undefined : result.name,
+        targetExistsAfterFailure,
+        physicalSize,
+        committedBytes: copied.length === bytes.length && copied.every((byte, index) => byte === bytes[index]),
+        sourceIntact,
+        drafts,
+    };
+}
+
+async function prefixEdges() {
+    const port = openPort();
+    await port.writeAtomic('prefix/source', Uint8Array.of(1));
+    await port.copyPrefix!('prefix/source', 'prefix/empty', 0);
+    const missing = await settle(port.copyPrefix!('prefix/missing', 'prefix/target', 0));
+    return {
+        empty: (await port.read('prefix/empty')).length,
+        missingError: missing.ok ? null : missing.name,
+        sourceCreated: (await port.list('prefix')).includes('missing'),
+    };
+}
+
+async function promoteScratch() {
+    const port = openPort();
+    await port.writeAtomic('acceptance-promotion/marker', Uint8Array.of(53));
+    const output = 'acceptance-promotion/result.pdf';
+    await writeWithCombineScratch(port, output, (scratch) => port.copyIn(new Blob(['scratch content']), scratch));
+    return {content: decoder.decode(await port.read(output)), scratch: await port.list('combine-scratch')};
+}
+
 /** A large document read the way the viewer reads it: page-sized ranges, in order and at random. */
 async function largeRead(mib: number) {
     const port = openPort();
@@ -221,4 +319,17 @@ async function witnessInWorker() {
     return result;
 }
 
-Reflect.set(globalThis, '__evbStorePortAcceptance', {portBasics, coreRecovery, exclusive, largeRead, witnessInWorker});
+Reflect.set(globalThis, '__evbStorePortAcceptance', {
+    portBasics,
+    coreRecovery,
+    exclusive,
+    forkPrefix,
+    prefixEdges,
+    promoteScratch,
+    largeRead,
+    witnessInWorker,
+    probePort,
+    waitForProbe: () => probePaused.promise,
+    releaseProbe: () => pausedWorker!.postMessage('resume-probe'),
+    rootNames: () => openPort().list(''),
+});

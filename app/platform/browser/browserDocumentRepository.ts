@@ -28,7 +28,13 @@ import {
     storeFileHandle,
 } from '@app/platform/browser/browserPublication';
 import {BrowserRecentFilesStore} from '@app/platform/browser/browserRecentFilesStore';
-import {createMemoryStorePort, isOpfsStorePort, openBrowserStorePort, storeFileBlob} from '@app/platform/browser/browserStorePort';
+import {
+    createMemoryStorePort,
+    isOpfsStorePort,
+    openBrowserStorePort,
+    storeFileBlob,
+    writeWithCombineScratch,
+} from '@app/platform/browser/browserStorePort';
 import {holdBrowserLock, runBrowserLock} from '@app/platform/browser/runBrowserLock';
 import {createMissingRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
@@ -448,12 +454,13 @@ export class BrowserDocumentStore {
                     forked.memoryOnly = source.memoryOnly;
                     entry = await this.hold(forked);
                 } catch (error) {
-                    release();
                     if (!isErrorName(error, 'QuotaExceededError')) {
+                        release();
                         throw error;
                     }
                     // No room: copy into memory.
                     await store.port.remove(`documents/${id}`).catch(() => undefined);
+                    release();
                     entry = await this.createEntry(workingRef, {source: await this.readableBlob(source.ref), imported: true}, meta);
                 }
                 entry.file = source.doc.state().current ? null : source.file;
@@ -600,7 +607,7 @@ export class BrowserDocumentStore {
         ref: string,
         token: TExpectedToken,
         write: (source: Blob, output: string | null) => Promise<Uint8Array | undefined>,
-        {imported = false} = {},
+        {imported = false, combineScratch = false} = {},
     ) {
         const entry = await this.requireEntry(ref);
         const session = this.requireSession(entry);
@@ -616,7 +623,8 @@ export class BrowserDocumentStore {
         if (!session.isActive() || session.token() !== previous || session.byteRevision() !== capturedByteRevision) {
             this.throwStale(entry, token);
         }
-        if (!isOpfsStorePort(entry.store!.port)) {
+        const port = entry.store!.port;
+        if (!isOpfsStorePort(port)) {
             const bytes = await write(source, null);
             if (!bytes) {
                 throw new Error('The rewrite returned no bytes');
@@ -627,9 +635,19 @@ export class BrowserDocumentStore {
             });
         }
         const outcome = await this.withReopen(
-            session.rewritePrepared(token, previous, capturedByteRevision, (output) => write(source, output).then(() => undefined), {
-                imported,
-            }),
+            session.rewritePrepared(
+                token,
+                previous,
+                capturedByteRevision,
+                async (output) => {
+                    if (combineScratch) {
+                        await writeWithCombineScratch(port, output, (scratch) => write(source, scratch));
+                    } else {
+                        await write(source, output);
+                    }
+                },
+                {imported},
+            ),
         );
         return this.settleOutcome(entry, token, outcome, 'write');
     }

@@ -447,7 +447,7 @@ export interface IScanCleanupPreviewDependencies {
         decryptScope?: IPdfJobDecryptScope,
     ) => Promise<IScanCleanupPageRasterSource>;
     /** Whether bounded I1/I2/I3 page-ops Wasm probes can distinguish raster from vector pages. */
-    isRasterDetectionAvailable?: () => boolean;
+    isRasterDetectionAvailable?: () => boolean | Promise<boolean>;
     extractMrcLayers?: (
         sourcePdfPath: string,
         pageNumber: number,

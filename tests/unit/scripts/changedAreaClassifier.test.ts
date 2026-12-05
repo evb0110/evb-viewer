@@ -1191,6 +1191,36 @@ exec "${process.execPath}" --input-type=module -e '
     });
 
     describe('selectLocalPrelandChecks (--local-preland)', () => {
+        it('selects the staged-only project for WASM spec edits and includes it for WASM runtime edits', () => {
+            const spec = 'tests/integration/wasm/desktopPdfPageOpsWasmContract.test.ts';
+            expect(classifyChangedFiles([spec], {event: 'pull_request'}).selected).toEqual(BASE_JOBS);
+            expect(selectLocalPrelandChecks([spec])).toMatchObject({
+                unit_projects: ['integration-wasm'],
+                needs_wasm: true,
+                needs_desktop_build: false,
+                needs_native_integration: false,
+                browser_specs: [],
+                electron_lanes: [],
+            });
+
+            for (const file of [
+                'tests/integration/stagedWasmFixture.ts',
+                'packages/node-runtime/pdfImageCombineHostWasmRunner.ts',
+                'packages/wasm-runtime/invoke.ts',
+                'electron/features/image-export/main/djvuImageExport.ts',
+                'app/platform/browser/nativeWasmTool.ts',
+                'native/pdf-page-ops/src/wasm.rs',
+                'scripts/ensure-wasm-artifacts.mjs',
+            ]) {
+                expect(classifyChangedFiles([file], {event: 'pull_request'}).selected, file).toEqual(
+                    expect.arrayContaining(['unit', 'build_wasm']),
+                );
+                const plan = selectLocalPrelandChecks([file]);
+                expect(plan.unit_projects, file).toContain('integration-wasm');
+                expect(plan.needs_wasm, file).toBe(true);
+            }
+        });
+
         it('selects affected browser specs and full Electron E2E lanes for UI, save/optimize, and DjVu edits', () => {
             const mobileLayout = selectLocalPrelandChecks([
                 'app/modules/workspace-shell/components/AppShellRoot.css',

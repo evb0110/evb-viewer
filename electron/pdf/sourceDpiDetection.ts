@@ -1,15 +1,10 @@
-import {readFileSync, statSync} from 'node:fs';
+import {webcrypto} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {
-    FILE_REQUEST_HEADER,
-    OPERATION_CODES,
-    REQUEST_MAGIC,
-    REQUEST_VERSION_FILES,
-    U32_BYTES,
-} from '@contracts/browserPageOpsWasm.generated';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {createPdfPageOpsWasmRunner, PdfPageOpsNativeError, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {probeDesktopPageOpsRasterCapabilities} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {chainJobBrokerRunContext, type IJobBrokerRunContext, type JobBroker} from '@electron/resources/jobBroker';
@@ -29,26 +24,12 @@ export type {IDetectSourceDpiOptions, TPdfEncryptedAccessOutcome, TSourceDpiLog}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const isPackaged = __dirname.includes('app.asar');
-const textEncoder = new TextEncoder();
-const requestMagicBytes = textEncoder.encode(REQUEST_MAGIC);
 const CAPABILITY_CACHE_MAX_ENTRIES = 16;
-const capabilityCache = new Map<string, boolean>();
+const capabilityCache = new Map<string, Promise<boolean>>();
 
-function encodeZeroSourceCapabilityProbe(operation: number, afterPage = 0, tail?: Uint8Array): Uint8Array {
-    const tailBytes = tail ?? new Uint8Array(0);
-    const buffer = new Uint8Array(FILE_REQUEST_HEADER.bytes + tailBytes.byteLength);
-    const view = new DataView(buffer.buffer);
-    buffer.set(requestMagicBytes, FILE_REQUEST_HEADER.magic);
-    view.setUint32(FILE_REQUEST_HEADER.version, REQUEST_VERSION_FILES, true);
-    view.setUint32(FILE_REQUEST_HEADER.operation, operation, true);
-    view.setUint32(FILE_REQUEST_HEADER.sourceCount, 0, true);
-    view.setUint32(FILE_REQUEST_HEADER.afterPage, afterPage, true);
-    view.setUint32(FILE_REQUEST_HEADER.pageCount, 0, true);
-    if (tailBytes.byteLength > 0) {
-        buffer.set(tailBytes, FILE_REQUEST_HEADER.bytes);
-    }
-    return buffer;
-}
+// Digest of the default PageOps artifact whose exact bytes passed the raster
+// witnesses at build time (scripts/build-electron.mjs). Absent in source runs.
+declare const __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__: string | null;
 
 function resolveDefaultElectronPageOpsWasmPath(): string | null {
     return resolvePdfPageOpsWasmPath({
@@ -58,86 +39,76 @@ function resolveDefaultElectronPageOpsWasmPath(): string | null {
     });
 }
 
+function resolveQualifiedRasterDigest(resolvedPath: string): string | null {
+    if (
+        !isPackaged ||
+        runtimeConfig.pdfPageOpsPath?.trim() ||
+        typeof __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__ !== 'string' ||
+        resolvedPath !== resolveDefaultElectronPageOpsWasmPath()
+    ) {
+        return null;
+    }
+    return __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__;
+}
+
+async function assertPageOpsIdentityUnchanged(wasmPath: string, identity: string) {
+    if ((await readPdfPageOpsWasmIdentity(wasmPath)) !== identity) {
+        throw new Error(`${wasmPath} changed during the raster capability check`);
+    }
+}
+
+async function verifyIdentifiedRasterCapabilities(wasmPath: string, identity: string, qualifiedDigest: string | null): Promise<boolean> {
+    if (qualifiedDigest !== null) {
+        const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', await readFile(wasmPath))).toString('hex');
+        if (digest === qualifiedDigest) {
+            await assertPageOpsIdentityUnchanged(wasmPath, identity);
+            return true;
+        }
+    }
+    const capable = await probeDesktopPageOpsRasterCapabilities(wasmPath, identity);
+    await assertPageOpsIdentityUnchanged(wasmPath, identity);
+    return capable;
+}
+
 /**
- * Verifies that `evb-pdf-page-ops.wasm` loads, passes ABI validation, and
- * dispatches all three scan-cleanup raster operations: I1
- * (`inspectScanCleanupPdfFile`, Op 45), I2 (`extractMrcLayerFile`, Op 46),
- * and I3 (`extractMrcDecodedFile`, Op 48). Results are cached by file identity
- * so repeated UI/preview checks are O(1).
+ * Reports whether `evb-pdf-page-ops.wasm` dispatches the three Scan Cleanup
+ * raster operations. The packaged default artifact is trusted when its bytes
+ * match the build-time qualified digest; any other artifact is probed in a
+ * one-shot PageOps worker. Results are memoized per path and file identity;
+ * a transient failure answers `false` and lets a later call retry.
  */
-export function verifyPdfPageOpsRasterCapabilities(wasmPath?: string | null): boolean {
+export async function verifyPdfPageOpsRasterCapabilities(wasmPath?: string | null): Promise<boolean> {
     const resolvedPath = wasmPath === undefined ? resolveDefaultElectronPageOpsWasmPath() : wasmPath;
     if (!resolvedPath) {
         return false;
     }
-    let cacheKey: string;
+    let identity: string;
     try {
-        const st = statSync(resolvedPath, {bigint: true});
-        if (!st.isFile() || st.size <= 0n) {
-            return false;
-        }
-        cacheKey = `${resolvedPath}:${st.dev.toString()}:${st.ino.toString()}:${st.size.toString()}:${st.mtimeNs.toString()}`;
+        identity = await readPdfPageOpsWasmIdentity(resolvedPath);
     } catch {
         return false;
     }
-    const cached = capabilityCache.get(cacheKey);
-    if (cached !== undefined) {
-        return cached;
-    }
-
-    let verified = false;
-    try {
-        const wasmModule = new WebAssembly.Module(readFileSync(resolvedPath));
-        const runner = createPdfPageOpsWasmRunner(wasmModule);
-        const emptyIo = {
-            sources: [],
-            extraOpenOrder: [],
-            sink: null,
-            memory: null,
-        };
-        try {
-            // I1 (Op 45): zero-source session close returns a valid response.
-            const i1Output = runner.runFileRequest(
-                encodeZeroSourceCapabilityProbe(OPERATION_CODES.inspectScanCleanupPdfFile, 0x7fff_fffd, textEncoder.encode('close')),
-                emptyIo,
-            );
-            const i1Ok = i1Output.byteLength >= U32_BYTES;
-
-            // I2 (Op 46): zero-source call reaches extract_mrc_layer_file's own argument check.
-            let i2Ok = false;
-            try {
-                runner.runFileRequest(encodeZeroSourceCapabilityProbe(OPERATION_CODES.extractMrcLayerFile), emptyIo);
-            } catch (error) {
-                i2Ok =
-                    error instanceof PdfPageOpsNativeError &&
-                    error.code === 'invalid-request' &&
-                    error.message.includes('extract-mrc-layer');
+    const qualifiedDigest = resolveQualifiedRasterDigest(resolvedPath);
+    const cacheKey = `${resolvedPath}\0${identity}\0${qualifiedDigest ?? ''}`;
+    let pending = capabilityCache.get(cacheKey);
+    if (pending === undefined) {
+        const verification = verifyIdentifiedRasterCapabilities(resolvedPath, identity, qualifiedDigest);
+        verification.catch(() => {
+            if (capabilityCache.get(cacheKey) === verification) {
+                capabilityCache.delete(cacheKey);
             }
-
-            // I3 (Op 48): zero-source call reaches extract_mrc_decoded_file's own argument check.
-            let i3Ok = false;
-            try {
-                runner.runFileRequest(encodeZeroSourceCapabilityProbe(OPERATION_CODES.extractMrcDecodedFile), emptyIo);
-            } catch (error) {
-                i3Ok =
-                    error instanceof PdfPageOpsNativeError &&
-                    error.code === 'invalid-request' &&
-                    error.message.includes('extract-mrc-decoded');
-            }
-
-            verified = i1Ok && i2Ok && i3Ok;
-        } finally {
-            runner.dispose();
+        });
+        if (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
+            capabilityCache.delete(capabilityCache.keys().next().value!);
         }
+        capabilityCache.set(cacheKey, verification);
+        pending = verification;
+    }
+    try {
+        return await pending;
     } catch {
-        verified = false;
+        return false;
     }
-
-    if (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
-        capabilityCache.delete(capabilityCache.keys().next().value!);
-    }
-    capabilityCache.set(cacheKey, verified);
-    return verified;
 }
 
 export function clearPdfPageOpsRasterCapabilityCacheForTests() {

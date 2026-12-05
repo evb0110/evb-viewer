@@ -81,6 +81,7 @@ for (const [source, allowed] of [
     ['packages/pdf-core', ['pdf-core', 'contracts']],
     ['packages/djvu-core', ['djvu-core', 'contracts']],
     ['packages/ocr-core', ['ocr-core', 'contracts']],
+    ['packages/wasm-runtime', ['wasm-runtime', 'contracts']],
     ['packages/i18n-core', ['i18n-core']],
     ['packages/i18n-app', ['i18n-app', 'i18n-core']],
     ['packages/release-selection', ['release-selection', 'contracts', 'node-runtime/waitForBoundedOperation.ts']],
@@ -88,7 +89,7 @@ for (const [source, allowed] of [
     ['packages/scan-cleanup', ['scan-cleanup', 'contracts']],
     ['packages/chrome-extension', ['chrome-extension', 'contracts']],
     ['packages/document-store', ['document-store']],
-    ['packages/node-runtime', ['node-runtime', 'contracts']],
+    ['packages/node-runtime', ['node-runtime', 'contracts', 'pdf-core/qpdfCommands.ts']],
 ]) {
     addZone(
         source,
@@ -102,6 +103,7 @@ addZone(
         'pdf-core',
         'djvu-core',
         'ocr-core',
+        'wasm-runtime',
         'release-selection',
         'scan-cleanup',
         'chrome-extension',
@@ -294,6 +296,32 @@ boundaryRules.push(
         severity: 'error',
         from: {path: '^packages/contracts/'},
         to: {path: '(^|/)node_modules/electron(/|$)', dependencyTypesNot: ['type-only']},
+    },
+);
+
+// The portable WASM byte-call core runs on every host, so it loads no host runtime and has two host entries.
+boundaryRules.push(
+    {
+        name: 'wasm-runtime-no-node-builtins',
+        severity: 'error',
+        from: {path: '^packages/wasm-runtime/'},
+        to: {dependencyTypes: ['core']},
+    },
+    {
+        name: 'wasm-runtime-no-electron',
+        severity: 'error',
+        from: {path: '^packages/wasm-runtime/'},
+        to: {path: '(^|/)node_modules/electron(/|$)'},
+    },
+    {
+        name: 'wasm-runtime-host-importers',
+        severity: 'error',
+        from: {
+            path: '^(app|electron|landing|packages|scripts|server)/',
+            pathNot:
+                '^(?:packages/wasm-runtime/|app/platform/browser/nativeWasmTool\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
+        },
+        to: {path: '^packages/wasm-runtime/'},
     },
 );
 module.exports = {

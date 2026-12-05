@@ -232,38 +232,53 @@ export class DocumentDirectory {
 
     /**
      * A new, independent directory holding a clone of the source's current bytes with the same revision ids,
-     * destination, baseline and drafts, and no history. The caller holds the source's lock.
+     * destination, baseline and drafts, and no history. The caller holds the source and new target locks.
      */
     static async fork(store: IDocumentStore, sourceId: string, id: string = crypto.randomUUID()) {
         if (![sourceId, id].every((value) => STORE_ID_PATTERN.test(value))) {
             throw new Error(`Invalid document directory id: ${sourceId} or ${id}`);
+        }
+        if (sourceId === id) {
+            throw new Error('A fork needs a new document directory');
         }
         const {port} = store;
         const from = (name: string) => `${DOCUMENTS_DIR}/${sourceId}/${name}`;
         const manifest = decodeManifest(await port.read(from(MANIFEST_NAME)));
         const {current, drafts} = manifest;
         const doc = new DocumentDirectory(id, store, {...manifest, current: undefined, history: [], drafts: undefined}, null, undefined);
-        let value: unknown;
-        if (drafts !== undefined) {
-            const bytes = await port.read(from(drafts));
-            await port.writeAtomic(doc.path(drafts), bytes);
-            value = decodeJson(bytes);
+        const target = `${DOCUMENTS_DIR}/${id}`;
+        if ((await port.list(target)).length > 0) {
+            throw new Error(`Document directory ${id} already exists`);
         }
+        let value: unknown;
         let file: IStoreFile | null = null;
         try {
-            if (current) {
-                await port.copy(from(current.file), doc.path(current.file));
+            if (drafts !== undefined) {
+                const bytes = await port.read(from(drafts));
+                value = decodeJson(bytes);
+                await port.writeAtomic(doc.path(drafts), bytes);
             }
-            file = current ? await port.open(doc.path(current.file)) : null;
-            // Native tools read the copy to its end: what lies past `current.length` (a redo, an uncommitted append) goes.
-            if (current && file && (await file.size()) > current.length) {
-                await file.truncate(current.length);
+            if (current) {
+                const sourcePath = from(current.file);
+                const targetPath = doc.path(current.file);
+                if (port.copyPrefix) {
+                    await port.copyPrefix(sourcePath, targetPath, current.length);
+                } else {
+                    await port.copy(sourcePath, targetPath);
+                }
+                file = await port.open(targetPath);
+                const size = await file.size();
+                if (size < current.length || (port.copyPrefix && size !== current.length)) {
+                    throw new DamagedDocumentError(`Fork of revision ${current.id} has ${size} bytes, expected ${current.length}`);
+                }
+                if (size > current.length) {
+                    // Native clones can include a redo or an uncommitted append past the committed revision.
+                    await file.truncate(current.length);
+                }
             }
         } catch (error) {
             await file?.close().catch(() => undefined);
-            if (current) {
-                await port.remove(doc.path(current.file)).catch(() => undefined);
-            }
+            await port.remove(target).catch(() => undefined);
             throw error;
         }
         await doc.commitFirst({...manifest, history: []}, file, value);

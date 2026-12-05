@@ -15,6 +15,7 @@ import {openDocument} from '@document-store/documentDirectory';
 import {createNodeStorePort} from '@document-store/nodeStorePort';
 import {BROWSER_DOCUMENT_CHUNK_SIZE} from '@app/platform/browser/browserDocumentConstants';
 import {createMemoryStorePort, storeFileBlob} from '@app/platform/browser/browserStorePort';
+import {browserDocumentRefId, createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
 import {cast} from '@tests/helpers/cast';
 import {createFileSystemFileHandle, FakeIndexedDbFactory, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
@@ -278,6 +279,41 @@ function fullDurableRepository(repo: BrowserDocumentStore) {
     vi.spyOn(repo, 'stores').mockResolvedValue({durable, memory});
     return {quotaError, durableCopy, memoryCopy};
 }
+
+it.each(['QuotaExceededError', 'NotReadableError'])(
+    'cleans a failed fork and only falls back to memory on storage quota (%s)',
+    async (name) => {
+        const {repo, store: durable} = await repository();
+        const memory = {port: createMemoryStorePort(), publication: browserPublication};
+        vi.mocked(repo.stores).mockResolvedValue({durable, memory});
+        const {ref, entry} = await workingDocument(repo, 'committed');
+        await stageText(repo, ref, repo.tokenOf(entry), ' uncommitted tail');
+        const target = createBrowserDocumentRef('fork.pdf');
+        const id = browserDocumentRefId(target);
+        const fault = new DOMException('Copy interrupted', name);
+        durable.port.copyPrefix = async (_from, to) => {
+            const partial = await durable.port.open(to);
+            await partial.writeAt(0, encode('comm'));
+            await partial.close();
+            throw fault;
+        };
+        const copyIn = vi.spyOn(durable.port, 'copyIn').mockRejectedValue(fault);
+
+        const fork = repo.cloneAsWorkingCopy(ref, undefined, target);
+        if (name === 'QuotaExceededError') {
+            await expect(fork).resolves.toBe(target);
+            expect((await repo.requireEntry(target)).memoryOnly).toBe(true);
+            expect(decode(await repo.read(target))).toBe('committed');
+            expect(copyIn).toHaveBeenCalledOnce();
+        } else {
+            await expect(fork).rejects.toBe(fault);
+            expect(await repo.ensureEntry(target)).toBeNull();
+            expect(copyIn).not.toHaveBeenCalled();
+        }
+        expect(await durable.port.list('documents')).not.toContain(id);
+        expect(decode(await repo.read(ref))).toBe('committed');
+    },
+);
 
 it('propagates QuotaExceededError when createStoredDocument disables memory fallback', async () => {
     const repo = new BrowserDocumentStore();

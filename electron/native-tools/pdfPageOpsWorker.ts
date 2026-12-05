@@ -1,6 +1,9 @@
 import {parentPort, workerData} from 'node:worker_threads';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsWasmRunner';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
+import {createPdfPageOpsWasmRunner, executeDesktopPageOpsCommand, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type IExecuteDesktopQpdfOptions} from '@node-runtime/qpdfWasmRunner';
 import {getErrorMessage} from '@electron/utils/error';
 
@@ -15,12 +18,30 @@ interface IQpdfWorkerData {
     mjsPath: string;
 }
 
-type TWorkerData = IPdfPageOpsWorkerData | IQpdfWorkerData;
+interface IPageOpsRasterCapabilityWorkerData {
+    kind: 'page-ops-raster-capability';
+    wasmModule: WebAssembly.Module;
+}
+
+type TWorkerData = IPdfPageOpsWorkerData | IQpdfWorkerData | IPageOpsRasterCapabilityWorkerData;
 
 interface IQpdfWorkerRequest {
     id: number;
-    args: string[];
+    command: TQpdfCommand;
     options?: IExecuteDesktopQpdfOptions;
+}
+
+async function probeRasterCapabilities(wasmModule: WebAssembly.Module): Promise<boolean> {
+    let runner: IPdfPageOpsWasmRunner | undefined;
+    try {
+        runner = createPdfPageOpsWasmRunner(wasmModule);
+        await assertPdfPageOpsRasterCapabilities(runner);
+        return true;
+    } catch {
+        return false;
+    } finally {
+        runner?.dispose();
+    }
 }
 
 const port = parentPort;
@@ -30,12 +51,19 @@ if (!port || !workerData || typeof workerData !== 'object' || !('wasmModule' in 
 
 const startupData = workerData as TWorkerData;
 
-if (startupData.kind === 'qpdf') {
-    const factoryPromise = loadQpdfModuleFactory(startupData.mjsPath);
-    port.on('message', async ({id, args, options}: IQpdfWorkerRequest) => {
+if (startupData.kind === 'page-ops-raster-capability') {
+    port.postMessage({type: 'result', ok: true, data: await probeRasterCapabilities(startupData.wasmModule)});
+    port.close();
+} else if (startupData.kind === 'qpdf') {
+    port.on('message', async ({id, command, options}: IQpdfWorkerRequest) => {
+        // A factory import that fails before execution leaves no instance to sample.
+        let memorySample: IWasmLinearMemorySample = {peakLinearBytes: 0, retainedLinearBytes: 0, generation: 0, scope: 'qpdf'};
         try {
-            const factory = await factoryPromise;
-            const data = await executeDesktopQpdfCommand(startupData.wasmModule, factory, args, options);
+            // The loader evicts a rejected import, so the next request retries it.
+            const factory = await loadQpdfModuleFactory(startupData.mjsPath);
+            const data = await executeDesktopQpdfCommand(startupData.wasmModule, factory, command, options, (sample) => {
+                memorySample = sample;
+            });
             port.postMessage({
                 id,
                 ok: true,
@@ -48,6 +76,7 @@ if (startupData.kind === 'qpdf') {
                 id,
                 ok: false,
                 error: getErrorMessage(error),
+                ...memorySample,
                 ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
                 ...(exitCode === undefined ? {} : {exitCode}),
             });
@@ -69,6 +98,7 @@ if (startupData.kind === 'qpdf') {
             stagedOutputPath?: string;
             stagedOutputPaths?: string[];
         }) => {
+            runner.beginRequestMemorySample();
             try {
                 const hostOptions =
                     stagedOutputPath === undefined && stagedOutputPaths === undefined
@@ -84,6 +114,7 @@ if (startupData.kind === 'qpdf') {
                     ok: true,
                     data,
                     linearMemoryBytes,
+                    ...runner.readRequestMemorySample(),
                 });
             } catch (error) {
                 const linearMemoryBytes = Math.max(runner.memoryBytes(), runner.peakMemoryBytes?.() ?? 0);
@@ -92,6 +123,7 @@ if (startupData.kind === 'qpdf') {
                     ok: false,
                     error: getErrorMessage(error),
                     linearMemoryBytes,
+                    ...runner.readRequestMemorySample(),
                     ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
                 });
             }

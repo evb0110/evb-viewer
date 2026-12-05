@@ -20,6 +20,9 @@ inputs:
   chromium:
     description: Restore or install Playwright Chromium on Linux or macOS.
     default: 'false'
+  runtime-data-cache:
+    description: Cache the full runtime data archive for consumers that fetch it.
+    default: 'true'
   wasm:
     description: Restore or build the browser WASM files in public/wasm.
     default: 'false'
@@ -62,7 +65,7 @@ runs:
       run: pnpm config set script-shell "C:\Program Files\Git\bin\bash.exe"
 
     - name: Cache runtime binary archives
-      if: inputs.install-dependencies == 'true'
+      if: inputs.install-dependencies == 'true' && inputs.runtime-data-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/runtime-binaries
@@ -170,7 +173,7 @@ runs:
           public/wasm
           resources/wasm
           .tmp/wasm-build-ids.json
-        key: wasm-v4-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs') }}
+        key: wasm-v5-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'

@@ -14,7 +14,7 @@ import type {IOpfsResponse, TOpfsOperations, TOpfsRequest, TOpfsSerializedError}
 import type {IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
 type TPdfAppendRequest = IPdfAppendRequest | IOcrTextLayerAppendRequest;
-type TWorkerStorePort = IStorePort & {probe(): Promise<boolean>; witnessBlob(blob: Blob): Promise<string>};
+type TWorkerStorePort = IStorePort & Pick<TOpfsOperations, 'probe' | 'witnessBlob' | 'finishCombineScratch'>;
 type TMemoryFile = {buffer: Uint8Array; length: number; blob?: Blob};
 
 const storeError = (error: TOpfsSerializedError) => Object.assign(new Error(error.message), {name: error.name});
@@ -28,7 +28,47 @@ const pdfAppenders = new WeakMap<
 >();
 let storeWorkerPort: TWorkerStorePort | null = null;
 
-export const isOpfsStorePort = (port: IStorePort) => opfsPorts.has(port);
+export const isOpfsStorePort = (port: IStorePort): port is TWorkerStorePort => opfsPorts.has(port);
+
+const COMBINE_SCRATCH_DIR = 'combine-scratch';
+
+async function pruneCombineScratch(port: TWorkerStorePort) {
+    for (const name of await port.list(COMBINE_SCRATCH_DIR)) {
+        const path = `${COMBINE_SCRATCH_DIR}/${name}`;
+        await navigator.locks
+            .request(path, {ifAvailable: true}, async (lock) => {
+                if (lock) {
+                    await port.finishCombineScratch(path, undefined, true);
+                }
+            })
+            .catch(() => undefined);
+    }
+}
+
+/** Gives a file-owning worker a unique path. Only the store worker can promote or discard it after reacquiring it. */
+export async function writeWithCombineScratch(port: TWorkerStorePort, output: string, write: (scratch: string) => Promise<unknown>) {
+    void pruneCombineScratch(port).catch(() => undefined);
+    const path = `${COMBINE_SCRATCH_DIR}/${crypto.randomUUID()}`;
+    await navigator.locks.request(path, async () => {
+        await (await navigator.storage.getDirectory()).getDirectoryHandle(COMBINE_SCRATCH_DIR, {create: true});
+        const finish = async (target?: string) => {
+            try {
+                await port.finishCombineScratch(path, target);
+            } catch (error) {
+                // Leave the unique path quarantined. Retry under the same lock after this writer releases it.
+                void navigator.locks.request(path, () => port.finishCombineScratch(path, undefined, true)).catch(() => undefined);
+                throw error;
+            }
+        };
+        try {
+            await write(path);
+        } catch (error) {
+            await finish().catch(() => undefined);
+            throw error;
+        }
+        await finish(output);
+    });
+}
 
 export async function storeFileBlob(port: IStorePort, path: string) {
     return fileBlobs.get(port)?.(path) ?? new Blob([(await port.read(path)) as Uint8Array<ArrayBuffer>]);
@@ -130,6 +170,8 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
         },
         copyIn: (source, path) => call('copyIn', source, path),
         copy: (from, to) => call('copyIn', from, to),
+        copyPrefix: (from, to, length) => call('copyPrefix', from, to, length),
+        finishCombineScratch: (path, output, waitForRelease) => call('finishCombineScratch', path, output, waitForRelease),
         remove: (path) => call('remove', path),
     };
     opfsPorts.add(port);
@@ -231,6 +273,7 @@ export async function openBrowserStorePort(
         });
         await port.probe();
         storeWorkerPort = port;
+        void pruneCombineScratch(port).catch(() => undefined);
         return {port, durable: true};
     } catch {
         return {port: createMemoryStorePort(), durable: false};

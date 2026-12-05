@@ -356,14 +356,20 @@ acceptanceDescribe('Electron E2E - macOS PDF print acceptance', () => {
             expect(printResult).toEqual(expect.objectContaining({success: true}));
             expect(existsSync(outputPath)).toBe(true);
 
-            await runDesktopQpdfWasm(['--check', outputPath], {
-                timeoutMs: 60_000,
-                commandLabel: 'qpdf(e2e-macos-print-check)',
-            });
-            const {stdout: pageCountOutput} = await runDesktopQpdfWasm(['--show-npages', outputPath], {
-                timeoutMs: 60_000,
-                commandLabel: 'qpdf(e2e-macos-print-page-count)',
-            });
+            await runDesktopQpdfWasm(
+                {command: 'check', inputPath: outputPath},
+                {
+                    timeoutMs: 60_000,
+                    commandLabel: 'qpdf(e2e-macos-print-check)',
+                },
+            );
+            const {stdout: pageCountOutput} = await runDesktopQpdfWasm(
+                {command: 'page-count', inputPath: outputPath},
+                {
+                    timeoutMs: 60_000,
+                    commandLabel: 'qpdf(e2e-macos-print-page-count)',
+                },
+            );
             expect(Number.parseInt(pageCountOutput.trim(), 10)).toBe(1);
 
             await renderPdfPage(outputPath, 1);

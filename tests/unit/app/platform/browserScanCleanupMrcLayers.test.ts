@@ -355,7 +355,7 @@ async function runDesktopMrcBatch(bytes: Uint8Array, pageNumbers: readonly numbe
         pdfPageOpsBinary: join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
         pdfImageCombineBinary: combineWasm,
         combineImagesToPdf: async (input) => {
-            getSharedPdfImageCombineHostWasmRunner(combineWasm).combineImagesToFile({
+            (await getSharedPdfImageCombineHostWasmRunner(combineWasm)).combineImagesToFile({
                 inputPaths: input.inputPaths,
                 outputPath: input.outputPath,
                 defaultDpi: input.dpi,

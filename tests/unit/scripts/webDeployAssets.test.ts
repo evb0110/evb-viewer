@@ -6,7 +6,7 @@ import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {createServer} from 'node:http';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
 import {BROWSER_QPDF_ENGINE_REVISION} from '@contracts/browserQpdfEngine';
-import {PREBUILT_WASM_FILES, TESSERACT_ENGINE_REVISION} from '@scripts/wasm-artifacts.mjs';
+import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, TESSERACT_ENGINE_REVISION} from '@scripts/wasm-artifacts.mjs';
 
 interface IWebDeployAssetsModule {
     REQUIRED_WEB_DEPLOY_ASSETS: Array<{relativePath: string}>;
@@ -55,14 +55,18 @@ const {
 } = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/check-web-deploy-assets.mjs')).href)) as IWebDeployAssetsModule;
 
 let wasmFixtureRoot: string;
+const wasmFixturePaths = new Set([
+    ...REQUIRED_WEB_WASM_ASSETS.map(({relativePath}) => relativePath),
+    ...PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths).map((relativePath) => relativePath.replace(/^public\//u, '')),
+]);
 
 beforeAll(async () => {
     // Keep real WASM bytes once, on the same volume as the disposable projects.
     wasmFixtureRoot = await mkdtemp(path.join(tmpdir(), 'evb-web-wasm-'));
-    for (const asset of REQUIRED_WEB_WASM_ASSETS) {
-        const destination = path.join(wasmFixtureRoot, asset.relativePath);
+    for (const relativePath of wasmFixturePaths) {
+        const destination = path.join(wasmFixtureRoot, relativePath);
         await mkdir(path.dirname(destination), {recursive: true});
-        await copyFile(path.join(process.cwd(), 'public', asset.relativePath), destination);
+        await copyFile(path.join(process.cwd(), 'public', relativePath), destination);
     }
 });
 
@@ -81,18 +85,17 @@ async function createTempProject() {
         await mkdir(path.join(tempRoot, root, 'wasm'), {recursive: true});
     }
 
-    for (const asset of REQUIRED_WEB_WASM_ASSETS) {
-        const sourcePath = path.join(wasmFixtureRoot, asset.relativePath);
+    for (const relativePath of wasmFixturePaths) {
+        const sourcePath = path.join(wasmFixtureRoot, relativePath);
         for (const root of roots) {
             // These fixtures only read or unlink WASM files. Separate directory
             // entries preserve deletion checks without rewriting 19 MiB per case.
-            await link(sourcePath, path.join(tempRoot, root, asset.relativePath));
+            await link(sourcePath, path.join(tempRoot, root, relativePath));
         }
     }
 
-    const wasmPaths = new Set(REQUIRED_WEB_WASM_ASSETS.map((asset) => asset.relativePath));
     for (const asset of REQUIRED_WEB_DEPLOY_ASSETS) {
-        if (wasmPaths.has(asset.relativePath)) {
+        if (wasmFixturePaths.has(asset.relativePath)) {
             continue;
         }
         for (const root of roots) {
@@ -300,7 +303,7 @@ describe('web deploy assets check', () => {
             await rm(fallback);
             await copyFile(path.join(wasmFixtureRoot, 'wasm/evb-pdf-image-combine-host.wasm'), fallback);
             await expect(validateWebDeployAssets({env: {}, projectRoot: tempRoot})).rejects.toThrow(
-                'evb-pdf-image-combine.wasm imports [evb_host.evb_host_input_close, evb_host.evb_host_input_len',
+                /evb-pdf-image-combine\.wasm import contract mismatch:[\s\S]*unexpected import "evb_host"\."evb_host_input_read"/u,
             );
         } finally {
             await rm(tempRoot, {

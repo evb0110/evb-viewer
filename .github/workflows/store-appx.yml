@@ -14,6 +14,7 @@ on:
         type: string
 
 permissions:
+  attestations: read
   contents: read
 
 env:
@@ -42,45 +43,81 @@ jobs:
             arch: arm64
 
     steps:
+      - name: Resolve published release tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.ref }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Store packages require a release tag such as v1.2.3."
+            exit 1
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,publishedAt,assets > "$RUNNER_TEMP/store-release.json"
+          jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and .isDraft == false and .publishedAt != null' "$RUNNER_TEMP/store-release.json"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref }}
+          ref: refs/tags/${{ inputs.ref }}
+
+      - name: Select Store release cohort
+        id: cohort
+        shell: bash
+        run: |
+          if [ -f scripts/release/restore-store-inputs.mjs ]; then
+            echo "shared=true" >> "$GITHUB_OUTPUT"
+          else
+            jq -e 'all(.assets[]; .name != "release-shared-build.tar")' "$RUNNER_TEMP/store-release.json"
+            echo "shared=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup release environment
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          rust-targets: ${{ matrix.arch == 'arm64' && 'wasm32-unknown-unknown wasm32-wasip1-threads aarch64-pc-windows-msvc' || 'wasm32-unknown-unknown wasm32-wasip1-threads' }}
+          bundled-tessdata: ${{ steps.cohort.outputs.shared }}
+          rust-targets: ${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || '' }}
 
-      - name: Fetch pinned runtime data
-        shell: bash
-        run: node --import tsx scripts/fetchRuntimeBinaries.ts --target win32-${{ matrix.arch }}
-
-      # Release commits no longer carry the version; the tag does. Stamp it
-      # the same way the release workflow does before anything reads it.
+      # Release commits no longer carry the version; the tag does.
       - name: Set application version from release tag
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.ref }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Store packages are built from a release tag such as v1.2.3; got '$RELEASE_TAG'."
-            exit 1
-          fi
           echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           RELEASE_VERSION="${RELEASE_TAG#v}" node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
 
-      - name: Build (Nuxt + Electron)
+      - name: Restore attested Store inputs
+        if: steps.cohort.outputs.shared == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.ref }}
+          EVB_RELEASE_BUNDLED_TESSDATA: '1'
+        run: |
+          node --import tsx scripts/release/restore-store-inputs.mjs "$RELEASE_TAG"
+          pnpm run generate:build-artifacts
+
+      - name: Build Store native tools
+        if: steps.cohort.outputs.shared == 'true'
         env:
           EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
           EVB_NATIVE_TARGET_PLATFORM: win
-          # With SENTRY_AUTH_TOKEN, `pnpm run build` uploads the renderer maps
-          # before pruning them.
+        run: node scripts/run-build-strict.mjs --steps build:native
+
+      - name: Rebuild renderer and native tools for legacy release
+        if: steps.cohort.outputs.shared == 'false'
+        shell: bash
+        env:
+          EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
+          EVB_NATIVE_TARGET_PLATFORM: win
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: pnpm run build:strict
+        run: |
+          rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
+          pnpm run build:strict
 
       - name: Upload strict build log on failure
         if: failure()
@@ -91,7 +128,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload Sentry source maps
-        if: env.SENTRY_AUTH_TOKEN != ''
+        if: steps.cohort.outputs.shared == 'false' && env.SENTRY_AUTH_TOKEN != ''
         shell: bash
         env:
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}

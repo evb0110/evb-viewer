@@ -103,10 +103,7 @@ describe('native bookmark continuation integration', () => {
             });
         }
 
-        await expect(runDesktopQpdfWasm([
-            '--check',
-            workingPath,
-        ], {
+        await expect(runDesktopQpdfWasm({command: 'check', inputPath: workingPath}, {
             timeoutMs: NATIVE_BOOKMARK_TIMEOUT_MS,
         })).resolves.toBeTruthy();
 

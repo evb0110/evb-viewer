@@ -22,7 +22,7 @@ import type {
     TDjvuEngineWorkerRequest,
 } from '@electron/features/djvu/main/djvuEngineProtocol';
 
-const {engineDir, wasmModule} = workerData as IDjvuEngineWorkerData & {wasmModule?: WebAssembly.Module};
+const {engineDir, wasmModule} = workerData as IDjvuEngineWorkerData;
 const MAX_CACHED_DOCS = 2;
 const MAX_WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 const DIRM_TYPE_MASK = 0x3f;

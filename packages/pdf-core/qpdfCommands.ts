@@ -61,6 +61,190 @@ export function getQpdfOptimizeRewriteArgs(
     return [...streamArgs, '--object-streams=generate', ...(linearize ? ['--linearize'] : []), inputPath, outputPath];
 }
 
+export interface IQpdfInput {
+    inputPath: string;
+}
+
+export interface IQpdfRewritePaths extends IQpdfInput {
+    outputPath: string;
+}
+
+export type TQpdfInspect =
+    | {kind: 'version'}
+    | (IQpdfInput & {kind: 'pages'})
+    | (IQpdfInput & {kind: 'json'; key?: 'outlines' | 'qpdf'})
+    | (IQpdfInput & {kind: 'object'; objectNumber: string; generation?: string; stream?: 'raw' | 'filtered'});
+
+/** A `--pages` source: `.` (the primary input) or another file, with an optional range (all pages when omitted). */
+export type TQpdfPageSelection = {source: 'primary'; range: string} | (IQpdfInput & {source: 'file'; range?: string});
+
+export interface IQpdfRotation {
+    degrees: 0 | 90 | 180 | 270;
+    range: string;
+}
+
+/**
+ * The named qpdf commands EVB Viewer runs. Callers name a command and its host
+ * paths; each shell maps those paths onto its own sandbox and derives argv
+ * through `buildQpdfCommandArgs`, so a host path never reaches qpdf as a flag,
+ * page range or null device.
+ */
+export type TQpdfCommand =
+    | (IQpdfInput & {command: 'check' | 'page-count' | 'discard'})
+    | {command: 'inspect'; inspect: TQpdfInspect}
+    | (IQpdfRewritePaths & {command: 'rewrite' | 'lossless-rewrite' | 'conformance-repair'})
+    | (IQpdfRewritePaths & {command: 'optimize-rewrite'; optimize: {compressStreams: boolean; linearize: boolean}})
+    | (IQpdfRewritePaths & {command: 'page-subset'; range: string})
+    | {
+          command: 'assemble-pages';
+          primaryInputPath?: string;
+          pages: readonly TQpdfPageSelection[];
+          coalesceContents?: true;
+          outputPath: string;
+      }
+    | (IQpdfRewritePaths & {command: 'rotate'; rotations: readonly IQpdfRotation[]})
+    | (IQpdfRewritePaths & {command: 'qdf'})
+    | (IQpdfRewritePaths & {command: 'default-rewrite'; warningExitZero?: true})
+    | (IQpdfRewritePaths & {
+          command: 'fixture-encrypt';
+          userPassword: string;
+          ownerPassword: string;
+          revision: 2 | 3 | 4 | 5 | 6;
+          preserveStreamData?: true;
+          disableObjectStreams?: true;
+      });
+
+/** Maps a command's host paths onto the argv slots of the shell that runs it. */
+export interface IQpdfCommandPaths {
+    input: (inputPath: string) => string;
+    output: string;
+}
+
+/** A qpdf `--pages` / `--rotate` page range such as `1-3,z`, `r2-z` or `1-z:odd`. */
+export const QPDF_PAGE_RANGE_PATTERN = /^(?:r?\d+|z)(?:-(?:r?\d+|z))?(?:,(?:r?\d+|z)(?:-(?:r?\d+|z))?)*(?::(?:even|odd))?$/u;
+const QPDF_OBJECT_NUMBER_PATTERN = /^\d+$/u;
+const QPDF_NULL_DEVICE = '/dev/null';
+
+const QPDF_ENCRYPTION_BY_REVISION: Readonly<Record<2 | 3 | 4 | 5 | 6, {weak: boolean; bits: string; flags: readonly string[]}>> = {
+    2: {weak: true, bits: '40', flags: []},
+    3: {weak: true, bits: '128', flags: ['--use-aes=n']},
+    4: {weak: false, bits: '128', flags: ['--use-aes=y']},
+    5: {weak: true, bits: '256', flags: ['--force-R5']},
+    6: {weak: false, bits: '256', flags: []},
+};
+
+function checkedPageRange(range: string) {
+    if (!QPDF_PAGE_RANGE_PATTERN.test(range)) {
+        throw new RangeError(`Invalid qpdf page range: ${JSON.stringify(range)}`);
+    }
+    return range;
+}
+
+function checkedObjectNumber(value: string) {
+    if (!QPDF_OBJECT_NUMBER_PATTERN.test(value)) {
+        throw new RangeError(`Invalid qpdf object reference: ${JSON.stringify(value)}`);
+    }
+    return value;
+}
+
+function getQpdfInspectArgs(inspect: TQpdfInspect, paths: IQpdfCommandPaths) {
+    switch (inspect.kind) {
+        case 'version':
+            return ['--version'];
+        case 'pages':
+            return ['--show-pages', paths.input(inspect.inputPath)];
+        case 'json':
+            return ['--json', ...(inspect.key === undefined ? [] : [`--json-key=${inspect.key}`]), paths.input(inspect.inputPath)];
+        case 'object': {
+            const reference = [inspect.objectNumber, ...(inspect.generation === undefined ? [] : [inspect.generation])]
+                .map(checkedObjectNumber)
+                .join(',');
+            const streamFlags = inspect.stream === undefined ? [] : [`--${inspect.stream}-stream-data`];
+            return [`--show-object=${reference}`, ...streamFlags, paths.input(inspect.inputPath)];
+        }
+    }
+}
+
+function getQpdfAssemblePagesArgs(command: Extract<TQpdfCommand, {command: 'assemble-pages'}>, paths: IQpdfCommandPaths) {
+    if (command.pages.length === 0) {
+        throw new RangeError('qpdf page assembly needs at least one page selection');
+    }
+    // Register the primary input before the page sources so it takes the first slot.
+    const primary = command.primaryInputPath === undefined ? '--empty' : paths.input(command.primaryInputPath);
+    const selections = command.pages.flatMap((selection) => {
+        if (selection.source === 'primary') {
+            if (command.primaryInputPath === undefined) {
+                throw new RangeError('qpdf page assembly selects primary pages without a primary input');
+            }
+            return ['.', checkedPageRange(selection.range)];
+        }
+        const source = paths.input(selection.inputPath);
+        return selection.range === undefined ? [source] : [source, checkedPageRange(selection.range)];
+    });
+    return [primary, ...(command.coalesceContents ? ['--coalesce-contents'] : []), '--pages', ...selections, '--', paths.output];
+}
+
+function getQpdfFixtureEncryptArgs(command: Extract<TQpdfCommand, {command: 'fixture-encrypt'}>, paths: IQpdfCommandPaths) {
+    const {weak, bits, flags} = QPDF_ENCRYPTION_BY_REVISION[command.revision];
+    return [
+        ...(command.preserveStreamData ? ['--stream-data=preserve'] : []),
+        ...(command.disableObjectStreams ? ['--object-streams=disable'] : []),
+        ...(weak ? ['--allow-weak-crypto'] : []),
+        '--encrypt',
+        command.userPassword,
+        command.ownerPassword,
+        bits,
+        ...flags,
+        '--',
+        paths.input(command.inputPath),
+        paths.output,
+    ];
+}
+
+/**
+ * The qpdf argv for a named command. Host paths only pass through `paths`, in
+ * the order qpdf reads them; malformed ranges and object references throw
+ * `RangeError` before any argv exists.
+ */
+export function buildQpdfCommandArgs(command: TQpdfCommand, paths: IQpdfCommandPaths): string[] {
+    switch (command.command) {
+        case 'check':
+            return getQpdfCheckArgs(paths.input(command.inputPath));
+        case 'page-count':
+            return getQpdfPageCountArgs(paths.input(command.inputPath));
+        case 'discard':
+            return ['--decode-level=none', '--compress-streams=n', paths.input(command.inputPath), QPDF_NULL_DEVICE];
+        case 'inspect':
+            return getQpdfInspectArgs(command.inspect, paths);
+        case 'rewrite':
+            return getQpdfRewriteArgs(paths.input(command.inputPath), paths.output);
+        case 'lossless-rewrite':
+            return getQpdfLosslessRewriteArgs(paths.input(command.inputPath), paths.output);
+        case 'conformance-repair':
+            return getQpdfConformanceRepairArgs(paths.input(command.inputPath), paths.output);
+        case 'optimize-rewrite':
+            return getQpdfOptimizeRewriteArgs(paths.input(command.inputPath), paths.output, command.optimize);
+        case 'page-subset': {
+            const input = paths.input(command.inputPath);
+            return [input, '--pages', input, checkedPageRange(command.range), '--', paths.output];
+        }
+        case 'assemble-pages':
+            return getQpdfAssemblePagesArgs(command, paths);
+        case 'rotate':
+            return [
+                ...command.rotations.map(({degrees, range}) => `--rotate=${degrees}:${checkedPageRange(range)}`),
+                paths.input(command.inputPath),
+                paths.output,
+            ];
+        case 'qdf':
+            return ['--qdf', '--object-streams=disable', paths.input(command.inputPath), paths.output];
+        case 'default-rewrite':
+            return [...(command.warningExitZero ? ['--warning-exit-0'] : []), paths.input(command.inputPath), paths.output];
+        case 'fixture-encrypt':
+            return getQpdfFixtureEncryptArgs(command, paths);
+    }
+}
+
 /** The diagnostic lines of a qpdf run, without its progress lines. */
 export function extractQpdfWarnings(text: string) {
     return compact(text.split(/\r?\n/u).map((line) => line.trim())).filter((line) => !/^checking /iu.test(line));

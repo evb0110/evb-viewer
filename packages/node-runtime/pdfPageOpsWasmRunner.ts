@@ -1,5 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {encodeOcrTextVisibilityTail} from '@contracts/pdfOcrTextVisibility';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {randomFillSync, randomUUID} from 'node:crypto';
 import {
     chmodSync,
@@ -23,7 +24,7 @@ import {
     writeFileSync,
     writeSync,
 } from 'node:fs';
-import {readFile} from 'node:fs/promises';
+import {readFile, stat} from 'node:fs/promises';
 import {totalmem} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -1000,6 +1001,8 @@ export interface IPdfPageOpsWasmRunner {
     dispose(): void;
     memoryBytes(): number;
     peakMemoryBytes?(): number;
+    beginRequestMemorySample(): void;
+    readRequestMemorySample(): IWasmLinearMemorySample;
 }
 
 /**
@@ -1240,16 +1243,22 @@ export function createPdfPageOpsWasmRunner(
     const visibilitySessionIdentities = new Map<number, string>();
     const scanCleanupSessionIdentities = new Map<number, string>();
     let peakLinearMemoryBytes = 0;
+    let requestPeakLinearBytes = 0;
+    let generation = 0;
 
     function recordLinearMemoryBytes() {
         const current = tool?.memory.buffer.byteLength ?? 0;
         if (current > peakLinearMemoryBytes) {
             peakLinearMemoryBytes = current;
         }
+        requestPeakLinearBytes = Math.max(requestPeakLinearBytes, current);
     }
 
     function getTool() {
-        tool ??= readExports(new WebAssembly.Instance(wasmModule, hostImports).exports);
+        if (tool === null) {
+            tool = readExports(new WebAssembly.Instance(wasmModule, hostImports).exports);
+            generation++;
+        }
         recordLinearMemoryBytes();
         return tool;
     }
@@ -1382,6 +1391,18 @@ export function createPdfPageOpsWasmRunner(
         dispose,
         memoryBytes: () => tool?.memory.buffer.byteLength ?? 0,
         peakMemoryBytes: () => Math.max(peakLinearMemoryBytes, tool?.memory.buffer.byteLength ?? 0),
+        beginRequestMemorySample: () => {
+            requestPeakLinearBytes = tool?.memory.buffer.byteLength ?? 0;
+        },
+        readRequestMemorySample: () => {
+            const retainedLinearBytes = tool?.memory.buffer.byteLength ?? 0;
+            return {
+                peakLinearBytes: Math.max(requestPeakLinearBytes, retainedLinearBytes),
+                retainedLinearBytes,
+                generation,
+                scope: 'page-ops',
+            };
+        },
     };
 }
 
@@ -3666,7 +3687,13 @@ export function executeDesktopPageOpsCommand(
     }
 }
 
-const cachedModules = new Map<string, Promise<WebAssembly.Module>>();
+interface ICachedPdfPageOpsModule {
+    identity: string;
+    pending: Promise<WebAssembly.Module>;
+}
+
+const CACHED_MODULE_MAX_PATHS = 16;
+const cachedModules = new Map<string, ICachedPdfPageOpsModule>();
 
 export function resolvePdfPageOpsWasmPath(
     options: {
@@ -3705,23 +3732,57 @@ export function resolvePdfPageOpsWasmPath(
     return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
-export function loadPdfPageOpsWasmModule(wasmPath?: string): Promise<WebAssembly.Module> {
+/**
+ * Identifies one PageOps artifact by `dev:ino:size:mtimeNs:ctimeNs`. Rejects
+ * anything other than a nonempty regular file.
+ */
+export async function readPdfPageOpsWasmIdentity(wasmPath: string): Promise<string> {
+    const st = await stat(wasmPath, {bigint: true});
+    if (!st.isFile() || st.size <= 0n) {
+        throw new PdfPageOpsNativeError('native-failure', `${wasmPath} is not a nonempty regular file`);
+    }
+    return `${st.dev.toString()}:${st.ino.toString()}:${st.size.toString()}:${st.mtimeNs.toString()}:${st.ctimeNs.toString()}`;
+}
+
+async function compileIdentifiedPdfPageOpsWasmModule(wasmPath: string, identity: string): Promise<WebAssembly.Module> {
+    const bytes = await readFile(wasmPath);
+    if ((await readPdfPageOpsWasmIdentity(wasmPath)) !== identity) {
+        throw new PdfPageOpsNativeError('native-failure', `${wasmPath} changed while it was being read`);
+    }
+    return WebAssembly.compile(bytes);
+}
+
+/**
+ * Compiles the PageOps artifact at `wasmPath` once per file identity. A caller
+ * that pinned `expectedIdentity` earlier is rejected when the file has since
+ * been replaced, so it never receives a module for other bytes.
+ */
+export async function loadPdfPageOpsWasmModule(wasmPath?: string, expectedIdentity?: string): Promise<WebAssembly.Module> {
     const resolvedPath = wasmPath ?? resolvePdfPageOpsWasmPath();
     if (!resolvedPath) {
-        return Promise.reject(new PdfPageOpsNativeError('native-failure', `${PDF_PAGE_OPS_WASM_FILE_NAME} was not found`));
+        throw new PdfPageOpsNativeError('native-failure', `${PDF_PAGE_OPS_WASM_FILE_NAME} was not found`);
+    }
+    const identity = await readPdfPageOpsWasmIdentity(resolvedPath);
+    if (expectedIdentity !== undefined && identity !== expectedIdentity) {
+        throw new PdfPageOpsNativeError('native-failure', `${resolvedPath} was replaced after it was selected`);
     }
     const existing = cachedModules.get(resolvedPath);
-    if (existing) {
-        return existing;
+    if (existing?.identity === identity) {
+        return existing.pending;
     }
-    const pending = readFile(resolvedPath)
-        .then((bytes) => WebAssembly.compile(bytes))
-        .catch((error: unknown) => {
-            if (cachedModules.get(resolvedPath) === pending) {
-                cachedModules.delete(resolvedPath);
-            }
-            throw error;
-        });
-    cachedModules.set(resolvedPath, pending);
-    return pending;
+    const record: ICachedPdfPageOpsModule = {
+        identity,
+        pending: compileIdentifiedPdfPageOpsWasmModule(resolvedPath, identity),
+    };
+    record.pending.catch(() => {
+        if (cachedModules.get(resolvedPath) === record) {
+            cachedModules.delete(resolvedPath);
+        }
+    });
+    cachedModules.delete(resolvedPath);
+    if (cachedModules.size >= CACHED_MODULE_MAX_PATHS) {
+        cachedModules.delete(cachedModules.keys().next().value!);
+    }
+    cachedModules.set(resolvedPath, record);
+    return record.pending;
 }

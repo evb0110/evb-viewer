@@ -65,9 +65,19 @@ async function createLargeConformancePdf() {
         modificationDate: new Date('2026-01-01T00:00:00.000Z'),
     });
     writeFileSync(unencryptedPath, await pdf.save());
-    await runDesktopQpdfWasm(['--encrypt', '', 'conformance-close-test-owner', '256', '--', unencryptedPath, filePath], {
-        commandLabel: 'qpdf(e2e-conformance-encrypt)',
-    });
+    await runDesktopQpdfWasm(
+        {
+            command: 'fixture-encrypt',
+            userPassword: '',
+            ownerPassword: 'conformance-close-test-owner',
+            revision: 6,
+            inputPath: unencryptedPath,
+            outputPath: filePath,
+        },
+        {
+            commandLabel: 'qpdf(e2e-conformance-encrypt)',
+        },
+    );
     return filePath;
 }
 

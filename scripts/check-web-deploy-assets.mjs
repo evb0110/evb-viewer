@@ -6,6 +6,7 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS} from './web-deploy-asset-manifest.mjs';
 import {scanPublicArtifactDirectory} from './check-build-artifacts-hygiene.mjs';
+import {assertBrowserWasmImportContract} from './check-wasm-import-contracts.mjs';
 import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
 import {WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
@@ -122,7 +123,7 @@ async function assertFileAsset(rootPath, rootLabel, asset) {
     };
 }
 
-async function assertWasmAsset(rootPath, rootLabel, asset) {
+export async function assertWasmAsset(rootPath, rootLabel, asset) {
     const fileResult = await assertFileAsset(rootPath, rootLabel, asset);
     const wasmBytes = await readFile(fileResult.path);
     const wasmModule = new WebAssembly.Module(wasmBytes);
@@ -131,17 +132,7 @@ async function assertWasmAsset(rootPath, rootLabel, asset) {
     if (missingExports.length > 0) {
         throw new Error(`${rootLabel} asset ${asset.relativePath} is missing exports: ${missingExports.join(', ')}`);
     }
-    if (asset.imports) {
-        const imports = WebAssembly.Module.imports(wasmModule)
-            .map((entry) => `${entry.module}.${entry.name}`)
-            .sort();
-        const expected = [...asset.imports].sort();
-        if (imports.length !== expected.length || imports.some((name, index) => name !== expected[index])) {
-            throw new Error(
-                `${rootLabel} asset ${asset.relativePath} imports [${imports.join(', ')}], not exactly [${expected.join(', ')}]`,
-            );
-        }
-    }
+    assertBrowserWasmImportContract(rootPath, asset.relativePath, wasmBytes);
     if (LOWERED_WASM_RELATIVE_PATHS.has(asset.relativePath)) {
         const bulk = countWasmBulkMemory(wasmBytes);
         if (bulk.copy + bulk.fill > 0) {

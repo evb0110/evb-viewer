@@ -182,16 +182,22 @@ async function shaOfWasm(name: string) {
 }
 
 async function checkQpdf(path: string) {
-    const check = await runDesktopQpdfWasm(['--check', path], {
-        allowedExitCodes: [0, 3],
-        commandLabel: 'qpdf(browser-lossless-check)',
-    });
+    const check = await runDesktopQpdfWasm(
+        {command: 'check', inputPath: path},
+        {
+            allowedExitCodes: [0, 3],
+            commandLabel: 'qpdf(browser-lossless-check)',
+        },
+    );
     expect(check.exitCode, check.stderr).toBe(0);
     expect(check.stdout).toContain('No syntax or stream encoding errors found');
-    const pages = await runDesktopQpdfWasm(['--show-npages', path], {
-        allowedExitCodes: [0],
-        commandLabel: 'qpdf(browser-lossless-npages)',
-    });
+    const pages = await runDesktopQpdfWasm(
+        {command: 'page-count', inputPath: path},
+        {
+            allowedExitCodes: [0],
+            commandLabel: 'qpdf(browser-lossless-npages)',
+        },
+    );
     expect(pages.stdout).toBe('1\n');
 }
 
@@ -273,10 +279,10 @@ describe('P3-07c Lossless Scan Cleanup in Chromium', () => {
             await handle.close();
         }
         await checkQpdf(file);
-        const {stdout: json} = await runDesktopQpdfWasm(['--json', '--json-key=qpdf', '--json-stream-data=none', file], {
-            allowedExitCodes: [0],
-            commandLabel: 'qpdf(browser-lossless-json)',
-        });
+        const {stdout: json} = await runDesktopQpdfWasm(
+            {command: 'inspect', inspect: {kind: 'json', key: 'qpdf', inputPath: file}},
+            {allowedExitCodes: [0], commandLabel: 'qpdf(browser-lossless-json)'},
+        );
         const stamp = JSON.parse(json).qpdf[1];
         const info = Object.values(stamp)
             .map((entry) => (entry as {value?: Record<string, string>}).value?.['/EVBScanCleanup'])

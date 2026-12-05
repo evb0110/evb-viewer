@@ -253,7 +253,7 @@ const PDF_DOCUMENT_OPTIONS = {mimeType: 'application/pdf', saveKind: 'pdf'} as c
 
 /**
  * Combines the stored images at `paths` into the new stored document `fileName` with the file-backed engine,
- * which reads each image where it is stored and writes the PDF straight into the document's revision file, so
+ * which reads each image where it is stored and writes a scratch file the store promotes to a revision, so
  * neither their total nor the PDF is bounded by one wasm32 request. Null when this browser cannot (a store
  * without files, or no file-backed engine); the caller then combines them in memory.
  */
@@ -295,7 +295,7 @@ async function combineImagesIntoStoredDocument(
                 }
                 return undefined;
             },
-            {imported: true},
+            {imported: true, combineScratch: true},
         );
         return ref;
     } catch (error) {

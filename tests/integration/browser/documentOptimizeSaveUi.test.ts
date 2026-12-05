@@ -529,10 +529,13 @@ describe('browser document lifecycle UI', () => {
             expect(Buffer.from(await readOriginal())).toEqual(originalAfterDirtySave);
             const savedPath = resolve(outputDirectory, 'optimized.pdf');
             writeFileSync(savedPath, savedBytes);
-            const check = await runDesktopQpdfWasm(['--check', savedPath], {
-                allowedExitCodes: [0, 3],
-                commandLabel: 'qpdf(browser-optimize-check)',
-            });
+            const check = await runDesktopQpdfWasm(
+                {command: 'check', inputPath: savedPath},
+                {
+                    allowedExitCodes: [0, 3],
+                    commandLabel: 'qpdf(browser-optimize-check)',
+                },
+            );
             expect([0, 3], check.stderr).toContain(check.exitCode);
             const savedPdf = await PDFDocument.load(savedBytes);
             expect(savedPdf.getPage(0).getSize()).toEqual({
@@ -843,10 +846,13 @@ describe('browser document lifecycle UI', () => {
             expect(saved.toString('latin1')).toMatch(/\/Linearized\s/u);
             expect(saved.length).toBeLessThan(await page.evaluate(() => Number(Reflect.get(window, '__qp2FrontierSize'))));
             expect(await page.evaluate(() => Reflect.get(window, '__qp2HasStage'))).toBe(true);
-            const check = await runDesktopQpdfWasm(['--check', savedPath], {
-                allowedExitCodes: [0],
-                commandLabel: 'qpdf(browser-saveas-check)',
-            });
+            const check = await runDesktopQpdfWasm(
+                {command: 'check', inputPath: savedPath},
+                {
+                    allowedExitCodes: [0],
+                    commandLabel: 'qpdf(browser-saveas-check)',
+                },
+            );
             expect(check.exitCode, check.stderr).toBe(0);
             const reopened = await PDFDocument.load(saved);
             expect(reopened.getPageCount()).toBe(1);

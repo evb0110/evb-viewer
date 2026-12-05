@@ -11,6 +11,9 @@ inputs:
   install-dependencies:
     description: Run scripts/ci-install-dependencies.mjs --frozen-lockfile and verify the Electron install.
     default: 'true'
+  bundled-tessdata:
+    description: Runtime models and generated resource configuration are staged after install.
+    default: 'false'
   rust-targets:
     description: Space-separated rustup targets to add.
     default: ''
@@ -29,10 +32,14 @@ runs:
   steps:
     - name: Setup shared CI environment
       uses: ./.github/actions/setup-ci-env
+      env:
+        EVB_RELEASE_BUNDLED_TESSDATA: ${{ inputs.bundled-tessdata == 'true' && '1' || '' }}
+        EVB_BUILD_ARTIFACTS_PREPARED: ${{ inputs.bundled-tessdata == 'true' && '1' || '' }}
       with:
         node-version: ${{ inputs.node-version }}
         install-dependencies: ${{ inputs.install-dependencies }}
         electron: 'true'
+        runtime-data-cache: ${{ inputs.bundled-tessdata != 'true' }}
 
     - name: Install Rust targets
       if: inputs.rust-targets != ''

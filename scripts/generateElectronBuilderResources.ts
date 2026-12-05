@@ -19,6 +19,7 @@ export interface IElectronBuilderResourcePlan {
 
 export interface IGenerateElectronBuilderResourcesOptions {
     projectRoot?: string;
+    bundledTessdataOnly?: boolean;
 }
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -80,8 +81,8 @@ export function renderElectronBuilderResources(
     );
 }
 
-async function assertOcrRegistryMatchesResources(root: string) {
-    const registryCodes: string[] = [...OCR_MODEL_CODES].sort();
+async function assertOcrRegistryMatchesResources(root: string, bundledOnly: boolean) {
+    const registryCodes: TOcrModelCode[] = [...(bundledOnly ? BUNDLED_OCR_LANGUAGE_CODES : OCR_MODEL_CODES)].sort();
     const tessdataDirectory = path.join(root, tessdataRelativePath);
     const tessdataCodes = (await readdir(tessdataDirectory, {withFileTypes: true}))
         .filter((entry) => entry.isFile() && entry.name.endsWith('.traineddata'))
@@ -89,7 +90,7 @@ async function assertOcrRegistryMatchesResources(root: string) {
         .sort();
     const bundledCodes = [...BUNDLED_OCR_LANGUAGE_CODES].sort();
     const missingModels = registryCodes.filter((code) => !tessdataCodes.includes(code));
-    const unregisteredModels = tessdataCodes.filter((code) => !registryCodes.includes(code));
+    const unregisteredModels = tessdataCodes.filter((code) => !OCR_MODEL_CODES.some((registered) => registered === code));
     const invalidBundledModels = bundledCodes.filter((code) => !tessdataCodes.includes(code));
 
     if (missingModels.length > 0 || unregisteredModels.length > 0 || invalidBundledModels.length > 0) {
@@ -105,7 +106,7 @@ async function assertOcrRegistryMatchesResources(root: string) {
 
     // Tesseract silently reads without a sub-language its model's config names but cannot find.
     const unlisted: string[] = [];
-    for (const code of registryCodes as TOcrModelCode[]) {
+    for (const code of registryCodes) {
         const config = readTraineddataComponent(await readFile(path.join(tessdataDirectory, `${code}.traineddata`)), TRAINEDDATA_CONFIG);
         const named = new TextDecoder().decode(config ?? new Uint8Array()).match(/^tessedit_load_sublangs\s+(\S+)/mu)?.[1] ?? '';
         if (named !== (OCR_MODEL_SUBLANGUAGES[code] ?? []).map((entry) => entry.replace(/^~/u, '')).join('+')) {
@@ -121,7 +122,7 @@ export async function createElectronBuilderResourcePlan(
     options: IGenerateElectronBuilderResourcesOptions = {},
 ): Promise<IElectronBuilderResourcePlan> {
     const root = options.projectRoot ?? projectRoot;
-    await assertOcrRegistryMatchesResources(root);
+    await assertOcrRegistryMatchesResources(root, options.bundledTessdataOnly ?? false);
     return {
         content: renderElectronBuilderResources(),
         relativePath: generatedRelativePath,
@@ -130,7 +131,7 @@ export async function createElectronBuilderResourcePlan(
 
 export async function generateElectronBuilderResources(options: IGenerateElectronBuilderResourcesOptions = {}) {
     const root = options.projectRoot ?? projectRoot;
-    const plan = await createElectronBuilderResourcePlan({projectRoot: root});
+    const plan = await createElectronBuilderResourcePlan(options);
     return writeGeneratedFileIfChanged(path.join(root, plan.relativePath), plan.content);
 }
 

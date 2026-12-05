@@ -19,4 +19,5 @@ const REQUIRED_WEB_FILE_ASSETS = [
 
 export const REQUIRED_WEB_OUTPUT_CONTRACTS = ['electron/index.html'];
 
-export const REQUIRED_WEB_DEPLOY_ASSETS = [...REQUIRED_WEB_WASM_ASSETS, ...REQUIRED_WEB_FILE_ASSETS];
+// Check that the glue files exist before validating them against their WASM partners.
+export const REQUIRED_WEB_DEPLOY_ASSETS = [...REQUIRED_WEB_FILE_ASSETS, ...REQUIRED_WEB_WASM_ASSETS];

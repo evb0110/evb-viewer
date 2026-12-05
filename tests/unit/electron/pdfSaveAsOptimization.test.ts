@@ -1,3 +1,4 @@
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync} from 'fs';
 import {chmod, copyFile, stat, unlink, writeFile} from 'fs/promises';
@@ -22,7 +23,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (args: string[], options?: unknown) => mocks.runNativeToolCommand('/native/qpdf', args, options),
+    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runNativeToolCommand('/native/qpdf', command, options),
 }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -98,7 +99,7 @@ describe('pdfSaveAsOptimization', () => {
 
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            ['--linearize', '--stream-data=preserve', '--object-streams=generate', tempPath, optimizedPath],
+            {command: 'lossless-rewrite', inputPath: tempPath, outputPath: optimizedPath},
             expect.objectContaining({commandLabel: 'qpdf(save-as-optimize)'}),
         );
         expect(mocks.validatePdfFile).toHaveBeenCalledWith(optimizedPath, {});
@@ -160,7 +161,7 @@ describe('pdfSaveAsOptimization', () => {
 
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            expect.arrayContaining(['--linearize']),
+            expect.objectContaining({command: 'lossless-rewrite'}),
             expect.objectContaining({commandLabel: 'qpdf(save-optimize-large)'}),
         );
         expect(readFileSyncUtf8(tempPath)).toBe('linearized-pdf');
@@ -197,7 +198,7 @@ describe('pdfSaveAsOptimization', () => {
         await expect(optimizePdfForSaveAs(tempPath, {optimizeLossless: true})).resolves.toMatchObject({isValid: true});
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            expect.arrayContaining(['--linearize']),
+            expect.objectContaining({command: 'lossless-rewrite'}),
             expect.objectContaining({commandLabel: 'qpdf(save-as-optimize)'}),
         );
     });
@@ -216,7 +217,7 @@ describe('pdfSaveAsOptimization', () => {
 
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            ['--linearize', '--stream-data=preserve', '--object-streams=generate', sourcePath, optimizedPath],
+            {command: 'lossless-rewrite', inputPath: sourcePath, outputPath: optimizedPath},
             expect.objectContaining({commandLabel: 'qpdf(save-as-optimize)'}),
         );
         expect(mocks.atomicReplace).toHaveBeenCalledWith(optimizedPath, outputPath);
@@ -238,7 +239,7 @@ describe('pdfSaveAsOptimization', () => {
         expect(mocks.analyzePdfConformanceFile).not.toHaveBeenCalled();
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            expect.arrayContaining(['--linearize']),
+            expect.objectContaining({command: 'lossless-rewrite'}),
             expect.objectContaining({commandLabel: 'qpdf(generated-pdf-optimize)'}),
         );
         expect(readFileSyncUtf8(tempPath)).toBe('linearized-pdf');
@@ -285,35 +286,33 @@ describe('pdfSaveAsOptimization', () => {
         const sourcePath = join(tempRoot, 'image-pass.pdf');
         const outputPath = join(tempRoot, 'compacted.pdf');
         writeFileSync(sourcePath, 'appended-image-revision');
-        mocks.runNativeToolCommand.mockImplementation(async (_tool: string, args: string[]) => {
-            await writeFile(args.at(-1)!, 'compacted');
+        mocks.runNativeToolCommand.mockImplementation(async (_tool: string, command: TQpdfCommand) => {
+            if (!('outputPath' in command)) {
+                throw new Error(`Unexpected command: ${command.command}`);
+            }
+            await writeFile(command.outputPath, 'compacted');
         });
         const {optimizePdfForSaveAs, rewritePdfForOptimize} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
         await rewritePdfForOptimize(sourcePath, outputPath, {compressStreams: true, linearize: true});
         expect(mocks.runNativeToolCommand).toHaveBeenLastCalledWith(
             '/native/qpdf',
-            [
-                '--stream-data=compress',
-                '--recompress-flate',
-                '--compression-level=9',
-                '--object-streams=generate',
-                '--linearize',
-                sourcePath,
+            {
+                command: 'optimize-rewrite',
+                inputPath: sourcePath,
                 outputPath,
-            ],
+                optimize: {compressStreams: true, linearize: true},
+            },
             expect.objectContaining({commandLabel: 'qpdf(pdf-optimize-final)'}),
         );
         expect(readFileSyncUtf8(outputPath)).toBe('compacted');
 
         await optimizePdfForSaveAs(sourcePath, {optimizeLossless: true});
-        expect(mocks.runNativeToolCommand.mock.lastCall?.[1]).toEqual([
-            '--linearize',
-            '--stream-data=preserve',
-            '--object-streams=generate',
-            sourcePath,
-            `${sourcePath}.optimized`,
-        ]);
+        expect(mocks.runNativeToolCommand.mock.lastCall?.[1]).toEqual({
+            command: 'lossless-rewrite',
+            inputPath: sourcePath,
+            outputPath: `${sourcePath}.optimized`,
+        });
     });
 
     it('fails an Optimize rewrite that qpdf refuses instead of keeping the uncompacted revision', async () => {

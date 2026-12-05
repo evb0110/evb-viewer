@@ -8,7 +8,7 @@ import {computed, ref, shallowRef} from 'vue';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {getQpdfConformanceRepairArgs, getQpdfRewriteArgs, isQpdfSuccessExitCode, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
+import {isQpdfSuccessExitCode, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
@@ -299,11 +299,11 @@ async function installRealBrowserEngineWorkers(scratchDir: string) {
                         const inPath = join(scratchDir, `qpdf-in-${randomUUID()}.pdf`);
                         const outPath = join(scratchDir, `qpdf-out-${randomUUID()}.pdf`);
                         await writeFile(inPath, bytes);
-                        const args =
-                            command === 'conformance-repair'
-                                ? getQpdfConformanceRepairArgs(inPath, outPath)
-                                : getQpdfRewriteArgs(inPath, outPath);
-                        const run = await runDesktopQpdfWasm(args, {
+                        const run = await runDesktopQpdfWasm({
+                            command: command === 'conformance-repair' ? 'conformance-repair' : 'rewrite',
+                            inputPath: inPath,
+                            outputPath: outPath,
+                        }, {
                             timeoutMs: TIMEOUT_MS,
                             allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                             commandLabel: `qpdf(${command})`,
@@ -419,7 +419,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             await writeFile(unsignedDamagedPath, unsignedDamagedBytes);
 
             // Encrypt the signed healthy fixture using real evb-qpdf.wasm.
-            await runDesktopQpdfWasm(['--encrypt', 'userpass', 'ownerpass', '256', '--', signedHealthyPath, signedEncryptedPath], {
+            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: 'userpass', ownerPassword: 'ownerpass', revision: 6, inputPath: signedHealthyPath, outputPath: signedEncryptedPath}, {
                 timeoutMs: TIMEOUT_MS,
                 allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                 commandLabel: 'qpdf(test-encrypt-signed)',
@@ -590,7 +590,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             const signedHealthyPath = join(tempRoot, 'browser-signed-healthy.pdf');
             const signedEncryptedPath = join(tempRoot, 'browser-signed-encrypted.pdf');
             await writeFile(signedHealthyPath, signedHealthyBytes);
-            await runDesktopQpdfWasm(['--encrypt', 'userpass', 'ownerpass', '256', '--', signedHealthyPath, signedEncryptedPath], {
+            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: 'userpass', ownerPassword: 'ownerpass', revision: 6, inputPath: signedHealthyPath, outputPath: signedEncryptedPath}, {
                 timeoutMs: TIMEOUT_MS,
                 allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                 commandLabel: 'qpdf(test-browser-encrypt-signed)',

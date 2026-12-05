@@ -1,3 +1,4 @@
+import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {createHash} from 'node:crypto';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import path from 'node:path';
@@ -5,6 +6,20 @@ import path from 'node:path';
 const NATIVE_TOOL_CRATES = ['pdf-image-combine', 'pdf-page-ops', 'scan-cleanup'];
 
 const WORKSPACE_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
+
+const CODEC_CRATE = 'evb-image-codecs';
+const WASM_CODEC_ARCHIVES = [
+    {
+        directory: 'src/jpeg_wasm',
+        archive: 'libevb_jpeg.a',
+        script: 'scripts/build-libjpeg-wasm32.sh',
+    },
+    {
+        directory: 'src/jpx_wasm',
+        archive: 'libevb_jpx.a',
+        script: 'scripts/build-openjpeg-wasm32.sh',
+    },
+];
 
 /** @param {string} crateName @returns {string[]} */
 export function getNativeExternalBuildInputs(crateName) {
@@ -42,6 +57,41 @@ function crateClosure(nativeRoot, crateName) {
     return [...closure].sort();
 }
 
+/**
+ * In the WASM target the codec crate links checked-in C archives. Check the
+ * same bytes as its Cargo build script before a cache hit can skip Cargo.
+ * @param {string} projectRoot
+ * @param {string} crateName
+ */
+export function assertWasmCodecArchivesCurrent(projectRoot, crateName) {
+    const nativeRoot = path.join(projectRoot, 'native');
+    if (!crateClosure(nativeRoot, crateName).includes(CODEC_CRATE)) {
+        return;
+    }
+    const codecRoot = path.join(nativeRoot, CODEC_CRATE);
+    for (const {directory, archive, script} of WASM_CODEC_ARCHIVES) {
+        const receiptPath = `${directory}/SOURCE.json`;
+        const archivePath = `${directory}/${archive}`;
+        const recipePath = `../../${script}`;
+        try {
+            const {inputs, archive: archives} = JSON.parse(readFileSync(path.join(codecRoot, receiptPath), 'utf8'));
+            if (!inputs?.[recipePath] || !archives?.[archivePath]) {
+                throw new Error(`${receiptPath} must record ${script} and ${archivePath}`);
+            }
+            for (const [file, expected] of [...Object.entries(inputs), ...Object.entries(archives)]) {
+                const actual = createHash('sha256')
+                    .update(readFileSync(path.join(codecRoot, file)))
+                    .digest('hex');
+                if (actual !== expected) {
+                    throw new Error(`${file} differs from its archive's receipt`);
+                }
+            }
+        } catch (error) {
+            throw new Error(`Stale WASM codec archive ${archivePath}: ${getCliErrorMessage(error)}. Run ${script}.`, {cause: error});
+        }
+    }
+}
+
 /** @param {string} directory @returns {string[]} */
 function listFiles(directory) {
     return readdirSync(directory, {
@@ -55,18 +105,18 @@ function listFiles(directory) {
 /**
  * Hash of the sources one native tool is compiled from: the workspace manifests
  * and the manifest, build script and `src/` of every workspace crate it links.
- * `build-native-tool.mjs` compiles it into the binary and `build-electron.mjs`
- * embeds it in the app, which compares the two before first use. The browser
- * WASM builds reuse it to decide whether `public/wasm` is current.
+ * The codec archives and receipts are in the codec crate's `src/` tree.
  *
  * @param {string} projectRoot
  * @param {string} crateName
+ * @param {{wasm?: boolean}} [options]
  * @returns {string}
  */
-export function computeNativeBuildId(projectRoot, crateName) {
+function hashNativeBuildInputs(projectRoot, crateName, {wasm = false} = {}) {
     const nativeRoot = path.join(projectRoot, 'native');
+    const closure = crateClosure(nativeRoot, crateName);
     const files = WORKSPACE_FILES.map((name) => path.join(nativeRoot, name));
-    for (const name of crateClosure(nativeRoot, crateName)) {
+    for (const name of closure) {
         files.push(path.join(nativeRoot, name, 'Cargo.toml'), ...listFiles(path.join(nativeRoot, name, 'src')));
         const buildScript = path.join(nativeRoot, name, 'build.rs');
         if (existsSync(buildScript)) {
@@ -76,13 +126,34 @@ export function computeNativeBuildId(projectRoot, crateName) {
     for (const input of getNativeExternalBuildInputs(crateName)) {
         files.push(path.join(projectRoot, input));
     }
+    if (wasm && closure.includes(CODEC_CRATE)) {
+        files.push(...WASM_CODEC_ARCHIVES.map(({script}) => path.join(projectRoot, script)));
+    }
     const hash = createHash('sha256');
     for (const file of files.map((filePath) => path.relative(nativeRoot, filePath).split(path.sep).join('/')).sort()) {
         hash.update(`${file}\0`);
         hash.update(readFileSync(path.join(nativeRoot, file)));
         hash.update('\0');
     }
-    return hash.digest('hex').slice(0, 16);
+    return hash.digest('hex');
+}
+
+/**
+ * The desktop build embeds this ID into both the host app and the native tool.
+ * @param {string} projectRoot
+ * @param {string} crateName
+ */
+export function computeNativeBuildId(projectRoot, crateName) {
+    return hashNativeBuildInputs(projectRoot, crateName).slice(0, 16);
+}
+
+/**
+ * WASM source fingerprint, including external recipes for linked codec archives.
+ * @param {string} projectRoot
+ * @param {string} crateName
+ */
+export function computeNativeWasmBuildId(projectRoot, crateName) {
+    return hashNativeBuildInputs(projectRoot, crateName, {wasm: true});
 }
 
 /** Build IDs keyed by binary name, as the app embeds them. @param {string} projectRoot @returns {Record<string, string>} */

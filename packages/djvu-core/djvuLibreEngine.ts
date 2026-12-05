@@ -159,10 +159,9 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                 const mod = await Promise.race([
                     engine.factory({
                         instantiateWasm(imports, receive) {
-                            WebAssembly.instantiate(engine.module, imports).then(
-                                (created) => receive(created, engine.module),
-                                (error) => rejectInstantiate(error),
-                            );
+                            void WebAssembly.instantiate(engine.module, imports)
+                                .then((created) => receive(created, engine.module))
+                                .catch(rejectInstantiate);
                             return {};
                         },
                         print: () => {},

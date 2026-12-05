@@ -4,9 +4,8 @@ const WASM_TARGET = 'wasm32-unknown-unknown';
 const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
 
 /**
- * A deployed WASM file and the exports it must have. `imports`, where given, is the exact set of
- * `module.name` imports it may take, so a build that gains WASI or any other host import is refused.
- * @typedef {{relativePath: string, requiredExports: string[], imports?: string[]}} IRequiredWebWasmAsset
+ * A deployed WASM file and the exports it must have.
+ * @typedef {{relativePath: string, requiredExports: string[]}} IRequiredWebWasmAsset
  */
 /**
  * One WASM file built by cargo. `id` keys its recorded build identity; a crate
@@ -48,7 +47,6 @@ export const REQUIRED_WEB_WASM_ASSETS = [
             'evb_pdf_image_combine_error_ptr',
             'evb_pdf_image_combine_error_len',
         ],
-        imports: [],
     },
     // The file-backed combine desktop and the browser run: inputs read by range and the PDF written to a file
     // through its `evb_host` imports (packages/contracts/pdfImageCombineHostAbi.ts), and nothing else.
@@ -65,16 +63,6 @@ export const REQUIRED_WEB_WASM_ASSETS = [
             'evb_pdf_image_combine_output_len',
             'evb_pdf_image_combine_error_ptr',
             'evb_pdf_image_combine_error_len',
-        ],
-        imports: [
-            'evb_host.evb_host_input_close',
-            'evb_host.evb_host_input_len',
-            'evb_host.evb_host_input_open',
-            'evb_host.evb_host_input_read',
-            'evb_host.evb_host_last_error',
-            'evb_host.evb_host_progress',
-            'evb_host.evb_host_sink_write',
-            'evb_host.evb_host_sink_zero_fill',
         ],
     },
     {

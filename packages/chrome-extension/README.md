@@ -11,6 +11,8 @@ document opened from a link, without visiting the website.
 pnpm run build:chrome-extension
 ```
 
+The default build uses attested WASM from successful CI on a clean checkout. For local development, pass `--local-wasm`.
+
 This writes `dist-chrome-extension/unpacked/` and a zip of it for the Chrome Web
 Store. `--skip-app-build` repackages the last workspace build when only files in
 this package changed.

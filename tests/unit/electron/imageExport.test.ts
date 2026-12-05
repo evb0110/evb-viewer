@@ -16,6 +16,7 @@ import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from 
 import {decode as decodePng, encode as encodePng} from 'fast-png';
 import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
 import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {readBrowserRasterImageMetadata, readBrowserTiffFrameDpi} from '@app/platform/browser-api/browserRasterImageMetadata';
@@ -50,6 +51,8 @@ interface IRenderedRasterSize {
 
 const mocks = vi.hoisted(() => ({
     runCommand: vi.fn(),
+    /** The named qpdf command behind each CLI-oracle argv the qpdf mock records. */
+    qpdfCommandByArgs: new WeakMap<string[], TQpdfCommand>(),
     hostConvertImage: vi.fn(),
     openPdfRasterJob: vi.fn(),
     createPdfDerivedView: vi.fn(),
@@ -190,10 +193,17 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolComm
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
     resolveNativePageOpsPath: () => mocks.pdfPageOpsPath,
 }));
-vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    resolveDesktopQpdfPath: () => '/mock/qpdf',
-    runDesktopQpdfWasm: (args: string[], options?: unknown) => mocks.runCommand('/mock/qpdf', args, options),
-}));
+vi.mock('@electron/native-tools/qpdfWasmWorkerClient', async () => {
+    const {buildQpdfCommandArgs} = await import('@pdf-core/qpdfCommands');
+    return {
+        resolveDesktopQpdfPath: () => '/mock/qpdf',
+        runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => {
+            const args = buildQpdfCommandArgs(command, {input: (path) => path, output: 'outputPath' in command ? command.outputPath : ''});
+            mocks.qpdfCommandByArgs.set(args, command);
+            return mocks.runCommand('/mock/qpdf', args, options);
+        },
+    };
+});
 vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
     isNativePdfImageCombineDisabled: () => mocks.nativeImageCombinePath === null,
 }));
@@ -357,7 +367,7 @@ function readRollbackOutcome(failure: unknown) {
     return errors.find((error): error is Error => error instanceof Error && error.name === 'ImageExportRollbackError')?.message;
 }
 
-await Promise.allSettled([realQpdfWasm.runDesktopQpdfWasm(['--version'])]);
+await Promise.allSettled([realQpdfWasm.runDesktopQpdfWasm({command: 'inspect', inspect: {kind: 'version'}})]);
 
 function computePdftoppmRasterSize(args: string[]): IRenderedRasterSize {
     const scaleToIndex = args.indexOf('-scale-to');
@@ -1959,7 +1969,7 @@ describe('image export', () => {
                     return result;
                 }
                 if (command === '/mock/qpdf') {
-                    const result = await realQpdfWasm.runDesktopQpdfWasm(args, {
+                    const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!, {
                         ...(options?.signal === undefined ? {} : {signal: options.signal}),
                     });
                     options?.onStdout?.(result.stdout);
@@ -2224,7 +2234,7 @@ describe('image export', () => {
                     return result;
                 }
                 if (command === '/mock/qpdf') {
-                    const result = await realQpdfWasm.runDesktopQpdfWasm(args, {
+                    const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!, {
                         ...(options?.signal === undefined ? {} : {signal: options.signal}),
                     });
                     options?.onStdout?.(result.stdout);
@@ -3434,16 +3444,15 @@ describe('image export', () => {
         let subsetVerified = false;
         mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: unknown) => {
             if (command === '/mock/qpdf' && args.includes('--pages')) {
-                const result = await realQpdfWasm.runDesktopQpdfWasm(args);
+                const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!);
                 const subset = args.at(-1)!;
                 expect((await realPdfLib.PDFDocument.load(await readFile(subset))).getPageCount()).toBe(1);
-                const pages = await realQpdfWasm.runDesktopQpdfWasm(['--show-pages', subset]);
+                const pages = await realQpdfWasm.runDesktopQpdfWasm({command: 'inspect', inspect: {kind: 'pages', inputPath: subset}});
                 const content = /content:\s+(\d+) (\d+) R/u.exec(pages.stdout)!;
-                const stream = await realQpdfWasm.runDesktopQpdfWasm([
-                    `--show-object=${content[1]},${content[2]}`,
-                    '--filtered-stream-data',
-                    subset,
-                ]);
+                const stream = await realQpdfWasm.runDesktopQpdfWasm({
+                    command: 'inspect',
+                    inspect: {kind: 'object', inputPath: subset, objectNumber: content[1]!, generation: content[2]!, stream: 'filtered'},
+                });
                 expect(stream.stdout.toUpperCase()).toContain(Buffer.from('EXACT_EXPORT_SENTINEL').toString('hex').toUpperCase());
                 subsetVerified = true;
                 return result;

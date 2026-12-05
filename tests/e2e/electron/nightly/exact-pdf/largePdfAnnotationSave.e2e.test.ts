@@ -795,10 +795,13 @@ function expectPdfRectClose(actual: readonly number[], expected: readonly number
 }
 
 async function qpdfPageCount(filePath: string) {
-    const {stdout} = await runDesktopQpdfWasm(['--show-npages', filePath], {
-        timeoutMs: 120_000,
-        commandLabel: 'qpdf(e2e-large-page-count)',
-    });
+    const {stdout} = await runDesktopQpdfWasm(
+        {command: 'page-count', inputPath: filePath},
+        {
+            timeoutMs: 120_000,
+            commandLabel: 'qpdf(e2e-large-page-count)',
+        },
+    );
     const pageCount = Number.parseInt(stdout.trim(), 10);
     if (!Number.isSafeInteger(pageCount) || pageCount < 1) {
         throw new Error(`qpdf returned an invalid page count: ${JSON.stringify(stdout)}`);
@@ -902,10 +905,21 @@ async function createImportedTextPopupFixture(
 }
 
 async function combineImportedTextPopupWithExactFixture(onePageFixturePath: string, exactFixturePath: string, outputPath: string) {
-    await runDesktopQpdfWasm([onePageFixturePath, '--pages', '.', '1', exactFixturePath, '2-z', '--', outputPath], {
-        timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-        commandLabel: 'qpdf(e2e-large-combine-popup)',
-    });
+    await runDesktopQpdfWasm(
+        {
+            command: 'assemble-pages',
+            primaryInputPath: onePageFixturePath,
+            pages: [
+                {source: 'primary', range: '1'},
+                {source: 'file', inputPath: exactFixturePath, range: '2-z'},
+            ],
+            outputPath,
+        },
+        {
+            timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
+            commandLabel: 'qpdf(e2e-large-combine-popup)',
+        },
+    );
 }
 
 async function inspectImportedTextPopupStructure(
@@ -918,10 +932,13 @@ async function inspectImportedTextPopupStructure(
         popupInPageAnnots?: boolean;
     } = {},
 ) {
-    const {stdout: pagesOutput} = await runDesktopQpdfWasm(['--show-pages', filePath], {
-        timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-        commandLabel: 'qpdf(e2e-large-show-pages)',
-    });
+    const {stdout: pagesOutput} = await runDesktopQpdfWasm(
+        {command: 'inspect', inspect: {kind: 'pages', inputPath: filePath}},
+        {
+            timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
+            commandLabel: 'qpdf(e2e-large-show-pages)',
+        },
+    );
     const pageRefMatch = pagesOutput.match(/^page 1: (\d+) (\d+) R$/mu);
     if (!pageRefMatch) {
         throw new Error(`qpdf did not report the first page object for ${filePath}`);

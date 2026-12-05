@@ -19,6 +19,7 @@ type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move' | 'copy'> &
         probe(): Promise<boolean>;
         open(path: string): Promise<number>;
         witnessBlob(blob: Blob): Promise<string>;
+        finishCombineScratch(path: string, output?: string, waitForRelease?: boolean): Promise<void>;
         appendPdfMutations(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest): Promise<unknown>;
     };
 
@@ -83,9 +84,9 @@ function file(id: number) {
     return handle;
 }
 
-async function openHandle(path: string) {
+async function openHandle(path: string, create = true) {
     const {dirs, name} = split(path);
-    const fileHandle = await (await directory(dirs, true)).getFileHandle(name, {create: true});
+    const fileHandle = await (await directory(dirs, create)).getFileHandle(name, {create});
     return fileHandle.createSyncAccessHandle();
 }
 
@@ -110,18 +111,25 @@ async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>) {
     }
 }
 
-async function* storeChunks(from: string) {
+async function* storeChunks(from: string, length?: number) {
     // The core may copy a file it holds open, such as a forked document's current revision, once no append writes to it.
     const openId = openPaths.get(from);
     if (openId !== undefined) {
         await quiescent(openId);
     }
-    const source = openId === undefined ? await openHandle(from) : file(openId);
+    const source = openId === undefined ? await openHandle(from, false) : file(openId);
     try {
-        const size = source.getSize();
+        const physicalSize = source.getSize();
+        const size = length ?? physicalSize;
+        if (size > physicalSize) {
+            throw new DOMException(`Cannot copy ${size} bytes from a ${physicalSize}-byte file`, 'NotReadableError');
+        }
         for (let offset = 0; offset < size; offset += COPY_BYTES) {
             const chunk = new Uint8Array(Math.min(COPY_BYTES, size - offset));
-            source.read(chunk, {at: offset});
+            const read = source.read(chunk, {at: offset});
+            if (read !== chunk.byteLength) {
+                throw new DOMException(`Read ${read} of ${chunk.byteLength} bytes at ${offset}`, 'NotReadableError');
+            }
             yield chunk;
         }
     } finally {
@@ -173,12 +181,11 @@ function isHeld(error: unknown) {
     return error instanceof DOMException && (error.name === 'NoModificationAllowedError' || error.name === 'InvalidModificationError');
 }
 
-async function remove(path: string) {
-    const {dirs, name} = split(path);
+async function retryRemoval(removeEntry: () => Promise<void>) {
     const deadline = Date.now() + REMOVE_LOCKED_WAIT_MS;
     for (;;) {
         try {
-            await (await directory(dirs, false)).removeEntry(name, {recursive: true});
+            await removeEntry();
             return;
         } catch (error) {
             if (isMissing(error)) {
@@ -189,6 +196,36 @@ async function remove(path: string) {
             }
         }
         await new Promise((resolve) => setTimeout(resolve, REMOVE_RETRY_MS));
+    }
+}
+
+function remove(path: string) {
+    const {dirs, name} = split(path);
+    return retryRemoval(async () => (await directory(dirs, false)).removeEntry(name, {recursive: true}));
+}
+
+async function finishCombineScratch(path: string, output?: string, waitForRelease = false) {
+    const {dirs, name} = split(path);
+    const finish = async () => {
+        const dir = await directory(dirs, false);
+        const file = await dir.getFileHandle(name);
+        // A stopped writer may still own the entry even after Worker.terminate() returned.
+        const handle = await file.createSyncAccessHandle();
+        handle.close();
+        if (output === undefined) {
+            await dir.removeEntry(name);
+        } else {
+            const target = split(output);
+            await (file as FileSystemFileHandle & {move(dir: FileSystemDirectoryHandle, name: string): Promise<void>}).move(
+                await directory(target.dirs, false),
+                target.name,
+            );
+        }
+    };
+    if (waitForRelease) {
+        await retryRemoval(finish);
+    } else {
+        await finish();
     }
 }
 
@@ -207,8 +244,14 @@ async function appendToFile(id: number, base: number, request: IPdfAppendRequest
 
 const operations = {
     async probe(): Promise<boolean> {
-        await writeAtomic('probe/probe.bin', new Uint8Array([1]));
-        await remove('probe');
+        const path = `probe-${crypto.randomUUID()}`;
+        try {
+            await writeAtomic(`${path}/probe.bin`, new Uint8Array([1]));
+        } catch (error) {
+            await remove(path).catch(() => undefined);
+            throw error;
+        }
+        await remove(path);
         return true;
     },
     async list(dir: string) {
@@ -322,6 +365,13 @@ const operations = {
         }
     },
     copyIn: (source: Blob | string, path: string) => writeNew(path, typeof source === 'string' ? storeChunks(source) : blobChunks(source)),
+    async copyPrefix(from: string, to: string, length: number) {
+        if (!Number.isSafeInteger(length) || length < 0) {
+            throw new Error(`Invalid copy length: ${length}`);
+        }
+        await writeNew(to, storeChunks(from, length));
+    },
+    finishCombineScratch,
     remove,
 } satisfies TOpfsOperationsContract;
 
@@ -372,6 +422,10 @@ function invokeOperation(request: TOpfsRequest): unknown {
             return operations.close(...request.args);
         case 'copyIn':
             return operations.copyIn(...request.args);
+        case 'copyPrefix':
+            return operations.copyPrefix(...request.args);
+        case 'finishCombineScratch':
+            return operations.finishCombineScratch(...request.args);
         case 'remove':
             return operations.remove(...request.args);
         default:

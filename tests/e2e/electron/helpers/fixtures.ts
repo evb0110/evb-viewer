@@ -34,6 +34,7 @@ import {getE2ERunId} from '@scripts/electron-run/electronRunRunId';
 import {getCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
 import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {MAX_EAGER_PDF_CONFORMANCE_BYTES} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
@@ -2006,7 +2007,7 @@ export async function readPdfAnnotationSummary(filePath: string): Promise<IPdfAn
 
 async function runQpdf(
     filePath: string,
-    args: string[],
+    command: TQpdfCommand,
     operation: string,
     limits: {
         maxStderrBytes: number;
@@ -2014,7 +2015,7 @@ async function runQpdf(
     },
 ) {
     try {
-        return await runDesktopQpdfWasm(args, {
+        return await runDesktopQpdfWasm(command, {
             commandLabel: `qpdf ${operation}`,
             maxStderrBytes: limits.maxStderrBytes,
             maxStdoutBytes: limits.maxStdoutBytes,
@@ -2036,7 +2037,15 @@ function parseQpdfObjectRefs(value: string): IQpdfObjectRef[] {
 async function readQpdfObject(filePath: string, objectRef: IQpdfObjectRef) {
     const result = await runQpdf(
         filePath,
-        [`--show-object=${objectRef.objectNumber},${objectRef.generationNumber}`, filePath],
+        {
+            command: 'inspect',
+            inspect: {
+                kind: 'object',
+                inputPath: filePath,
+                objectNumber: String(objectRef.objectNumber),
+                generation: String(objectRef.generationNumber),
+            },
+        },
         'object read',
         {
             maxStderrBytes: 32 * 1024,
@@ -2047,7 +2056,7 @@ async function readQpdfObject(filePath: string, objectRef: IQpdfObjectRef) {
 }
 
 export async function readFreeTextObjectByName(filePath: string, name: string) {
-    const pagesResult = await runQpdf(filePath, ['--show-pages', filePath], 'page listing', {
+    const pagesResult = await runQpdf(filePath, {command: 'inspect', inspect: {kind: 'pages', inputPath: filePath}}, 'page listing', {
         maxStderrBytes: 32 * 1024,
         maxStdoutBytes: 1024 * 1024,
     });
@@ -2122,18 +2131,24 @@ export async function readPdfPageSnapshots(filePath: string | Uint8Array): Promi
 }
 
 export async function readPdfMetadataWithQpdf(filePath: string) {
-    await runDesktopQpdfWasm(['--check', filePath], {
-        commandLabel: 'qpdf metadata matrix check',
-        maxStderrBytes: 32 * 1024,
-        maxStdoutBytes: 32 * 1024,
-        timeoutMs: 30_000,
-    });
-    const result = await runDesktopQpdfWasm(['--json', filePath], {
-        commandLabel: 'qpdf metadata matrix JSON',
-        maxStderrBytes: 64 * 1024,
-        maxStdoutBytes: 512 * 1024,
-        timeoutMs: 30_000,
-    });
+    await runDesktopQpdfWasm(
+        {command: 'check', inputPath: filePath},
+        {
+            commandLabel: 'qpdf metadata matrix check',
+            maxStderrBytes: 32 * 1024,
+            maxStdoutBytes: 32 * 1024,
+            timeoutMs: 30_000,
+        },
+    );
+    const result = await runDesktopQpdfWasm(
+        {command: 'inspect', inspect: {kind: 'json', inputPath: filePath}},
+        {
+            commandLabel: 'qpdf metadata matrix JSON',
+            maxStderrBytes: 64 * 1024,
+            maxStdoutBytes: 512 * 1024,
+            timeoutMs: 30_000,
+        },
+    );
     interface IQpdfMetadataOutline {
         title?: string;
         dest?: Array<number | string | null>;

@@ -809,7 +809,7 @@ async function desktopInkCalibration(bytes: Uint8Array, pageCount: number) {
         pdfPageOpsBinary: join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
         pdfImageCombineBinary: combineWasm,
         combineImagesToPdf: async (input) => {
-            getSharedPdfImageCombineHostWasmRunner(combineWasm).combineImagesToFile({
+            (await getSharedPdfImageCombineHostWasmRunner(combineWasm)).combineImagesToFile({
                 inputPaths: input.inputPaths,
                 outputPath: input.outputPath,
                 defaultDpi: input.dpi,

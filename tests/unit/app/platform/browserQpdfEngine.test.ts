@@ -258,6 +258,13 @@ async function readMarkedPages(bytes: Uint8Array) {
     };
 }
 
+type TTestQpdfFactory = (options: {
+    instantiateWasm: (
+        imports: WebAssembly.Imports,
+        receive: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void,
+    ) => object;
+}) => Promise<unknown>;
+
 interface IPostedReply {
     id: number;
     ok: boolean;
@@ -274,9 +281,12 @@ describe('browser qpdf engine worker', () => {
         vi.doUnmock('https://viewer.test/wasm/evb-qpdf.mjs');
     });
 
-    async function startEngine() {
+    async function startEngine(wrapFactory?: (factory: TTestQpdfFactory) => TTestQpdfFactory) {
         vi.resetModules();
-        vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', () => import(/* @vite-ignore */ qpdfMjsUrl));
+        vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', async () => {
+            const {default: factory} = (await import(/* @vite-ignore */ qpdfMjsUrl)) as {default: TTestQpdfFactory};
+            return {default: wrapFactory?.(factory) ?? factory};
+        });
         let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
         const posted: IPostedReply[] = [];
         const onPost: {current: ((message: IPostedReply) => void) | null} = {current: null};
@@ -310,6 +320,54 @@ describe('browser qpdf engine worker', () => {
         {source: 'secondary', firstPage: 4, lastPage: 4},
     ];
     const interleavedPages = [['/P1'], ['/S2'], ['/S3'], ['/P2'], ['/S4']].map((markers) => ({singleStream: true, markers}));
+
+    it.each(['instantiate rejection', 'receiver throw'])('reports a startup failure on a %s and runs the next request', async (mode) => {
+        const input = await createMarkedPdf('P', 2);
+        const fault = new Error(`Injected ${mode}`);
+        const seen: WebAssembly.Instance[] = [];
+        const {run} = await startEngine((realFactory) => {
+            let first = true;
+            return (options) => {
+                const throwInReceiver = first && mode === 'receiver throw';
+                first = false;
+                return realFactory({
+                    ...options,
+                    instantiateWasm(imports, receive) {
+                        return options.instantiateWasm(imports, (instance, compiled) => {
+                            seen.push(instance);
+                            if (throwInReceiver) {
+                                throw fault;
+                            }
+                            receive(instance, compiled);
+                        });
+                    },
+                });
+            };
+        });
+        const instantiate = vi.spyOn(WebAssembly, 'instantiate');
+        if (mode === 'instantiate rejection') {
+            instantiate.mockRejectedValueOnce(fault);
+        }
+
+        try {
+            // There is no client timer here. The worker must reply even while the factory stays pending.
+            expect(await run({command: 'page-count', input: input.slice()})).toMatchObject({
+                id: 1,
+                ok: false,
+                errorEnvelope: {code: 'qpdf-engine-unavailable', message: fault.message},
+            });
+            expect(await run({command: 'page-count', input: input.slice()})).toMatchObject({
+                id: 2,
+                ok: true,
+                data: {exitCode: 0, stdout: '2\n'},
+            });
+            expect(instantiate).toHaveBeenCalledTimes(2);
+            expect(seen).toHaveLength(mode === 'receiver throw' ? 2 : 1);
+            expect(new Set(seen).size).toBe(seen.length);
+        } finally {
+            instantiate.mockRestore();
+        }
+    });
 
     it('interleaves page runs of two PDFs with coalesced contents and the primary catalog, from bytes or Blobs', async () => {
         const primary = await createMarkedPdf('P', 2, {split: true, catalogMarker: 'preserved split'});

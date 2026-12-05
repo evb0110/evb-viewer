@@ -11,7 +11,7 @@ import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {getQpdfPageCountArgs, parseQpdfPageCount, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
+import {parseQpdfPageCount, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
 
 export const QPDF_TIMEOUT_MS = 2 * 60 * 1000;
 export const QPDF_OUTPUT_SUCCESS_EXIT_CODES = QPDF_SUCCESS_EXIT_CODES;
@@ -107,15 +107,18 @@ export async function getPdfPageCount(pdfPath: string, options: IPdfPageCountOpt
         // Encrypted, damaged, or non-standard PDFs fall back to qpdf below.
     }
 
-    const result = await runDesktopQpdfWasm(getQpdfPageCountArgs(pdfPath), {
-        timeoutMs: QPDF_TIMEOUT_MS,
-        allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
-        commandLabel: 'qpdf(page-count)',
-        ...(options.signal ? {signal: options.signal} : {}),
-        ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-        ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
-    });
+    const result = await runDesktopQpdfWasm(
+        {command: 'page-count', inputPath: pdfPath},
+        {
+            timeoutMs: QPDF_TIMEOUT_MS,
+            allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
+            commandLabel: 'qpdf(page-count)',
+            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+        },
+    );
     const pageCount = parseQpdfPageCount(result.stdout);
     if (pageCount === null) {
         throw new Error('Failed to read PDF page count');

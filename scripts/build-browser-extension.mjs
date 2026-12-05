@@ -14,6 +14,9 @@ import {cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rea
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import esbuild from 'esbuild';
+import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
+import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
+import {activePdfjsManifest, readActivePdfjsSnapshot} from './package-pdfjs.cjs';
 import {describeReleaseVersion} from './lib/release-version.mjs';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
@@ -59,8 +62,6 @@ const CHROME_LOCALE_BY_APP_LOCALE = {
     ru: 'ru',
 };
 const PDFJS_ASSET_MANIFEST = 'pdf/assets.json';
-const PDFJS_SNAPSHOT_ID_PATTERN = /^[a-f0-9]{64}$/u;
-const PDFJS_SNAPSHOT_PATH_PATTERN = /^pdf\/([a-f0-9]{64})(?:\/|$)/u;
 // core-js's IE8 Object.create polyfill builds a hidden iframe or ActiveX
 // document from "<script>" and "javascript:" strings. Chrome Web Store review
 // reports that as obfuscated code, so no packaged script may carry it.
@@ -86,9 +87,11 @@ function run(command, args, {cwd = projectRoot, env = process.env} = {}) {
     }
 }
 
-/** @param {string} appVersion */
-function buildWorkspace(appVersion) {
-    run(process.execPath, ['scripts/ensure-wasm-artifacts.mjs']);
+/** @param {string} appVersion @param {boolean} consumeTransfer */
+function buildWorkspace(appVersion, consumeTransfer) {
+    run(process.execPath, ['scripts/ensure-wasm-artifacts.mjs'], {
+        env: consumeTransfer ? {...process.env, EVB_CONSUME_WASM_TRANSFER: '1'} : process.env,
+    });
     run(process.execPath, ['--import', 'tsx', 'scripts/generateBuildArtifacts.ts']);
     try {
         run(process.execPath, [path.join(projectRoot, 'node_modules/nuxt/bin/nuxt.mjs'), 'generate'], {
@@ -127,26 +130,24 @@ function isPackagedName(name) {
  * @param {string} targetRoot
  */
 export function copyWorkspaceOutput(sourceRoot, targetRoot) {
-    /** @type {unknown} */
-    const snapshotIds = JSON.parse(readFileSync(path.join(sourceRoot, PDFJS_ASSET_MANIFEST), 'utf8'));
-    const currentSnapshot = Array.isArray(snapshotIds) ? snapshotIds[0] : undefined;
-    if (typeof currentSnapshot !== 'string' || !PDFJS_SNAPSHOT_ID_PATTERN.test(currentSnapshot)) {
-        throw new Error(`${PDFJS_ASSET_MANIFEST} in the workspace build names no current PDF.js snapshot`);
-    }
+    const currentSnapshot = readActivePdfjsSnapshot(sourceRoot);
+    const snapshotRoot = `pdf/${currentSnapshot}`;
     cpSync(sourceRoot, targetRoot, {
         recursive: true,
         filter: (source) => {
             const relative = path.relative(sourceRoot, source).split(path.sep).join('/');
-            const snapshot = PDFJS_SNAPSHOT_PATH_PATTERN.exec(relative)?.[1];
             return (
                 relative === '' ||
                 (isPackagedName(path.basename(source)) &&
                     !EXCLUDED_WORKSPACE_ENTRIES.has(relative) &&
-                    (snapshot === undefined || snapshot === currentSnapshot))
+                    (!relative.startsWith('pdf/') ||
+                        relative === PDFJS_ASSET_MANIFEST ||
+                        relative === snapshotRoot ||
+                        relative.startsWith(`${snapshotRoot}/`)))
             );
         },
     });
-    writeFileSync(path.join(targetRoot, PDFJS_ASSET_MANIFEST), `${JSON.stringify([currentSnapshot])}\n`);
+    writeFileSync(path.join(targetRoot, PDFJS_ASSET_MANIFEST), activePdfjsManifest(currentSnapshot));
 }
 
 /**
@@ -305,13 +306,23 @@ function directorySize(root) {
 
 async function main() {
     const version = resolveExtensionVersion();
+    const consumeTransfer = !process.argv.includes('--local-wasm');
+    if (consumeTransfer) {
+        if (spawnSync('git', ['status', '--porcelain'], {cwd: projectRoot, encoding: 'utf8'}).stdout?.trim()) {
+            throw new Error('Store extension builds require a clean checkout. Use --local-wasm for development.');
+        }
+        await promoteCiBrowserWasm(projectRoot, projectRoot);
+    }
     if (!process.argv.includes('--skip-app-build')) {
-        buildWorkspace(version.appVersion);
+        buildWorkspace(version.appVersion, consumeTransfer);
     }
     if (!existsSync(path.join(nuxtPublicRoot, 'index.html'))) {
         throw new Error(`No workspace build at ${path.relative(projectRoot, nuxtPublicRoot)}; run without --skip-app-build`);
     }
 
+    if (consumeTransfer) {
+        assertTransferredWasmOutput(projectRoot, nuxtPublicRoot);
+    }
     rmSync(outputRoot, {
         force: true,
         recursive: true,

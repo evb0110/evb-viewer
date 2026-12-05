@@ -25,7 +25,7 @@ import type {IPdfOptimizeOptions, IPdfOptimizeProgress} from '@contracts/electro
 import {createRequestId} from '@contracts/shared';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {getQpdfLosslessRewriteArgs, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
+import {QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
 import {createCliPdfjsRenderers} from '@scripts/scanCleanupCliAdapters';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
@@ -444,7 +444,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
         const originalText = await extractText(inputPath);
         expect(originalText).toContain('Uncompressed report line 39');
 
-        const legacy = await runDesktopQpdfWasm(getQpdfLosslessRewriteArgs(inputPath, legacyPath), {
+        const legacy = await runDesktopQpdfWasm({command: 'lossless-rewrite', inputPath, outputPath: legacyPath}, {
             allowedExitCodes: [...QPDF_SUCCESS_EXIT_CODES],
             commandLabel: 'qpdf(legacy-lossless-rewrite)',
         });

@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 
 const {manifest: RELEASE_TARGET_MANIFEST} = require('./release/generated-release-targets.cjs');
+const NATIVE_HELPER_ENTITLEMENTS = path.resolve(__dirname, '../build/entitlements.mac.native-helper.plist');
 const HARDENED_RUNTIME_ENTITLEMENTS = path.resolve(__dirname, '..', ...RELEASE_TARGET_MANIFEST.signing.entitlementsPathSegments);
 
 function hasDeveloperIdCredentials() {
@@ -186,7 +187,21 @@ function signTarget(targetPath, identity, options = {}) {
     execFileSync('codesign', args, {stdio: 'inherit'});
 }
 
-function signOptionsForCodeFile(filePath, identity) {
+function isNonV8NativeHelper(nativeToolsDir, filePath) {
+    const segments = path.relative(nativeToolsDir, filePath).split(path.sep);
+    if (segments.length !== 4) {
+        return false;
+    }
+    const [family, target, directory, executable] = segments;
+    return (
+        (target === 'darwin-arm64' || target === 'darwin-x64') &&
+        directory === 'bin' &&
+        ((family === 'pdf-print-dialog' && executable === 'pdf-print-dialog') ||
+            (family === 'windows-job-launcher' && executable === 'evb-windows-job-launcher'))
+    );
+}
+
+function signOptionsForCodeFile(filePath, identity, nonV8NativeHelper = false) {
     if (identity === '-') {
         return {};
     }
@@ -197,20 +212,18 @@ function signOptionsForCodeFile(filePath, identity) {
         return {};
     }
 
-    // Every Mach-O executable must enable the hardened runtime, or notarization
-    // rejects the app with "The executable does not have the hardened runtime
-    // enabled" for that file. The app's permissive entitlements (JIT, unsigned
-    // executable memory, dyld environment variables) are applied to the native
-    // tools and bundled Electron/Squirrel helper executables.
-    if (!fs.existsSync(HARDENED_RUNTIME_ENTITLEMENTS)) {
-        throw new Error(`[afterSign] Hardened-runtime entitlements not found: ${HARDENED_RUNTIME_ENTITLEMENTS}`);
+    // Notarization requires hardened runtime on executables. Embedded Electron
+    // and its utility processes retain the app's V8 entitlements.
+    const entitlements = nonV8NativeHelper ? NATIVE_HELPER_ENTITLEMENTS : HARDENED_RUNTIME_ENTITLEMENTS;
+    if (!fs.existsSync(entitlements)) {
+        throw new Error(`[afterSign] Hardened-runtime entitlements not found: ${entitlements}`);
     }
 
-    return {
-        entitlements: HARDENED_RUNTIME_ENTITLEMENTS,
-        runtime: true,
-    };
+    return {entitlements, runtime: true};
 }
+
+exports.isNonV8NativeHelper = isNonV8NativeHelper;
+exports.signOptionsForCodeFile = signOptionsForCodeFile;
 
 function resignEmbeddedAppCode(appPath, identity) {
     const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
@@ -274,7 +287,11 @@ function resignBundledNativeToolPayloads(appPath, identity) {
     }
 
     for (const executablePath of executables) {
-        signTarget(executablePath, identity, signOptionsForCodeFile(executablePath, identity));
+        signTarget(
+            executablePath,
+            identity,
+            signOptionsForCodeFile(executablePath, identity, isNonV8NativeHelper(nativeToolsDir, executablePath)),
+        );
     }
 
     for (const bundlePath of nestedBundles.sort((leftPath, rightPath) => rightPath.length - leftPath.length)) {

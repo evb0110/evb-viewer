@@ -153,9 +153,43 @@ const SCOPED_UNIT_AND_NIGHTLY_PATTERNS = Object.freeze(['tests/e2e/electron/nigh
 
 const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/**']);
 
-const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**']);
+const SHARED_WASM_TEST_FIXTURES = Object.freeze(['tests/integration/stagedWasmFixture.ts', 'tests/integration/pdfPageOpsWasmFixture.ts']);
 
-const ALL_UNIT_PROJECTS = Object.freeze(['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy']);
+const SCOPED_WASM_TEST_PATTERNS = Object.freeze(['tests/integration/wasm/**', ...SHARED_WASM_TEST_FIXTURES]);
+
+const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**', ...SHARED_WASM_TEST_FIXTURES]);
+
+const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
+    ...SCOPED_WASM_TEST_PATTERNS,
+    'native/**',
+    '.cargo/**',
+    'rust-toolchain.toml',
+    'scripts/*wasm*.mjs',
+    'scripts/build-*-wasm*.sh',
+    'scripts/native-build-id.mjs',
+    'scripts/lib/build-environment.mjs',
+    'scripts/lib/lower-wasm-bulk-memory.mjs',
+    'packages/node-runtime/**',
+    'packages/wasm-runtime/**',
+    'packages/djvu-core/**',
+    'packages/contracts/**',
+    'packages/pdf-core/qpdfCommands.ts',
+    'electron/native-tools/**',
+    'electron/image/**',
+    'electron/pdf/**',
+    'electron/features/page-ops/**',
+    'electron/features/djvu/**',
+    'electron/features/image-export/**',
+    'app/platform/browser/**/*Wasm*.ts',
+    'app/platform/browser-api/**/*Wasm*.ts',
+    'public/wasm/**',
+    'resources/wasm/**',
+    'tests/fixtures/djvu/**',
+    'tests/fixtures/electron/latin-ligatures/missale-1835-urbanus.jpg',
+    'tests/setup.ts',
+]);
+
+const ALL_UNIT_PROJECTS = Object.freeze(['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy', 'integration-wasm']);
 
 const LOCAL_PRELAND_LINUX_HOST_PATTERNS = Object.freeze([
     'app/assets/css/**',
@@ -554,6 +588,11 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
+        if (matchesAny(file, SCOPED_WASM_TEST_PATTERNS)) {
+            // The baseline unit job runs integration-wasm and pulls build_wasm in its dependency closure.
+            matched = true;
+        }
+
         if (matchesAny(file, WINDOWS_ATOMIC_WITNESS_TEST_PATTERNS)) {
             addJobs(selected, ['build_wasm', 'windows_atomic_pdf_replacement']);
             matched = true;
@@ -661,6 +700,9 @@ export function selectLocalPrelandChecks(files, options = {}) {
                 for (const project of ALL_UNIT_PROJECTS) {
                     unitProjects.add(project);
                 }
+            }
+            if (matchesAny(file, WASM_INTEGRATION_INPUT_PATTERNS)) {
+                unitProjects.add('integration-wasm');
             }
 
             if (file.startsWith('tests/integration/browser/') && file.endsWith('.test.ts') && file !== LANDING_BROWSER_ENTRY_TEST) {

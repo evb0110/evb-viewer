@@ -46,6 +46,7 @@ const vitestProjectNames = {
     unitScripts: 'unit-scripts',
     unitPolicy: 'unit-policy',
     browserIntegration: 'browser-integration',
+    integrationWasm: 'integration-wasm',
     nativeIntegration: 'native-integration',
     electronBundleStaticIntegrity: 'electron-bundle-static-integrity',
 } as const;
@@ -177,6 +178,10 @@ export const vitestProjects = [
         // share one module graph: about twice as fast as a fresh one per file.
         {autoImport: true, isolate: false},
     ),
+    createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {maxWorkers: 2}),
+    // This lane also needs external PDF oracles and the desktop build. nativePdfSearch
+    // uses dist-electron/pdf-text-worker.js; ocrRasterCutoverHiddenElectron also needs
+    // resources/tesseract/tessdata from the separately staged OCR archive.
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
         setupFiles: unitTestSetupFiles,
         fileParallelism: false,

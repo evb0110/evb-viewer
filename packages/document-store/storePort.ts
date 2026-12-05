@@ -22,6 +22,8 @@ export interface IStorePort {
     copyIn(source: TExternalSource, path: string): Promise<void>;
     /** Copies the store file `from` to a new path `to`, as `copyIn` does. */
     copy(from: string, to: string): Promise<void>;
+    /** Copies and flushes exactly `length` bytes from the start of an existing file, rejecting a short read. */
+    copyPrefix?(from: string, to: string, length: number): Promise<void>;
     /**
      * Moves `file`, which the caller wrote and gives up, to a new `path`; durable when resolved. Only a port
      * over the file system the caller writes to has it.

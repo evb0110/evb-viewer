@@ -7,7 +7,7 @@ import {findSerializableErrorEnvelope} from '@contracts/serializableError';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {getQpdfRewriteArgs, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
+import {QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
 import {isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
@@ -29,17 +29,20 @@ export async function rewritePdfWithQpdf(
         cancelGroup?: string;
     },
 ) {
-    await runDesktopQpdfWasm(getQpdfRewriteArgs(inputPath, outputPath), {
-        allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
-        commandLabel: 'qpdf(rewrite)',
-        timeoutMs: QPDF_REWRITE_TIMEOUT_MS,
-        ...(operation === undefined
-            ? {}
-            : {
-                  signal: operation.signal,
-                  ...(operation.cancelGroup === undefined ? {} : {cancelGroup: operation.cancelGroup}),
-              }),
-    });
+    await runDesktopQpdfWasm(
+        {command: 'rewrite', inputPath, outputPath},
+        {
+            allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
+            commandLabel: 'qpdf(rewrite)',
+            timeoutMs: QPDF_REWRITE_TIMEOUT_MS,
+            ...(operation === undefined
+                ? {}
+                : {
+                      signal: operation.signal,
+                      ...(operation.cancelGroup === undefined ? {} : {cancelGroup: operation.cancelGroup}),
+                  }),
+        },
+    );
 }
 
 /**

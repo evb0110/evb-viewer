@@ -9,13 +9,7 @@ import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {
-    getQpdfLosslessRewriteArgs,
-    getQpdfOptimizeRewriteArgs,
-    QPDF_SUCCESS_EXIT_CODES,
-    QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
-    shouldKeepPdfOptimizationCandidate,
-} from '@pdf-core/qpdfCommands';
+import {QPDF_SUCCESS_EXIT_CODES, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
 import {PDF_OPTIMIZE_PASS_TIMEOUT_MS} from '@pdf-core/pdfOptimization';
 import {analyzePdfConformanceFile, validatePdfFile} from '@electron/features/documents/main/pdfConformance';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
@@ -74,18 +68,21 @@ function throwIfAborted(signal?: AbortSignal) {
 }
 
 async function rewritePdfLosslessly(inputPath: string, outputPath: string, label: string, signal?: AbortSignal, cancelGroup?: string) {
-    await runDesktopQpdfWasm(getQpdfLosslessRewriteArgs(inputPath, outputPath), {
-        allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
-        commandLabel: label,
-        timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
-        ...(signal ? {signal} : {}),
-        ...(cancelGroup ? {cancelGroup} : {}),
-    });
+    await runDesktopQpdfWasm(
+        {command: 'lossless-rewrite', inputPath, outputPath},
+        {
+            allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
+            commandLabel: label,
+            timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
+            ...(signal ? {signal} : {}),
+            ...(cancelGroup ? {cancelGroup} : {}),
+        },
+    );
 }
 
 /**
  * Optimize PDF's closing structure pass: writes a compacted copy of
- * `sourcePath` to `outputPath` (`getQpdfOptimizeRewriteArgs`). Unlike the
+ * `sourcePath` to `outputPath` (qpdf `optimize-rewrite`). Unlike the
  * opportunistic Save As rewrite, it throws when qpdf fails: an image pass
  * appends a revision whose superseded objects only this rewrite drops.
  */
@@ -96,7 +93,12 @@ export async function rewritePdfForOptimize(
 ) {
     throwIfAborted(options.signal);
     await runDesktopQpdfWasm(
-        getQpdfOptimizeRewriteArgs(sourcePath, outputPath, {compressStreams: options.compressStreams, linearize: options.linearize}),
+        {
+            command: 'optimize-rewrite',
+            inputPath: sourcePath,
+            outputPath,
+            optimize: {compressStreams: options.compressStreams, linearize: options.linearize},
+        },
         {
             allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
             commandLabel: 'qpdf(pdf-optimize-final)',

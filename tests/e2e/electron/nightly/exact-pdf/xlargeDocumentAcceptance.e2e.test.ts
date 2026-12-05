@@ -623,7 +623,7 @@ async function stageFixture(sourcePath: string): Promise<IStagedFixture> {
 }
 
 async function assertQpdfCheck(pdfPath: string) {
-    await runDesktopQpdfWasm(['--check', pdfPath], {commandLabel: 'qpdf(e2e-xlarge-check)'});
+    await runDesktopQpdfWasm({command: 'check', inputPath: pdfPath}, {commandLabel: 'qpdf(e2e-xlarge-check)'});
 }
 
 async function startRendererHeartbeat(page: Page) {
@@ -1102,7 +1102,16 @@ async function readAnnotationObjectContents(
     annotation: Pick<IPdfAnnotationIndexEntry, 'generationNumber' | 'objectNumber'>,
 ) {
     const {stdout} = await runDesktopQpdfWasm(
-        [`--show-object=${annotation.objectNumber},${annotation.generationNumber}`, '--raw-stream-data', pdfPath],
+        {
+            command: 'inspect',
+            inspect: {
+                kind: 'object',
+                inputPath: pdfPath,
+                objectNumber: String(annotation.objectNumber),
+                generation: String(annotation.generationNumber),
+                stream: 'raw',
+            },
+        },
         {commandLabel: 'qpdf(e2e-xlarge-read-object)'},
     );
     return {

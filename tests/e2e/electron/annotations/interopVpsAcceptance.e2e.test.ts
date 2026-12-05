@@ -66,9 +66,19 @@ async function createGeneratedEncryptedFixture(sourcePath: string) {
     interopE2eFixtureDirectories.push(directory);
     const destination = join(directory, 'encrypted-input.pdf');
     const password = `evb-interop-${process.pid}-${Date.now()}-${randomUUID()}`;
-    await runDesktopQpdfWasm(['--encrypt', password, password, '256', '--', sourcePath, destination], {
-        commandLabel: 'qpdf(e2e-interop-encrypt)',
-    });
+    await runDesktopQpdfWasm(
+        {
+            command: 'fixture-encrypt',
+            userPassword: password,
+            ownerPassword: password,
+            revision: 6,
+            inputPath: sourcePath,
+            outputPath: destination,
+        },
+        {
+            commandLabel: 'qpdf(e2e-interop-encrypt)',
+        },
+    );
     return {
         password,
         path: destination,
