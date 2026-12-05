@@ -18,7 +18,7 @@ export default {
                 binarization: 'Binarisation : {value}',
                 normalizeIllumination: 'Éclairage : {value}',
                 readingOrder: 'Sens de lecture : {value}',
-                thickness: 'Épaisseur du texte : {value}',
+                thickness: 'Seuil N&B : {value}',
                 crop: 'Rognage : {value}',
                 matchPageSize: 'Taille de page : {value}',
                 pageAlignment: 'Alignement : {value}',
@@ -159,12 +159,13 @@ export default {
             autoDewarp: 'Corriger automatiquement la courbure de la page (expérimental)',
             autoDewarpDepth: 'Profondeur de courbure de la page',
             autoDewarpDepthAutomatic: 'Automatique',
-        },
-        thickness: {
-            control: 'Épaisseur du texte',
-            thinner: 'Plus fin',
-            default: 'Par défaut',
-            thicker: 'Plus épais',
+            bwThreshold: {
+                label: 'Seuil N&B',
+                lessInk: 'Moins d’encre',
+                moreInk: 'Plus d’encre',
+                previewUnaffected: 'Cette page utilise le mode « {mode} ». Le seuil N&B n’a aucun effet sur cette page.',
+                previewUnresolved: 'Le mode de sortie de cette page n’est pas encore déterminé.',
+            },
         },
         crop: {
             label: 'Recadrer chaque page de sortie selon son contenu',

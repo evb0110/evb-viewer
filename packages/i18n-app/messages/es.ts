@@ -18,7 +18,7 @@ export default {
                 binarization: 'Binarización: {value}',
                 normalizeIllumination: 'Iluminación: {value}',
                 readingOrder: 'Orden de lectura: {value}',
-                thickness: 'Grosor del texto: {value}',
+                thickness: 'Umbral de B/N: {value}',
                 crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamaño: {value}',
                 pageAlignment: 'Alineación: {value}',
@@ -159,12 +159,13 @@ export default {
             autoDewarp: 'Corregir automáticamente la curvatura de la página (experimental)',
             autoDewarpDepth: 'Profundidad de curvatura de la página',
             autoDewarpDepthAutomatic: 'Automática',
-        },
-        thickness: {
-            control: 'Grosor del texto',
-            thinner: 'Más fino',
-            default: 'Predeterminado',
-            thicker: 'Más grueso',
+            bwThreshold: {
+                label: 'Umbral de B/N',
+                lessInk: 'Menos tinta',
+                moreInk: 'Más tinta',
+                previewUnaffected: 'Esta página usa el modo «{mode}». El umbral de B/N no afecta a esta página.',
+                previewUnresolved: 'El modo de salida de esta página aún no está determinado.',
+            },
         },
         crop: {
             label: 'Recorta cada página de salida según su contenido',
