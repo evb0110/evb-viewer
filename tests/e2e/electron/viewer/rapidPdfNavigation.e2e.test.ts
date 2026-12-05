@@ -2463,6 +2463,16 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
                 durationMs: 1_200,
             });
             await fling.finished;
+
+            // Keep sampling through the hold after the final wheel packet.
+            // Consecutive frames at the same offset may only occur in this hold.
+            await session.page.waitForFunction(
+                () => {
+                    const strip = document.querySelector<HTMLElement>('.document-viewer-fling-backdrop__strip');
+                    return strip !== null && Number(window.getComputedStyle(strip).opacity) === 0;
+                },
+                {timeout: 5_000},
+            );
             const flingFrames = await session.page.evaluate(() => {
                 const probe = (window as IFlingBackdropProbeWindow).__evbFlingBackdropProbe;
                 if (!probe) {
@@ -2490,14 +2500,6 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
             expect(misalignments).not.toHaveLength(0);
             expect(Math.max(...misalignments)).toBeLessThanOrEqual(2);
 
-            // The strip hides once its hold after the fling has run out.
-            await session.page.waitForFunction(
-                () => {
-                    const strip = document.querySelector<HTMLElement>('.document-viewer-fling-backdrop__strip');
-                    return strip !== null && Number(window.getComputedStyle(strip).opacity) === 0;
-                },
-                {timeout: 5_000},
-            );
             // Rest is judged by the pixels the user sees, once the pages are
             // painted and the fling no longer moves the viewport.
             await session.page.waitForFunction(

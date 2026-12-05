@@ -5,7 +5,7 @@ import {formatElapsedClock} from '@app/utils/progressFormatting';
 import {
     type IScanCleanupActivity,
     type IScanCleanupActivityCount,
-    resolveScanCleanupActivity,
+    resolveScanCleanupRunActivity,
     SCAN_CLEANUP_ACTIVITY_DETAILS,
 } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 
@@ -59,23 +59,14 @@ export const formatScanCleanupProgress = (
     progress: Pick<TScanCleanupProgress, 'stage' | 'completedUnits' | 'totalUnits'> & Partial<TScanCleanupProgress>,
     t: TTranslateFn,
 ) => {
-    const activity = resolveScanCleanupActivity({
-        detection: {
-            pending: false,
-            progress: null,
-            analyzedPages: 0,
-            totalPages: 0,
-            calibrating: false,
+    const activity = resolveScanCleanupRunActivity({
+        waitingForDetection: false,
+        starting: false,
+        progress: {
+            percent: 0,
+            ...progress,
         },
-        run: {
-            waitingForDetection: false,
-            starting: false,
-            progress: {
-                percent: 0,
-                ...progress,
-            },
-            committing: false,
-        },
-    })!;
+        committing: false,
+    });
     return {text: formatScanCleanupActivityStatus(activity, t)};
 };

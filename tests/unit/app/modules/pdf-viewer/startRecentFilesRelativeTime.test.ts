@@ -24,6 +24,16 @@ const mountedApps = new Set<App>();
 function registerUiStubs(app: App) {
     app.component('UIcon', defineComponent({setup: () => () => h('span')}));
     app.component(
+        'AppTooltip',
+        defineComponent({
+            inheritAttrs: false,
+            setup:
+                (_, {slots}) =>
+                () =>
+                    slots.default?.(),
+        }),
+    );
+    app.component(
         'UButton',
         defineComponent({
             props: {label: String},

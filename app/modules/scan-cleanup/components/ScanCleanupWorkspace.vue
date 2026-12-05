@@ -79,6 +79,7 @@
                         :page-facts="pageFacts"
                         :page-number="selectionLeader"
                         :placement-alignment="scopePlacementAlignment"
+                        :preview-output-mode="previewOutputMode"
                         :reading-order-items="readingOrderItems"
                         :rotation="scopeRotation"
                         :rotation-items="scopeRotationItems"
@@ -88,7 +89,6 @@
                         :settings="settings"
                         :show-reading-order="showReadingOrder"
                         :tab="settingsTab"
-                        :thickness-label="thicknessLabel"
                         :total-pages="previewTotalPages"
                         @reset-content-boxes="resetScopeContentBoxes"
                         @reset-control-override="resetControlOverride"
@@ -348,7 +348,6 @@ const {
     outputItems,
     readingOrderItems,
     resetPageOverrides,
-    thicknessLabel,
     values: settings,
     editDocumentSettings,
 } = workspaceSession.settings;

@@ -237,7 +237,6 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
             label: t(`scanCleanup.pageSize.${alignmentLabels[value]}`),
         })),
     );
-    const thicknessLabel = computed(() => (values.thickness > 0 ? `+${values.thickness}` : String(values.thickness)));
     function handleThicknessInput(value: number | number[]) {
         values.thickness = Array.isArray(value) ? (value[0] ?? 0) : value;
     }
@@ -605,7 +604,6 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         readingOrderItems,
         resetPageOverrides,
         setMarginsLinked,
-        thicknessLabel,
         updateMargin,
         values,
     };
