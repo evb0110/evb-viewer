@@ -459,20 +459,9 @@ export default {
         cancelRefused: 'Non è stato possibile annullare la pulizia. Riprova.',
         canceled: 'La pulizia delle scansioni è stata annullata.',
         failed: 'Pulizia delle scansioni non riuscita.',
-        progressPhases: {
-            label: 'Fasi di pulizia',
-            analyze: 'Analizza pagine',
-            clean: 'Pulisci pagine',
-            finish: 'Finalizza PDF',
-        },
         activity: {
             title: 'Avanzamento della pulizia della scansione',
             showDetails: 'Mostra i dettagli dell’avanzamento. {status}',
-            phase: {
-                analyze: 'Analisi',
-                clean: 'Pulizia',
-                finish: 'Completamento',
-            },
             step: {
                 read: 'Leggi le immagini delle pagine',
                 detect: 'Rileva il layout della pagina',
@@ -521,7 +510,8 @@ export default {
                 render: 'Rendering della pagina pulita',
                 encode: 'Codifica dell’output',
             },
-            runStartsLater: 'Inizia quando fai clic su Pulisci',
+            cleanupQueued: 'Pulizia in coda',
+            cleanupQueuedHint: 'La pulizia è in coda e inizierà al termine dell’analisi.',
             rechecked: '{count} ricontrollate',
             etaSeconds: 'circa {seconds} s rimanenti',
             etaMinutes: 'circa {minutes} min rimanenti',

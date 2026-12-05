@@ -456,20 +456,9 @@ export default {
         cancelRefused: 'Le nettoyage n’a pas pu être annulé. Réessayez.',
         canceled: 'Le nettoyage des scans a été annulé.',
         failed: 'Le nettoyage des scans a échoué.',
-        progressPhases: {
-            label: 'Phases du nettoyage',
-            analyze: 'Analyser les pages',
-            clean: 'Nettoyer les pages',
-            finish: 'Finaliser le PDF',
-        },
         activity: {
             title: 'Progression du nettoyage du scan',
             showDetails: 'Afficher le détail de la progression. {status}',
-            phase: {
-                analyze: 'Analyse',
-                clean: 'Nettoyage',
-                finish: 'Finalisation',
-            },
             step: {
                 read: 'Lire les images des pages',
                 detect: 'Détecter la mise en page',
@@ -518,7 +507,8 @@ export default {
                 render: 'Rendu de la page nettoyée',
                 encode: 'Encodage du résultat',
             },
-            runStartsLater: 'Commence lorsque vous cliquez sur Nettoyer',
+            cleanupQueued: 'Nettoyage en attente',
+            cleanupQueuedHint: 'Le nettoyage est en attente et commencera à la fin de l’analyse.',
             rechecked: '{count} revérifiées',
             etaSeconds: 'environ {seconds} s restantes',
             etaMinutes: 'environ {minutes} min restantes',

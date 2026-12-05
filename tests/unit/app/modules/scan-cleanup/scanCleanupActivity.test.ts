@@ -1,10 +1,12 @@
 import {describe, expect, it} from 'vitest';
+import {nextTick, ref} from 'vue';
 import type {TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     createScanCleanupActivePageTracker,
     createScanCleanupProgressEtaEstimator,
 } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import type {TTranslateFn} from '@i18n-app';
+import {useScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import {
     formatScanCleanupDuration,
     formatScanCleanupEta,
@@ -104,7 +106,34 @@ describe('scan cleanup activity', () => {
         ).toBeNull();
     });
 
-    it('names the page-image read that precedes the first verdict instead of an unexplained zero', () => {
+    it('shows only the analysis steps, all waiting, while analysis is queued', () => {
+        const queued = resolveScanCleanupActivity({
+            detection: analysis({progress: null}),
+            run: null,
+        })!;
+
+        expect(queued.detail).toBe('queued');
+        expect(queued.step).toBe('read');
+        expect(queued.count).toBeNull();
+        expect(queued.fraction).toBeNull();
+        expect(queued.queuedRun).toBe(false);
+        expect(queued.steps).toEqual([
+            {
+                id: 'read',
+                state: 'waiting',
+            },
+            {
+                id: 'detect',
+                state: 'waiting',
+            },
+            {
+                id: 'compare',
+                state: 'waiting',
+            },
+        ]);
+    });
+
+    it('sweeps without a toolbar count while page images are read ahead of the first verdict', () => {
         const waiting = resolveScanCleanupActivity({
             detection: analysis({progress: progress({stage: 'rasterizing'})}),
             run: null,
@@ -113,8 +142,8 @@ describe('scan cleanup activity', () => {
             detection: analysis({
                 progress: progress({
                     stage: 'rasterizing',
-                    completedUnits: 7,
-                    rasterizedUnits: 7,
+                    completedUnits: 36,
+                    rasterizedUnits: 36,
                 }),
             }),
             run: null,
@@ -123,19 +152,27 @@ describe('scan cleanup activity', () => {
         expect(waiting.detail).toBe('read');
         expect(waiting.fraction).toBeNull();
         expect(reading.detail).toBe('read');
-        // The Reading sentence counts the page images read, not the verdicts.
-        expect(reading.count).toEqual({
-            completed: 7,
-            total: 148,
-        });
-        expect(reading.bufferFraction).toBeCloseTo(7 / 148);
-        expect(reading.steps.find((step) => step.id === 'read')?.count).toEqual({
-            completed: 7,
-            total: 148,
-        });
+        // A read count here would be replaced by the smaller verdict count
+        // once detection reports, so the toolbar names the read alone.
+        expect(reading.count).toBeNull();
+        expect(reading.fraction).toBeNull();
+        // The details list still shows how far the read has come, under its
+        // own label, and Detect has not started.
+        expect(reading.steps.map((step) => [step.id, step.state, step.count])).toEqual([
+            [
+                'read',
+                'active',
+                {
+                    completed: 36,
+                    total: 148,
+                },
+            ],
+            ['detect', 'waiting', undefined],
+            ['compare', 'waiting', undefined],
+        ]);
     });
 
-    it('transitions Analyze from read to detect once all pages are read even before the first verdict arrives', () => {
+    it('moves to detect once all pages are read, sweeping until the first verdict', () => {
         const allRead = resolveScanCleanupActivity({
             detection: analysis({
                 totalPages: 4,
@@ -157,13 +194,12 @@ describe('scan cleanup activity', () => {
             completed: 0,
             total: 4,
         });
-        expect(allRead.fraction).toBe(0);
-        expect(allRead.bufferFraction).toBe(1);
+        expect(allRead.fraction).toBeNull();
         expect(allRead.steps.find((step) => step.id === 'read')?.state).toBe('done');
         expect(allRead.steps.find((step) => step.id === 'detect')?.state).toBe('active');
     });
 
-    it('keeps one sentence while reading runs ahead of detection and never moves the verdict count backward', () => {
+    it('fills with the verdict count alone while reading runs ahead of detection', () => {
         const detecting = resolveScanCleanupActivity({
             detection: analysis({
                 analyzedPages: 16,
@@ -191,13 +227,35 @@ describe('scan cleanup activity', () => {
         // The sentence stays on the measured work while the next batch is read.
         expect(readingNextBatch.detail).toBe('detect');
         expect(readingNextBatch.steps.filter((step) => step.state === 'active').map((step) => step.id)).toEqual(['read', 'detect']);
+        expect(readingNextBatch.steps.find((step) => step.id === 'read')?.count).toEqual({
+            completed: 21,
+            total: 148,
+        });
+        expect(readingNextBatch.count).toEqual({
+            completed: 16,
+            total: 148,
+        });
         expect(readingNextBatch.count).toEqual(detecting.count);
         expect(readingNextBatch.fraction).toBeCloseTo(16 / 148);
-        expect(readingNextBatch.bufferFraction).toBeCloseTo(21 / 148);
         expect(readingNextBatch.etaSeconds).toBe(198);
     });
 
-    it('reports the document-wide re-check once every page has a verdict', () => {
+    it('never moves the toolbar count or fill backward across an analysis', () => {
+        const frames = [
+            analysis({progress: progress({stage: 'queued'})}),
+            analysis({progress: progress({stage: 'rasterizing', completedUnits: 36, rasterizedUnits: 36})}),
+            analysis({analyzedPages: 1, progress: progress({completedUnits: 1, rasterizedUnits: 40})}),
+            analysis({analyzedPages: 30, progress: progress({completedUnits: 30, rasterizedUnits: 70})}),
+            analysis({analyzedPages: 148, progress: progress({completedUnits: 148, rasterizedUnits: 148})}),
+        ].map((detection) => resolveScanCleanupActivity({detection, run: null})!);
+
+        const verdictCounts = frames.flatMap((frame) => (frame.count?.total === undefined ? [] : [frame.count.completed]));
+        expect(verdictCounts).toEqual([1, 30]);
+        const fills = frames.flatMap((frame) => (frame.fraction === null ? [] : [frame.fraction]));
+        expect(fills).toEqual([...fills].sort((left, right) => left - right));
+    });
+
+    it('sweeps through the document-wide re-check and counts only the pages it re-read', () => {
         const activity = resolveScanCleanupActivity({
             detection: analysis({
                 analyzedPages: 148,
@@ -212,15 +270,12 @@ describe('scan cleanup activity', () => {
 
         expect(activity.step).toBe('compare');
         expect(activity.detail).toBe('compare');
+        expect(activity.fraction).toBeNull();
         expect(activity.etaSeconds).toBeUndefined();
         expect(activity.steps.map((step) => [step.id, step.state])).toEqual([
             ['read', 'done'],
             ['detect', 'done'],
             ['compare', 'active'],
-            ['prepare', 'waiting'],
-            ['clean', 'waiting'],
-            ['build', 'waiting'],
-            ['open', 'waiting'],
         ]);
         expect(activity.steps.find((step) => step.id === 'compare')?.count).toEqual({completed: 12});
     });
@@ -244,7 +299,27 @@ describe('scan cleanup activity', () => {
         }
     });
 
-    it('continues the analysis account when Clean up is clicked during analysis', () => {
+    it('keeps the re-check count off placement calibration', () => {
+        const calibrating = resolveScanCleanupActivity({
+            detection: analysis({
+                analyzedPages: 148,
+                calibrating: true,
+                progress: progress({
+                    completedUnits: 148,
+                    rasterizedUnits: 148,
+                    recheckedUnits: 12,
+                }),
+            }),
+            run: null,
+        })!;
+
+        expect(calibrating.detail).toBe('calibrate');
+        expect(calibrating.count).toBeNull();
+        expect(calibrating.fraction).toBeNull();
+        expect(calibrating.steps.find((step) => step.id === 'compare')?.count).toBeUndefined();
+    });
+
+    it('continues the analysis account, marked as a queued cleanup, when Clean up is clicked during analysis', () => {
         const detection = analysis({
             analyzedPages: 56,
             progress: progress({
@@ -266,15 +341,18 @@ describe('scan cleanup activity', () => {
             },
         })!;
 
+        expect(before.queuedRun).toBe(false);
         expect(after.run).toBe(true);
+        expect(after.queuedRun).toBe(true);
         expect({
             ...after,
             run: before.run,
+            queuedRun: before.queuedRun,
         }).toEqual(before);
     });
 
-    it('maps every run stage onto a named step with earlier steps done', () => {
-        const stepFor = (stage: TScanCleanupProgress['stage'], committing = false) =>
+    it('maps every run stage onto a named run step with earlier steps done', () => {
+        const activityFor = (stage: TScanCleanupProgress['stage'], committing = false) =>
             resolveScanCleanupActivity({
                 detection: analysis({pending: false}),
                 run: {
@@ -292,24 +370,31 @@ describe('scan cleanup activity', () => {
 
         expect(
             ['normalizing', 'probing', 'extracting', 'rasterizing', 'classifying', 'rendering', 'collecting', 'assembling', 'handoff'].map(
-                (stage) => stepFor(stage as TScanCleanupProgress['stage']).step,
+                (stage) => activityFor(stage as TScanCleanupProgress['stage']).step,
             ),
         ).toEqual(['prepare', 'prepare', 'prepare', 'clean', 'clean', 'clean', 'build', 'build', 'open']);
-        expect(stepFor('assembling', true).step).toBe('open');
-        const cleaning = stepFor('rendering');
+        expect(activityFor('assembling', true).step).toBe('open');
+        const cleaning = activityFor('rendering');
         expect(cleaning.phase).toBe('clean');
+        expect(cleaning.queuedRun).toBe(false);
         expect(cleaning.count).toEqual({
             completed: 3,
             total: 148,
         });
         expect(cleaning.fraction).toBeCloseTo(3 / 148);
-        expect(cleaning.steps.filter((step) => step.phase === 'analyze').every((step) => step.state === 'done')).toBe(true);
-        const building = stepFor('assembling');
+        expect(cleaning.steps.map((step) => [step.id, step.state])).toEqual([
+            ['prepare', 'done'],
+            ['clean', 'active'],
+            ['build', 'waiting'],
+            ['open', 'waiting'],
+        ]);
+        const building = activityFor('assembling');
+        expect(building.phase).toBe('finish');
         expect(building.count).toBeNull();
-        expect(building.fraction).toBeCloseTo(0.1 + 0.65 * (3 / 148));
+        expect(building.fraction).toBeNull();
     });
 
-    it('fills the Clean and Finish segments phase-locally instead of jumping from overall weighted percent', () => {
+    it('fills Clean only with cleaned pages and sweeps the stages it cannot measure', () => {
         const runActivity = (
             stage: TScanCleanupProgress['stage'],
             completedUnits: number,
@@ -334,46 +419,42 @@ describe('scan cleanup activity', () => {
                 },
             })!;
 
-        // Entering rendering at 0 of 4 must not jump to ~26% from RASTER_STAGE_WEIGHTS.
-        const zeroStarted = runActivity('rendering', 0, 4, 26, {rasterizedUnits: 0});
+        // Rendering page images ahead of cleaning has no count to move backward from.
+        const rasterizing = runActivity('rasterizing', 3, 4, 20, {rasterizedUnits: 3});
+        expect(rasterizing.detail).toBe('rasterizing');
+        expect(rasterizing.count).toBeNull();
+        expect(rasterizing.fraction).toBeNull();
+        expect(rasterizing.steps.find((step) => step.id === 'clean')?.count).toBeUndefined();
+
+        // Entering rendering at 0 of 4 sweeps instead of sitting at an empty bar.
+        const zeroStarted = runActivity('rendering', 0, 4, 26, {rasterizedUnits: 2});
+        expect(zeroStarted.count).toEqual({
+            completed: 0,
+            total: 4,
+        });
         expect(zeroStarted.fraction).toBeNull();
-        expect(zeroStarted.bufferFraction).toBe(0);
 
-        const rasterizedAhead = runActivity('rendering', 0, 4, 26, {rasterizedUnits: 2});
-        expect(rasterizedAhead.fraction).toBe(0);
-        expect(rasterizedAhead.bufferFraction).toBeCloseTo(0.5);
+        expect(runActivity('rendering', 2, 4, 55, {rasterizedUnits: 4}).fraction).toBeCloseTo(0.5);
+        expect(runActivity('rendering', 4, 4, 84, {rasterizedUnits: 4}).fraction).toBe(1);
+        expect(runActivity('classifying', 5, 20, 35, {rasterizedUnits: 20}).fraction).toBeCloseTo(0.25);
 
-        const halfway = runActivity('rendering', 2, 4, 55, {rasterizedUnits: 4});
-        expect(halfway.fraction).toBeCloseTo(0.5);
-        expect(halfway.bufferFraction).toBe(1);
+        // A one-page document has no page count to show.
+        const single = runActivity('rendering', 0, 1, 30);
+        expect(single.count).toBeNull();
+        expect(single.fraction).toBeNull();
+        expect(runActivity('rendering', 1, 1, 84).fraction).toBe(1);
 
-        const finishedClean = runActivity('rendering', 4, 4, 84, {rasterizedUnits: 4});
-        expect(finishedClean.fraction).toBe(1);
-
-        // Lossless classification after rasterizing keeps the full buffer and stays determinate.
-        const classifyingAfterRaster = runActivity('classifying', 0, 20, 35, {rasterizedUnits: 20});
-        expect(classifyingAfterRaster.fraction).toBe(0);
-        expect(classifyingAfterRaster.bufferFraction).toBe(1);
-
-        // Even if a clean frame omits rasterizedUnits once pages have completed, buffer never trails fill.
-        const completedWithoutBufferField = runActivity('rendering', 5, 20, 50);
-        expect(completedWithoutBufferField.fraction).toBeCloseTo(0.25);
-        expect(completedWithoutBufferField.bufferFraction).toBeCloseTo(0.25);
-
-        // Finish segment progresses monotonically across assembling, handoff, and commit.
-        const mergeStart = runActivity('assembling', 0, 2, 86);
-        const overlayStart = runActivity('assembling', 1, 2, 92);
-        const overlayDone = runActivity('assembling', 2, 2, 98);
-        const handoffStart = runActivity('handoff', 0, 4, 98);
-        const handoffDone = runActivity('handoff', 4, 4, 100);
-        const committing = runActivity('handoff', 4, 4, 100, {}, true);
-
-        expect(mergeStart.fraction).toBeNull();
-        expect(overlayStart.fraction).toBeGreaterThan(0);
-        expect(overlayDone.fraction).toBeGreaterThan(overlayStart.fraction!);
-        expect(handoffStart.fraction).toBeGreaterThanOrEqual(overlayDone.fraction!);
-        expect(handoffDone.fraction).toBeGreaterThan(handoffStart.fraction!);
-        expect(committing.fraction).toBeGreaterThanOrEqual(handoffDone.fraction!);
+        // Preparing, building and opening have no measured size, so they sweep.
+        for (const finishing of [
+            runActivity('probing', 1, 2, 5),
+            runActivity('collecting', 1, 2, 85),
+            runActivity('assembling', 1, 2, 92),
+            runActivity('handoff', 2, 4, 98),
+            runActivity('handoff', 4, 4, 100, {}, true),
+        ]) {
+            expect(finishing.count).toBeNull();
+            expect(finishing.fraction).toBeNull();
+        }
     });
 
     it('describes a run seen from the reader toolbar with the same words', () => {
@@ -475,6 +556,54 @@ describe('scan cleanup activity', () => {
             },
         })!;
         expect(committing.activeSubPageStage).toBeUndefined();
+    });
+});
+
+describe('scan cleanup activity timeline', () => {
+    it('keeps one clock across analysis steps and starts the run on its own clock', async () => {
+        let at = 1_000;
+        const detection = (analyzedPages: number, rasterizedUnits: number) =>
+            analysis({
+                analyzedPages,
+                progress: progress({
+                    completedUnits: analyzedPages,
+                    rasterizedUnits,
+                }),
+            });
+        const waitingRun = {
+            waitingForDetection: true,
+            starting: false,
+            progress: null,
+            committing: false,
+        };
+        const activity = ref(resolveScanCleanupActivity({detection: detection(0, 10), run: null}));
+        const timeline = useScanCleanupActivityTimeline(activity, () => at);
+        expect(timeline.value?.startedAtMs).toBe(1_000);
+        expect(Object.keys(timeline.value!.steps)).toEqual(['read']);
+
+        // Clicking Clean up during analysis continues the same account.
+        at = 4_000;
+        activity.value = resolveScanCleanupActivity({detection: detection(5, 20), run: waitingRun});
+        await nextTick();
+        expect(timeline.value?.startedAtMs).toBe(1_000);
+        expect(timeline.value?.steps.read?.startedAtMs).toBe(1_000);
+        expect(timeline.value?.steps.detect?.startedAtMs).toBe(4_000);
+
+        // The run takes over: its elapsed time and steps are its own.
+        at = 9_000;
+        activity.value = resolveScanCleanupActivity({
+            detection: analysis({pending: false}),
+            run: {
+                ...waitingRun,
+                waitingForDetection: false,
+                progress: progress({stage: 'normalizing'}),
+            },
+        });
+        await nextTick();
+        expect(timeline.value).toEqual({
+            startedAtMs: 9_000,
+            steps: {prepare: {startedAtMs: 9_000}},
+        });
     });
 });
 

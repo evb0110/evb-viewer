@@ -5,50 +5,17 @@ import type {
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 
 /**
- * One user-facing account of everything scan cleanup does for a document:
- * the background analysis the workspace starts on its own and the cleanup run
- * the user starts. Both jobs publish internal stages; this module is the only
- * place that maps them onto the phases and steps the toolbar and its details
- * list show, so the header never changes shape when a run takes over from
- * analysis and every internal stage has a named row.
+ * One user-facing account of what scan cleanup is doing for a document: the
+ * background analysis the workspace starts on its own, or the cleanup run the
+ * user starts. Each job is shown on its own, with only its own steps; both
+ * publish internal stages, and this module is the only place that maps them
+ * onto the steps the toolbar and its details list show.
  */
-export const SCAN_CLEANUP_ACTIVITY_PHASES = ['analyze', 'clean', 'finish'] as const;
-type TScanCleanupActivityPhase = (typeof SCAN_CLEANUP_ACTIVITY_PHASES)[number];
+type TScanCleanupActivityPhase = 'analyze' | 'clean' | 'finish';
 
-const SCAN_CLEANUP_ACTIVITY_STEPS = [
-    {
-        id: 'read',
-        phase: 'analyze',
-    },
-    {
-        id: 'detect',
-        phase: 'analyze',
-    },
-    {
-        id: 'compare',
-        phase: 'analyze',
-    },
-    {
-        id: 'prepare',
-        phase: 'clean',
-    },
-    {
-        id: 'clean',
-        phase: 'clean',
-    },
-    {
-        id: 'build',
-        phase: 'finish',
-    },
-    {
-        id: 'open',
-        phase: 'finish',
-    },
-] as const satisfies ReadonlyArray<{
-    id: string;
-    phase: TScanCleanupActivityPhase;
-}>;
-export type TScanCleanupActivityStep = (typeof SCAN_CLEANUP_ACTIVITY_STEPS)[number]['id'];
+const ANALYSIS_STEPS = ['read', 'detect', 'compare'] as const;
+const RUN_STEPS = ['prepare', 'clean', 'build', 'open'] as const;
+export type TScanCleanupActivityStep = (typeof ANALYSIS_STEPS)[number] | (typeof RUN_STEPS)[number];
 export type TScanCleanupActivityStepState = 'done' | 'active' | 'waiting';
 
 /**
@@ -84,7 +51,6 @@ export interface IScanCleanupActivityCount {
 
 interface IScanCleanupActivityStepView {
     id: TScanCleanupActivityStep;
-    phase: TScanCleanupActivityPhase;
     state: TScanCleanupActivityStepState;
     count?: IScanCleanupActivityCount;
 }
@@ -92,18 +58,19 @@ interface IScanCleanupActivityStepView {
 export interface IScanCleanupActivity {
     /** A cleanup run is engaged, including while it waits for analysis. */
     run: boolean;
+    /** The run is waiting for analysis, which is what the activity shows. */
+    queuedRun: boolean;
     phase: TScanCleanupActivityPhase;
     step: TScanCleanupActivityStep;
     detail: TScanCleanupActivityDetail;
-    /** The phase's own count: pages analyzed, then pages cleaned. */
+    /** The count the sentence names; null while nothing it names is measurable. */
     count: IScanCleanupActivityCount | null;
-    /** Fill of the current phase, 0-1; null when nothing is measurable yet. */
+    /** Fill of the bar, 0-1, matching the count; null for an indeterminate bar. */
     fraction: number | null;
-    /** Work ahead of the fill, such as page images read but not analyzed. */
-    bufferFraction: number;
     etaSeconds?: number;
     /** Fine-grained native sub-page stage currently executing, when reported. */
     activeSubPageStage?: TScanCleanupSubPageStage;
+    /** The current job's steps only. */
     steps: IScanCleanupActivityStepView[];
 }
 
@@ -135,19 +102,19 @@ function clampUnits(value: number | undefined, total: number) {
     return Math.min(total, Math.max(0, Math.trunc(value ?? 0)));
 }
 
-function stepViews(
-    states: Readonly<Record<TScanCleanupActivityStep, TScanCleanupActivityStepState>>,
-    counts: Readonly<Partial<Record<TScanCleanupActivityStep, IScanCleanupActivityCount>>>,
+function stepViews<TStep extends TScanCleanupActivityStep>(
+    ids: readonly TStep[],
+    states: Readonly<Record<TStep, TScanCleanupActivityStepState>>,
+    counts: Readonly<Partial<Record<TStep, IScanCleanupActivityCount>>>,
 ): IScanCleanupActivityStepView[] {
-    return SCAN_CLEANUP_ACTIVITY_STEPS.map((step) => ({
-        id: step.id,
-        phase: step.phase,
-        state: states[step.id],
-        ...(counts[step.id] === undefined ? {} : {count: counts[step.id]}),
+    return ids.map((id) => ({
+        id,
+        state: states[id],
+        ...(counts[id] === undefined ? {} : {count: counts[id]}),
     }));
 }
 
-function resolveAnalysis(detection: IScanCleanupDetectionActivityInput, run: boolean): IScanCleanupActivity {
+function resolveAnalysis(detection: IScanCleanupDetectionActivityInput, queuedRun: boolean): IScanCleanupActivity {
     const progress = detection.progress;
     // The job's own page count is authoritative once it has reported; the
     // viewer's count covers the queued moment before it.
@@ -163,84 +130,129 @@ function resolveAnalysis(detection: IScanCleanupDetectionActivityInput, run: boo
     const rechecked = Math.max(0, Math.trunc(progress?.recheckedUnits ?? 0));
     const verdictsComplete = analyzed >= total;
     const queued = progress === null || progress.stage === 'queued';
-    // Reading and analysis overlap once the first verdicts land. The sentence
-    // then names the work the count measures and stays put; reading ahead
-    // shows as the buffer behind the fill and in its own step row, instead of
-    // the sentence flipping every time a batch of page images starts.
-    const detail: TScanCleanupActivityDetail = queued
-        ? 'queued'
-        : verdictsComplete
-          ? detection.calibrating
-              ? 'calibrate'
-              : 'compare'
-          : analyzed === 0 && read < total
-            ? 'read'
-            : 'detect';
-    const step: TScanCleanupActivityStep = detail === 'queued' || detail === 'read' ? 'read' : detail === 'detect' ? 'detect' : 'compare';
-    return {
-        run,
-        phase: 'analyze',
-        step,
-        detail,
-        // The sentence's count measures the work it names. Once every page has
-        // a verdict, "158 of 158" would read as finished while the document-wide
-        // re-check still runs, so that step counts only the pages it re-read.
-        count:
-            step === 'compare'
-                ? rechecked > 0
-                    ? {completed: rechecked}
-                    : null
-                : {
-                      completed: detail === 'read' ? read : analyzed,
-                      total,
-                  },
-        fraction: analyzed === 0 && read === 0 ? null : analyzed / total,
-        bufferFraction: read / total,
+    const readCount = {
+        completed: read,
+        total,
+    };
+    const analyzedCount = {
+        completed: analyzed,
+        total,
+    };
+    const base = {
+        run: queuedRun,
+        queuedRun,
+        phase: 'analyze' as const,
         ...(progress?.etaSeconds === undefined || verdictsComplete ? {} : {etaSeconds: progress.etaSeconds}),
         ...(progress?.activeSubPageStage === undefined ||
         queued ||
         (verdictsComplete && !(progress.activePageNumbers && progress.activePageNumbers.length > 0))
             ? {}
             : {activeSubPageStage: progress.activeSubPageStage}),
+    };
+    if (queued) {
+        return {
+            ...base,
+            step: 'read',
+            detail: 'queued',
+            count: null,
+            fraction: null,
+            steps: stepViews(
+                ANALYSIS_STEPS,
+                {
+                    read: 'waiting',
+                    detect: 'waiting',
+                    compare: 'waiting',
+                },
+                {},
+            ),
+        };
+    }
+    if (verdictsComplete) {
+        // Every page has a verdict. "158 of 158" would read as finished while
+        // the document-wide pass still runs, so the bar sweeps and the sentence
+        // counts only the pages the re-check re-read.
+        const recheckCount = !detection.calibrating && rechecked > 0 ? {completed: rechecked} : null;
+        return {
+            ...base,
+            step: 'compare',
+            detail: detection.calibrating ? 'calibrate' : 'compare',
+            count: recheckCount,
+            fraction: null,
+            steps: stepViews(
+                ANALYSIS_STEPS,
+                {
+                    read: 'done',
+                    detect: 'done',
+                    compare: 'active',
+                },
+                {
+                    read: readCount,
+                    detect: analyzedCount,
+                    ...(recheckCount === null ? {} : {compare: recheckCount}),
+                },
+            ),
+        };
+    }
+    if (analyzed === 0 && read < total) {
+        // Page images are read ahead of the verdicts. The sentence names the
+        // read without a count, so the count it shows later, pages analyzed,
+        // never appears to move backward; the read count has its own row.
+        return {
+            ...base,
+            step: 'read',
+            detail: 'read',
+            count: null,
+            fraction: null,
+            steps: stepViews(
+                ANALYSIS_STEPS,
+                {
+                    read: 'active',
+                    detect: 'waiting',
+                    compare: 'waiting',
+                },
+                {read: readCount},
+            ),
+        };
+    }
+    return {
+        ...base,
+        step: 'detect',
+        detail: 'detect',
+        count: analyzedCount,
+        fraction: analyzed === 0 ? null : analyzed / total,
         steps: stepViews(
+            ANALYSIS_STEPS,
             {
-                read: read >= total || verdictsComplete ? 'done' : queued ? 'waiting' : 'active',
-                detect: verdictsComplete ? 'done' : analyzed > 0 || read > 0 ? 'active' : 'waiting',
-                compare: verdictsComplete ? 'active' : 'waiting',
-                prepare: 'waiting',
-                clean: 'waiting',
-                build: 'waiting',
-                open: 'waiting',
+                read: read >= total ? 'done' : 'active',
+                detect: 'active',
+                compare: 'waiting',
             },
             {
-                read: {
-                    completed: read,
-                    total,
-                },
-                detect: {
-                    completed: analyzed,
-                    total,
-                },
-                ...(rechecked > 0 ? {compare: {completed: rechecked}} : {}),
+                read: readCount,
+                detect: analyzedCount,
             },
         ),
     };
 }
 
-function resolveRun(run: IScanCleanupRunActivityInput): IScanCleanupActivity {
+/** What a cleanup run that has left analysis behind is doing. */
+export function resolveScanCleanupRunActivity(run: IScanCleanupRunActivityInput): IScanCleanupActivity {
     const progress = run.progress;
     const stage = progress?.stage ?? 'queued';
-    const counted = progress !== null && progress.totalUnits > 1;
-    const count = counted
-        ? {
-              completed: clampUnits(progress.completedUnits, progress.totalUnits),
-              total: progress.totalUnits,
-          }
-        : undefined;
-    const step: TScanCleanupActivityStep =
+    const totalUnits = progress === null ? 0 : progress.totalUnits;
+    const completed = progress === null ? 0 : clampUnits(progress.completedUnits, totalUnits);
+    const count =
+        totalUnits > 1
+            ? {
+                  completed,
+                  total: totalUnits,
+              }
+            : undefined;
+    const step: (typeof RUN_STEPS)[number] =
         run.committing || stage === 'handoff' ? 'open' : BUILD_STAGES.has(stage) ? 'build' : CLEAN_STAGES.has(stage) ? 'clean' : 'prepare';
-    const phase = SCAN_CLEANUP_ACTIVITY_STEPS.find((candidate) => candidate.id === step)!.phase;
-    const stepIndex = SCAN_CLEANUP_ACTIVITY_STEPS.findIndex((candidate) => candidate.id === step);
+    const stepIndex = RUN_STEPS.indexOf(step);
+    const stateAt = (index: number): TScanCleanupActivityStepState =>
+        index < stepIndex ? 'done' : index === stepIndex ? 'active' : 'waiting';
     const detail: TScanCleanupActivityDetail = run.committing
         ? 'handoff'
         : run.starting || progress === null || stage === 'queued'
@@ -248,77 +260,52 @@ function resolveRun(run: IScanCleanupRunActivityInput): IScanCleanupActivity {
           : stage === 'detecting'
             ? 'rendering'
             : stage;
-    const states = Object.fromEntries(
-        SCAN_CLEANUP_ACTIVITY_STEPS.map((candidate, index) => [
-            candidate.id,
-            index < stepIndex ? 'done' : index === stepIndex ? 'active' : 'waiting',
-        ]),
-    ) as Record<TScanCleanupActivityStep, TScanCleanupActivityStepState>;
-    // Each segment bar fills phase-locally (0..1) rather than inheriting the
-    // whole-run weighted percentage, which jumped into Clean at ~26% for 0 of N.
-    let fraction: number | null = null;
-    let bufferFraction = 0;
-    if (phase === 'clean' && step === 'clean' && progress !== null && progress.totalUnits > 0) {
-        const total = progress.totalUnits;
-        const completed = clampUnits(progress.completedUnits, total);
-        if (stage === 'rasterizing') {
-            bufferFraction = completed / total;
-            fraction = completed === 0 ? null : 0;
-        } else {
-            const rasterized = Math.max(
-                completed,
-                progress.rasterizedUnits === undefined ? 0 : clampUnits(progress.rasterizedUnits, total),
-            );
-            bufferFraction = rasterized / total;
-            fraction = completed === 0 && rasterized === 0 ? null : completed / total;
-        }
-    } else if (phase === 'finish') {
-        if (run.committing) {
-            fraction = 0.95;
-        } else if (stage === 'handoff') {
-            const unitFraction =
-                progress !== null && progress.totalUnits > 0
-                    ? clampUnits(progress.completedUnits, progress.totalUnits) / progress.totalUnits
-                    : 0;
-            fraction = 0.75 + 0.2 * unitFraction;
-        } else if (progress !== null && progress.totalUnits > 0) {
-            const completed = clampUnits(progress.completedUnits, progress.totalUnits);
-            if (completed > 0) {
-                const unitFraction = completed / progress.totalUnits;
-                fraction = stage === 'collecting' ? 0.1 * unitFraction : 0.1 + 0.65 * unitFraction;
-            }
-        }
-    }
+    // Only cleaned pages are counted. Page images rendered ahead of them would
+    // count up and then restart from zero when cleaning begins, so that stage
+    // sweeps; preparing, building and opening have no measured size.
+    const cleaning = step === 'clean' && stage !== 'rasterizing';
+    const cleanCount = cleaning ? (count ?? null) : null;
+    const fraction = !cleaning || completed === 0 ? null : count === undefined ? 1 : completed / totalUnits;
     return {
         run: true,
-        phase,
+        queuedRun: false,
+        phase: step === 'build' || step === 'open' ? 'finish' : 'clean',
         step,
         detail,
-        count: step === 'clean' && count !== undefined ? count : null,
+        count: cleanCount,
         fraction,
-        bufferFraction,
         ...(progress?.etaSeconds === undefined || step !== 'clean' ? {} : {etaSeconds: progress.etaSeconds}),
         ...(progress?.activeSubPageStage === undefined || step !== 'clean' || run.committing || run.starting
             ? {}
             : {activeSubPageStage: progress.activeSubPageStage}),
-        steps: stepViews(states, {
-            ...(PREPARE_STAGES.has(stage) && count !== undefined ? {prepare: count} : {}),
-            ...(step === 'clean' && count !== undefined ? {clean: count} : {}),
-        }),
+        steps: stepViews(
+            RUN_STEPS,
+            {
+                prepare: stateAt(0),
+                clean: stateAt(1),
+                build: stateAt(2),
+                open: stateAt(3),
+            },
+            {
+                ...(PREPARE_STAGES.has(stage) && count !== undefined ? {prepare: count} : {}),
+                ...(cleanCount === null ? {} : {clean: cleanCount}),
+            },
+        ),
     };
 }
 
 /**
  * Resolves what scan cleanup is doing for the document, or null when nothing
- * runs. A run that waits for analysis reports the analysis, so clicking Clean
- * up during analysis continues the same account instead of replacing it.
+ * runs. A run that waits for analysis shows the analysis, marked as queued, so
+ * clicking Clean up during analysis keeps the same account instead of
+ * replacing it with a run that has not started.
  */
 export function resolveScanCleanupActivity(input: {
     detection: IScanCleanupDetectionActivityInput;
     run: IScanCleanupRunActivityInput | null;
 }): IScanCleanupActivity | null {
     if (input.run !== null) {
-        return input.run.waitingForDetection ? resolveAnalysis(input.detection, true) : resolveRun(input.run);
+        return input.run.waitingForDetection ? resolveAnalysis(input.detection, true) : resolveScanCleanupRunActivity(input.run);
     }
     return input.detection.pending ? resolveAnalysis(input.detection, false) : null;
 }

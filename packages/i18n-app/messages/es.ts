@@ -456,20 +456,9 @@ export default {
         cancelRefused: 'No se pudo cancelar la limpieza. Inténtalo de nuevo.',
         canceled: 'Se canceló la limpieza del escaneo.',
         failed: 'La limpieza del escaneo falló.',
-        progressPhases: {
-            label: 'Fases de limpieza',
-            analyze: 'Analizar páginas',
-            clean: 'Limpiar páginas',
-            finish: 'Finalizar PDF',
-        },
         activity: {
             title: 'Progreso de la limpieza del escaneo',
             showDetails: 'Mostrar detalles del progreso. {status}',
-            phase: {
-                analyze: 'Analizar',
-                clean: 'Limpiar',
-                finish: 'Finalizar',
-            },
             step: {
                 read: 'Leer imágenes de página',
                 detect: 'Detectar diseño de página',
@@ -518,7 +507,8 @@ export default {
                 render: 'Renderizando página limpia',
                 encode: 'Codificando salida',
             },
-            runStartsLater: 'Empieza al pulsar Limpiar',
+            cleanupQueued: 'Limpieza en cola',
+            cleanupQueuedHint: 'La limpieza está en cola y empezará cuando termine el análisis.',
             rechecked: '{count} revisadas',
             etaSeconds: 'quedan unos {seconds} s',
             etaMinutes: 'quedan unos {minutes} min',
