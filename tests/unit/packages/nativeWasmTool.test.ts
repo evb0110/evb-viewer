@@ -19,9 +19,9 @@ function createTool(shared = false) {
     const memory = new WebAssembly.Memory({initial: 1, maximum: 2, shared});
     return {
         memory,
-        alloc: vi.fn<INativeWasmTool['alloc']>(() => requestPointer),
-        free: vi.fn<INativeWasmTool['free']>(),
-        run: vi.fn<INativeWasmTool['run']>(() => 0),
+        alloc: vi.fn<INativeWasmTool['alloc']>((_byteLength) => requestPointer),
+        free: vi.fn<INativeWasmTool['free']>((_pointer, _byteLength) => undefined),
+        run: vi.fn<INativeWasmTool['run']>((_pointer, _byteLength) => 0),
         outputPtr: vi.fn(() => outputPointer),
         outputLen: vi.fn(() => 1),
         errorPtr: vi.fn(() => outputPointer),

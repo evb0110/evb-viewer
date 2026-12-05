@@ -743,15 +743,15 @@ describe('browserPageOpsWorkerClient', () => {
             'fetch',
             vi.fn(() => response.promise),
         );
-        const engineRuns = vi.fn(() => 1);
+        const engineRuns = vi.fn((_pointer: number, _byteLength: number) => 1);
         const instantiate = vi.spyOn(WebAssembly, 'instantiate').mockResolvedValue(
             cast({
                 instance: {
                     exports: {
                         memory: new WebAssembly.Memory({initial: 2}),
                         evb_wasm_request_allocation_abi_version: () => WASM_REQUEST_ALLOCATION_ABI_VERSION,
-                        evb_pdf_page_ops_alloc: () => 8,
-                        evb_pdf_page_ops_free: () => undefined,
+                        evb_pdf_page_ops_alloc: (_byteLength: number) => 8,
+                        evb_pdf_page_ops_free: (_pointer: number, _byteLength: number) => undefined,
                         evb_pdf_page_ops_run: engineRuns,
                         evb_pdf_page_ops_output_ptr: () => 0,
                         evb_pdf_page_ops_output_len: () => 0,

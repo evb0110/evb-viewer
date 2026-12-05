@@ -6,7 +6,9 @@ import {
     decodeNativeScanCleanupPageMetadataJson,
     decodeNativeScanCleanupPreviewOutputMetadataJson,
     decodeNativeScanCleanupPreviewPageMetadataJson,
+    decodeScanCleanupPlanAnalysisDetails,
     InvalidScanCleanupNativeArtifactError,
+    validateScanCleanupAnalysisJobs,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
 import {
@@ -17,7 +19,10 @@ import {
 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {INativeScanCleanupSplitDiagnosticsV3, TScanCleanupWarningEvent} from '@contracts/scan-cleanup/nativeProtocolV3';
+import type {AnalysisJob} from '@contracts/scan-cleanup/nativeWire.generated';
 import {
+    decodeScanCleanupWasmAnalyzeResult,
+    decodeScanCleanupWasmPlanAnalysisResult,
     decodeScanCleanupWasmReduceInkPriorResult,
     decodeScanCleanupWasmSampleInkResult,
     encodeScanCleanupWasmReduceInkPriorRequest,
@@ -1019,6 +1024,67 @@ function buildWasmResultFrame(pageJson: string, detailsJson: string): Uint8Array
     frame.set(details, 12 + page.byteLength);
     return frame;
 }
+
+describe('scan-cleanup analysis details', () => {
+    const primary = {index: 0, view: 'primary', rerun: false} satisfies AnalysisJob;
+    const alternate = {index: 1, view: 'alternate', rerun: false} satisfies AnalysisJob;
+    const pageJson = JSON.stringify(pageMetadata());
+
+    it.each([
+        ['missing fields', {}],
+        ['unknown view', {...primary, view: 'other'}],
+        ['negative index', {...primary, index: -1}],
+        ['fractional index', {...primary, index: 0.5}],
+        ['unsafe index', {...primary, index: Number.MAX_SAFE_INTEGER + 1}],
+        ['non-boolean rerun', {...primary, rerun: 0}],
+        ['non-object prior', {...primary, documentPrior: []}],
+        ['unknown field', {...primary, extra: true}],
+    ])('rejects an analysis job with %s', (_label, job) => {
+        const details = JSON.stringify({kind: 'analyze', jobs: [job]});
+        expect(() => decodeScanCleanupPlanAnalysisDetails(details)).toThrow(InvalidScanCleanupNativeArtifactError);
+        expect(() => decodeScanCleanupWasmPlanAnalysisResult(buildWasmResultFrame('', details))).toThrow(InvalidScanCleanupWasmResultError);
+    });
+
+    it('admits valid jobs for the declared inputs and preserves the opaque prior', () => {
+        const documentPrior = {
+            dominantLayout: 'two-page-spread',
+            clusterDims: {widthPx: 100, heightPx: 200},
+            agreementStrength: 0.8,
+        } satisfies NonNullable<AnalysisJob['documentPrior']>;
+        const rerun = {...primary, rerun: true, documentPrior};
+        const details = JSON.stringify({kind: 'analyze', jobs: [{...primary, documentPrior: null}, alternate, rerun]});
+        const decoded = decodeScanCleanupWasmPlanAnalysisResult(buildWasmResultFrame('', details));
+        expect(decoded).toEqual({kind: 'analyze', jobs: [primary, alternate, rerun]});
+        if (decoded.kind !== 'analyze') {
+            throw new Error('expected analysis jobs');
+        }
+        const admission = {pageCount: 2, hasAlternateForIndex: (index: number) => index === 1};
+        expect(() => validateScanCleanupAnalysisJobs(decoded.jobs, admission)).not.toThrow();
+        expect(() => validateScanCleanupAnalysisJobs([{...primary, index: 2}], admission)).toThrow('out-of-range page index 2');
+        expect(() => validateScanCleanupAnalysisJobs([{...alternate, index: 0}], admission)).toThrow('has no alternate view');
+    });
+
+    it('passes reconciliation objects through and rejects missing, null, or array candidates', () => {
+        const reconciliation = {opaque: {values: [1, 2]}};
+        const decode = (value: unknown) =>
+            decodeScanCleanupWasmAnalyzeResult(buildWasmResultFrame(pageJson, JSON.stringify({reconciliation: value})));
+        expect(decode(reconciliation).reconciliation).toEqual(reconciliation);
+        for (const value of [undefined, null, []]) {
+            expect(() => decode(value)).toThrow(InvalidScanCleanupWasmResultError);
+        }
+    });
+
+    it('requires every finished page to decode before handing results to the caller', () => {
+        const valid = JSON.stringify({kind: 'finished', pages: [pageJson, pageJson]});
+        expect(decodeScanCleanupPlanAnalysisDetails(valid)).toEqual({
+            kind: 'finished',
+            pages: Array.from({length: 2}, () => ({pageMetadataJson: pageJson, pageMetadata: pageMetadata()})),
+        });
+        const invalid = JSON.stringify({kind: 'finished', pages: [pageJson, '{}']});
+        expect(() => decodeScanCleanupPlanAnalysisDetails(invalid)).toThrow(InvalidScanCleanupNativeArtifactError);
+        expect(() => decodeScanCleanupWasmPlanAnalysisResult(buildWasmResultFrame('', invalid))).toThrow(InvalidScanCleanupWasmResultError);
+    });
+});
 
 function readWasmRequestHeader(frame: Uint8Array) {
     const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);

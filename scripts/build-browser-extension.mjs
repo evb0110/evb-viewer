@@ -18,6 +18,8 @@ import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
 import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
 import {activePdfjsManifest, readActivePdfjsSnapshot} from './package-pdfjs.cjs';
 import {describeReleaseVersion} from './lib/release-version.mjs';
+import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
+import {REQUIRED_WEB_WASM_ASSETS} from './wasm-artifacts.mjs';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const extensionSourceRoot = path.join(projectRoot, 'packages/chrome-extension');
@@ -148,6 +150,25 @@ export function copyWorkspaceOutput(sourceRoot, targetRoot) {
         },
     });
     writeFileSync(path.join(targetRoot, PDFJS_ASSET_MANIFEST), activePdfjsManifest(currentSnapshot));
+}
+
+/** @param {string} root */
+export function assertPackagedWasmAbi(root) {
+    for (const {relativePath, abi} of REQUIRED_WEB_WASM_ASSETS) {
+        if (!abi) {
+            continue;
+        }
+        const label = `Chrome extension asset ${relativePath}`;
+        let bytes;
+        try {
+            bytes = readFileSync(path.join(root, relativePath));
+        } catch (error) {
+            throw new Error(`${label}: expected a readable WASM binary, got ${error instanceof Error ? error.message : String(error)}`, {
+                cause: error,
+            });
+        }
+        assertWasmBinaryAbi(bytes, abi, label);
+    }
 }
 
 /**
@@ -346,6 +367,7 @@ async function main() {
     writeFileSync(path.join(unpackedRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 4)}\n`);
     assertLoadableNames(unpackedRoot);
     assertStoreReadableScripts(unpackedRoot);
+    assertPackagedWasmAbi(unpackedRoot);
 
     const zipPath = path.join(outputRoot, `evb-viewer-chrome-${manifest.version_name ?? manifest.version}.zip`);
     run('zip', ['-q', '-r', '-X', zipPath, '.'], {cwd: unpackedRoot});

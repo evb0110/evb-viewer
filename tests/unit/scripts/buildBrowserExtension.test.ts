@@ -5,11 +5,12 @@ import {pathToFileURL} from 'node:url';
 import {afterEach, describe, expect, it} from 'vitest';
 
 interface IBuildBrowserExtensionModule {
+    assertPackagedWasmAbi: (root: string) => void;
     assertStoreReadableScripts: (root: string) => void;
     copyWorkspaceOutput: (sourceRoot: string, targetRoot: string) => void;
 }
 
-const {assertStoreReadableScripts, copyWorkspaceOutput} = (await import(
+const {assertPackagedWasmAbi, assertStoreReadableScripts, copyWorkspaceOutput} = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/build-browser-extension.mjs')).href
 )) as IBuildBrowserExtensionModule;
 
@@ -64,6 +65,19 @@ describe('build-browser-extension', () => {
         await writeTree(sourceRoot, {'pdf/assets.json': '[]\n'});
 
         expect(() => copyWorkspaceOutput(sourceRoot, path.join(sourceRoot, 'unpacked'))).toThrow(/no current PDF\.js snapshot/u);
+    });
+
+    it('rejects missing or ABI-incompatible WASM in the unpacked extension', async () => {
+        const root = await createTemporaryRoot();
+        const relativePath = 'wasm/evb-pdf-image-combine.wasm';
+        expect(() => assertPackagedWasmAbi(root)).toThrow(`Chrome extension asset ${relativePath}: expected a readable WASM binary`);
+
+        await mkdir(path.join(root, 'wasm'));
+        // Valid empty WASM module, such as one copied from a stale workspace build.
+        await writeFile(path.join(root, relativePath), Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));
+        expect(() => assertPackagedWasmAbi(root)).toThrow(
+            `Chrome extension asset ${relativePath}: export "memory" kind expected memory, got absent`,
+        );
     });
 
     it('rejects packaged scripts that carry the core-js IE iframe polyfill', async () => {

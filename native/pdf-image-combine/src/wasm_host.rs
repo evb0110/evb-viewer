@@ -53,12 +53,14 @@ fn default_max_bilevel_pixels() -> u64 {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostCombineRequest {
     pub(crate) operation: HostOperation,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum HostOperation {
     BuildPdf(HostBuildPdfRequest),
@@ -84,20 +86,24 @@ pub(crate) enum HostOperation {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostCombineTiffRequest {
     pub(crate) items: Vec<HostTiffItem>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) dpi: Option<u32>,
     pub(crate) max_pages: u64,
     pub(crate) max_pixels: u64,
     pub(crate) max_open_input_fds: u64,
     pub(crate) max_in_flight_bytes: u64,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) max_exclusive_page_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostTiffItem {
     pub(crate) source_index: u32,
@@ -105,6 +111,7 @@ pub(crate) struct HostTiffItem {
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum HostConvertFormat {
     Png,
@@ -113,40 +120,49 @@ pub(crate) enum HostConvertFormat {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostConvertImageRequest {
     pub(crate) format: HostConvertFormat,
     pub(crate) source_index: u32,
     pub(crate) file_name: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) dpi: Option<u32>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) jpeg_quality: Option<u8>,
     pub(crate) max_pixels: u64,
     pub(crate) max_open_input_fds: u64,
     pub(crate) max_in_flight_bytes: u64,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) max_exclusive_page_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostPreparePageRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) default_dpi: Option<u32>,
     pub(crate) max_pixels: u64,
     #[serde(default = "default_max_bilevel_pixels")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub(crate) max_bilevel_pixels: u64,
     pub(crate) max_input_bytes: u64,
     pub(crate) max_tiff_frames: u64,
     pub(crate) max_open_input_fds: u64,
     pub(crate) max_in_flight_bytes: u64,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) max_exclusive_page_bytes: Option<u64>,
     pub(crate) spec: HostSinglePageSpec,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum HostSinglePageSpec {
     Image {
@@ -162,6 +178,7 @@ pub(crate) enum HostSinglePageSpec {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostPdfSessionBeginRequest {
     pub(crate) total_specs: u64,
@@ -169,19 +186,24 @@ pub(crate) struct HostPdfSessionBeginRequest {
     pub(crate) max_output_bytes: u64,
     pub(crate) allow_large_output: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) provenance_stamp_hex: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) sparse_filler: Option<HostSparseFiller>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostBuildPdfRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) default_dpi: Option<u32>,
     pub(crate) max_pages: u64,
     pub(crate) max_pixels: u64,
     #[serde(default = "default_max_bilevel_pixels")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub(crate) max_bilevel_pixels: u64,
     pub(crate) max_output_bytes: u64,
     pub(crate) allow_large_output: bool,
@@ -190,15 +212,19 @@ pub(crate) struct HostBuildPdfRequest {
     pub(crate) max_open_input_fds: u64,
     pub(crate) max_in_flight_bytes: u64,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) max_exclusive_page_bytes: Option<u64>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) provenance_stamp_hex: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) sparse_filler: Option<HostSparseFiller>,
     pub(crate) mode: HostPagesMode,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostSparseFiller {
     pub(crate) after_page_specs: u64,
@@ -206,6 +232,7 @@ pub(crate) struct HostSparseFiller {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum HostPagesMode {
     Images {
@@ -218,15 +245,18 @@ pub(crate) enum HostPagesMode {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostImageItem {
     pub(crate) source_index: u32,
     pub(crate) file_name: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub(crate) rotation_degrees: u16,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostNamedSource {
     pub(crate) key: String,
@@ -235,6 +265,7 @@ pub(crate) struct HostNamedSource {
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HostBuildPdfResponse {
     pub(crate) page_count: usize,
@@ -259,6 +290,7 @@ impl From<HostCombineSummary> for HostBuildPdfResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HostConvertImageResponse {
     pub(crate) width: u32,
@@ -1900,7 +1932,188 @@ mod wasm_imports {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{self, Cursor, Write};
+    use crate::netpbm::NetpbmProbe;
+    use serde_json::{json, Value};
+    use std::{
+        collections::BTreeMap,
+        io::{self, Cursor, Write},
+        path::Path,
+    };
+    use ts_rs::{Config, TypeVisitor, TS};
+
+    struct WireDeclarations<'a> {
+        config: &'a Config,
+        types: BTreeMap<String, String>,
+    }
+
+    impl TypeVisitor for WireDeclarations<'_> {
+        fn visit<T: TS + 'static + ?Sized>(&mut self) {
+            if T::output_path().is_some() {
+                let name = T::ident(self.config);
+                if let std::collections::btree_map::Entry::Vacant(entry) = self.types.entry(name) {
+                    entry.insert(T::decl(self.config));
+                    T::visit_dependencies(self);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generated_wasm_host_typescript_is_current() {
+        let config = Config::new().with_large_int("number");
+        let mut declarations = WireDeclarations {
+            config: &config,
+            types: BTreeMap::new(),
+        };
+        declarations.visit::<HostCombineRequest>();
+        declarations.visit::<HostBuildPdfResponse>();
+        declarations.visit::<HostConvertImageResponse>();
+        declarations.visit::<NetpbmProbe>();
+        let mut generated = String::from(
+            "// Generated from the evb-pdf-image-combine Rust types; do not edit.\n\
+             // Regenerate with `EVB_UPDATE_GENERATED=1 cargo test --manifest-path native/Cargo.toml -p evb-pdf-image-combine generated_wasm_host_typescript_is_current`.\n",
+        );
+        for declaration in declarations.types.values() {
+            generated.push_str("\nexport ");
+            generated.push_str(declaration);
+            generated.push('\n');
+        }
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/contracts/pdfImageCombineHostWire.generated.ts");
+        if std::env::var("EVB_UPDATE_GENERATED").as_deref() == Ok("1") {
+            std::fs::write(&path, &generated).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_or_default(),
+            generated,
+            "{} is stale; set EVB_UPDATE_GENERATED=1 to regenerate",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn host_requests_round_trip_serde_json() {
+        let mut build = json!({
+            "kind": "build-pdf",
+            "maxPages": 2,
+            "maxPixels": 400,
+            "maxOutputBytes": 4_294_967_300u64,
+            "allowLargeOutput": true,
+            "maxInputBytes": 400,
+            "maxTiffFrames": 2,
+            "maxOpenInputFds": 2,
+            "maxInFlightBytes": 400,
+            "sparseFiller": { "afterPageSpecs": 1, "byteLength": 4_294_967_296u64 },
+            "mode": { "kind": "images", "items": [{ "sourceIndex": 0, "fileName": "a.pgm" }] }
+        });
+        let round_trip = |operation: &Value| {
+            let wire = serde_json::to_vec(&json!({ "operation": operation })).unwrap();
+            let parsed = parse_host_request(&wire).unwrap();
+            let canonical_wire = serde_json::to_vec(&parsed).unwrap();
+            let reparsed = parse_host_request(&canonical_wire).unwrap();
+            assert_eq!(serde_json::to_vec(&reparsed).unwrap(), canonical_wire);
+            serde_json::to_value(parsed).unwrap()["operation"].clone()
+        };
+        let canonical = round_trip(&build);
+        build["defaultDpi"] = Value::Null;
+        build["maxBilevelPixels"] = json!(DEFAULT_MAX_BILEVEL_PIXELS);
+        build["maxExclusivePageBytes"] = Value::Null;
+        build["provenanceStampHex"] = Value::Null;
+        build["mode"]["items"][0]["rotationDegrees"] = json!(0);
+        assert_eq!(canonical, build);
+
+        let prepare = json!({
+            "kind": "prepare-page",
+            "maxPixels": 400,
+            "maxInputBytes": 400,
+            "maxTiffFrames": 2,
+            "maxOpenInputFds": 2,
+            "maxInFlightBytes": 400,
+            "spec": {
+                "kind": "compact-line",
+                "lineNumber": 1,
+                "pageNumber": 1,
+                "sources": [{ "key": "a", "sourceIndex": 0, "fileName": "a.pgm" }],
+                "line": "image\ta"
+            }
+        });
+        assert_eq!(
+            round_trip(&prepare)["maxBilevelPixels"],
+            DEFAULT_MAX_BILEVEL_PIXELS
+        );
+        assert_eq!(round_trip(&prepare)["spec"], prepare["spec"]);
+
+        for operation in [
+            json!({
+                "kind": "combine-tiff", "items": [{ "sourceIndex": 0, "fileName": "a.pgm" }],
+                "maxPages": 1, "maxPixels": 400, "maxOpenInputFds": 2, "maxInFlightBytes": 400
+            }),
+            json!({
+                "kind": "convert-image", "format": "tiff-single", "sourceIndex": 0, "fileName": "a.pgm",
+                "dpi": null, "maxPixels": 400, "maxOpenInputFds": 2, "maxInFlightBytes": 400
+            }),
+            json!({ "kind": "probe-netpbm", "sourceIndex": 0, "maxPixels": 400 }),
+            json!({
+                "kind": "pdf-session-begin", "totalSpecs": 2, "maxPages": 2,
+                "maxOutputBytes": 4_294_967_300u64, "allowLargeOutput": true
+            }),
+            json!({ "kind": "pdf-session-finish" }),
+            json!({ "kind": "pdf-session-abort" }),
+            json!({ "kind": "read-source-range", "sourceIndex": 0, "offset": 4_294_967_300u64, "len": 5 }),
+        ] {
+            let canonical = round_trip(&operation);
+            for (key, value) in operation.as_object().unwrap() {
+                assert_eq!(&canonical[key], value, "operation field {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn host_receipts_match_serde_json() {
+        let build_json = json!({
+            "pageCount": 2, "processedSpecs": 2, "bytesWritten": 4_294_967_300u64,
+            "peakOpenFds": 1, "peakInFlightBytes": 400, "exclusiveAdmissions": 0
+        });
+        let build = HostBuildPdfResponse {
+            page_count: 2,
+            processed_specs: 2,
+            bytes_written: 4_294_967_300,
+            peak_open_fds: 1,
+            peak_in_flight_bytes: 400,
+            exclusive_admissions: 0,
+        };
+        assert_eq!(serde_json::to_value(&build).unwrap(), build_json);
+        assert_eq!(
+            serde_json::from_value::<HostBuildPdfResponse>(build_json).unwrap(),
+            build
+        );
+
+        let convert_json = json!({ "width": 1, "height": 1, "channels": 3, "bytesWritten": 128 });
+        let convert = HostConvertImageResponse {
+            width: 1,
+            height: 1,
+            channels: 3,
+            bytes_written: 128,
+        };
+        assert_eq!(serde_json::to_value(&convert).unwrap(), convert_json);
+        assert_eq!(
+            serde_json::from_value::<HostConvertImageResponse>(convert_json).unwrap(),
+            convert
+        );
+
+        let probe = probe_netpbm_reader(&b"P6\n1 1\n255\n\x10\x80\x30"[..], 1).unwrap();
+        let probe_wire = serde_json::to_vec(&probe).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&probe_wire).unwrap(),
+            json!({
+                "magic": "P6", "width": 1, "height": 1, "dataOffset": 11,
+                "nonWhiteRatio": 1.0, "darkRatio": 0.0, "colorRatio": 1.0, "maxDarkRunRatio": 0.0,
+                "minChannel": 16, "maxChannel": 128, "blackRatio": 0.0, "maxBlackRunRatio": 0.0,
+                "dominantColor": [16, 128, 48]
+            })
+        );
+    }
 
     struct SyntheticSparseReader {
         len: u64,

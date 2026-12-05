@@ -1,4 +1,5 @@
-import {getCheckedWasmMemoryView, WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
+import {admitNativeWasmTool, type INativeWasmStandardExports, type INativeWasmToolAbi} from '@contracts/admitNativeWasmTool';
+import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope} from '@contracts/nativeErrors';
 import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
 
@@ -7,28 +8,14 @@ import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
  * prefix: one live request allocation, one run export, and the last result
  * or error envelope. The Rust side is `evb_native_support::wasm_request_allocation`.
  */
-export interface INativeWasmTool {
-    memory: WebAssembly.Memory;
-    alloc(byteLength: number): number;
-    free(pointer: number, byteLength: number): void;
-    run(pointer: number, byteLength: number): number;
-    outputPtr(): number;
-    outputLen(): number;
-    errorPtr(): number;
-    errorLen(): number;
+export interface INativeWasmTool extends INativeWasmStandardExports {
     /** Ends what the instance runs besides itself, such as its threads. */
     dispose?: () => void;
     /** Why one of its threads died, after a run returned the engine fault. */
     readFault?: () => Promise<string | null>;
 }
 
-/** Where a tool's exports live: `${prefix}_alloc`, `${prefix}_${runExport}` and the rest. */
-export interface INativeWasmToolAbi {
-    prefix: string;
-    runExport: string;
-    /** An export the module must answer with `version`, naming the host import ABI it was built for. */
-    abiVersion?: {export: string; version: number};
-}
+export type {INativeWasmToolAbi};
 
 /** Names the tool in failure messages and bounds what one call may pass in and out. */
 export interface INativeWasmCallLimits {
@@ -78,10 +65,6 @@ export type TNativeWasmCallResult =
           error: INativeErrorEnvelope;
       };
 
-function isWasmFunction(value: WebAssembly.ExportValue | undefined): value is (...args: number[]) => number {
-    return typeof value === 'function';
-}
-
 /** Whether `error` is a WASM trap, including one thrown from another realm's engine. */
 export function isWasmRuntimeError(error: unknown): boolean {
     return (
@@ -94,43 +77,8 @@ export function isWasmRuntimeError(error: unknown): boolean {
 
 /** The tool's exports, or null when the module is not this tool's ABI. */
 export function readNativeWasmTool(exports: WebAssembly.Exports, descriptor: INativeWasmToolAbi): INativeWasmTool | null {
-    const {prefix} = descriptor;
-    const memory = exports.memory;
-    const allocationAbiVersion = exports.evb_wasm_request_allocation_abi_version;
-    if (descriptor.abiVersion) {
-        const hostAbiVersion = exports[descriptor.abiVersion.export];
-        if (!isWasmFunction(hostAbiVersion) || hostAbiVersion() !== descriptor.abiVersion.version) {
-            return null;
-        }
-    }
-    const functions = [
-        exports[`${prefix}_alloc`],
-        exports[`${prefix}_free`],
-        exports[`${prefix}_${descriptor.runExport}`],
-        exports[`${prefix}_output_ptr`],
-        exports[`${prefix}_output_len`],
-        exports[`${prefix}_error_ptr`],
-        exports[`${prefix}_error_len`],
-    ];
-    if (
-        !(memory instanceof WebAssembly.Memory) ||
-        !isWasmFunction(allocationAbiVersion) ||
-        allocationAbiVersion() !== WASM_REQUEST_ALLOCATION_ABI_VERSION ||
-        !functions.every(isWasmFunction)
-    ) {
-        return null;
-    }
-    const [alloc, free, run, outputPtr, outputLen, errorPtr, errorLen] = functions as Array<(...args: number[]) => number>;
-    return {
-        memory,
-        alloc: alloc!,
-        free: free!,
-        run: run!,
-        outputPtr: outputPtr!,
-        outputLen: outputLen!,
-        errorPtr: errorPtr!,
-        errorLen: errorLen!,
-    };
+    const admitted = admitNativeWasmTool(exports, descriptor);
+    return admitted.ok ? admitted.tool : null;
 }
 
 /** Instantiates a compiled module as the tool, or null when it is not this tool's ABI. Constructor errors propagate. */

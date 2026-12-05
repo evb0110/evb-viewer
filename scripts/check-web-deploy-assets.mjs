@@ -8,6 +8,7 @@ import {REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_
 import {scanPublicArtifactDirectory} from './check-build-artifacts-hygiene.mjs';
 import {assertBrowserWasmImportContract} from './check-wasm-import-contracts.mjs';
 import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
+import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
 // Browser WASM the build lowers: a deployed copy must have no bulk memory
@@ -126,11 +127,10 @@ async function assertFileAsset(rootPath, rootLabel, asset) {
 export async function assertWasmAsset(rootPath, rootLabel, asset) {
     const fileResult = await assertFileAsset(rootPath, rootLabel, asset);
     const wasmBytes = await readFile(fileResult.path);
-    const wasmModule = new WebAssembly.Module(wasmBytes);
-    const exportNames = new Set(WebAssembly.Module.exports(wasmModule).map((entry) => entry.name));
-    const missingExports = asset.requiredExports.filter((name) => !exportNames.has(name));
-    if (missingExports.length > 0) {
-        throw new Error(`${rootLabel} asset ${asset.relativePath} is missing exports: ${missingExports.join(', ')}`);
+    if (asset.abi) {
+        assertWasmBinaryAbi(wasmBytes, asset.abi, `${rootLabel} asset ${asset.relativePath}`);
+    } else {
+        new WebAssembly.Module(wasmBytes);
     }
     assertBrowserWasmImportContract(rootPath, asset.relativePath, wasmBytes);
     if (LOWERED_WASM_RELATIVE_PATHS.has(asset.relativePath)) {

@@ -298,12 +298,12 @@ describe('web deploy assets check', () => {
     it('refuses a deployed combiner whose imports differ from the ones it declares', async () => {
         const tempRoot = await createTempProject();
         try {
-            // The host build exports the in-memory combiner's ABI too, so only its `evb_host` imports tell it apart.
+            // The host build also exposes the in-memory entry points, but requires its own host imports.
             const fallback = path.join(tempRoot, 'nuxt-output/public/wasm/evb-pdf-image-combine.wasm');
             await rm(fallback);
             await copyFile(path.join(wasmFixtureRoot, 'wasm/evb-pdf-image-combine-host.wasm'), fallback);
             await expect(validateWebDeployAssets({env: {}, projectRoot: tempRoot})).rejects.toThrow(
-                /evb-pdf-image-combine\.wasm import contract mismatch:[\s\S]*unexpected import "evb_host"\."evb_host_input_read"/u,
+                /evb-pdf-image-combine\.wasm: import "evb_host\.evb_host_\w+" kind expected absent, got func/u,
             );
         } finally {
             await rm(tempRoot, {
