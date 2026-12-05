@@ -226,7 +226,7 @@ jobs:
         shell: bash
         run: |
           paths=(nuxt-output/public dist-electron public/wasm .tmp/wasm-build-ids.json)
-          if node -e "import('./scripts/wasm-artifacts.mjs').then((m) => process.exit(Array.isArray(m.WASM_ARTIFACTS) && m.WASM_ARTIFACTS.some((a) => a.desktopOnly) ? 0 : 1)).catch(() => process.exit(1))"; then
+          if node -e "import('./scripts/wasm-artifacts.mjs').then((m) => process.exit(Array.isArray(m.WASM_ARTIFACTS) && m.WASM_ARTIFACTS.some((a) => a.desktopRelativePath) ? 0 : 1)).catch(() => process.exit(1))"; then
             paths+=(resources/wasm)
           fi
           tar -cf release-shared-build.tar "${paths[@]}"

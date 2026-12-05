@@ -144,11 +144,15 @@ function readTiffExifOrientation(data: Uint8Array, tiff: number, length: number)
     return 1;
 }
 
-function readExifOrientation(data: Uint8Array, start: number, length: number): 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 {
+/**
+ * The orientation an APP1 segment's EXIF names, or null when the segment is not EXIF (XMP shares the marker)
+ * or names none, so a later segment never resets what an earlier EXIF one said.
+ */
+function readExifOrientation(data: Uint8Array, start: number, length: number): 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | null {
     if (length < 14 || String.fromCharCode(...data.subarray(start, start + 6)) !== 'Exif\0\0') {
-        return 1;
+        return null;
     }
-    return readTiffExifOrientation(data, start + 6, length - 6) ?? 1;
+    return readTiffExifOrientation(data, start + 6, length - 6);
 }
 
 function readWebpExifOrientation(data: Uint8Array, start: number, length: number): 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | null {
@@ -195,7 +199,7 @@ function readJpeg(data: Uint8Array): IBrowserRasterImageMetadata | null {
                 dpi = Math.round(density * CM_PER_INCH);
             }
         } else if (marker === 0xe1) {
-            orientation = readExifOrientation(data, payload, length - 2);
+            orientation = readExifOrientation(data, payload, length - 2) ?? orientation;
         } else if (marker === 0xe2 && length >= 16 && String.fromCharCode(...data.subarray(payload, payload + 12)) === 'ICC_PROFILE\0') {
             iccChunks.push({
                 sequence: readByte(data, payload + 12),
@@ -341,6 +345,66 @@ function readSimple(data: Uint8Array, extension: string): IBrowserRasterImageMet
               orientation: 1,
           }
         : null;
+}
+
+type TExifOrientation = IBrowserRasterImageMetadata['orientation'];
+
+// A JPEG's marker segments are at least four bytes; a walk this long covers any real file's metadata.
+const MAX_JPEG_METADATA_SEGMENTS = 65_536;
+
+/**
+ * A stored JPEG's EXIF orientation, read as `readBrowserRasterImageMetadata` reads it but segment by segment
+ * through `read(at, length)`, so metadata that runs past any fixed prefix (a file padded with comment segments)
+ * is found without holding the file. The walk ends at the first scan.
+ */
+export function readBrowserJpegOrientationByRange(size: number, read: (at: number, length: number) => Uint8Array): TExifOrientation {
+    const start = read(0, Math.min(size, 2));
+    if (start[0] !== 0xff || start[1] !== 0xd8) {
+        return 1;
+    }
+    let orientation: TExifOrientation = 1;
+    let offset = 2;
+    for (let segment = 0; segment < MAX_JPEG_METADATA_SEGMENTS && offset + 4 <= size; segment += 1) {
+        const header = read(offset, 4);
+        if (header[0] !== 0xff) {
+            break;
+        }
+        const marker = readByte(header, 1);
+        if (marker === 0xda || marker === 0xd9) {
+            break;
+        }
+        const length = u16be(header, 2);
+        if (length < 2 || offset + 2 + length > size) {
+            break;
+        }
+        if (marker === 0xe1) {
+            orientation = readExifOrientation(read(offset + 4, length - 2), 0, length - 2) ?? orientation;
+        }
+        offset += 2 + length;
+    }
+    return orientation;
+}
+
+/** The page transform that shows an image with EXIF `orientation` upright; 360 and above also mirror it. */
+export function exifOrientationRotationDegrees(orientation: TExifOrientation): 0 | 90 | 180 | 270 | 360 | 450 | 540 | 630 {
+    switch (orientation) {
+        case 1:
+            return 0;
+        case 2:
+            return 360;
+        case 3:
+            return 180;
+        case 4:
+            return 540;
+        case 5:
+            return 450;
+        case 6:
+            return 90;
+        case 7:
+            return 630;
+        case 8:
+            return 270;
+    }
 }
 
 export function readBrowserRasterImageMetadata(data: Uint8Array, extension: string) {

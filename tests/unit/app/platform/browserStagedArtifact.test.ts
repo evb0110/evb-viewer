@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 import {BrowserDocumentStore} from '@app/platform/browserDocumentStore';
 import {createBrowserStoreStagedArtifact, readBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
 import {MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
@@ -13,6 +12,10 @@ const PDF_OPTIONS = {
 
 function sha256(bytes: Uint8Array) {
     return createHash('sha256').update(bytes).digest('hex');
+}
+
+async function sha256OfBlob(blob: Blob) {
+    return sha256(await blob.bytes());
 }
 
 function stagedValidations() {
@@ -50,9 +53,29 @@ describe('browser staged artifact receipt', () => {
             validations: stagedValidations(),
         });
 
-        await expect(readBrowserStoreStagedArtifact(store, artifact, {maxBytes: BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES})).resolves.toMatchObject(
-            {bytes: stagedBytes},
-        );
+        const read = await readBrowserStoreStagedArtifact(store, artifact, {sha256: sha256OfBlob});
+        await expect(read.blob.bytes()).resolves.toEqual(stagedBytes);
+        // A caller that reads the bytes whole bounds them; the receipt's size is checked before any read.
+        await expect(readBrowserStoreStagedArtifact(store, artifact, {maxBytes: 5, sha256: sha256OfBlob})).rejects.toMatchObject({
+            code: 'browser-byte-limit',
+        });
+    });
+
+    it('rejects staged bytes whose range hash does not match the receipt', async () => {
+        const store = new BrowserDocumentStore();
+        const stagedBytes = Uint8Array.of(37, 80, 68, 70, 4);
+        const stagedRef = await store.createStoredDocument('mismatched.pdf', stagedBytes, {
+            ...PDF_OPTIONS,
+            kind: 'output',
+            retention: 'transient',
+        });
+        const artifact = await createBrowserStoreStagedArtifact(store, stagedRef, {
+            leaseId: 'browser-mismatch-lease',
+            sha256: 'b'.repeat(64),
+            validations: stagedValidations(),
+        });
+
+        await expect(readBrowserStoreStagedArtifact(store, artifact, {sha256: sha256OfBlob})).rejects.toThrow('does not match its receipt');
     });
 
     it('rejects a semantic receipt without its scope proof', async () => {
@@ -76,7 +99,7 @@ describe('browser staged artifact receipt', () => {
             },
         };
 
-        await expect(readBrowserStoreStagedArtifact(store, missingScopeArtifact)).rejects.toThrow(
+        await expect(readBrowserStoreStagedArtifact(store, missingScopeArtifact, {sha256: sha256OfBlob})).rejects.toThrow(
             'Expected a browser-store staged artifact',
         );
     });
@@ -98,6 +121,8 @@ describe('browser staged artifact receipt', () => {
             expectedDocumentRevisionToken: (await store.getDocumentRevision(stagedRef)).token,
         });
 
-        await expect(readBrowserStoreStagedArtifact(store, stagedArtifact)).rejects.toThrow('changed after staging');
+        await expect(readBrowserStoreStagedArtifact(store, stagedArtifact, {sha256: sha256OfBlob})).rejects.toThrow(
+            'changed after staging',
+        );
     });
 });

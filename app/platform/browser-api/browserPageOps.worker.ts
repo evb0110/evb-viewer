@@ -10,17 +10,22 @@ import type {
     TBrowserPageOpsWorkerRequest,
     TBrowserPageOpsWorkerResponse,
 } from '@contracts/browserPageOpsWorker';
-import {getBrowserPageOpsWorkerRequestId, parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
+import {
+    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
+    getBrowserPageOpsWorkerRequestId,
+    parseBrowserPageOpsWorkerRequest,
+} from '@contracts/browserPageOpsWorker';
 import {tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
-    createMemorySink,
     createSyncBlobSource,
     inspectScanCleanupPdfFile,
     PDF_PAGE_OPS_WASM_PATH,
     runPageStructureEdit,
     runPrintAppearances,
     createBoundedMemorySink,
+    runAppendedRevisionFile,
     runPrintLayoutFile,
+    runScanCleanupPageOpsFile,
     type TPageStructureSink,
 } from '@app/platform/browser/pdfPageEngine';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
@@ -28,6 +33,8 @@ import {handlePrecompiledWasmModuleMessage, readLoadedWasmDigest} from '@app/pla
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
 import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
+import {OPERATION_CODES} from '@contracts/browserPageOpsWasm.generated';
+import * as v from 'valibot';
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const COPY_YIELD_BYTES = 16 * 1024 * 1024;
@@ -63,7 +70,10 @@ async function handlePageStructureRequest(
     request: IBrowserPageOpsWorkerRequest<'pageStructure'>,
 ): Promise<IBrowserPageOpsWorkerResultMap['pageStructure']> {
     const {edit, sources, output} = request.payload;
-    const sink = output === null ? createMemorySink() : await openStoreSink(output);
+    const sink =
+        output === null
+            ? createBoundedMemorySink(BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, 'The page structure output')
+            : await openStoreSink(output);
     try {
         const reader = new FileReaderSync();
         const result = await runPageStructureEdit(edit, {
@@ -132,6 +142,99 @@ async function handlePrintLayoutFileRequest(
     }
 }
 
+type TAppendedRevisionType = 'recompressImages' | 'replacePageImages';
+
+/**
+ * An image pass over its document by range: the revision it appends is written to the store file `output`, or
+ * kept in bounded memory when the store has none. A full store answers `storage-full` with the file left to its
+ * caller to discard.
+ */
+async function handleAppendedRevisionRequest(
+    request: IBrowserPageOpsWorkerRequest<TAppendedRevisionType>,
+): Promise<IBrowserPageOpsWorkerResultMap[TAppendedRevisionType]> {
+    const {output} = request.payload;
+    const sink =
+        output === null ? createBoundedMemorySink(BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, 'The appended revision') : await openStoreSink(output);
+    try {
+        const result = await runAppendedRevisionFile(
+            request.type === 'recompressImages'
+                ? {
+                      operation: OPERATION_CODES.recompressImagesFile,
+                      source: request.payload.source,
+                      instructions: request.payload.instructions,
+                  }
+                : {
+                      operation: OPERATION_CODES.replacePageImagesFile,
+                      source: request.payload.source,
+                      attachments: request.payload.replacementPdfs,
+                      instructions: request.payload.instructions,
+                  },
+            sink,
+        );
+        if (isBrowserPageOpsWasmFailure(result)) {
+            return result;
+        }
+        const data = sink.finish(result.length);
+        const parsed = v.safeParse(
+            BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[request.type],
+            {status: 'written', ...result, ...(data ? {data: data.subarray(0, result.length)} : {})},
+            {abortEarly: true},
+        );
+        return parsed.success
+            ? parsed.output
+            : {status: 'failed', error: {code: 'invalid-request', message: 'Page operation WASM returned malformed output'}};
+    } catch (error) {
+        if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+            return {status: 'storage-full'};
+        }
+        throw error;
+    } finally {
+        sink.close();
+    }
+}
+
+/**
+ * Scan Cleanup's file-backed split or overlay, written to the store file `output`, or to bounded memory when
+ * the store has none. An output appended to its first source holds only what follows that source.
+ */
+async function handleScanCleanupPageOpsFileRequest(
+    request: IBrowserPageOpsWorkerRequest<'splitPagesFile' | 'overlayTextFile'>,
+): Promise<IBrowserPageOpsWorkerResultMap['splitPagesFile' | 'overlayTextFile']> {
+    const {output} = request.payload;
+    const sink =
+        output === null
+            ? createBoundedMemorySink(BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, 'The scan cleanup output')
+            : await openStoreSink(output);
+    try {
+        const result =
+            request.type === 'splitPagesFile'
+                ? await runScanCleanupPageOpsFile(
+                      OPERATION_CODES.splitPagesFile,
+                      [request.payload.source],
+                      request.payload.instructions,
+                      sink,
+                  )
+                : await runScanCleanupPageOpsFile(
+                      OPERATION_CODES.overlayTextFile,
+                      [request.payload.target, request.payload.source],
+                      request.payload.instructions,
+                      sink,
+                  );
+        if (isBrowserPageOpsWasmFailure(result)) {
+            return result;
+        }
+        const data = sink.finish(result.length - result.appendedTo);
+        return {status: 'written', ...result, ...(data ? {data} : {})};
+    } catch (error) {
+        if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+            return {status: 'storage-full'};
+        }
+        throw error;
+    } finally {
+        sink.close();
+    }
+}
+
 const WASM_WRITER_REQUEST_TYPES = [
     'textBoxAppearance',
     'decrypt',
@@ -140,9 +243,9 @@ const WASM_WRITER_REQUEST_TYPES = [
     'repairPageTree',
     'splitPages',
     'renderScanCleanupRaster',
+    'extractMrcLayer',
+    'extractMrcDecoded',
     'overlayText',
-    'recompressImages',
-    'replacePageImages',
 ] as const;
 type TWasmWriterRequestType = (typeof WASM_WRITER_REQUEST_TYPES)[number];
 
@@ -192,6 +295,12 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
             return readPdfConformance(request.payload.source);
         case 'printLayoutFile':
             return handlePrintLayoutFileRequest(request);
+        case 'recompressImages':
+        case 'replacePageImages':
+            return handleAppendedRevisionRequest(request);
+        case 'splitPagesFile':
+        case 'overlayTextFile':
+            return handleScanCleanupPageOpsFileRequest(request);
     }
 }
 
@@ -238,7 +347,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             if (isBrowserPageOpsWasmFailure(data) || !('data' in data) || !(data.data instanceof Uint8Array)) {
                 await postResponse(response);
             } else {
-                // A scan raster arrives framed as the P6 PPM its engine wrote.
+                // A scan raster arrives framed as the P6 PPM its engine wrote; an MRC layer as its file.
                 const result = data as Exclude<
                     IBrowserPageOpsWorkerResultMap[TWasmWriterRequestType],
                     {status: 'failed'} | {outcome: 'opened'}
@@ -271,8 +380,15 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             );
             return;
         }
-        if (request.type === 'printLayoutFile') {
-            const result = data as IBrowserPageOpsWorkerResultMap['printLayoutFile'];
+        if (
+            request.type === 'printLayoutFile' ||
+            request.type === 'recompressImages' ||
+            request.type === 'replacePageImages' ||
+            request.type === 'splitPagesFile' ||
+            request.type === 'overlayTextFile'
+        ) {
+            const result = data as IBrowserPageOpsWorkerResultMap[
+                'printLayoutFile' | TAppendedRevisionType | 'splitPagesFile' | 'overlayTextFile'];
             const bytes = result.status === 'written' && result.data ? toTransferableUint8Array(result.data) : null;
             await postResponse(
                 {id: request.id, type: request.type, ok: true, data: bytes ? {...result, data: bytes} : result},

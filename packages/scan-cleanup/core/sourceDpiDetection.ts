@@ -11,8 +11,8 @@ import type {
     IScanCleanupRunCommandOptions,
 } from '@evb/scan-cleanup/core/types';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {isRecord} from '@contracts/runtimeGuards';
 import {isScanCleanupCompactLayeredRaster} from '@evb/scan-cleanup/core/types';
+import {decodeInspectedScanCleanupDocument, type IInspectedScanCleanupDocument} from '@evb/scan-cleanup/core/pdfMrcLayerSelection';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
 import {
     reduceScanCleanupRasterRows,
@@ -23,41 +23,6 @@ import {
 export type TSourceDpiLog = (level: 'debug' | 'warn' | 'error', message: string) => void;
 export type {IDetectedPageRaster, ISourceDpiDetectionResult} from '@evb/scan-cleanup/core/types';
 export {detectSourceDpiFromPageSizes, resolveSourceDpi} from '@evb/scan-cleanup/core/types';
-
-export interface IInspectedScanCleanupRasterUse {
-    kind: 'image' | 'stencil' | 'mask' | 'smask';
-    widthPx: number;
-    heightPx: number;
-    bitsPerComponent: number;
-    objectNumber: number;
-    generationNumber: number;
-    actualObjectNumber: number;
-    actualGenerationNumber: number;
-    imageOrdinal: number;
-    xPpi: number;
-    yPpi: number;
-    filters: string[];
-    encoding: string;
-    decodePolarity?: 'default' | 'inverted' | 'other';
-    hasJbig2Globals: boolean;
-    hasDecodeParms: boolean;
-    streamLength?: number;
-    placement: [number, number, number, number, number, number];
-}
-
-export interface IInspectedScanCleanupPage {
-    pageNumber: number;
-    userUnit?: number;
-    rasterUses: IInspectedScanCleanupRasterUse[];
-    rasterInventoryComplete: boolean;
-    rasterInventoryIncompleteReason?: string;
-    hasAnnotations: boolean;
-}
-
-export interface IInspectedScanCleanupDocument {
-    pageCount: number;
-    pages: IInspectedScanCleanupPage[];
-}
 
 export interface IDetectSourceDpiOptions {
     /**
@@ -113,102 +78,6 @@ export function resolveDefaultPdfPageOpsWasmPath(): string | undefined {
         join(process.cwd(), 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
     ];
     return devCandidates.find((candidate) => existsSync(candidate));
-}
-
-function isSafeNonNegativeInt(value: unknown): value is number {
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isRasterUseKind(value: unknown): value is IInspectedScanCleanupRasterUse['kind'] {
-    return value === 'image' || value === 'stencil' || value === 'mask' || value === 'smask';
-}
-
-export function decodeInspectedScanCleanupDocument(raw: unknown): IInspectedScanCleanupDocument {
-    if (!isRecord(raw) || !isSafeNonNegativeInt(raw.pageCount) || !Array.isArray(raw.pages)) {
-        throw new Error('evb-pdf-page-ops returned malformed scan-cleanup inspection JSON');
-    }
-    const pages: IInspectedScanCleanupPage[] = [];
-    for (const entry of raw.pages) {
-        if (
-            !isRecord(entry) ||
-            !isSafeNonNegativeInt(entry.pageNumber) ||
-            entry.pageNumber <= 0 ||
-            !Array.isArray(entry.rasterUses) ||
-            typeof entry.rasterInventoryComplete !== 'boolean' ||
-            typeof entry.hasAnnotations !== 'boolean'
-        ) {
-            throw new Error('evb-pdf-page-ops returned a malformed scan-cleanup inspected page record');
-        }
-        const rasterUses: IInspectedScanCleanupRasterUse[] = [];
-        for (const item of entry.rasterUses) {
-            if (
-                !isRecord(item) ||
-                !isRasterUseKind(item.kind) ||
-                !isSafeNonNegativeInt(item.widthPx) ||
-                !isSafeNonNegativeInt(item.heightPx) ||
-                !isSafeNonNegativeInt(item.bitsPerComponent) ||
-                !isSafeNonNegativeInt(item.objectNumber) ||
-                !isSafeNonNegativeInt(item.xPpi) ||
-                !isSafeNonNegativeInt(item.yPpi)
-            ) {
-                throw new Error('evb-pdf-page-ops returned a malformed raster occurrence record');
-            }
-            const placementRaw = item.placement;
-            const placement: [number, number, number, number, number, number] =
-                Array.isArray(placementRaw) &&
-                placementRaw.length === 6 &&
-                placementRaw.every((v) => typeof v === 'number' && Number.isFinite(v))
-                    ? [
-                          placementRaw[0] as number,
-                          placementRaw[1] as number,
-                          placementRaw[2] as number,
-                          placementRaw[3] as number,
-                          placementRaw[4] as number,
-                          placementRaw[5] as number,
-                      ]
-                    : [1, 0, 0, 1, 0, 0];
-            const filters =
-                Array.isArray(item.filters) && item.filters.every((filter) => typeof filter === 'string') ? (item.filters as string[]) : [];
-            const decodePolarity =
-                item.decodePolarity === 'default' || item.decodePolarity === 'inverted' || item.decodePolarity === 'other'
-                    ? item.decodePolarity
-                    : undefined;
-            rasterUses.push({
-                kind: item.kind,
-                widthPx: item.widthPx,
-                heightPx: item.heightPx,
-                bitsPerComponent: item.bitsPerComponent,
-                objectNumber: item.objectNumber,
-                generationNumber: isSafeNonNegativeInt(item.generationNumber) ? item.generationNumber : 0,
-                actualObjectNumber: isSafeNonNegativeInt(item.actualObjectNumber) ? item.actualObjectNumber : item.objectNumber,
-                actualGenerationNumber: isSafeNonNegativeInt(item.actualGenerationNumber) ? item.actualGenerationNumber : 0,
-                imageOrdinal: isSafeNonNegativeInt(item.imageOrdinal) ? item.imageOrdinal : rasterUses.length,
-                xPpi: item.xPpi,
-                yPpi: item.yPpi,
-                filters,
-                encoding: typeof item.encoding === 'string' ? item.encoding : 'unknown',
-                ...(decodePolarity === undefined ? {} : {decodePolarity}),
-                hasJbig2Globals: item.hasJbig2Globals === true,
-                hasDecodeParms: item.hasDecodeParms === true,
-                ...(isSafeNonNegativeInt(item.streamLength) ? {streamLength: item.streamLength} : {}),
-                placement,
-            });
-        }
-        pages.push({
-            pageNumber: entry.pageNumber,
-            ...(typeof entry.userUnit === 'number' && Number.isFinite(entry.userUnit) ? {userUnit: entry.userUnit} : {}),
-            rasterUses,
-            rasterInventoryComplete: entry.rasterInventoryComplete,
-            ...(typeof entry.rasterInventoryIncompleteReason === 'string'
-                ? {rasterInventoryIncompleteReason: entry.rasterInventoryIncompleteReason}
-                : {}),
-            hasAnnotations: entry.hasAnnotations,
-        });
-    }
-    return {
-        pageCount: raw.pageCount,
-        pages,
-    };
 }
 
 function getUniqueValidPages(pages: readonly number[] | undefined) {

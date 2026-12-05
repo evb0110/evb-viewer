@@ -390,10 +390,12 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             loadedFileCapability
                 ? loadedFileCapability.registerFilesForOpen(files)
                 : loadFileCapability().then((capability) => capability.registerFilesForOpen(files)),
-        createCombinedPdfFromFiles: (files, combineOptions) =>
+        createCombinedPdfWorkingCopyFromFiles: (files, fileName, combineOptions) =>
             loadedFileCapability
-                ? loadedFileCapability.createCombinedPdfFromFiles!(files, combineOptions)
-                : loadFileCapability().then((capability) => capability.createCombinedPdfFromFiles!(files, combineOptions)),
+                ? loadedFileCapability.createCombinedPdfWorkingCopyFromFiles!(files, fileName, combineOptions)
+                : loadFileCapability().then((capability) =>
+                      capability.createCombinedPdfWorkingCopyFromFiles!(files, fileName, combineOptions),
+                  ),
     } satisfies IDocumentsPickerCapability & TFeatureBrowserBindings<typeof DOCUMENT_PICKER_PLATFORM_FEATURE>;
 
     const documentOpen = {

@@ -12,7 +12,6 @@ import {
     REQUEST_VERSION_INSTRUCTED,
     RESPONSE_ANNOTATION_PARSE,
     RESPONSE_JSON,
-    RESPONSE_REPORTED_INCREMENT,
     RESPONSE_REPORTED_PDF,
     RESPONSE_WRITTEN,
     U32_BYTES,
@@ -48,8 +47,16 @@ import {runBrowserDecryptFileWasm} from '@app/platform/browser-api/runBrowserDec
 import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
-// Host-file writers read and write files through the engine's host imports, not a request buffer.
-type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure' | 'printAppearances' | 'printLayoutFile'>;
+/** Host-file writers read and write files through the engine's host imports, not a request buffer: only a worker runs them. */
+export type THostFileWriterType =
+    | 'pageStructure'
+    | 'printAppearances'
+    | 'printLayoutFile'
+    | 'splitPagesFile'
+    | 'overlayTextFile'
+    | 'recompressImages'
+    | 'replacePageImages';
+type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, THostFileWriterType>;
 
 const wasmCatalogResultSchema = v.pipe(
     v.unknown(),
@@ -80,7 +87,13 @@ type TFileReadType =
 /** Requests that carry their document in the request buffer. */
 type TByteRequestType = Exclude<
     TBrowserPageOpsWasmRequestType,
-    TFileReadType | 'repairPageTree' | 'decrypt' | 'readPageCropStatuses' | 'renderScanCleanupRaster'
+    | TFileReadType
+    | 'repairPageTree'
+    | 'decrypt'
+    | 'readPageCropStatuses'
+    | 'renderScanCleanupRaster'
+    | 'extractMrcLayer'
+    | 'extractMrcDecoded'
 >;
 
 type TBrowserPageOpsWasmRequest = {
@@ -168,8 +181,7 @@ function buildInstructedWasmRequest(operation: number, payload: IInstructedWasmR
 function buildWasmRequest(request: TBrowserPageOpsWasmRequest): Uint8Array<ArrayBuffer> {
     switch (request.type) {
         case 'splitPages':
-        case 'recompressImages':
-            return buildInstructedWasmRequest(OPERATION_CODES[request.type], {
+            return buildInstructedWasmRequest(OPERATION_CODES.splitPages, {
                 data: request.payload.data,
                 instructions: request.payload.instructions,
                 attachments: [],
@@ -179,12 +191,6 @@ function buildWasmRequest(request: TBrowserPageOpsWasmRequest): Uint8Array<Array
                 data: request.payload.data,
                 instructions: request.payload.instructions,
                 attachments: [request.payload.sourceData],
-            });
-        case 'replacePageImages':
-            return buildInstructedWasmRequest(OPERATION_CODES.replacePageImages, {
-                data: request.payload.data,
-                instructions: request.payload.instructions,
-                attachments: request.payload.replacementPdfs,
             });
         case 'textBoxAppearance':
             return buildStandardFrame({
@@ -250,8 +256,6 @@ const REPORTED_RESPONSE_KINDS = {
     printLayout: RESPONSE_REPORTED_PDF,
     splitPages: RESPONSE_REPORTED_PDF,
     overlayText: RESPONSE_REPORTED_PDF,
-    recompressImages: RESPONSE_REPORTED_INCREMENT,
-    replacePageImages: RESPONSE_REPORTED_INCREMENT,
 } as const;
 type TReportedWriterType = keyof typeof REPORTED_RESPONSE_KINDS;
 
@@ -374,56 +378,88 @@ function runWasmRequest<K extends TByteRequestType>(
 
 /** The longest header a P6 PPM of an engine-sized page has: `P6\n<width> <height>\n255\n`. */
 const P6_HEADER_MAX_BYTES = 32;
-const RASTER_SINK_INITIAL_BYTES = 1 << 20;
+const LAYER_SINK_INITIAL_BYTES = 1 << 20;
+const LAYER_COPY_CHUNK_BYTES = 1 << 20;
+/** A decoded MRC layer is at most its pixels' samples plus its file's framing; PNG adds little past that. */
+const MRC_DECODED_SINK_SLACK_BYTES = 1 << 20;
+const MRC_DECODED_SINK_BYTES_PER_PIXEL = 4;
+
+interface IBoundedSinkFileRequest {
+    operation: number;
+    source: Blob;
+    sessionId?: number | undefined;
+    tail: Uint8Array;
+    /** The most the engine may write; a request whose file would be larger fails instead. */
+    maxBytes: number;
+    label: string;
+}
 
 /**
- * Renders one page's scan raster with `renderScanCleanupRasterFile`, which reads `payload.source` by bounded
- * range and streams the P6 PPM it paints into a sink no larger than the request's pixel budget, so the document
- * never enters this thread or the engine whole. `payload.sessionId` reuses the source its inspection session
- * parsed; the engine recognizes a session by the source's length alone, so its caller pins each ID to one
- * revision and never reuses it.
+ * Runs one host-file request that reads `source` by bounded `FileReaderSync` ranges and writes one file to a
+ * sink no larger than `maxBytes`, so the document never enters this thread or the engine whole. The engine
+ * answers WRITTEN_HEADER, one page when it wrote the file and none when it declined, and its JSON report.
+ * `sessionId` reuses the source its inspection session parsed; the engine recognizes a session by the
+ * source's length alone, so its caller pins each ID to one revision and never reuses it.
  */
-async function runScanCleanupRasterFile(
+async function runBoundedSinkFileRequest(
     tool: IPdfPageOpsWasmExports,
-    payload: IBrowserPageOpsWasmRequestMap['renderScanCleanupRaster'],
-): Promise<IBrowserPageOpsWasmResultMap['renderScanCleanupRaster'] | IBrowserPageOpsWasmFailure> {
+    request: IBoundedSinkFileRequest,
+): Promise<{data: Uint8Array<ArrayBuffer>; report: unknown} | IBrowserPageOpsWasmFailure> {
     const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
     if (!FileReaderSync) {
-        return createWasmFailure('invalid-request', 'A range-backed scan cleanup raster requires FileReaderSync inside a worker');
+        return createWasmFailure('invalid-request', `A range-backed ${request.label} requires FileReaderSync inside a worker`);
     }
-    const maxBytes = P6_HEADER_MAX_BYTES + payload.request.maxPixels * 3;
-    let raster = new Uint8Array(Math.min(RASTER_SINK_INITIAL_BYTES, maxBytes));
-    let rasterLength = 0;
+    const {maxBytes} = request;
+    const reader = new FileReaderSync();
+    let written = new Uint8Array(Math.min(LAYER_SINK_INITIAL_BYTES, maxBytes));
+    let writtenLength = 0;
+    const write = (bytes: Uint8Array, at: number) => {
+        const end = at + bytes.byteLength;
+        if (end > maxBytes) {
+            throw new Error(`The ${request.label} exceeds its budget`);
+        }
+        if (end > written.byteLength) {
+            const grown = new Uint8Array(Math.min(maxBytes, Math.max(end, written.byteLength * 2)));
+            grown.set(written.subarray(0, writtenLength));
+            written = grown;
+        }
+        written.set(bytes, at);
+        writtenLength = Math.max(writtenLength, end);
+    };
     const files: IPageStructureFiles = {
-        sources: [createSyncBlobSource(payload.source, new FileReaderSync())],
+        sources: [createSyncBlobSource(request.source, reader)],
         sink: {
-            write(bytes, at) {
-                const end = at + bytes.byteLength;
-                if (end > maxBytes) {
-                    throw new Error('The scan cleanup page raster exceeds its pixel budget');
-                }
-                if (end > raster.byteLength) {
-                    const grown = new Uint8Array(Math.min(maxBytes, Math.max(end, raster.byteLength * 2)));
-                    grown.set(raster.subarray(0, rasterLength));
-                    raster = grown;
-                }
-                raster.set(bytes, at);
-                rasterLength = Math.max(rasterLength, end);
-            },
+            write,
             read() {
-                throw new Error('A scan cleanup raster reads nothing back');
+                throw new Error(`A ${request.label} reads nothing back`);
             },
         },
-        copy: () => Promise.reject(new Error('A scan cleanup raster copies nothing')),
+        // A raw layer is a verified stream range the engine leaves for the host to copy.
+        copy: async (copies) => {
+            for (const {from, length, at} of copies) {
+                for (let done = 0; done < length; done += LAYER_COPY_CHUNK_BYTES) {
+                    const chunkLength = Math.min(length - done, LAYER_COPY_CHUNK_BYTES);
+                    const bytes = new Uint8Array(reader.readAsArrayBuffer(request.source.slice(from + done, from + done + chunkLength)));
+                    if (bytes.byteLength !== chunkLength) {
+                        throw new Error('The document ended before its cross-reference said');
+                    }
+                    write(bytes, at + done);
+                }
+            }
+        },
     };
-    const output = await withOpenFiles(files, async () =>
-        runFileRequest(tool, {
-            operation: OPERATION_CODES.renderScanCleanupRasterFile,
+    const output = await withOpenFiles(files, async (open) => {
+        const answered = runFileRequest(tool, {
+            operation: request.operation,
             sourceCount: 1,
-            ...(payload.sessionId === undefined ? {} : {afterPage: payload.sessionId}),
-            payload: new TextEncoder().encode(JSON.stringify(payload.request)),
-        }),
-    );
+            ...(request.sessionId === undefined ? {} : {afterPage: request.sessionId}),
+            payload: request.tail,
+        });
+        if (!isBrowserPageOpsWasmFailure(answered)) {
+            await files.copy(open.copies);
+        }
+        return answered;
+    });
     if (isBrowserPageOpsWasmFailure(output)) {
         return output;
     }
@@ -435,8 +471,8 @@ async function runScanCleanupRasterFile(
     const pageCount = view.getUint32(WRITTEN_HEADER.pageCount, true);
     if (
         view.getUint32(WRITTEN_HEADER.kind, true) !== RESPONSE_WRITTEN ||
-        view.getFloat64(WRITTEN_HEADER.length, true) !== rasterLength ||
-        pageCount !== (rasterLength > 0 ? 1 : 0)
+        view.getFloat64(WRITTEN_HEADER.length, true) !== writtenLength ||
+        pageCount !== (writtenLength > 0 ? 1 : 0)
     ) {
         return malformed();
     }
@@ -448,14 +484,82 @@ async function runScanCleanupRasterFile(
     }
     // Trims the sink to what was written without a second copy where the browser can.
     const data =
-        rasterLength === raster.byteLength
-            ? raster
-            : typeof raster.buffer.transfer === 'function'
-              ? new Uint8Array(raster.buffer.transfer(rasterLength))
-              : raster.slice(0, rasterLength);
-    // The wire schema holds the bytes to the report: a P6 header naming its size, then exactly its rows.
-    const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.renderScanCleanupRaster, {data, report}, {abortEarly: true});
-    return parsed.success && !isBrowserPageOpsWasmFailure(parsed.output) ? parsed.output : malformed();
+        writtenLength === written.byteLength
+            ? written
+            : typeof written.buffer.transfer === 'function'
+              ? new Uint8Array(written.buffer.transfer(writtenLength))
+              : written.slice(0, writtenLength);
+    return {data, report};
+}
+
+/** Holds a bounded-sink answer to its wire schema, which ties the bytes to the report. */
+function parseBoundedSinkResult<K extends 'renderScanCleanupRaster' | 'extractMrcLayer' | 'extractMrcDecoded'>(
+    type: K,
+    result: {data: Uint8Array<ArrayBuffer>; report: unknown} | IBrowserPageOpsWasmFailure,
+): IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure {
+    if (isBrowserPageOpsWasmFailure(result)) {
+        return result;
+    }
+    const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], result, {abortEarly: true});
+    return parsed.success && !isBrowserPageOpsWasmFailure(parsed.output)
+        ? (parsed.output as IBrowserPageOpsWasmResultMap[K])
+        : createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+}
+
+/**
+ * Renders one page's scan raster with `renderScanCleanupRasterFile` (op 48), streaming the P6 PPM it paints
+ * into a sink no larger than the request's pixel budget. The wire schema holds the bytes to the report: a P6
+ * header naming its size, then exactly its rows.
+ */
+async function runScanCleanupRasterFile(tool: IPdfPageOpsWasmExports, payload: IBrowserPageOpsWasmRequestMap['renderScanCleanupRaster']) {
+    return parseBoundedSinkResult(
+        'renderScanCleanupRaster',
+        await runBoundedSinkFileRequest(tool, {
+            operation: OPERATION_CODES.renderScanCleanupRasterFile,
+            source: payload.source,
+            sessionId: payload.sessionId,
+            tail: new TextEncoder().encode(JSON.stringify(payload.request)),
+            maxBytes: P6_HEADER_MAX_BYTES + payload.request.maxPixels * 3,
+            label: 'scan cleanup page raster',
+        }),
+    );
+}
+
+/**
+ * Copies one raw MRC layer stream with `extractMrcLayerFile` (op 47, I2) after the engine validated its
+ * descriptor against the source. The sink holds exactly the expected stream length; a mask whose JBIG2 stage
+ * names `/JBIG2Globals` is declined (`jbig2-globals`) with no byte written, so it is never detached.
+ */
+async function runExtractMrcLayerFile(tool: IPdfPageOpsWasmExports, payload: IBrowserPageOpsWasmRequestMap['extractMrcLayer']) {
+    return parseBoundedSinkResult(
+        'extractMrcLayer',
+        await runBoundedSinkFileRequest(tool, {
+            operation: OPERATION_CODES.extractMrcLayerFile,
+            source: payload.source,
+            tail: new TextEncoder().encode(JSON.stringify(payload.request)),
+            maxBytes: payload.request.expectedStreamLength,
+            label: 'MRC layer stream',
+        }),
+    );
+}
+
+/**
+ * Decodes one layer of a page's MRC selection with `extractMrcDecodedFile` (op 49, I3), which validates the
+ * three-plane selection against the same revision's I1 inventory first. The sink holds the layer's pixels and
+ * file framing; a larger layer fails instead of growing past them.
+ */
+async function runExtractMrcDecodedFile(tool: IPdfPageOpsWasmExports, payload: IBrowserPageOpsWasmRequestMap['extractMrcDecoded']) {
+    return parseBoundedSinkResult(
+        'extractMrcDecoded',
+        await runBoundedSinkFileRequest(tool, {
+            operation: OPERATION_CODES.extractMrcDecodedFile,
+            source: payload.source,
+            sessionId: payload.sessionId,
+            tail: new TextEncoder().encode(JSON.stringify(payload.request)),
+            maxBytes: MRC_DECODED_SINK_SLACK_BYTES + payload.request.maxPixels * MRC_DECODED_SINK_BYTES_PER_PIXEL,
+            label: 'decoded MRC layer',
+        }),
+    );
 }
 
 const rejectReadSink = () => {
@@ -709,6 +813,16 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     }
     if (type === 'renderScanCleanupRaster') {
         return runScanCleanupRasterFile(tool, payload as IBrowserPageOpsWasmRequestMap['renderScanCleanupRaster']) as Promise<
+            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
+        >;
+    }
+    if (type === 'extractMrcLayer') {
+        return runExtractMrcLayerFile(tool, payload as IBrowserPageOpsWasmRequestMap['extractMrcLayer']) as Promise<
+            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
+        >;
+    }
+    if (type === 'extractMrcDecoded') {
+        return runExtractMrcDecodedFile(tool, payload as IBrowserPageOpsWasmRequestMap['extractMrcDecoded']) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

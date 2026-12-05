@@ -218,12 +218,15 @@ async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], outpu
     return result;
 }
 
-/** Writes `edit` over `sources` into the new document `ref` holds, which starts clean. */
+/**
+ * Writes `edit` over `sources` into the new document `ref` holds, which starts clean. The write names the new
+ * document's own revision, which a working copy requires.
+ */
 export async function writePageStructureDocument(ref: string, edit: TPageStructureEdit, sources: Blob[], signal?: AbortSignal) {
     let pageCount = 0;
     await browserDocumentStore.rewrite(
         ref,
-        null,
+        (await browserDocumentStore.getDocumentRevision(ref)).token,
         async (_empty, output) => {
             const result = await runPageStructure(edit, sources, output, signal);
             pageCount = result.pageCount;

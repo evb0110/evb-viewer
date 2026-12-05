@@ -8,11 +8,17 @@ import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {isRecord} from '@contracts/runtimeGuards';
 import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import {resolveDefaultPdfPageOpsWasmPath} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {
+    buildPdfMrcLayerRequests,
     decodeInspectedScanCleanupDocument,
-    resolveDefaultPdfPageOpsWasmPath,
-    type IInspectedScanCleanupPage,
-} from '@evb/scan-cleanup/core/sourceDpiDetection';
+    isAdmittedStraightI2Selection,
+    selectPdfMrcRows,
+    toI1MrcRows,
+    type IPdfMrcLayerRequest,
+    type IPdfMrcRowSelection,
+    type TPdfMrcMaskDecode,
+} from '@evb/scan-cleanup/core/pdfMrcLayerSelection';
 
 // The listing ceiling covers metadata probes, which read structure and decode no
 // image; the extraction ceiling matches the whole-document ceiling the rest of
@@ -22,83 +28,11 @@ const MRC_EXTRACTION_TIMEOUT_MS = 10 * 60 * 1000;
 const MRC_EXTRACTION_BATCH_PAGE_LIMIT = 16;
 const MRC_EXTRACTION_BATCH_SPAN_LIMIT = 24;
 
-type TPdfMrcMaskDecode = IPdfMrcLayers['selectionMaskDecode'];
-
 export interface IPdfMrcLayerTarget {
     backgroundOutputPath: string;
     foregroundOutputPath: string;
     pageNumber: number;
     selectionMaskOutputPath: string;
-}
-
-interface II1MrcRow {
-    actualGenerationNumber: number;
-    actualObjectNumber: number;
-    bitsPerComponent: number;
-    decodePolarity?: 'default' | 'inverted' | 'other';
-    dpi: number;
-    encoding: string;
-    filters: string[];
-    generationNumber: number;
-    hasJbig2Globals: boolean;
-    height: number;
-    imageNumber: number;
-    objectNumber: number;
-    pageNumber: number;
-    placement: [number, number, number, number, number, number];
-    streamLength?: number;
-    type: string;
-    width: number;
-}
-
-interface IPdfMrcRowSelection {
-    background: II1MrcRow;
-    foreground: II1MrcRow;
-    selection: II1MrcRow;
-}
-
-function selectPdfMrcRows(rows: readonly II1MrcRow[]): IPdfMrcRowSelection | null {
-    const candidateIndex = rows.reduce((best, row, index) => {
-        if (row.type !== 'smask' || row.bitsPerComponent !== 1) {
-            return best;
-        }
-        if (best < 0) {
-            return index;
-        }
-        const bestRow = rows[best]!;
-        return row.width * row.height > bestRow.width * bestRow.height ? index : best;
-    }, -1);
-    if (candidateIndex < 0) {
-        return null;
-    }
-    const selection = rows[candidateIndex]!;
-    const foreground = rows[candidateIndex - 1];
-    if (
-        foreground === undefined ||
-        foreground.type !== 'image' ||
-        foreground.width !== selection.width ||
-        foreground.height !== selection.height
-    ) {
-        return null;
-    }
-    const selectionAspect = selection.width / selection.height;
-    const background = rows
-        .filter(
-            (row) =>
-                row.imageNumber !== foreground.imageNumber &&
-                row.type === 'image' &&
-                row.bitsPerComponent > 1 &&
-                row.dpi <= selection.dpi &&
-                Math.abs(row.width / row.height / selectionAspect - 1) <= 0.02,
-        )
-        .sort((left, right) => right.width * right.height - left.width * left.height)[0];
-    return background === undefined
-        ? null
-        : {
-              background,
-              foreground,
-              selection,
-          };
 }
 
 function chunkMrcTargets(targets: readonly IPdfMrcLayerTarget[]) {
@@ -128,70 +62,6 @@ async function readableFileWithExactSize(path: string, expectedSize?: number) {
     } catch {
         return false;
     }
-}
-
-function toI1MrcRows(page: IInspectedScanCleanupPage): II1MrcRow[] {
-    const rows: II1MrcRow[] = [];
-    for (const use of page.rasterUses) {
-        const dpi = Math.min(use.xPpi, use.yPpi);
-        if (
-            use.widthPx <= 0 ||
-            use.heightPx <= 0 ||
-            use.bitsPerComponent <= 0 ||
-            use.objectNumber <= 0 ||
-            !Number.isFinite(dpi) ||
-            dpi <= 0
-        ) {
-            continue;
-        }
-        rows.push({
-            pageNumber: page.pageNumber,
-            imageNumber: use.imageOrdinal,
-            type: use.kind,
-            width: use.widthPx,
-            height: use.heightPx,
-            bitsPerComponent: use.bitsPerComponent,
-            encoding: use.encoding,
-            generationNumber: use.generationNumber,
-            objectNumber: use.objectNumber,
-            actualObjectNumber: use.actualObjectNumber,
-            actualGenerationNumber: use.actualGenerationNumber,
-            filters: use.filters,
-            ...(use.decodePolarity === undefined ? {} : {decodePolarity: use.decodePolarity}),
-            hasJbig2Globals: use.hasJbig2Globals,
-            ...(use.streamLength === undefined ? {} : {streamLength: use.streamLength}),
-            placement: use.placement,
-            dpi,
-        });
-    }
-    return rows;
-}
-
-function isAdmittedStraightI2Selection(selection: IPdfMrcRowSelection): selection is IPdfMrcRowSelection & {
-    background: II1MrcRow & {streamLength: number};
-    foreground: II1MrcRow & {streamLength: number};
-    selection: II1MrcRow & {decodePolarity: TPdfMrcMaskDecode; streamLength: number};
-} {
-    const isStraightJpx = (row: II1MrcRow) =>
-        row.encoding === 'jpx' &&
-        row.filters.length === 1 &&
-        row.filters[0] === 'JPXDecode' &&
-        row.actualObjectNumber > 0 &&
-        row.streamLength !== undefined &&
-        row.streamLength > 0;
-    const isStraightJbig2Mask = (row: II1MrcRow) =>
-        row.encoding === 'jbig2' &&
-        row.filters.length === 1 &&
-        row.filters[0] === 'JBIG2Decode' &&
-        row.bitsPerComponent === 1 &&
-        !row.hasJbig2Globals &&
-        (row.decodePolarity === 'default' || row.decodePolarity === 'inverted') &&
-        row.actualObjectNumber > 0 &&
-        row.objectNumber === selection.foreground.objectNumber &&
-        row.generationNumber === selection.foreground.generationNumber &&
-        row.streamLength !== undefined &&
-        row.streamLength > 0;
-    return isStraightJpx(selection.background) && isStraightJpx(selection.foreground) && isStraightJbig2Mask(selection.selection);
 }
 
 function parseOptionalJson(stdout: string): unknown {
@@ -435,25 +305,11 @@ export async function extractPdfMrcLayersBatch(input: {
                     const bgPath = join(outputDirectory, `${i2PrefixName}${String(target.pageNumber)}-bg.jp2`);
                     const fgPath = join(outputDirectory, `${i2PrefixName}${String(target.pageNumber)}-fg.jp2`);
                     const maskPath = join(outputDirectory, `${i2PrefixName}${String(target.pageNumber)}-mask.jb2e`);
+                    const [maskRequest, backgroundRequest, foregroundRequest] = buildPdfMrcLayerRequests(target.pageNumber, selection);
                     const extractLayer = async (
-                        role: 'background' | 'foreground' | 'selectionMask',
                         outputPath: string,
-                        row: II1MrcRow & {streamLength: number},
-                        extra: Record<string, unknown> = {},
+                        descriptor: IPdfMrcLayerRequest,
                     ): Promise<{supported: true} | {supported: false; reason: string}> => {
-                        const descriptor = {
-                            pageNumber: target.pageNumber,
-                            role,
-                            objectNumber: row.actualObjectNumber,
-                            generationNumber: row.actualGenerationNumber,
-                            expectedFilter: role === 'selectionMask' ? 'JBIG2Decode' : 'JPXDecode',
-                            expectedWidthPx: row.width,
-                            expectedHeightPx: row.height,
-                            expectedBitsPerComponent: row.bitsPerComponent,
-                            expectedStreamLength: row.streamLength,
-                            expectedPlacement: row.placement,
-                            ...extra,
-                        };
                         const layerResult = await input.runCommand(
                             pageOpsBinary,
                             [
@@ -467,7 +323,7 @@ export async function extractPdfMrcLayersBatch(input: {
                             ],
                             {
                                 ...commandOptions,
-                                commandLabel: `evb-pdf-page-ops(MRC-extract-${role},page=${String(target.pageNumber)})`,
+                                commandLabel: `evb-pdf-page-ops(MRC-extract-${descriptor.role},page=${String(target.pageNumber)})`,
                                 maxStdoutBytes: 64 * 1024,
                                 rejectOnStdoutTruncation: true,
                             },
@@ -484,11 +340,7 @@ export async function extractPdfMrcLayersBatch(input: {
                     try {
                         // Extract selectionMask first so D24 (`unsupported: jbig2-globals`)
                         // discards the page before any `.jb2e` or sibling candidate is written.
-                        const maskOutcome = await extractLayer('selectionMask', maskPath, selection.selection, {
-                            parentObjectNumber: selection.foreground.objectNumber,
-                            parentGenerationNumber: selection.foreground.generationNumber,
-                            expectedDecodePolarity: selection.selection.decodePolarity,
-                        });
+                        const maskOutcome = await extractLayer(maskPath, maskRequest);
                         if (!maskOutcome.supported) {
                             await rm(maskPath, {force: true}).catch(() => undefined);
                             input.log(
@@ -498,7 +350,7 @@ export async function extractPdfMrcLayersBatch(input: {
                             );
                             continue;
                         }
-                        const bgOutcome = await extractLayer('background', bgPath, selection.background);
+                        const bgOutcome = await extractLayer(bgPath, backgroundRequest);
                         if (!bgOutcome.supported) {
                             await Promise.all([rm(bgPath, {force: true}), rm(maskPath, {force: true})]);
                             input.log(
@@ -508,7 +360,7 @@ export async function extractPdfMrcLayersBatch(input: {
                             );
                             continue;
                         }
-                        const fgOutcome = await extractLayer('foreground', fgPath, selection.foreground);
+                        const fgOutcome = await extractLayer(fgPath, foregroundRequest);
                         if (!fgOutcome.supported) {
                             await Promise.all([rm(bgPath, {force: true}), rm(fgPath, {force: true}), rm(maskPath, {force: true})]);
                             input.log(

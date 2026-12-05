@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {describe, expect, it, vi} from 'vitest';
 import {
     classifyBrowserDirectWasmImage,
+    readBrowserJpegOrientationByRange,
     readBrowserRasterImageMetadata,
     readBrowserTiffFrameDpi,
 } from '@app/platform/browser-api/browserRasterImageMetadata';
@@ -85,6 +86,17 @@ describe('browserRasterImageMetadata', () => {
         expect(probed.width).toBe(orientation >= 5 ? 1200 : 800);
         expect(probed.height).toBe(orientation >= 5 ? 800 : 1200);
         expect(probed.orientation ?? 1).toBe(orientation);
+    });
+
+    it('keeps JPEG EXIF orientation 6 when a later APP1 segment contains XMP', () => {
+        const jpeg = jpegWithExifOrientation(6);
+        const xmp = new TextEncoder().encode('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta/>');
+        const app1 = new Uint8Array([0xff, 0xe1, 0x00, xmp.length + 2, ...xmp]);
+        const sofOffset = 38;
+        const bytes = new Uint8Array([...jpeg.subarray(0, sofOffset), ...app1, ...jpeg.subarray(sofOffset)]);
+
+        expect(readBrowserRasterImageMetadata(bytes, '.jpg')).toMatchObject({width: 800, height: 1200, orientation: 6});
+        expect(readBrowserJpegOrientationByRange(bytes.length, (at, length) => bytes.subarray(at, at + length))).toBe(6);
     });
 
     it('reads WebP extended canvas dimensions before decode', () => {

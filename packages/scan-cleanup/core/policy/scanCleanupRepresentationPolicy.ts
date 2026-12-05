@@ -171,7 +171,10 @@ export function resolveSourceMrcReuseRejection(page: IPdfPageSize, detectedRaste
 }
 
 /** Whether extracted layers cover the displayed page, or why not. */
-export function resolveSourceMrcLayerRejection(page: IPdfPageSize, layers: IPdfMrcLayers): string | undefined {
+export function resolveSourceMrcLayerRejection(
+    page: IPdfPageSize,
+    layers: Pick<IPdfMrcLayers, 'foregroundDpi' | 'foregroundHeight' | 'foregroundWidth'>,
+): string | undefined {
     const widthPoints = (layers.foregroundWidth / layers.foregroundDpi) * 72;
     const heightPoints = (layers.foregroundHeight / layers.foregroundDpi) * 72;
     if (

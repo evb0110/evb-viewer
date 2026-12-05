@@ -22,7 +22,7 @@ import {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/br
 import {getErrorMessage} from '@app/utils/error';
 import {captureRendererFailure} from '@app/utils/failureReporter';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {tryRunBrowserPageOpsWithWasm} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import {tryRunBrowserPageOpsWithWasm, type THostFileWriterType} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';
 
@@ -93,37 +93,6 @@ async function buildWorkerRequestWithTransfers(
         };
     }
 
-    if (request.type === 'replacePageImages') {
-        // The base and every attachment get their own buffer, so a caller's
-        // base survives and no backing buffer is transferred twice.
-        const transferredBuffers = new Set<ArrayBuffer>();
-        const ownBuffer = async (source: Uint8Array) => {
-            let data = await toTransferableRequestData(source);
-            if (transferredBuffers.has(data.buffer)) {
-                data = data.slice();
-            }
-            transferredBuffers.add(data.buffer);
-            transfer.push(data.buffer);
-            return data;
-        };
-        const data = await ownBuffer(request.payload.data);
-        const replacementPdfs: Uint8Array[] = [];
-        for (const replacement of request.payload.replacementPdfs) {
-            replacementPdfs.push(await ownBuffer(replacement));
-        }
-        return {
-            request: {
-                ...request,
-                payload: {
-                    ...request.payload,
-                    data,
-                    replacementPdfs,
-                },
-            },
-            transfer,
-        };
-    }
-
     if (request.type === 'appendAdmission') {
         if (request.payload.source instanceof Uint8Array) {
             const transferableSource = await toTransferableRequestData(request.payload.source);
@@ -190,8 +159,9 @@ export function canUseBrowserPageOpsWorker() {
 
 /**
  * The workers whose engine holds each scan-cleanup session: a source a revision's inspection
- * (`inspectScanCleanupPdf`) or raster (`renderScanCleanupRaster`) parsed under one `sessionId`. Requests
- * of a session prefer its holders, and its `closeSession` reaches every one of them.
+ * (`inspectScanCleanupPdf`), raster (`renderScanCleanupRaster`) or decoded MRC layer (`extractMrcDecoded`)
+ * parsed under one `sessionId`. Requests of a session prefer its holders, and its `closeSession` reaches
+ * every one of them.
  */
 const scanCleanupSessionHolders = new Map<string, Set<Worker>>();
 const scanCleanupSessionWorkerClients = new WeakMap<Worker, BrowserWorkerClient<IPendingBrowserWorkerRequest>>();
@@ -426,7 +396,11 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'sha256SourceFile' ||
         type === 'inspectScanCleanupPdf' ||
         type === 'splitPages' ||
+        type === 'splitPagesFile' ||
+        type === 'overlayTextFile' ||
         type === 'renderScanCleanupRaster' ||
+        type === 'extractMrcLayer' ||
+        type === 'extractMrcDecoded' ||
         type === 'overlayText' ||
         type === 'recompressImages' ||
         type === 'replacePageImages'
@@ -443,16 +417,21 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
     }
     // Host-file writers read their files synchronously, which only a worker can.
-    if (requireWorker || type === 'pageStructure' || type === 'printAppearances' || type === 'printLayoutFile') {
+    if (
+        requireWorker ||
+        type === 'pageStructure' ||
+        type === 'printAppearances' ||
+        type === 'printLayoutFile' ||
+        type === 'recompressImages' ||
+        type === 'replacePageImages' ||
+        type === 'splitPagesFile' ||
+        type === 'overlayTextFile'
+    ) {
         throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${type} requires a worker`);
     }
     // Without a worker the engine runs on this thread as one long task, with
     // the same request ceiling as the worker.
-    const result = await tryRunBrowserPageOpsWithWasm(
-        type as Exclude<K, 'pageStructure' | 'printAppearances' | 'printLayoutFile'>,
-        payload as never,
-        yieldAdmitted,
-    );
+    const result = await tryRunBrowserPageOpsWithWasm(type as Exclude<K, THostFileWriterType>, payload as never, yieldAdmitted);
     await yieldAdmitted();
     return result as IBrowserPageOpsWorkerResultMap[K];
 }
@@ -560,8 +539,8 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
     }
     const sessionId =
         inspectPayload?.sessionId ??
-        (type === 'renderScanCleanupRaster'
-            ? (payload as IBrowserPageOpsWorkerRequestMap['renderScanCleanupRaster']).sessionId
+        (type === 'renderScanCleanupRaster' || type === 'extractMrcDecoded'
+            ? (payload as IBrowserPageOpsWorkerRequestMap['renderScanCleanupRaster' | 'extractMrcDecoded']).sessionId
             : undefined);
     const openSessionKey = sessionId === undefined ? undefined : scanCleanupSessionKey(sessionId);
     const preferWorker =

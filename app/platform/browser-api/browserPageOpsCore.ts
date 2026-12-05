@@ -14,6 +14,7 @@ import {
     type IRunBrowserPageOpsWorkerRequestOptions,
 } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
+import type {IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
 async function requireBrowserPageOpsWasmResult<T>(operation: string, run: () => Promise<unknown>): Promise<T> {
     const result = await run();
@@ -113,8 +114,6 @@ type TWriterResult<
         | 'printAppearances'
         | 'splitPages'
         | 'overlayText'
-        | 'recompressImages'
-        | 'replacePageImages'
         | 'classifyPageImages'
         | 'inspectPdfOptimize'
         | 'sha256SourceFile',
@@ -172,25 +171,43 @@ export function overlayPdfTextLayers(
     );
 }
 
+/** What an image pass appended: `length` bytes in its store file, or `data` when it named none. */
+export type TAppendedPdfRevision<K extends 'recompressImages' | 'replacePageImages'> = Extract<
+    IBrowserPageOpsWorkerResultMap[K],
+    {status: 'written'}
+>;
+
+async function requireAppendedRevision<TResult extends {status: string}>(
+    operation: string,
+    run: Promise<TResult | IBrowserPageOpsWasmFailure | {status: 'storage-full'}>,
+): Promise<Extract<TResult, {status: 'written'}>> {
+    const result = await run;
+    if (result.status === 'storage-full') {
+        throw new DOMException("The browser's storage is full. Free space for this site and try again.", 'QuotaExceededError');
+    }
+    if (isBrowserPageOpsWasmFailure(result)) {
+        throw new PdfPageOpsCapabilityError(result.error.code === 'too-large' ? 'too-large' : 'native-failure', result.error.message, {
+            operation,
+        });
+    }
+    return result as Extract<TResult, {status: 'written'}>;
+}
+
 /**
- * Desktop's `recompress-images`. `data` is the revision to append to the input
- * document, empty when no image got smaller; `report` is the CLI's report,
- * with its per-kind `summary`.
+ * Desktop's `recompress-images` over `source`, read by range in a worker. The revision it appends, `length`
+ * bytes and none when no image got smaller, is written from the start of the new store file `output`, or
+ * returned as `data` when `output` is null. `report` is the CLI's, with its per-kind `summary`. A full store
+ * throws `QuotaExceededError`.
  */
 export function recompressPdfImages(
-    data: Uint8Array,
+    source: Blob,
     instructions: IRecompressImagesInstructions,
-    options: TPassOptions = {},
-): Promise<TWriterResult<'recompressImages'>> {
-    return requireBrowserPageOpsWasmResult('image recompression', () =>
-        runBrowserPageOpsWorkerRequest(
-            'recompressImages',
-            {
-                data,
-                instructions,
-            },
-            options,
-        ),
+    output: string | null,
+    options: Omit<TPassOptions, 'requireWorker'> = {},
+): Promise<TAppendedPdfRevision<'recompressImages'>> {
+    return requireAppendedRevision(
+        'image recompression',
+        runBrowserPageOpsWorkerRequest('recompressImages', {source, instructions, output}, {...options, requireWorker: true}),
     );
 }
 
@@ -243,7 +260,7 @@ export function inspectPdfOptimize(source: Blob, options: Omit<TPassOptions, 're
  */
 export function sha256PdfSourceFile(
     source: Blob,
-    options: Omit<TPassOptions, 'requireWorker'> = {},
+    options: Omit<TPassOptions, 'requireWorker'> & Pick<IRunBrowserPageOpsWorkerRequestOptions, 'onEngineIdentity'> = {},
 ): Promise<TWriterResult<'sha256SourceFile'>> {
     return requireBrowserPageOpsWasmResult('source hashing', () =>
         runBrowserPageOpsWorkerRequest('sha256SourceFile', {source}, {...options, requireWorker: true}),
@@ -251,25 +268,23 @@ export function sha256PdfSourceFile(
 }
 
 /**
- * Desktop's `replace-page-images`. Instructions name each replacement PDF by
- * its index in `replacementPdfs`. `data` is the revision to append to the
- * input document, empty when no page was replaced.
+ * Desktop's `replace-page-images` over `source`, read by range in a worker. Instructions name each replacement
+ * PDF by its index in `replacementPdfs`. The revision it appends, none when no page was replaced, goes to
+ * `output` as `recompressPdfImages`'s does.
  */
 export function replacePdfPageImages(
-    data: Uint8Array,
-    replacementPdfs: Uint8Array[],
+    source: Blob,
+    replacementPdfs: Blob[],
     instructions: IReplacePageImagesInstructions,
-    options: TPassOptions = {},
-): Promise<TWriterResult<'replacePageImages'>> {
-    return requireBrowserPageOpsWasmResult('page image replacement', () =>
+    output: string | null,
+    options: Omit<TPassOptions, 'requireWorker'> = {},
+): Promise<TAppendedPdfRevision<'replacePageImages'>> {
+    return requireAppendedRevision(
+        'page image replacement',
         runBrowserPageOpsWorkerRequest(
             'replacePageImages',
-            {
-                data,
-                replacementPdfs,
-                instructions,
-            },
-            options,
+            {source, replacementPdfs, instructions, output},
+            {...options, requireWorker: true},
         ),
     );
 }
@@ -294,6 +309,52 @@ export function createOrderedPdfMerge(options: {
     let firstPage: Uint8Array | null = null;
     let sources: Blob[] | null = null;
     let count = 0;
+    const take = () => {
+        const taken = sources ?? (firstPage === null ? [] : [toPdfBlob(firstPage)]);
+        firstPage = null;
+        sources = null;
+        count = 0;
+        return taken;
+    };
+    const runMerge = async (mergeSources: Blob[], output: string | null) => {
+        const result = await runBrowserPageOpsWorkerRequest(
+            'pageStructure',
+            {
+                edit: {kind: 'merge'},
+                sources: mergeSources,
+                output,
+            },
+            {
+                signal: options.signal,
+                dedicated: true,
+                requireWorker: true,
+                ...(options.admissionPriority === undefined ? {} : {admissionPriority: options.admissionPriority}),
+                ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
+            },
+        );
+        if (result.status === 'storage-full') {
+            throw new DOMException("The browser's storage is full. Free space for this site and try again.", 'QuotaExceededError');
+        }
+        if (result.status === 'failed') {
+            throw options.createError(result.error.message, result.error.code);
+        }
+        if (output === null && !result.data) {
+            throw options.createError('the merge returned no bytes');
+        }
+        return result.data;
+    };
+    /** The merged PDF's bytes: a single appended PDF as it is, null when none was appended. */
+    const merge = async (): Promise<Uint8Array | null> => {
+        if (count === 0) {
+            return null;
+        }
+        if (sources === null) {
+            const single = firstPage;
+            take();
+            return single;
+        }
+        return (await runMerge(take(), null))!;
+    };
     return {
         append(pdf: Uint8Array) {
             if (count === 0) {
@@ -307,40 +368,25 @@ export function createOrderedPdfMerge(options: {
             count += 1;
             return count;
         },
-        async merge() {
+        /** How many PDFs were appended since the last merge. */
+        get count() {
+            return count;
+        },
+        merge,
+        /**
+         * The merged PDF written from the start of the new store file `output`, so no copy of it is held in
+         * memory, or returned as bytes when `output` is null (a store without files). Throws when nothing was
+         * appended, and `QuotaExceededError` when the store is full.
+         */
+        async mergeInto(output: string | null): Promise<Uint8Array | undefined> {
             if (count === 0) {
-                return null;
+                throw options.createError('no page was appended');
             }
-            if (sources === null) {
-                const single = firstPage;
-                firstPage = null;
-                count = 0;
-                return single;
+            if (output === null) {
+                return (await merge())!;
             }
-            const mergeSources = sources;
-            sources = null;
-            count = 0;
-            const result = await runBrowserPageOpsWorkerRequest(
-                'pageStructure',
-                {
-                    edit: {kind: 'merge'},
-                    sources: mergeSources,
-                    output: null,
-                },
-                {
-                    signal: options.signal,
-                    dedicated: true,
-                    requireWorker: true,
-                    ...(options.admissionPriority === undefined ? {} : {admissionPriority: options.admissionPriority}),
-                    ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
-                },
-            );
-            if (result.status !== 'written' || !result.data) {
-                throw result.status === 'failed'
-                    ? options.createError(result.error.message, result.error.code)
-                    : options.createError("the browser's storage is full");
-            }
-            return result.data;
+            await runMerge(take(), output);
+            return undefined;
         },
     };
 }

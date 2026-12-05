@@ -77,7 +77,7 @@ describe('platform API contract parity', () => {
         // Electron has no in-process PDF combiner and picks its Optimize
         // targets in the main process.
         const browserOnlyPaths = new Set([
-            'documentPicker.createCombinedPdfFromFiles',
+            'documentPicker.createCombinedPdfWorkingCopyFromFiles',
             'documentFiles.prepareOptimizePdfAsCopy',
             'documentFiles.prepareSaveOptimizedPdfCandidate',
         ]);

@@ -131,6 +131,17 @@ async function assertWasmAsset(rootPath, rootLabel, asset) {
     if (missingExports.length > 0) {
         throw new Error(`${rootLabel} asset ${asset.relativePath} is missing exports: ${missingExports.join(', ')}`);
     }
+    if (asset.imports) {
+        const imports = WebAssembly.Module.imports(wasmModule)
+            .map((entry) => `${entry.module}.${entry.name}`)
+            .sort();
+        const expected = [...asset.imports].sort();
+        if (imports.length !== expected.length || imports.some((name, index) => name !== expected[index])) {
+            throw new Error(
+                `${rootLabel} asset ${asset.relativePath} imports [${imports.join(', ')}], not exactly [${expected.join(', ')}]`,
+            );
+        }
+    }
     if (LOWERED_WASM_RELATIVE_PATHS.has(asset.relativePath)) {
         const bulk = countWasmBulkMemory(wasmBytes);
         if (bulk.copy + bulk.fill > 0) {

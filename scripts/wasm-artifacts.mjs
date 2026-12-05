@@ -3,16 +3,20 @@ const WASM_TARGET = 'wasm32-unknown-unknown';
 /** The target of WASM engines that run on threads over a shared memory (browser and desktop Rayon host B). */
 const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
 
-/** @typedef {{relativePath: string, requiredExports: string[]}} IRequiredWebWasmAsset */
+/**
+ * A deployed WASM file and the exports it must have. `imports`, where given, is the exact set of
+ * `module.name` imports it may take, so a build that gains WASI or any other host import is refused.
+ * @typedef {{relativePath: string, requiredExports: string[], imports?: string[]}} IRequiredWebWasmAsset
+ */
 /**
  * One WASM file built by cargo. `id` keys its recorded build identity; a crate
  * can have several artifacts, one per Rust target or feature set.
  * `cargoTargetDir` isolates a feature-gated build's Cargo cache from default
- * artifacts of the same crate. `desktopOnly` marks host-I/O desktop modules
- * that are packaged in Electron and omitted from browser/web deploys.
+ * artifacts of the same crate. `desktopRelativePath` is a second copy of the
+ * same build that Electron packages outside nuxt-output (resources/wasm).
  * `lowerBulkMemory` replaces `memory.copy` and `memory.fill` after the link
  * (see scripts/lib/lower-wasm-bulk-memory.mjs).
- * @typedef {{builtFileName: string, cargoFeatures?: string[], cargoTargetDir?: string, crateName: string, desktopOnly?: boolean, id: string, label: string, lowerBulkMemory?: boolean, manifestPath: string, packageName: string, publicRelativePath: string, requiredExports: string[], rustTarget: string, rustflags: string[]}} IWasmArtifact
+ * @typedef {{builtFileName: string, cargoFeatures?: string[], cargoTargetDir?: string, crateName: string, desktopRelativePath?: string, id: string, label: string, lowerBulkMemory?: boolean, manifestPath: string, packageName: string, publicRelativePath: string, requiredExports: string[], rustTarget: string, rustflags: string[]}} IWasmArtifact
  */
 /**
  * A prebuilt file and its pin. `revisionedPublicRelativePath` is an immutable
@@ -30,6 +34,7 @@ export const TESSERACT_ENGINE_REVISION = '5.5.3-r3';
 
 /** @type {IRequiredWebWasmAsset[]} */
 export const REQUIRED_WEB_WASM_ASSETS = [
+    // The in-memory combine, which needs no host: the fallback where the file-backed one cannot run.
     {
         relativePath: 'wasm/evb-pdf-image-combine.wasm',
         requiredExports: [
@@ -42,6 +47,34 @@ export const REQUIRED_WEB_WASM_ASSETS = [
             'evb_pdf_image_combine_output_len',
             'evb_pdf_image_combine_error_ptr',
             'evb_pdf_image_combine_error_len',
+        ],
+        imports: [],
+    },
+    // The file-backed combine desktop and the browser run: inputs read by range and the PDF written to a file
+    // through its `evb_host` imports (packages/contracts/pdfImageCombineHostAbi.ts), and nothing else.
+    {
+        relativePath: 'wasm/evb-pdf-image-combine-host.wasm',
+        requiredExports: [
+            'memory',
+            'evb_wasm_request_allocation_abi_version',
+            'evb_pdf_image_combine_host_abi_version',
+            'evb_pdf_image_combine_alloc',
+            'evb_pdf_image_combine_free',
+            'evb_pdf_image_combine_build_pdf_host',
+            'evb_pdf_image_combine_output_ptr',
+            'evb_pdf_image_combine_output_len',
+            'evb_pdf_image_combine_error_ptr',
+            'evb_pdf_image_combine_error_len',
+        ],
+        imports: [
+            'evb_host.evb_host_input_close',
+            'evb_host.evb_host_input_len',
+            'evb_host.evb_host_input_open',
+            'evb_host.evb_host_input_read',
+            'evb_host.evb_host_last_error',
+            'evb_host.evb_host_progress',
+            'evb_host.evb_host_sink_write',
+            'evb_host.evb_host_sink_zero_fill',
         ],
     },
     {
@@ -141,32 +174,7 @@ export const REQUIRED_WEB_WASM_ASSETS = [
     },
 ];
 
-/**
- * Desktop-only host-I/O WASM modules packaged into Electron and excluded from
- * zero-import browser/extension bundles.
- * @type {IRequiredWebWasmAsset[]}
- */
-export const REQUIRED_DESKTOP_HOST_WASM_ASSETS = [
-    {
-        relativePath: 'resources/wasm/evb-pdf-image-combine-host.wasm',
-        requiredExports: [
-            'memory',
-            'evb_wasm_request_allocation_abi_version',
-            'evb_pdf_image_combine_host_abi_version',
-            'evb_pdf_image_combine_alloc',
-            'evb_pdf_image_combine_free',
-            'evb_pdf_image_combine_build_pdf_host',
-            'evb_pdf_image_combine_output_ptr',
-            'evb_pdf_image_combine_output_len',
-            'evb_pdf_image_combine_error_ptr',
-            'evb_pdf_image_combine_error_len',
-        ],
-    },
-];
-
-const requiredExportsByRelativePath = new Map(
-    [...REQUIRED_WEB_WASM_ASSETS, ...REQUIRED_DESKTOP_HOST_WASM_ASSETS].map((asset) => [asset.relativePath, asset.requiredExports]),
-);
+const requiredExportsByRelativePath = new Map(REQUIRED_WEB_WASM_ASSETS.map((asset) => [asset.relativePath, asset.requiredExports]));
 
 /** @param {string} relativePath @returns {string[]} */
 function getRequiredExports(relativePath) {
@@ -202,13 +210,13 @@ export const WASM_ARTIFACTS = [
         cargoFeatures: ['wasm-host-io'],
         cargoTargetDir: 'native/target/wasm-host',
         crateName: 'pdf-image-combine',
-        desktopOnly: true,
+        desktopRelativePath: 'resources/wasm/evb-pdf-image-combine-host.wasm',
         id: 'pdf-image-combine-host',
         label: 'PDF image combine host-I/O WASM',
         manifestPath: 'native/pdf-image-combine/Cargo.toml',
         packageName: 'evb-pdf-image-combine',
-        publicRelativePath: 'resources/wasm/evb-pdf-image-combine-host.wasm',
-        requiredExports: getRequiredExports('resources/wasm/evb-pdf-image-combine-host.wasm'),
+        publicRelativePath: 'public/wasm/evb-pdf-image-combine-host.wasm',
+        requiredExports: getRequiredExports('wasm/evb-pdf-image-combine-host.wasm'),
         rustTarget: WASM_TARGET,
         rustflags: WASM_TARGET_RUSTFLAGS,
     },
@@ -356,7 +364,7 @@ export function getPrebuiltWasmPublicPaths(file) {
 
 /** Every browser WASM file under public/, built or fetched. */
 export const BROWSER_WASM_PUBLIC_PATHS = [
-    ...WASM_ARTIFACTS.filter((artifact) => !artifact.desktopOnly).map((artifact) => artifact.publicRelativePath),
+    ...WASM_ARTIFACTS.map((artifact) => artifact.publicRelativePath),
     ...PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths),
 ];
 

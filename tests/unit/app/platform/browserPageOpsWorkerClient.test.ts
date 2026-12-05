@@ -578,22 +578,21 @@ describe('browserPageOpsWorkerClient', () => {
         expect(cancellable.outcome).toBe('canceled by the user');
     });
 
-    it('gives replacement attachments their own buffers and keeps the caller base', async () => {
+    it('posts an image pass its document and replacement PDFs by reference, transferring nothing', async () => {
         FakeWorker.autoRespond = false;
-        const base = new TextEncoder().encode('%PDF-base');
-        const shared = new TextEncoder().encode('%PDF-attachments');
-        const first = shared.subarray(0, 8);
-        const second = shared.subarray(8);
+        const source = new Blob(['%PDF-base']);
+        const replacements = [new Blob(['%PDF-att']), new Blob(['achments'])];
         const controller = new AbortController();
         const request = runBrowserPageOpsWorkerRequest(
             'replacePageImages',
             {
-                data: base,
-                replacementPdfs: [first, second, first],
+                source,
+                replacementPdfs: replacements,
                 instructions: {
                     maxByteRatio: 0.9,
                     pages: [],
                 },
+                output: 'documents/scratch/1.pdf',
             },
             {signal: controller.signal},
         );
@@ -601,22 +600,12 @@ describe('browserPageOpsWorkerClient', () => {
         await vi.advanceTimersByTimeAsync(0);
 
         const call = FakeWorker.instances.at(-1)?.postMessageCalls.at(-1);
-        const payload = (
-            call?.message as {
-                payload: {
-                    data: Uint8Array;
-                    replacementPdfs: Uint8Array[];
-                };
-            }
-        ).payload;
-        expect(new TextDecoder().decode(base)).toBe('%PDF-base');
-        expect(payload.data.buffer).not.toBe(base.buffer);
-        expect(payload.replacementPdfs.map((pdf) => new TextDecoder().decode(pdf))).toEqual(['%PDF-att', 'achments', '%PDF-att']);
-        const buffers = [payload.data.buffer, ...payload.replacementPdfs.map((pdf) => pdf.buffer)];
-        expect(new Set(buffers).size).toBe(4);
-        expect(new Set(call?.transfer).size).toBe(call?.transfer.length);
-        expect(call?.transfer).toEqual(buffers);
-        expect(shared.byteLength).toBe(16);
+        const payload = (call?.message as {payload: {source: Blob; replacementPdfs: Blob[]; output: string}}).payload;
+        expect(payload.source).toBeInstanceOf(Blob);
+        await expect(payload.source.text()).resolves.toBe('%PDF-base');
+        await expect(Promise.all(payload.replacementPdfs.map((pdf) => pdf.text()))).resolves.toEqual(['%PDF-att', 'achments']);
+        expect(payload.output).toBe('documents/scratch/1.pdf');
+        expect(call?.transfer).toEqual([]);
         controller.abort(new Error('test finished'));
         await expect(settled).resolves.toMatchObject({message: 'test finished'});
     });
@@ -628,12 +617,13 @@ describe('browserPageOpsWorkerClient', () => {
         const result = runBrowserPageOpsWorkerRequest(
             'recompressImages',
             {
-                data: Uint8Array.of(1),
+                source: new Blob([Uint8Array.of(1)]),
                 instructions: {
                     maxByteRatio: 0.9,
                     targetDpi: 200,
                     quality: 82,
                 },
+                output: null,
             },
             {
                 signal: new AbortController().signal,
@@ -648,12 +638,13 @@ describe('browserPageOpsWorkerClient', () => {
         const outcome = runBrowserPageOpsWorkerRequest(
             'recompressImages',
             {
-                data: Uint8Array.of(1),
+                source: new Blob([Uint8Array.of(1)]),
                 instructions: {
                     maxByteRatio: 0.9,
                     targetDpi: 200,
                     quality: 82,
                 },
+                output: null,
             },
             {
                 signal: new AbortController().signal,

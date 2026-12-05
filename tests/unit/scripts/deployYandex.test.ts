@@ -26,8 +26,9 @@ describe('Yandex mirror public verification', () => {
         );
     });
 
-    it('leaves the mutable OCR engine keys and desktop-only host WASM out of the mirror', () => {
-        expect(isPublishedToMirror('wasm/evb-pdf-image-combine-host.wasm')).toBe(false);
+    it('leaves the mutable OCR engine keys out of the mirror and publishes the file-backed image combiner', () => {
+        expect(isPublishedToMirror('wasm/evb-pdf-image-combine-host.wasm')).toBe(true);
+        expect(isPublishedToMirror('wasm/evb-pdf-image-combine.wasm')).toBe(true);
         expect(isPublishedToMirror('wasm/evb-tesseract.mjs')).toBe(false);
         expect(isPublishedToMirror('wasm/evb-tesseract.wasm')).toBe(false);
         expect(isPublishedToMirror(ENGINE_MODULE)).toBe(true);

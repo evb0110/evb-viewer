@@ -1441,7 +1441,11 @@ describe('browser Scan Cleanup workspace', () => {
                         problems.filter((problem) => !closedTabBlobAbort.test(problem) && (isolated || !viteSocket.test(problem))),
                     ).toEqual([]);
                     return {
-                        engineSha256: stamp.buildIds.nativeBinarySha256s.scanCleanup,
+                        // The stamp names the cleanup build that ran by its role, as desktop does.
+                        engines: {
+                            scanCleanup: stamp.buildIds.nativeBinarySha256s.scanCleanup,
+                            scanCleanupThreads: stamp.buildIds.nativeBinarySha256s.scanCleanupThreads,
+                        },
                         images: output.pages.map((outputPage) => outputPage.images.map((image) => image.streamSha256)),
                     };
                 } finally {
@@ -1464,9 +1468,9 @@ describe('browser Scan Cleanup workspace', () => {
                 return outcome.value;
             });
             const moduleSha256 = async (name: string) => sha256(await readFile(resolve('public/wasm', name)));
-            expect(runs.map((run) => run.engineSha256)).toEqual([
-                await moduleSha256('evb-scan-cleanup-threads.wasm'),
-                await moduleSha256('evb-scan-cleanup.wasm'),
+            expect(runs.map((run) => run.engines)).toEqual([
+                {scanCleanup: undefined, scanCleanupThreads: await moduleSha256('evb-scan-cleanup-threads.wasm')},
+                {scanCleanup: await moduleSha256('evb-scan-cleanup.wasm'), scanCleanupThreads: undefined},
             ]);
             expect(runs[0]!.images, 'pixel-identical pages').toEqual(runs[1]!.images);
         },

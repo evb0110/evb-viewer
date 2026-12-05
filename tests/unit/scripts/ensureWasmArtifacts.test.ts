@@ -11,11 +11,13 @@ import {
     findWasmArtifactsToBuild,
     restoreCachedWasmArtifact,
     storeCachedWasmArtifact,
+    syncDesktopWasmCopies,
 } from '@scripts/ensure-wasm-artifacts.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
     getPrebuiltWasmPublicPaths,
     PREBUILT_WASM_FILES,
+    REQUIRED_WEB_WASM_ASSETS,
     TESSERACT_ENGINE_REVISION,
     WASM_ARTIFACTS,
 } from '@scripts/wasm-artifacts.mjs';
@@ -116,18 +118,41 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(() => assertWasmArtifactsCurrent(root)).not.toThrow();
     });
 
-    it('stages desktop-only host WASM outside public/wasm and keeps it out of browser/web checks', () => {
-        const hostArtifact = WASM_ARTIFACTS.find((artifact) => artifact.id === 'pdf-image-combine-host');
-        expect(hostArtifact?.desktopOnly).toBe(true);
-        expect(hostArtifact?.publicRelativePath).toBe('resources/wasm/evb-pdf-image-combine-host.wasm');
-        expect(hostArtifact?.publicRelativePath.startsWith('public/')).toBe(false);
-        expect(BROWSER_WASM_PUBLIC_PATHS.some((entry) => entry.includes('evb-pdf-image-combine-host.wasm'))).toBe(false);
+    it('ships the host-I/O combiner in public/wasm and mirrors the same build to resources/wasm for desktop', () => {
+        const hostArtifact = WASM_ARTIFACTS.find((artifact) => artifact.id === 'pdf-image-combine-host')!;
+        expect(hostArtifact.publicRelativePath).toBe('public/wasm/evb-pdf-image-combine-host.wasm');
+        expect(hostArtifact.desktopRelativePath).toBe('resources/wasm/evb-pdf-image-combine-host.wasm');
+        expect(BROWSER_WASM_PUBLIC_PATHS).toContain('public/wasm/evb-pdf-image-combine-host.wasm');
         expect(BROWSER_WASM_PUBLIC_PATHS.every((entry) => entry.startsWith('public/wasm/'))).toBe(true);
+        expect(REQUIRED_WEB_WASM_ASSETS.find((asset) => asset.relativePath === 'wasm/evb-pdf-image-combine-host.wasm')?.imports).toEqual([
+            'evb_host.evb_host_input_close',
+            'evb_host.evb_host_input_len',
+            'evb_host.evb_host_input_open',
+            'evb_host.evb_host_input_read',
+            'evb_host.evb_host_last_error',
+            'evb_host.evb_host_progress',
+            'evb_host.evb_host_sink_write',
+            'evb_host.evb_host_sink_zero_fill',
+        ]);
+        // The in-memory fallback stays a module without imports.
+        expect(REQUIRED_WEB_WASM_ASSETS.find((asset) => asset.relativePath === 'wasm/evb-pdf-image-combine.wasm')?.imports).toEqual([]);
 
         const root = createCurrentRoot();
-        rmSync(path.join(root, hostArtifact!.publicRelativePath));
-        expect(findWasmArtifactsToBuild(root, {browserOnly: true})).toEqual([]);
-        expect(() => assertWasmArtifactsCurrent(root)).not.toThrow();
+        rmSync(path.join(root, hostArtifact.publicRelativePath));
+        expect(findWasmArtifactsToBuild(root).map(({artifact}) => artifact.id)).toEqual(['pdf-image-combine-host']);
+        expect(() => assertWasmArtifactsCurrent(root)).toThrow('public/wasm/evb-pdf-image-combine-host.wasm');
+
+        // A missing or stale desktop copy is restaged from the browser build, and a current one is left alone.
+        const current = createCurrentRoot();
+        writeFileSync(path.join(current, hostArtifact.publicRelativePath), 'host build');
+        syncDesktopWasmCopies(current);
+        expect(readFileSync(path.join(current, hostArtifact.desktopRelativePath!), 'utf8')).toBe('host build');
+        writeFileSync(path.join(current, hostArtifact.desktopRelativePath!), 'stale');
+        syncDesktopWasmCopies(current);
+        expect(readFileSync(path.join(current, hostArtifact.desktopRelativePath!), 'utf8')).toBe('host build');
+        expect(WASM_ARTIFACTS.filter((artifact) => artifact.desktopRelativePath).map((artifact) => artifact.id)).toEqual([
+            'pdf-image-combine-host',
+        ]);
     });
 
     it('pins both prebuilt DjVuLibre engine asset URLs to DJVU_ENGINE_REVISION', () => {

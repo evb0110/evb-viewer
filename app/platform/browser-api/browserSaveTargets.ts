@@ -17,6 +17,7 @@ import {
     handleKeyOf,
     resolveFileHandle,
     runBrowserPublishLock,
+    snapshotBlob,
     storeFileHandle,
 } from '@app/platform/browser/browserPublication';
 import {buildPdfSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
@@ -29,15 +30,10 @@ import {
     writeBytesToHandle,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
 import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 import {getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES} from '@pdf-core/pdfConformanceHelpers';
-import {
-    extractQpdfWarnings,
-    isQpdfSuccessExitCode,
-    QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
-    shouldKeepPdfOptimizationCandidate,
-} from '@pdf-core/qpdfCommands';
-import {runBrowserQpdfCommand, runBrowserQpdfOptimizeRewrite} from '@app/platform/browser-api/browserQpdfEngineClient';
+import {isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
+import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
+import {sha256PdfSourceFile} from '@app/platform/browser-api/browserPageOpsCore';
 import {repairBrowserPdfBytes} from '@app/platform/browser-api/browserWorkingCopyService';
 import {getBrowserProtectedSignedOriginal} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import {
@@ -355,61 +351,6 @@ export async function finishBrowserPdfCandidate(
     }
 }
 
-/**
- * Optimize PDF's closing structure pass: qpdf's optimize rewrite
- * (`getQpdfOptimizeRewriteArgs`) recompresses Flate streams, packs objects and
- * optionally linearizes. Returns the rewrite, or null to keep `input` when the
- * rewrite failed or saved nothing. A requested linearization keeps the rewrite
- * even when it is larger: only it is linearized. When `requireRewrite` is set
- * (an image pass appended a revision, whose superseded objects only a rewrite
- * drops), a failed rewrite throws instead of returning null. Abort always
- * throws. The caller validates what it keeps.
- */
-export async function finishBrowserPdfOptimizeCandidate(
-    input: Uint8Array,
-    options: {
-        fileName: string;
-        compressStreams: boolean;
-        linearize: boolean;
-        requireRewrite?: boolean;
-        signal?: AbortSignal;
-    },
-): Promise<Uint8Array | null> {
-    const {signal} = options;
-    let failure: string;
-    try {
-        signal?.throwIfAborted();
-        const result = await runBrowserQpdfOptimizeRewrite(
-            input.slice(),
-            {
-                compressStreams: options.compressStreams,
-                linearize: options.linearize,
-            },
-            {
-                timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
-                ...(signal ? {signal} : {}),
-            },
-        );
-        signal?.throwIfAborted();
-        const output = result.output;
-        if (isQpdfSuccessExitCode(result.exitCode) && output?.byteLength) {
-            return options.linearize || output.byteLength < input.byteLength ? output : null;
-        }
-        failure = `qpdf exited with code ${result.exitCode}: ${extractQpdfWarnings(result.stderr).join('; ') || 'no output'}`;
-    } catch (error) {
-        signal?.throwIfAborted();
-        if (isAbortError(error)) {
-            throw error;
-        }
-        failure = getErrorMessage(error);
-    }
-    if (options.requireRewrite) {
-        throw new Error(`Optimize PDF could not compact ${options.fileName}: ${failure}`);
-    }
-    BrowserLogger.warn('browser-save', 'Optimize PDF kept its input after the qpdf rewrite failed', {error: failure});
-    return null;
-}
-
 /** Ordinary Save As skips optional optimization unless strict analysis proves the PDF eligible. */
 async function isEligibleForSaveAsOptimization(source: Uint8Array) {
     try {
@@ -510,10 +451,13 @@ export async function savePdfAsFromWorkingCopy(
         await ensureFileHandleWritePermission(saveResult.handle, signal);
     }
     signal?.throwIfAborted();
+    // A finalized output is published as the Blob it is, so its size is unbounded; one this Save As checks
+    // keeps the whole-input ceiling.
     const staged =
         stagedOutput && !appended
             ? await readBrowserStoreStagedArtifact(browserDocumentStore, stagedOutput, {
-                  maxBytes: publication ? BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES : BROWSER_QPDF_MAX_INPUT_BYTES,
+                  ...(publication ? {} : {maxBytes: BROWSER_QPDF_MAX_INPUT_BYTES}),
+                  sha256: async (blob) => (await sha256PdfSourceFile(blob, signal ? {signal} : {})).sha256,
               })
             : null;
     const appendedContent = appended ? await browserDocumentStore.appendedContent(workingCopyPath, appended.leaseId) : null;
@@ -537,12 +481,12 @@ export async function savePdfAsFromWorkingCopy(
         backingHandle &&
         (saveResult.handle === backingHandle || (await saveResult.handle.isSameEntry?.(backingHandle).catch(() => false))),
     );
-    let input: Uint8Array | Blob = staged ? staged.bytes : (appendedContent ?? workingCopyRevision!.blob);
+    let input: Blob = staged ? staged.blob : (appendedContent ?? workingCopyRevision!.blob);
     const expectedSameHandleWitness =
-        overwritesBackingHandle && saveResult.handle && input instanceof Blob
+        overwritesBackingHandle && saveResult.handle
             ? (workingEntry?.doc?.state().baseline ?? (input instanceof File ? fileFact(input) : null))
             : null;
-    if (overwritesBackingHandle && saveResult.handle && input instanceof Blob) {
+    if (overwritesBackingHandle && saveResult.handle) {
         input = await ensureReadableBlobForSameHandleOverwrite(input, saveResult.handle, expectedSameHandleWitness, previousSourceRef);
     }
     const publishRevisionToken = workingCopyRevision ? workingCopyRevision.token : expected.token;
@@ -551,9 +495,9 @@ export async function savePdfAsFromWorkingCopy(
         : revisionCheckOptions;
     let published: Uint8Array | Blob = input;
     if (!publication) {
-        const size = input instanceof Blob ? input.size : input.byteLength;
-        const oversized = input instanceof Blob && size > BROWSER_QPDF_MAX_INPUT_BYTES ? input : null;
-        let source = oversized ? null : input instanceof Blob ? new Uint8Array(await input.arrayBuffer()) : input;
+        const size = input.size;
+        const oversized = size > BROWSER_QPDF_MAX_INPUT_BYTES ? input : null;
+        let source: Uint8Array | null = oversized ? null : new Uint8Array(await input.arrayBuffer());
         // A larger native edit was checked by the engine that appended it; a larger working copy is checked by PDF.js.
         let validation = source
             ? await validateBrowserPdfData(source, {fileName: saveTarget.saveName})
@@ -616,9 +560,13 @@ export async function savePdfAsFromWorkingCopy(
                 await writeBytesToHandle(handle, bytes, signal);
             }, signal);
         } else {
+            // The browser reads a download after it is dispatched, and a staged candidate's store file is removed once
+            // the saved copy is adopted, so the download takes its own copy.
+            const download = published instanceof Blob ? await snapshotBlob(published, 'application/pdf') : published;
+            signal?.throwIfAborted();
             await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, publishRevisionToken, publishRevisionCheckOptions);
             // No handle means no save picker: the file goes out as a download.
-            downloadBrowserBytes(published, fileName, 'application/pdf', signal);
+            downloadBrowserBytes(download, fileName, 'application/pdf', signal);
         }
     } finally {
         if (stagedSelfCopyRef) {

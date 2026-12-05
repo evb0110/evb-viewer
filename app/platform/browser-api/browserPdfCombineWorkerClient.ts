@@ -1,4 +1,5 @@
 import type {
+    IBrowserPdfCombineFileInput,
     IBrowserPdfCombineInput,
     IBrowserPdfCombineWorkerRequest,
     IBrowserPdfCombineWorkerRequestMap,
@@ -6,7 +7,7 @@ import type {
     TBrowserPdfCombineWorkerRequest,
     TBrowserPdfCombineWorkerRequestType,
 } from '@contracts/browserPdfCombineWorker';
-import {BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS} from '@contracts/browserPdfCombineWorker';
+import {BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS, parseBrowserPdfCombineProgressMessage} from '@contracts/browserPdfCombineWorker';
 import {isAbortError} from '@contracts/isAbortError';
 import {isNativeErrorEnvelope} from '@contracts/nativeErrors';
 import {isPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
@@ -27,11 +28,19 @@ import * as v from 'valibot';
 
 const BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS = 15_000;
 // Desktop's native image combiner gets five minutes. The browser build runs
-// it on one wasm32 thread without progress reports, so a combine nobody can
-// cancel waits that long plus a second per MiB of input; one with an abort
-// signal has no deadline, since canceling it ends the worker.
+// it on one wasm32 thread, so a combine nobody can cancel waits that long plus
+// a second per MiB of input; one with an abort signal has no deadline, since
+// canceling it ends the worker.
 const DESKTOP_NATIVE_IMAGE_COMBINE_TIMEOUT_MS = 5 * 60 * 1000;
 const ENGINE_DEADLINE_MS_PER_MIB = 1000;
+
+function getCombineInputBytes(payload: IBrowserPdfCombineWorkerRequestMap[TBrowserPdfCombineWorkerRequestType]) {
+    if ('output' in payload) {
+        return payload.inputs.reduce((total, input) => total + input.blob.size, 0);
+    }
+    const specInputs = payload.wasmImagePreprocessing?.pageSpecs?.flatMap((spec) => [spec.image, spec.background, spec.mask]) ?? [];
+    return [...payload.inputs, ...specInputs].reduce((total, input) => total + (input?.data.byteLength ?? 0), 0);
+}
 
 function getCombineDeadlineMs(
     payload: IBrowserPdfCombineWorkerRequestMap[TBrowserPdfCombineWorkerRequestType],
@@ -40,9 +49,12 @@ function getCombineDeadlineMs(
     if (signal) {
         return undefined;
     }
-    const specInputs = payload.wasmImagePreprocessing?.pageSpecs?.flatMap((spec) => [spec.image, spec.background, spec.mask]) ?? [];
-    const inputBytes = [...payload.inputs, ...specInputs].reduce((total, input) => total + (input?.data.byteLength ?? 0), 0);
-    return DESKTOP_NATIVE_IMAGE_COMBINE_TIMEOUT_MS + Math.ceil(inputBytes / (1024 * 1024)) * ENGINE_DEADLINE_MS_PER_MIB;
+    return DESKTOP_NATIVE_IMAGE_COMBINE_TIMEOUT_MS + Math.ceil(getCombineInputBytes(payload) / (1024 * 1024)) * ENGINE_DEADLINE_MS_PER_MIB;
+}
+
+/** A pending request, which a file-backed combine also reports page progress to. */
+interface IPendingBrowserPdfCombineRequest extends IPendingBrowserWorkerRequest {
+    onProgress?: ((processed: number, total: number) => void) | undefined;
 }
 
 export class BrowserPdfCombineWorkerUnavailableError extends Error {
@@ -97,6 +109,10 @@ function reportWorkerFailure(error: Error) {
 }
 
 function buildWorkerRequestWithTransfers(request: TBrowserPdfCombineWorkerRequest) {
+    // File inputs are Blobs, which reach the worker by reference.
+    if (request.type === 'combineImageFiles') {
+        return {request, transfer: []};
+    }
     const transfer: Transferable[] = [];
     const transferredBuffers = new Set<ArrayBuffer>();
     const cloneInput = (input: IBrowserPdfCombineInput) => {
@@ -144,7 +160,7 @@ export function canUseBrowserPdfCombineWorker() {
 }
 
 function createBrowserPdfCombineWorkerClient() {
-    return new BrowserWorkerClient<IPendingBrowserWorkerRequest>({
+    return new BrowserWorkerClient<IPendingBrowserPdfCombineRequest>({
         idleTtlMs: BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS,
         preloadWasmPaths: () => [PDF_IMAGE_COMBINE_WASM_PATH],
         createWorker: () => {
@@ -158,12 +174,18 @@ function createBrowserPdfCombineWorkerClient() {
             reportWorkerFailure(
                 new BrowserPdfCombineWorkerUnavailableError(event.error instanceof Error ? getErrorMessage(event.error) : event.message),
             ),
-        handleMessage: (pendingRequests, response, onSettled) =>
-            settleBrowserWorkerResult(pendingRequests, response, onSettled, isNativeErrorEnvelope),
+        handleMessage: (pendingRequests, response, onSettled) => {
+            const progress = parseBrowserPdfCombineProgressMessage(response);
+            if (progress !== null) {
+                pendingRequests.get(progress.id)?.onProgress?.(progress.processed, progress.total);
+                return;
+            }
+            settleBrowserWorkerResult(pendingRequests, response, onSettled, isNativeErrorEnvelope);
+        },
     });
 }
 
-let owner: BrowserWorkerRequestOwner<IPendingBrowserWorkerRequest> | null = null;
+let owner: BrowserWorkerRequestOwner<IPendingBrowserPdfCombineRequest> | null = null;
 
 /**
  * A combine engine per page lane: the engine is single-threaded WASM, so a
@@ -183,6 +205,8 @@ export async function runBrowserPdfCombineWorkerRequest<K extends TBrowserPdfCom
         timeoutMs?: number;
         /** Receives the digest of the engine module the worker combined with. */
         onEngineIdentity?: (sha256: string) => void;
+        /** Receives a file-backed combine's page progress. */
+        onProgress?: (processed: number, total: number) => void;
     } = {},
 ): Promise<IBrowserPdfCombineWorkerResultMap[K]> {
     if (signal?.aborted) {
@@ -211,12 +235,14 @@ export async function runBrowserPdfCombineWorkerRequest<K extends TBrowserPdfCom
                     {
                         requestType: type,
                         ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
+                        ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
                         resolveData: (value) => {
                             const result = v.safeParse(BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS[type], {data: value}, {abortEarly: true});
                             if (!result.success) {
                                 return false;
                             }
-                            resolve(result.output);
+                            // The schema indexed by `type` parses exactly `K`'s result.
+                            resolve(result.output as IBrowserPdfCombineWorkerResultMap[K]);
                             return true;
                         },
                         // A caller that aborted names its own reason; that is not a combine failure.
@@ -248,4 +274,22 @@ export function cloneCombineWorkerInput(fileName: string, data: Uint8Array): IBr
         fileName,
         data: toTransferableUint8Array(data),
     };
+}
+
+/**
+ * Combines stored images into a PDF written into the store file at `output` (`opfsFileHandle`), which the caller
+ * owns and no other context opens until this settles. Inputs are read by range where they are stored, so their
+ * total and the output may pass what one wasm32 request holds. `unavailable` means this browser cannot run the
+ * file-backed engine and the caller combines in memory instead; canceling ends the worker, which releases the file.
+ */
+export async function combineBrowserImageFilesIntoStoreFile(
+    inputs: IBrowserPdfCombineFileInput[],
+    output: string,
+    options: {signal?: AbortSignal; onProgress?: (processed: number, total: number) => void; timeoutMs?: number} = {},
+) {
+    const result = await runBrowserPdfCombineWorkerRequest('combineImageFiles', {inputs, output}, options.signal, {
+        ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
+        ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+    });
+    return result.data;
 }

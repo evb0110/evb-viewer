@@ -8,7 +8,7 @@ import type {
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
+import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {createJobId} from '@contracts/shared';
@@ -176,17 +176,25 @@ export function createBrowserScanCleanupConversionOwner(detection: ReturnType<ty
                 }
                 throw error;
             });
-            signal.throwIfAborted();
-            // Past this point the output is being published; a cancel would
-            // leave the workspace without the document it is about to open.
-            publish('committing', context.latest().progress);
-            await browserDocumentStore.createStoredDocument(output.name, result.pdf, {
-                mimeType: 'application/pdf',
-                saveKind: 'pdf',
-                kind: 'output',
-                retention: 'transient',
-                ref: output.ref,
-            });
+            // The output is read from the run's scratch documents until it is stored.
+            try {
+                signal.throwIfAborted();
+                // Past this point the output is being published; a cancel would
+                // leave the workspace without the document it is about to open.
+                publish('committing', context.latest().progress);
+                await browserDocumentStore.createStoredDocument(output.name, result.pdf, {
+                    mimeType: 'application/pdf',
+                    saveKind: 'pdf',
+                    kind: 'output',
+                    retention: 'transient',
+                    ref: output.ref,
+                    // An output the run wrote into store files, or one past the in-memory ceiling (a revision joined
+                    // to its stored source by reference), is refused by a full store rather than copied into memory.
+                    memoryFallback: !result.writesFiles && result.pdf.size <= BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES,
+                });
+            } finally {
+                await result.release();
+            }
             return {
                 outputRef: output.ref,
                 summary: result.summary,

@@ -9,6 +9,23 @@ export const BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES = 0x7fff_ffff;
 // The per-image pixel limit desktop's image combiner applies by default.
 export const BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS = 80_000_000;
 
+/**
+ * Images the file-backed combine (`evb-pdf-image-combine-host.wasm`) builds pages from as they are stored: it
+ * reads each by range and writes the PDF into a store file, as desktop does. Images the worker must first draw
+ * through a canvas (BMP, GIF, WebP) stay on the in-memory combine.
+ */
+const FILE_COMBINE_IMAGE_EXTENSIONS = new Set(['.jpeg', '.jpg', '.jp2', '.png', '.tif', '.tiff']);
+
+function fileExtension(fileName: string) {
+    const lastDot = fileName.lastIndexOf('.');
+    return lastDot >= 0 ? fileName.slice(lastDot).toLowerCase() : '';
+}
+
+/** Whether the file-backed combine takes every one of these images. */
+export function canCombineImageFilesFromStore(fileNames: readonly string[]) {
+    return fileNames.length > 0 && fileNames.every((fileName) => FILE_COMBINE_IMAGE_EXTENSIONS.has(fileExtension(fileName)));
+}
+
 const requestIdSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const byteArraySchema = v.custom<Uint8Array>((value) => value instanceof Uint8Array);
 const pdfBytesSchema = v.pipe(
@@ -118,13 +135,74 @@ const combinePayloadSchema = v.pipe(
     v.check((value) => value.inputs.length > 0 || (value.wasmImagePreprocessing?.pageSpecs?.length ?? 0) > 0),
 );
 
-const requestSchema = v.object({
-    id: requestIdSchema,
-    type: v.literal('combinePdfs'),
-    payload: combinePayloadSchema,
+const fileInputSchema = v.object({
+    fileName: v.pipe(
+        v.string(),
+        v.check((value) => value.trim().length > 0),
+    ),
+    blob: v.custom<Blob>((value) => typeof Blob !== 'undefined' && value instanceof Blob),
 });
 
-const resultSchemas = {combinePdfs: v.object({data: pdfBytesSchema})};
+// A store path (`opfsFileHandle`): relative, slash-separated names, none empty or a parent reference.
+const storePathSchema = v.pipe(
+    v.string(),
+    v.check((value) => value.split('/').every((name) => name.length > 0 && name !== '.' && name !== '..')),
+);
+
+const combineImageFilesPayloadSchema = v.object({
+    inputs: v.pipe(
+        v.array(fileInputSchema),
+        v.minLength(1),
+        v.check((inputs) => canCombineImageFilesFromStore(inputs.map((input) => input.fileName))),
+    ),
+    /** The store file the PDF is written into; this request is its one writer until it answers. */
+    output: storePathSchema,
+});
+
+const requestSchema = v.variant('type', [
+    v.object({
+        id: requestIdSchema,
+        type: v.literal('combinePdfs'),
+        payload: combinePayloadSchema,
+    }),
+    v.object({
+        id: requestIdSchema,
+        type: v.literal('combineImageFiles'),
+        payload: combineImageFilesPayloadSchema,
+    }),
+]);
+
+const countSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+/**
+ * A file-backed combine's receipt. `written` names the length the engine wrote; `unavailable` means this
+ * browser cannot run it (no synchronous store access, or no host engine), and the caller combines in memory.
+ */
+const combineImageFilesResultSchema = v.variant('status', [
+    v.object({
+        status: v.literal('written'),
+        outputLength: v.pipe(countSchema, v.minValue(1)),
+        pageCount: v.pipe(countSchema, v.minValue(1)),
+        wasmMemoryBytes: countSchema,
+    }),
+    v.object({
+        status: v.literal('unavailable'),
+        reason: v.string(),
+    }),
+    v.object({status: v.literal('storage-full')}),
+]);
+
+const resultSchemas = {
+    combinePdfs: v.object({data: pdfBytesSchema}),
+    combineImageFiles: v.object({data: combineImageFilesResultSchema}),
+};
+
+/** A file-backed combine's page progress, posted while the engine runs. */
+const progressMessageSchema = v.object({
+    id: requestIdSchema,
+    type: v.literal('progress'),
+    processed: countSchema,
+    total: v.pipe(countSchema, v.minValue(1)),
+});
 
 const workerResponseSchema = v.union([
     v.object({
@@ -132,6 +210,12 @@ const workerResponseSchema = v.union([
         type: v.literal('combinePdfs'),
         ok: v.literal(true),
         data: pdfBytesSchema,
+    }),
+    v.object({
+        id: requestIdSchema,
+        type: v.literal('combineImageFiles'),
+        ok: v.literal(true),
+        data: combineImageFilesResultSchema,
     }),
     v.object({
         id: requestIdSchema,
@@ -143,6 +227,7 @@ const workerResponseSchema = v.union([
 
 interface IBrowserPdfCombineWorkerRequestMap {
     combinePdfs: v.InferOutput<typeof combinePayloadSchema>;
+    combineImageFiles: v.InferOutput<typeof combineImageFilesPayloadSchema>;
 }
 type IBrowserPdfCombineWorkerResultMap = {
     [K in keyof typeof resultSchemas]: v.InferOutput<(typeof resultSchemas)[K]>;
@@ -161,6 +246,9 @@ type IBrowserPdfCombineWasmImagePreprocessing = v.InferOutput<typeof imagePrepro
 type IBrowserPdfCombinePayload = v.InferOutput<typeof combinePayloadSchema>;
 type TBrowserPdfCombineWasmPageKind = IBrowserPdfCombineWasmPageSpec['kind'];
 type TBrowserPdfCombineRgb = NonNullable<IBrowserPdfCombineWasmPageSpec['foregroundColor']>;
+type IBrowserPdfCombineFileInput = v.InferOutput<typeof fileInputSchema>;
+type TBrowserPdfCombineImageFilesResult = v.InferOutput<typeof combineImageFilesResultSchema>;
+type TBrowserPdfCombineProgressMessage = v.InferOutput<typeof progressMessageSchema>;
 
 export function getBrowserPdfCombineWorkerRequestId(value: unknown) {
     return isRecord(value) && isSafeWorkerRequestId(value.id) ? value.id : null;
@@ -171,9 +259,15 @@ export function parseBrowserPdfCombineWorkerRequest(value: unknown): TBrowserPdf
     return result.success ? result.output : null;
 }
 
+export function parseBrowserPdfCombineProgressMessage(value: unknown): TBrowserPdfCombineProgressMessage | null {
+    const result = v.safeParse(progressMessageSchema, value, {abortEarly: true});
+    return result.success ? result.output : null;
+}
+
 export {resultSchemas as BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS};
 
 export type {
+    IBrowserPdfCombineFileInput,
     IBrowserPdfCombineInput,
     IBrowserPdfCombinePageSize,
     IBrowserPdfCombinePayload,
@@ -182,6 +276,8 @@ export type {
     IBrowserPdfCombineWorkerRequestMap,
     IBrowserPdfCombineWorkerResultMap,
     IBrowserPdfCombineWorkerRequest,
+    TBrowserPdfCombineImageFilesResult,
+    TBrowserPdfCombineProgressMessage,
     TBrowserPdfCombineRgb,
     TBrowserPdfCombineWasmPageKind,
     TBrowserPdfCombineWorkerRequest,

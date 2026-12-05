@@ -52,6 +52,8 @@ files:
   - "!nuxt-output/**/*.map"
   - "!dist-electron/**/*.map"
   - "!dist-electron/**/*.meta.json"
+  # Desktop packages its copy of the file-backed image combiner from resources/wasm.
+  - "!nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm"
   # Web-only marketing/SEO surface — unreachable from the desktop shell.
   - "!nuxt-output/public/evb-viewer-seo.png"
   - "!nuxt-output/public/evb-viewer-preview-cropped.png"

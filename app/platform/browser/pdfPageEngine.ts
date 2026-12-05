@@ -24,6 +24,7 @@ import {
     type IOcrTextLayerInstructions,
 } from '@contracts/browserPageOpsWorker';
 import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
+import {SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
 import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
 import {fillCheckedWasmCryptoRandom} from '@contracts/getCheckedWasmMemoryView';
 import type {TNativeErrorCode} from '@contracts/nativeErrors';
@@ -791,17 +792,104 @@ export async function runPrintAppearances(source: Blob): Promise<IBrowserPageOps
 }
 
 /** A memory sink that refuses to grow past `maxBytes`: the fallback output when the store has no file to write. */
-export function createBoundedMemorySink(maxBytes: number): TPageStructureSink {
+export function createBoundedMemorySink(maxBytes: number, output = 'The laid-out print document'): TPageStructureSink {
     const sink = createMemorySink(0);
     return {
         ...sink,
         write(bytes, at) {
             if (at + bytes.byteLength > maxBytes) {
-                throw new RangeError('The laid-out print document exceeds the in-memory print output ceiling');
+                throw new RangeError(`${output} exceeds the in-memory output ceiling of ${String(maxBytes)} bytes`);
             }
             sink.write(bytes, at);
         },
     };
+}
+
+/** A pass that appends one revision to its document: desktop's `recompress-images` and `replace-page-images`. */
+export interface IAppendedRevisionFileRequest {
+    operation: typeof OPERATION_CODES.recompressImagesFile | typeof OPERATION_CODES.replacePageImagesFile;
+    source: Blob;
+    /** The further sources the instructions name by index, after the document. */
+    attachments?: readonly Blob[];
+    instructions: unknown;
+}
+
+/**
+ * Runs a host-file pass that appends one revision to `request.source`. The engine reads the document and its
+ * attachments by range and writes the revision past the document's end; it lands in `sink` from its start, so
+ * JS holds neither the document nor the revision unless `sink` is memory. The engine still builds the revision
+ * in its own memory, as desktop's does. `length` is the revision's, 0 when the pass changed nothing.
+ */
+export async function runAppendedRevisionFile(
+    request: IAppendedRevisionFileRequest,
+    sink: TPageStructureSink,
+): Promise<{pageCount: number; length: number; report: unknown} | IBrowserPageOpsWasmFailure> {
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => ISyncBlobReader};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'Range-backed page passes require FileReaderSync inside a worker');
+    }
+    let exports: IPdfPageOpsWasmExports;
+    try {
+        exports = await loadPdfPageOpsWasm();
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    const reader = new FileReaderSync();
+    const base = request.source.size;
+    let revisionLength = 0;
+    const files: IPageStructureFiles = {
+        sources: [request.source, ...(request.attachments ?? [])].map((blob) => createSyncBlobSource(blob, reader)),
+        sink: {
+            write(bytes, at) {
+                const offset = at - base;
+                if (!Number.isSafeInteger(offset) || offset < 0) {
+                    throw new Error('A page pass wrote before the end of its document');
+                }
+                sink.write(bytes, offset);
+                revisionLength = Math.max(revisionLength, offset + bytes.byteLength);
+            },
+            read(into, at) {
+                const offset = at - base;
+                if (!Number.isSafeInteger(offset) || offset < 0 || offset + into.byteLength > revisionLength) {
+                    throw new Error('A page pass read outside its appended revision');
+                }
+                sink.read(into, offset);
+            },
+        },
+        copy: () => Promise.reject(new Error('An appended revision copies no stream')),
+    };
+    let written: ReturnType<typeof readWritten>;
+    try {
+        written = await withOpenFiles(files, async () =>
+            readWritten(
+                runFileRequest(exports, {
+                    operation: request.operation,
+                    sourceCount: files.sources.length,
+                    payload: new TextEncoder().encode(JSON.stringify(request.instructions)),
+                }),
+            ),
+        );
+    } catch (error) {
+        if (error instanceof RangeError) {
+            return createWasmFailure('too-large', error.message);
+        }
+        throw error;
+    }
+    if (isBrowserPageOpsWasmFailure(written)) {
+        return written;
+    }
+    if (written.pageCount < 1 || written.length !== base + revisionLength) {
+        return createWasmFailure('invalid-request', 'The appended revision did not match the bytes the engine wrote');
+    }
+    try {
+        return {
+            pageCount: written.pageCount,
+            length: revisionLength,
+            report: JSON.parse(new TextDecoder().decode(written.tail)) as unknown,
+        };
+    } catch {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
 }
 
 export type TPrintLayoutFileRequest = Omit<IBrowserPageOpsWorkerRequestMap['printLayoutFile'], 'output'>;
@@ -877,4 +965,147 @@ export async function runPrintLayoutFile(
         return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
     }
     return {pageCount: written.pageCount, length: written.length, report: report.output};
+}
+
+const PAGE_OPS_FILE_COPY_CHUNK_BYTES = 1024 * 1024;
+const PAGE_OPS_FILE_COPY_YIELD_BYTES = 16 * 1024 * 1024;
+
+type TScanCleanupPageOpsFileOperation = typeof OPERATION_CODES.splitPagesFile | typeof OPERATION_CODES.overlayTextFile;
+
+export interface IScanCleanupPageOpsFileResult {
+    pageCount: number;
+    /** The output's length, `appendedTo` included. */
+    length: number;
+    /** 0 for a whole new document; otherwise the length of source 0, which the output starts with and `sink` does not hold. */
+    appendedTo: number;
+    report: v.InferOutput<typeof SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA>;
+}
+
+/**
+ * Runs Scan Cleanup's file-backed split (operation 38, `sources` = [document]) or overlay (operation 39,
+ * `sources` = [target, text source]) with `instructions`, reading every source by range. Below its load
+ * budget the engine writes a whole new document to `sink` from its start. Above it the engine appends
+ * incremental revisions to source 0, writing from source 0's length, as desktop's lazy append base sees:
+ * the first write decides which. An appended output is source 0 followed by what `sink` holds, so source 0
+ * is never copied into `sink`, and a revision never lands in an empty sink as a document of its own. The
+ * stream ranges the engine leaves to the host are copied into `sink` once it returns.
+ */
+export async function runScanCleanupPageOpsFile(
+    operation: TScanCleanupPageOpsFileOperation,
+    sources: readonly Blob[],
+    instructions: unknown,
+    sink: TPageStructureSink,
+): Promise<IScanCleanupPageOpsFileResult | IBrowserPageOpsWasmFailure> {
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => ISyncBlobReader};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'Range-backed scan cleanup page operations require FileReaderSync inside a worker');
+    }
+    let exports: IPdfPageOpsWasmExports;
+    try {
+        exports = await loadPdfPageOpsWasm();
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    const reader = new FileReaderSync();
+    const rangeSources = sources.map((blob) => createSyncBlobSource(blob, reader));
+    const baseLength = sources[0]!.size;
+    // `appendedTo` is decided by the engine's first write: 0 for a whole new document, else source 0's length.
+    const state: {appendedTo: number | null; sinkLength: number} = {appendedTo: null, sinkLength: 0};
+    const output: IPageStructureFiles['sink'] = {
+        write(bytes, at) {
+            state.appendedTo ??= baseLength > 0 && at >= baseLength ? baseLength : 0;
+            const offset = at - state.appendedTo;
+            if (!Number.isSafeInteger(at) || offset < 0) {
+                throw new Error('The page operation wrote into the document it appends to');
+            }
+            if (bytes.byteLength > 0) {
+                sink.write(bytes, offset);
+                state.sinkLength = Math.max(state.sinkLength, offset + bytes.byteLength);
+            }
+        },
+        read(into, at) {
+            const {appendedTo} = state;
+            if (appendedTo === null || !Number.isSafeInteger(at) || at < 0) {
+                throw new Error('The page operation read output it had not written');
+            }
+            const fromBase = Math.max(0, Math.min(into.byteLength, appendedTo - at));
+            if (fromBase > 0) {
+                rangeSources[0]!.read(into.subarray(0, fromBase), at);
+            }
+            if (fromBase < into.byteLength) {
+                const offset = at + fromBase - appendedTo;
+                if (offset + into.byteLength - fromBase > state.sinkLength) {
+                    throw new Error('The page operation read past the output it wrote');
+                }
+                sink.read(into.subarray(fromBase), offset);
+            }
+        },
+    };
+    const files: IPageStructureFiles = {
+        sources: rangeSources,
+        sink: output,
+        async copy(copies) {
+            let copiedSinceYield = 0;
+            for (const {source, from, length, at} of copies) {
+                const blob = sources[source];
+                if (blob === undefined) {
+                    throw new Error('The page operation copied from a source it was not given');
+                }
+                for (let done = 0; done < length; done += PAGE_OPS_FILE_COPY_CHUNK_BYTES) {
+                    const count = Math.min(length - done, PAGE_OPS_FILE_COPY_CHUNK_BYTES);
+                    const bytes = new Uint8Array(reader.readAsArrayBuffer(blob.slice(from + done, from + done + count)));
+                    if (bytes.byteLength !== count) {
+                        throw new Error('The document ended before its cross-reference said');
+                    }
+                    output.write(bytes, at + done);
+                    copiedSinceYield += count;
+                    if (copiedSinceYield >= PAGE_OPS_FILE_COPY_YIELD_BYTES) {
+                        copiedSinceYield = 0;
+                        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                    }
+                }
+            }
+        },
+    };
+    let written: ReturnType<typeof readWritten>;
+    try {
+        written = await withOpenFiles(files, async (open) => {
+            const result = readWritten(
+                runFileRequest(exports, {
+                    operation,
+                    sourceCount: sources.length,
+                    payload: new TextEncoder().encode(JSON.stringify(instructions)),
+                }),
+            );
+            if (!isBrowserPageOpsWasmFailure(result)) {
+                await files.copy(open.copies);
+            }
+            return result;
+        });
+    } catch (error) {
+        if (error instanceof RangeError) {
+            return createWasmFailure('too-large', error.message);
+        }
+        throw error;
+    }
+    if (isBrowserPageOpsWasmFailure(written)) {
+        return written;
+    }
+    const {appendedTo, sinkLength} = state;
+    if (appendedTo === null || written.pageCount < 1 || written.length <= 0 || written.length !== appendedTo + sinkLength) {
+        return createWasmFailure('invalid-request', 'The page operation output length did not match the bytes it wrote');
+    }
+    let reportJson: unknown = {};
+    if (written.tail.byteLength > 0) {
+        try {
+            reportJson = JSON.parse(new TextDecoder().decode(written.tail));
+        } catch {
+            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+        }
+    }
+    const report = v.safeParse(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA, reportJson, {abortEarly: true});
+    if (!report.success) {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    return {pageCount: written.pageCount, length: written.length, appendedTo, report: report.output};
 }

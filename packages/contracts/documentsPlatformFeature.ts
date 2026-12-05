@@ -123,8 +123,7 @@ const combinedFilesOptionsSchema = v.custom<ICreateCombinedPdfFromFilesOptions>(
         (value.onProgress === undefined || typeof value.onProgress === 'function') &&
         (value.signal === undefined || (typeof AbortSignal !== 'undefined' && value.signal instanceof AbortSignal)),
 );
-const combinedFilesArgs = v.strictTuple([v.array(fileSchema), v.optional(combinedFilesOptionsSchema)]);
-const combinedPdfResult = v.custom<Uint8Array>((value): value is Uint8Array => value instanceof Uint8Array);
+const combinedFilesArgs = v.strictTuple([v.array(fileSchema), v.string(), v.optional(combinedFilesOptionsSchema)]);
 
 function defineIpcMethod<
     const TName extends string,
@@ -218,8 +217,8 @@ export const DOCUMENT_PICKER_PLATFORM_FEATURE = definePlatformFeature({
             lazy: 'direct',
         },
         registerFilesForOpen: defineLocalMethod('registerFilesForOpen', 'async', filesArgs, documentRefArrayResult),
-        createCombinedPdfFromFiles: {
-            ...defineLocalMethod('createCombinedPdfFromFiles', 'async', combinedFilesArgs, combinedPdfResult),
+        createCombinedPdfWorkingCopyFromFiles: {
+            ...defineLocalMethod('createCombinedPdfWorkingCopyFromFiles', 'async', combinedFilesArgs, documentRefResult),
             ...browserImplementedOptional,
         },
     },

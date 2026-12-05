@@ -196,8 +196,21 @@ vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({browserDjvuCa
 vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
     runBrowserDjvuConversion: browserDjvuCapabilityMock.runConversion,
 }));
+// The engine's range SHA-256 of a staged output is the same digest over the Blob's bytes.
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    runBrowserPageOpsWorkerRequest: (...args: unknown[]) => browserAnnotationParseMock.run(...args),
+    runBrowserPageOpsWorkerRequest: async (...args: unknown[]) => {
+        const [type, payload] = args as [string, {source: Blob}];
+        if (type !== 'sha256SourceFile') {
+            return browserAnnotationParseMock.run(...args);
+        }
+        const {createHash} = await import('node:crypto');
+        return {
+            sha256: createHash('sha256')
+                .update(new Uint8Array(await payload.source.arrayBuffer()))
+                .digest('hex'),
+            byteLength: payload.source.size,
+        };
+    },
 }));
 // The engine appends the tail after the document's bytes in its own file, as a native edit's revision.
 vi.mock('@app/platform/browser/browserStorePort', async (importOriginal) => ({
@@ -1019,6 +1032,31 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
         ]);
     });
 
+    it('combines picked images straight into a named working copy and drops the picked copies', async () => {
+        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const pdf = await PDFDocument.create();
+        pdf.addPage([200, 300]);
+        const combinedBytes = await pdf.save();
+        browserPdfCombineWorkerMock.canUse.mockReturnValue(true);
+        browserPdfCombineWorkerMock.run.mockResolvedValue({data: combinedBytes});
+        const before = new Set(browserDocumentStore.openEntries().map((entry) => entry.ref));
+
+        const workingPath = await capability.createCombinedPdfWorkingCopyFromFiles!(
+            [new File([Uint8Array.of(4, 5, 6)], 'photo.png', {type: 'image/png'})],
+            'photos.pdf',
+        );
+
+        const entry = await browserDocumentStore.requireEntry(workingPath);
+        expect(entry).toMatchObject({kind: 'working', fileName: 'photos.pdf'});
+        await expect(browserDocumentStore.read(workingPath)).resolves.toEqual(combinedBytes);
+        // This store keeps no files, so the images were combined in memory; the picked copies are gone.
+        expect(browserPdfCombineWorkerMock.run).toHaveBeenCalledWith('combinePdfs', {
+            inputs: [{fileName: 'photo.png', data: Uint8Array.of(4, 5, 6)}],
+        });
+        const opened = browserDocumentStore.openEntries().filter((candidate) => !before.has(candidate.ref));
+        expect(opened.map((candidate) => candidate.ref)).toEqual([workingPath]);
+    });
+
     it('does not publish a direct batch when the browser combine worker is unavailable', async () => {
         const {browserDocumentStore, capability} = await loadBrowserDocumentsFileCapability();
         const pdfBytes = await createPdfBytes();
@@ -1751,7 +1789,7 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
             createWritable: async () =>
                 createFileSystemWritableFileStream({
                     write: async (chunk) => {
-                        savedBytes = new Uint8Array(requireArrayBufferChunk(chunk));
+                        savedBytes = await writtenChunkBytes(chunk);
                     },
                 }),
         });
@@ -1852,7 +1890,7 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
             createWritable: async () =>
                 createFileSystemWritableFileStream({
                     write: async (chunk) => {
-                        physical = new Uint8Array(requireArrayBufferChunk(chunk));
+                        physical = await writtenChunkBytes(chunk);
                     },
                 }),
         });
@@ -2002,7 +2040,7 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
                     const chunks: Uint8Array[] = [];
                     return createFileSystemWritableFileStream({
                         write: async (chunk) => {
-                            chunks.push(new Uint8Array(requireArrayBufferChunk(chunk)));
+                            chunks.push(await writtenChunkBytes(chunk));
                             if (outcome === 'writing-abort') {
                                 controller.abort(new DOMException('Optimize canceled', 'AbortError'));
                             }
@@ -2120,7 +2158,7 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
                 createWritable: async () =>
                     createFileSystemWritableFileStream({
                         write: async (chunk) => {
-                            physical = new Uint8Array(requireArrayBufferChunk(chunk));
+                            physical = await writtenChunkBytes(chunk);
                         },
                     }),
             });
@@ -2149,7 +2187,10 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
                 }
                 if (type === 'recompressImages') {
                     expect(payload.instructions).toEqual({losslessOnly: true, maxByteRatio: 1, stripThumbnails: false});
+                    // A store without files: the worker returns the revision it appended, none here.
                     return {
+                        status: 'written',
+                        length: 0,
                         data: new Uint8Array(),
                         pageCount: 1,
                         report: {format: 'evb-pdf-recompress-images', images: [], pages: []},

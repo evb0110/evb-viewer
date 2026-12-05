@@ -234,6 +234,17 @@ function abortError(signal: AbortSignal) {
     return signal.reason instanceof Error ? signal.reason : new DOMException('Scan cleanup was canceled.', 'AbortError');
 }
 
+/**
+ * The stamp role of the engine module a request ran, as desktop names them: today's single-threaded
+ * engine (Host A, `evb-scan-cleanup.wasm`) or the threaded one (Host B, `evb-scan-cleanup-threads.wasm`).
+ */
+export type TBrowserScanCleanupEngineRole = 'scanCleanup' | 'scanCleanupThreads';
+
+/** Which module a worker of this name runs: its name says whether it runs the threaded engine. */
+function engineRoleOfWorker(workerName: string | undefined): TBrowserScanCleanupEngineRole {
+    return readScanCleanupEngineWorkerThreads(workerName) === null ? 'scanCleanup' : 'scanCleanupThreads';
+}
+
 /** Requests that only move pixels; they run on any cleanup worker, whatever its engine. */
 const ENGINELESS_REQUESTS: ReadonlySet<TBrowserScanCleanupWorkerRequestType> = new Set(['assemble-raster', 'encode-png']);
 
@@ -246,13 +257,14 @@ const ENGINELESS_REQUESTS: ReadonlySet<TBrowserScanCleanupWorkerRequestType> = n
  * `concurrency` is how many such requests the caller runs at once: an
  * interactive request runs alone and says 1, a batch says its page lanes. On a
  * page that runs the threaded engine it sets the request's threads; a request
- * that says nothing gets one thread.
+ * that says nothing gets one thread. `onEngineIdentity` names the module that
+ * answered and its role, so a caller stamps the engine it actually ran.
  */
 export function runBrowserScanCleanupWorkerRequest<K extends TBrowserScanCleanupWorkerRequestType>(
     type: K,
     payload: IBrowserScanCleanupWorkerRequestMap[K],
     signal: AbortSignal,
-    onEngineIdentity?: (sha256: string) => void,
+    onEngineIdentity?: (sha256: string, role: TBrowserScanCleanupEngineRole) => void,
     concurrency?: number,
     onProgress?: (progress: IScanCleanupWasmSubPageProgress) => void,
 ): Promise<IBrowserScanCleanupWorkerResultMap[K]> {
@@ -265,7 +277,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
     type: K,
     payload: IBrowserScanCleanupWorkerRequestMap[K],
     signal: AbortSignal,
-    onEngineIdentity: ((sha256: string) => void) | undefined,
+    onEngineIdentity: ((sha256: string, role: TBrowserScanCleanupEngineRole) => void) | undefined,
     concurrency: number | undefined,
     onProgress: ((progress: IScanCleanupWasmSubPageProgress) => void) | undefined,
 ): Promise<IBrowserScanCleanupWorkerResultMap[K]> {
@@ -294,7 +306,10 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
                             id,
                             {
                                 requestType: type,
-                                onEngineIdentity,
+                                onEngineIdentity:
+                                    onEngineIdentity === undefined
+                                        ? undefined
+                                        : (sha256: string) => onEngineIdentity(sha256, engineRoleOfWorker(workerName)),
                                 onProgress,
                                 resolveData: (data) => {
                                     if (!isBrowserScanCleanupWorkerResult(type, data)) {

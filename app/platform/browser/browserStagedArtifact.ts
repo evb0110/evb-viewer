@@ -1,4 +1,3 @@
-import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 import {isBrowserLegacyDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {
     createBrowserStoreFileIdentity,
@@ -17,7 +16,8 @@ export interface IBrowserStagedArtifactStore {
         size: number;
         modifiedAt: number;
     }>;
-    read(ref: TDocumentRef, options?: {maxBytes?: number}): Promise<Uint8Array>;
+    /** The record's present bytes, read by range. */
+    readableBlob(ref: TDocumentRef): Promise<Blob>;
 }
 
 export interface ICreateBrowserStoreStagedArtifactOptions {
@@ -76,14 +76,15 @@ export async function createBrowserStoreStagedArtifact(
 }
 
 /**
- * Reads one immutable, admitted receipt for publication or revision-checked
- * commit. Staged outputs come from the in-process engine, so they read up to
- * the engine's own output ceiling.
+ * Admits one immutable receipt for publication or revision-checked commit and returns the bytes it names as a
+ * range-readable Blob, checked against the receipt's size and SHA-256 by `sha256`, which reads the Blob by
+ * range, so a staged output of any size is admitted without a copy of it in memory. `maxBytes` bounds a
+ * caller that will read the bytes whole.
  */
 export async function readBrowserStoreStagedArtifact(
     store: IBrowserStagedArtifactStore,
     stagedArtifact: unknown,
-    {maxBytes = BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES}: {maxBytes?: number} = {},
+    {maxBytes = Number.POSITIVE_INFINITY, sha256}: {maxBytes?: number; sha256: (blob: Blob) => Promise<string>},
 ) {
     const parsed = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, stagedArtifact, {abortEarly: true});
     if (!parsed.success || !isBrowserStoreStagedArtifact(parsed.output)) {
@@ -109,8 +110,8 @@ export async function readBrowserStoreStagedArtifact(
         throw new Error('Browser staged artifact content or revision changed after staging');
     }
 
-    const bytes = await store.read(decoded.path, {maxBytes});
-    if (bytes.byteLength !== decoded.size || (await sha256Hex(bytes)) !== decoded.sha256) {
+    const blob = await store.readableBlob(decoded.path);
+    if (blob.size !== decoded.size || (await sha256(blob)) !== decoded.sha256) {
         throw new Error('Browser staged artifact content does not match its receipt');
     }
 
@@ -121,6 +122,6 @@ export async function readBrowserStoreStagedArtifact(
 
     return {
         artifact: decoded,
-        bytes,
+        blob,
     };
 }

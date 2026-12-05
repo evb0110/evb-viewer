@@ -153,6 +153,13 @@ export async function buildWasmArtifact(artifact, {outputDir} = {}) {
     assertWasmExports(wasmBytes, plan);
 
     console.log(`Staged ${plan.label}: ${path.relative(projectRoot, plan.destinationPath)} ` + `(${wasmBytes.byteLength} bytes)`);
+    // Electron packages the same build from its own path.
+    if (!outputDir && artifact.desktopRelativePath) {
+        const desktopPath = path.join(projectRoot, artifact.desktopRelativePath);
+        await mkdir(path.dirname(desktopPath), {recursive: true});
+        await copyCargoArtifactVerified(plan.destinationPath, desktopPath);
+        console.log(`Staged ${plan.label} for desktop: ${artifact.desktopRelativePath}`);
+    }
 }
 
 export async function runWasmToolBuilder(argv = process.argv.slice(2)) {

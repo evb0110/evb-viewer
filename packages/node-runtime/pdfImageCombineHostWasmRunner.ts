@@ -25,6 +25,13 @@ import {getCheckedWasmMemoryView, WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@co
 import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
+import {
+    PDF_IMAGE_COMBINE_HOST_ABI_VERSION,
+    PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS,
+    PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL,
+    PDF_IMAGE_COMBINE_HOST_STATUS,
+    PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME,
+} from '@contracts/pdfImageCombineHostAbi';
 import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -32,29 +39,30 @@ const MIB = 1024 * 1024;
 const FOUR_GIB = 4 * 1024 * MIB;
 const MAX_REQUEST_BYTES = 0x7fff_ffff;
 const MAX_SAFE_OFFSET = Number.MAX_SAFE_INTEGER;
-const PROGRESS_CANCEL_POLL_SENTINEL = 0xffff_ffff;
+const PROGRESS_CANCEL_POLL_SENTINEL = PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL;
 
-const HOST_ERR_IO = -1;
-const HOST_ERR_TOO_LARGE = -2;
-const HOST_ERR_NATIVE_FAILURE = -3;
-const HOST_ERR_INVALID_REQUEST = -4;
-const HOST_ERR_CANCELLED = -5;
+const {
+    io: HOST_ERR_IO,
+    tooLarge: HOST_ERR_TOO_LARGE,
+    nativeFailure: HOST_ERR_NATIVE_FAILURE,
+    invalidRequest: HOST_ERR_INVALID_REQUEST,
+    cancelled: HOST_ERR_CANCELLED,
+} = PDF_IMAGE_COMBINE_HOST_STATUS;
 
-export const PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME = 'evb-pdf-image-combine-host.wasm';
-export const PDF_IMAGE_COMBINE_HOST_ABI_VERSION = 1;
-export const DEFAULT_HOST_COMBINE_MAX_INPUT_BYTES = 512 * MIB;
-export const DEFAULT_HOST_COMBINE_MAX_IMAGE_PIXELS = 80_000_000;
-export const DEFAULT_HOST_COMBINE_MAX_BILEVEL_PIXELS = 160_000_000;
-export const DEFAULT_HOST_COMBINE_MAX_TIFF_FRAMES = 250;
-export const DEFAULT_HOST_COMBINE_MAX_OPEN_INPUT_FDS = 32;
-export const DEFAULT_HOST_COMBINE_MAX_IN_FLIGHT_BYTES = 256 * MIB;
+export {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME};
+export const DEFAULT_HOST_COMBINE_MAX_INPUT_BYTES = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxInputBytes;
+export const DEFAULT_HOST_COMBINE_MAX_IMAGE_PIXELS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxImagePixels;
+export const DEFAULT_HOST_COMBINE_MAX_BILEVEL_PIXELS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxBilevelPixels;
+export const DEFAULT_HOST_COMBINE_MAX_TIFF_FRAMES = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxTiffFrames;
+export const DEFAULT_HOST_COMBINE_MAX_OPEN_INPUT_FDS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxOpenInputs;
+export const DEFAULT_HOST_COMBINE_MAX_IN_FLIGHT_BYTES = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxInFlightBytes;
 /**
  * Default per-page working-memory ceiling for a single wasm32 instance so a
  * page that would exhaust the 4 GiB wasm32 linear address space fails cleanly
  * with `too-large` before trapping. Pages above `maxInFlightBytes` and at or
  * below this ceiling still run via exclusive large-page admission.
  */
-export const DEFAULT_HOST_COMBINE_MAX_EXCLUSIVE_PAGE_BYTES = 1_536 * MIB;
+export const DEFAULT_HOST_COMBINE_MAX_EXCLUSIVE_PAGE_BYTES = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxExclusivePageBytes;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
