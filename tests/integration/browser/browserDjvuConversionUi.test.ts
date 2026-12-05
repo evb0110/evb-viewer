@@ -508,6 +508,10 @@ describe('browser document lifecycle UI', () => {
             const fixture = await createLargePrintDjvu(dir);
             const page = await context.newPage();
             const problems = collectConsoleProblems(page);
+            // Exercise the low-core worker admission budget even on faster machines.
+            await page.addInitScript(() => {
+                Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 2});
+            });
             await installDjvuPrintProbe(page);
             await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
             await waitForOpenFileReady(page);
