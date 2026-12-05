@@ -512,6 +512,11 @@ jobs:
           workspaces: native -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Test Windows renderer exit with a retained process handle
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --package evb-windows-job-launcher
+          --locked reports_exit_while_a_process_handle_is_still_open
+
       - name: Test Windows PDF append sharing
         if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') }}
         shell: bash

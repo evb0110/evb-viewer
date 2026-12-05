@@ -11,7 +11,7 @@ use std::sync::Arc;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
     ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_PATH_NOT_FOUND, FILETIME, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
 use windows_sys::Win32::System::Console::{
@@ -28,8 +28,9 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess,
     QueryFullProcessImageNameW, ResumeThread, TerminateProcess, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_ACCESS_RIGHTS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW,
+    STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetOverlappedResult, GetQueuedCompletionStatus,
@@ -392,8 +393,17 @@ pub fn run_job_mode(
     run_job(&mut control, command_args, hide, memory_limit_bytes)
 }
 
-fn open_process_query(pid: u32) -> Result<OwnedHandle, StartTimeResult> {
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+fn open_process_query(
+    pid: u32,
+    additional_access: PROCESS_ACCESS_RIGHTS,
+) -> Result<OwnedHandle, StartTimeResult> {
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | additional_access,
+            0,
+            pid,
+        )
+    };
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         let code = unsafe { GetLastError() };
         return Err(if code == ERROR_INVALID_PARAMETER {
@@ -417,14 +427,28 @@ fn read_handle_start_time(process: HANDLE) -> Option<String> {
     format_filetime_iso8601(ticks)
 }
 
-fn read_start_time(pid: u32) -> StartTimeResult {
+fn read_start_time(pid: u32, require_running: bool) -> StartTimeResult {
     if pid == 0 {
         return StartTimeResult::Gone;
     }
-    let process = match open_process_query(pid) {
+    let access = if require_running {
+        PROCESS_SYNCHRONIZE
+    } else {
+        0
+    };
+    let process = match open_process_query(pid, access) {
         Ok(handle) => handle,
         Err(result) => return result,
     };
+    // Windows retains an exited process object and its creation time as long
+    // as another handle is open. The process object's signal proves exit.
+    if require_running {
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => return StartTimeResult::Gone,
+            WAIT_TIMEOUT => (),
+            _ => return StartTimeResult::Denied,
+        }
+    }
     match read_handle_start_time(process.as_raw_handle()) {
         Some(start_time) => StartTimeResult::Found(start_time),
         None => StartTimeResult::Denied,
@@ -521,7 +545,7 @@ pub fn read_process_identity(pid: u32) -> Option<ProcessIdentity> {
     if pid == 0 {
         return None;
     }
-    let process = open_process_query(pid).ok()?;
+    let process = open_process_query(pid, 0).ok()?;
     let start_time = read_handle_start_time(process.as_raw_handle())?;
     let executable_path = read_executable_path(process.as_raw_handle())?;
     let parent_pid = read_parent_pid(process.as_raw_handle());
@@ -557,10 +581,12 @@ pub fn run_start_time_host() -> io::Result<()> {
             out.flush()?;
             continue;
         }
-        if let Ok(pid) = trimmed.parse::<u32>() {
+        let running_pid = trimmed.strip_prefix("running ");
+        if let Ok(pid) = running_pid.unwrap_or(trimmed).parse::<u32>() {
             if pid > 0 {
-                match read_start_time(pid) {
+                match read_start_time(pid, running_pid.is_some()) {
                     StartTimeResult::Found(value) => writeln!(out, "{value}")?,
+                    StartTimeResult::Gone if running_pid.is_some() => writeln!(out, "gone")?,
                     StartTimeResult::Gone => writeln!(out)?,
                     StartTimeResult::Denied => writeln!(out, "denied")?,
                 }
@@ -587,10 +613,38 @@ mod tests {
     #[test]
     fn reads_current_process_start_time_and_identity() {
         let pid = std::process::id();
-        let start = super::read_start_time(pid);
+        let start = super::read_start_time(pid, false);
         assert!(matches!(start, crate::StartTimeResult::Found(_)));
         let identity = super::read_process_identity(pid).expect("current process identity");
         assert!(!identity.executable_path.is_empty());
         assert!(!identity.start_time.is_empty());
+    }
+
+    #[test]
+    fn reports_exit_while_a_process_handle_is_still_open() {
+        use super::*;
+
+        let job = handle(unsafe { CreateJobObjectW(null(), null()) }).unwrap();
+        let executable = std::env::current_exe().unwrap().into_os_string();
+        let (process, _thread) =
+            launch_suspended(job.as_raw_handle(), &[executable], true).unwrap();
+        let process_handle = process.as_raw_handle();
+        let pid = unsafe { GetProcessId(process_handle) };
+        let live = read_start_time(pid, true);
+        // 259 is STILL_ACTIVE when queried as an exit code, but also a valid exit code.
+        check(unsafe { TerminateProcess(process_handle, 259) }).unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(process_handle, 5_000) },
+            WAIT_OBJECT_0
+        );
+
+        let StartTimeResult::Found(creation_time) = live else {
+            panic!("suspended process must be live");
+        };
+        assert_eq!(
+            read_start_time(pid, false),
+            StartTimeResult::Found(creation_time)
+        );
+        assert_eq!(read_start_time(pid, true), StartTimeResult::Gone);
     }
 }
