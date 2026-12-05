@@ -427,7 +427,7 @@ async function runConversion(sourceBytes: Uint8Array, pageCount: number, options
             incompleteRasterPages: new Set(options.incompleteRasterPages ?? []),
             rasterFacts: reduceScanCleanupRasterRows(compactRasterRows(pageCount)),
             annotatedPages: new Set(),
-            source: new Blob([sourceBytes], {type: 'application/pdf'}),
+            source: new Blob([new Uint8Array(sourceBytes)], {type: 'application/pdf'}),
             pdf: cast({}),
         },
         readSource: async () => sourceBytes.slice(),
