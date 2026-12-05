@@ -563,7 +563,7 @@ describe('runLosslessScanCleanup', () => {
         });
     });
 
-    it('keeps cumulative rasterizedUnits on every lossless classification frame so the progress buffer never drops', async () => {
+    it('keeps cumulative rasterizedUnits on every lossless classification frame and fills the bar only with classified pages', async () => {
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-buffer-test-'));
         roots.push(root);
         const sourcePdfPath = join(root, 'source.pdf');
@@ -691,8 +691,11 @@ describe('runLosslessScanCleanup', () => {
                     committing: false,
                 },
             })!;
-            expect(activity.bufferFraction).toBe(1);
-            expect(activity.fraction).not.toBeNull();
+            expect(activity.count).toEqual({
+                completed: frame.completedUnits,
+                total: pageCount,
+            });
+            expect(activity.fraction).toBe(frame.completedUnits === 0 ? null : frame.completedUnits / pageCount);
         }
     });
 
@@ -798,8 +801,8 @@ describe('runLosslessScanCleanup', () => {
         expect(renderingFrames.length).toBeGreaterThan(documentPageCount);
 
         let highWaterRasterized = 0;
-        let highWaterBuffer = 0;
-        let sawPositiveBuffer = false;
+        let highWaterFill = 0;
+        let sawFill = false;
         for (const frame of renderingFrames) {
             expect(frame.rasterizedUnits).toBeDefined();
             expect(frame.rasterizedUnits!).toBeGreaterThanOrEqual(highWaterRasterized);
@@ -821,18 +824,19 @@ describe('runLosslessScanCleanup', () => {
                     committing: false,
                 },
             })!;
-            expect(activity.bufferFraction).toBeGreaterThanOrEqual(highWaterBuffer);
-            highWaterBuffer = activity.bufferFraction;
-            if (sawPositiveBuffer) {
-                expect(activity.bufferFraction).toBeGreaterThan(0);
+            // The bar fills with cleaned pages alone and never moves backward
+            // or returns to a sweep once it has started to fill.
+            if (sawFill) {
                 expect(activity.fraction).not.toBeNull();
             }
-            if (activity.bufferFraction > 0) {
-                sawPositiveBuffer = true;
+            if (activity.fraction !== null) {
+                expect(activity.fraction).toBeGreaterThanOrEqual(highWaterFill);
+                highWaterFill = activity.fraction;
+                sawFill = true;
             }
         }
         expect(highWaterRasterized).toBe(documentPageCount);
-        expect(highWaterBuffer).toBe(1);
+        expect(highWaterFill).toBe(1);
     });
 
     it('canonicalizes Poppler rotation for lossless analysis while preserving source input for split-pages and forwarding userUnit', async () => {

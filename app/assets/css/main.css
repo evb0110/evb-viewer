@@ -307,7 +307,6 @@
     --app-scan-details-width: 22rem;
     --app-scan-toolbar-progress-height: var(--app-search-progress-height);
     --app-scan-toolbar-indeterminate-opacity: 0.55;
-    --app-scan-toolbar-buffer-opacity: 0.3;
     --app-scan-toolbar-activity-width: 34rem;
     --app-scan-activity-details-width: 26rem;
     --app-scan-activity-time-width: 3rem;

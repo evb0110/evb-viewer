@@ -14,6 +14,7 @@ import {
 } from './documentLifecycleTestHelpers';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import type {IProbe} from './scanCleanupUiTestHelpers';
+import {LOCALE_MESSAGES} from '@i18n-app';
 import {HOST_TIER_LOW_CPU_MAX, HOST_TIER_LOW_RAM_MAX_GIB} from '@contracts/hostResourceProfile';
 import {readScanCleanupEngineWorkerThreads} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {
@@ -136,7 +137,157 @@ const newDocumentRef = async (page: Page, previous: string | undefined) => {
     return typeof ref === 'string' && ref.length > 0 && ref !== previous;
 };
 
+// The B&W threshold lives in the real Advanced disclosure. Under B&W it applies
+// with no caveat; closing Advanced leaves a badge for a changed value; under
+// Grayscale the row stays so a saved value can return to 0, and it says the
+// page on screen ignores it. At the narrowest rail, in every locale, the closed
+// row keeps its badge and chevron in view and Reset wraps inside the rail; a
+// keyboard reset that hides the row keeps focus in Advanced. Ends on Grayscale at 0, as the Gray mode left it.
+async function exerciseBwThreshold(page: Page) {
+    const advanced = page.getByRole('button', {
+        name: 'Advanced',
+        exact: true,
+    });
+    const threshold = page.getByRole('slider', {
+        name: 'B&W threshold',
+        exact: true,
+    });
+    const readout = page.locator('[data-bw-threshold-value]');
+    const note = page.locator('[data-bw-threshold-note]');
+    const badge = page.locator('[data-advanced-badge]');
+    await select(page, 'Output', 'Black and white');
+    if ((await advanced.getAttribute('aria-expanded')) !== 'true') {
+        await advanced.click();
+    }
+    await threshold.waitFor({state: 'visible'});
+    expect(await readout.textContent()).toBe('0');
+    await threshold.focus();
+    await threshold.press('ArrowRight');
+    await threshold.press('ArrowRight');
+    await expect.poll(() => readout.textContent()).toBe('+2');
+    expect(await threshold.getAttribute('aria-valuenow')).toBe('2');
+    expect(await note.count(), 'a B&W page needs no caveat').toBe(0);
+
+    await advanced.click();
+    expect(await advanced.getAttribute('aria-expanded')).toBe('false');
+    await threshold.waitFor({state: 'hidden'});
+    await badge.waitFor({state: 'visible'});
+    expect(await badge.textContent()).toBe('B&W threshold: +2');
+    // The exact-name locator still resolves: the badge describes, not renames.
+    expect(await advanced.getAttribute('aria-describedby')).toBe(await badge.getAttribute('id'));
+    expect(await badge.evaluate((element) => getComputedStyle(element).textTransform)).toBe('none');
+    const sash = page.locator('[data-scan-settings-sash]');
+    const railWidth = Number(await sash.getAttribute('aria-valuenow'));
+    await sash.press('Home');
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('240');
+    // Every shipped translation, since the footer's widest label (often Reset)
+    // sets its column: the closed row and the Reset button stay inside the rail.
+    const footer = page.locator('[data-settings-footer="document"]');
+    for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
+        await page.evaluate(
+            async ({locale, messages}) => {
+                const i18n = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__').$nuxt.$i18n;
+                i18n.setLocaleMessage(locale, messages);
+                await i18n.setLocale(locale);
+                await document.fonts.ready;
+            },
+            {locale, messages},
+        );
+        await expect
+            .poll(
+                () =>
+                    footer
+                        .locator('[data-reset-document]')
+                        .textContent()
+                        .then((text) => text?.trim()),
+                {message: locale},
+            )
+            .toBe(messages.scanCleanup.settingsBadges.reset);
+        const fit = await footer.evaluate((element) => {
+            const right = (target: Element | null) => Math.round(target!.getBoundingClientRect().right);
+            const fits = (target: Element) =>
+                [target, ...target.querySelectorAll('*')].every((part) => part.scrollWidth <= part.clientWidth + 1);
+            const rail = element.closest('.scan-cleanup-options-rail');
+            const trigger = element.querySelector('.scan-cleanup-advanced-toggle')!;
+            const badge = trigger.querySelector('[data-advanced-badge]')!;
+            const reset = element.querySelector('[data-reset-document]')!;
+            return {
+                badgeInTrigger: right(badge) <= right(trigger),
+                badgeTextFits: fits(badge),
+                chevronInTrigger: right(trigger.querySelector('.scan-cleanup-advanced-icon')) <= right(trigger),
+                triggerInRail: right(trigger) <= right(rail),
+                resetInRail: right(reset) <= right(rail),
+                resetTextFits: fits(reset),
+            };
+        });
+        expect(fit, `the closed Advanced row and Reset fit the narrowest rail in ${locale}`).toEqual({
+            badgeInTrigger: true,
+            badgeTextFits: true,
+            chevronInTrigger: true,
+            triggerInRail: true,
+            resetInRail: true,
+            resetTextFits: true,
+        });
+    }
+    await page.evaluate(async () => {
+        await Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__').$nuxt.$i18n.setLocale('en');
+    });
+    await expect.poll(() => advanced.count()).toBe(1);
+    for (let width = 240; width < railWidth; width += 16) {
+        await sash.press('ArrowLeft');
+    }
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe(String(railWidth));
+
+    await advanced.click();
+    await threshold.waitFor({state: 'visible'});
+    expect(await badge.count()).toBe(0);
+    await select(page, 'Output', 'Grayscale');
+    await expect.poll(() => note.textContent()).toBe('This page uses Grayscale. The B&W threshold has no effect on this page.');
+    expect(await threshold.getAttribute('aria-describedby')).toBe(await note.getAttribute('id'));
+    await threshold.focus();
+    await threshold.press('ArrowLeft');
+    await threshold.press('ArrowLeft');
+    // Back at 0, and no page can use it: the row leaves, and keyboard focus
+    // moves on to the next Advanced control rather than the page body.
+    await threshold.waitFor({state: 'detached'});
+    await expect
+        .poll(() =>
+            page
+                .getByRole('checkbox', {
+                    name: 'Normalize uneven illumination',
+                    exact: true,
+                })
+                .evaluate((element) => element === document.activeElement),
+        )
+        .toBe(true);
+}
+
 describe('browser Scan Cleanup workspace', () => {
+    it('shows the Clean up tooltip only when the button displays just its icon', async () => {
+        const context = await lifecycle.browser.newContext({viewport: {width: 1440, height: 800}});
+        try {
+            const page = await context.newPage();
+            await installProbe(page);
+            await openWorkspace(page, conversionSourcePath);
+            const action = page.getByRole('button', {name: 'Clean up', exact: true});
+            const label = action.getByText('Clean up', {exact: true});
+            const tooltip = page.locator('.app-tooltip-text').filter({hasText: /^Clean up$/u});
+            await expect.poll(() => action.isEnabled(), {timeout: 15_000}).toBe(true);
+
+            await label.waitFor({state: 'visible'});
+            await action.hover();
+            await expect(tooltip.waitFor({state: 'visible', timeout: 1_500})).rejects.toThrow('Timeout');
+
+            await page.mouse.move(0, 0);
+            await page.setViewportSize({width: 580, height: 800});
+            await label.waitFor({state: 'hidden'});
+            await action.hover();
+            await tooltip.waitFor({state: 'visible'});
+        } finally {
+            await context.close();
+        }
+    });
+
     // One source journey, five independently timed output contracts. Keep the
     // source surface mounted so layout analysis belongs to the document once.
     describe('conversion modes', {concurrent: false}, () => {
@@ -285,6 +436,10 @@ describe('browser Scan Cleanup workspace', () => {
                         await page.locator('[data-settings-tab="document"]').click();
                         await page.locator('[data-settings-tab-panel="document"]').waitFor({state: 'visible'});
                     } else {
+                        if (mode.name === 'Gray') {
+                            await exerciseBwThreshold(page);
+                            await page.screenshot({path: join(modeDirectory, 'bw-threshold.png')});
+                        }
                         await advanced.click();
                         expect(await advanced.getAttribute('aria-expanded')).toBe('false');
                         await advanced.click();

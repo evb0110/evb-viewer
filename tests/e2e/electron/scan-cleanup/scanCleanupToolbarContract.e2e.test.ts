@@ -94,7 +94,6 @@ function readDetectionLayout(page: Page) {
                 };
             };
             return {
-                phase: paint(document.querySelector('.scan-cleanup-activity-phase')),
                 detail: paint(document.querySelector('.scan-cleanup-activity-detail')),
                 count: paint(document.querySelector(`${toolbarCountSelector} .scan-cleanup-stable-width-value`)),
                 caret: paint(document.querySelector('.scan-cleanup-activity-caret')),
@@ -153,7 +152,11 @@ function readToolbarRow() {
     };
 }
 
-function expectDetectionLayout(layout: Awaited<ReturnType<typeof readDetectionLayout>>, readerRow: ReturnType<typeof readToolbarRow>) {
+function expectDetectionLayout(
+    layout: Awaited<ReturnType<typeof readDetectionLayout>>,
+    readerRow: ReturnType<typeof readToolbarRow>,
+    narrow = false,
+) {
     // Measured while analysis runs; a finished detection changes the layout.
     expect(layout.pending, JSON.stringify(layout)).toBe(true);
     // One row, as tall as the reader's, so switching tabs leaves the tab
@@ -169,11 +172,14 @@ function expectDetectionLayout(layout: Awaited<ReturnType<typeof readDetectionLa
     expect(layout.toolbar!.top, JSON.stringify(layout)).toBeGreaterThanOrEqual(layout.host!.top);
     expect(layout.toolbar!.bottom, JSON.stringify(layout)).toBeLessThanOrEqual(layout.host!.bottom);
     expect(layout.viewerTop!, JSON.stringify(layout)).toBeGreaterThanOrEqual(layout.host!.bottom);
-    expect(layout.phase).toMatchObject({
-        text: 'Analyze',
-        whole: true,
+    // The step name leads the line with no phase breadcrumb before it. In a
+    // narrow window it may shorten to an ellipsis, but it stays on screen.
+    expect(layout.detail, JSON.stringify(layout)).toMatchObject({
+        text: 'Detecting page layout',
         clearOfCancel: true,
+        ...(narrow ? {} : {whole: true}),
     });
+    expect(layout.detail?.shownWidth).toBeGreaterThan(0);
     expect(layout.count).toMatchObject({
         whole: true,
         clearOfCancel: true,
@@ -209,8 +215,6 @@ function expectDetectionLayout(layout: Awaited<ReturnType<typeof readDetectionLa
             expect(overlaps(clock!.rect, other), `clock clear of ${name}: ${JSON.stringify(layout)}`).toBe(false);
         }
     }
-    expect(layout.detail?.text.length).toBeGreaterThan(0);
-    expect(layout.detail?.shownWidth).toBeGreaterThan(0);
 }
 
 const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-toolbar-contract-${Date.now()}`});
@@ -223,7 +227,7 @@ const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-
 // attempts). This blocking test pins the same contract against the dev app on
 // every relevant change: a parseable completed/total detection counter, a
 // cancellable in-flight detection, cleanup queueable while detection runs,
-// and a run meter that reports the queued analysis phase.
+// and a run meter that reports the analysis with the cleanup queued behind it.
 describe('scan cleanup toolbar contract', () => {
     it('reveals the cleaned spread without missing surfaces or skeleton frames and fits the opening leaf vertically', async () => {
         const session = sessionFixture.getSession();
@@ -440,7 +444,7 @@ describe('scan cleanup toolbar contract', () => {
 
             // At the default window size the meter got an action button's width:
             // the count painted through the cancel button and the clock was cut
-            // (#967). Every painted glyph of the phase, current count and caret
+            // (#967). Every painted glyph of the step, current count and caret
             // must sit inside the boxes that clip it and clear of the button. The
             // clock may wrap onto the meter's hidden second row, but it is either
             // shown whole and clear of the button, count and caret, or not at all.
@@ -451,7 +455,7 @@ describe('scan cleanup toolbar contract', () => {
             try {
                 for (const width of [690, 600]) {
                     await session.command('windowResize', [width, naturalSize[1]]);
-                    expectDetectionLayout(await readDetectionLayout(session.page), readerRow);
+                    expectDetectionLayout(await readDetectionLayout(session.page), readerRow, true);
                 }
             } catch (error) {
                 await session.command('windowResize', naturalSize).catch(() => undefined);
@@ -496,7 +500,7 @@ describe('scan cleanup toolbar contract', () => {
             expect(await settingsPosition()).toEqual(analyzingPosition);
 
             // Queue cleanup while detection is still running: the run meter must
-            // appear and report the queued analysis phase as readable text,
+            // appear, keep reporting the analysis and say the cleanup is queued,
             // and the primary action must remain enabled (it becomes cancel).
             await clickAsUser(session.page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
             await waitForFunctionInPage(
@@ -520,7 +524,7 @@ describe('scan cleanup toolbar contract', () => {
                 };
             }, SCAN_CLEANUP_RUN_METER_SELECTOR);
             expect(queuedStatus.phase).toBe('analyze');
-            expect(queuedStatus.text).toContain('Analyze');
+            expect(queuedStatus.text).toContain('Cleanup queued');
 
             // Cancel the queued run: the meter clears while detection continues.
             await clickAsUser(session.page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
