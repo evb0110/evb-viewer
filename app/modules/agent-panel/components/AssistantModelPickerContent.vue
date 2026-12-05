@@ -122,11 +122,13 @@
                                 :badge="row.badge"
                                 :accent-color="row.item.instance.accentColor"
                             />
-                            <span
-                                class="row-name"
-                                :title="row.item.model.label"
-                                >{{ row.item.model.label }}<span class="sr-only">, {{ row.item.instance.label }}</span></span
+                            <AppTooltip
+                                :text="row.item.model.label"
+                                usefulness="overflow"
                             >
+                                <span class="row-name">{{ row.item.model.label }}</span>
+                            </AppTooltip>
+                            <span class="sr-only">, {{ row.item.instance.label }}</span>
                             <UIcon
                                 v-if="row.isActive"
                                 name="i-ph-check"
