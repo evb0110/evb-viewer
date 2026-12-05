@@ -70,11 +70,18 @@ export const SCAN_CLEANUP_INK_ANCHOR_TOLERANCE_MM = 4;
  * same in both frames, so the box's top rescaled onto the reference height is
  * the sample; the tolerance is expressed against that same height.
  */
-export interface IScanCleanupPlacementAnchorSample extends IScanCleanupPlacementAnchor {
+export interface IScanCleanupPlacementAnchorSample {
     pageNumber: TPageNumber;
     half: TScanCleanupOutputHalf;
+    yNormalized: number;
 }
 
+/** The vertical anchor the shared Y solver places an `ink` output by. */
+export type IScanCleanupInkYAnchor = IScanCleanupPlacementAnchor & {yNormalized: number};
+
+export type TScanCleanupInkYAnchorsByPage = Map<number, Partial<Record<TScanCleanupOutputHalf, IScanCleanupInkYAnchor>>>;
+
+/** Complete anchors by source page: the Y solver's beside the print frames' X. */
 export type TScanCleanupPlacementAnchorsByPage = Map<number, Partial<Record<TScanCleanupOutputHalf, IScanCleanupPlacementAnchor>>>;
 
 /**
@@ -122,7 +129,7 @@ export interface IScanCleanupSnappedInkTop {
 export function resolveScanCleanupSheetAnchors(
     inkTops: Partial<Record<TScanCleanupOutputHalf, IScanCleanupSnappedInkTop>>,
     topEdgeNormalized: number,
-): Partial<Record<TScanCleanupOutputHalf, IScanCleanupPlacementAnchor>> {
+): Partial<Record<TScanCleanupOutputHalf, IScanCleanupInkYAnchor>> {
     let correction: number | undefined;
     let support = 0;
     let lowestTop = Number.NEGATIVE_INFINITY;
@@ -142,7 +149,7 @@ export function resolveScanCleanupSheetAnchors(
             support = inkTop.support;
         }
     }
-    const anchors: Partial<Record<TScanCleanupOutputHalf, IScanCleanupPlacementAnchor>> = {};
+    const anchors: Partial<Record<TScanCleanupOutputHalf, IScanCleanupInkYAnchor>> = {};
     if (correction === undefined) {
         return anchors;
     }
@@ -264,7 +271,7 @@ function resolveScanCleanupInkTopEdge(clusters: readonly IScanCleanupAnchorClust
 }
 
 export interface IScanCleanupPlacementAnchorResolution {
-    anchorsByPage: TScanCleanupPlacementAnchorsByPage;
+    anchorsByPage: TScanCleanupInkYAnchorsByPage;
     topEdgeNormalized: number;
     clusters: readonly IScanCleanupPlacementAnchorSummaryCluster[];
 }
@@ -280,7 +287,7 @@ export function resolveScanCleanupPlacementAnchorResolution(
     tolerance: number,
     sampleCount = samples.length,
 ): IScanCleanupPlacementAnchorResolution {
-    const anchorsByPage: TScanCleanupPlacementAnchorsByPage = new Map();
+    const anchorsByPage: TScanCleanupInkYAnchorsByPage = new Map();
     if (samples.length === 0) {
         return {
             anchorsByPage,
@@ -344,7 +351,7 @@ export function resolveScanCleanupPlacementAnchorResolution(
 export function resolveScanCleanupPlacementAnchors(
     samples: readonly IScanCleanupPlacementAnchorSample[],
     tolerance: number,
-): TScanCleanupPlacementAnchorsByPage {
+): TScanCleanupInkYAnchorsByPage {
     return resolveScanCleanupPlacementAnchorResolution(samples, tolerance).anchorsByPage;
 }
 
@@ -354,7 +361,10 @@ const POINTS_PER_MM = 72 / 25.4;
 export interface IScanCleanupInkSheet {
     pageNumber: number;
     layoutClassification: TScanCleanupLayoutClassification | undefined;
-    evidence: Pick<IScanCleanupPagePlanEvidence, 'outputs' | 'automaticSplit'> | undefined;
+    evidence:
+        | (Pick<IScanCleanupPagePlanEvidence, 'outputs' | 'automaticSplit' | 'sourceCleanupGeometry'> &
+              Partial<Pick<IScanCleanupPagePlanEvidence, 'rotationDegrees'>>)
+        | undefined;
     metadata: IScanCleanupSourcePageMetadata | undefined;
 }
 
@@ -487,34 +497,6 @@ export function resolveScanCleanupInkScale(reference: IScanCleanupInkReference) 
                 ? (SCAN_CLEANUP_INK_ANCHOR_TOLERANCE_MM * POINTS_PER_MM) / referenceHeightPoints
                 : 0,
     };
-}
-
-/**
- * Anchors for every `ink` output of a document whose sheets are all at hand.
- * The renderer places a run with this map and the CLI resolves the same
- * documents through it, so both print a page where the preview shows it.
- */
-export function resolveScanCleanupDocumentInkAnchors(
-    options: IScanCleanupOptions,
-    sheets: Iterable<IScanCleanupInkSheet>,
-): TScanCleanupPlacementAnchorsByPage {
-    if (!usesScanCleanupInkAlignment(options)) {
-        return new Map();
-    }
-    const included = [...sheets];
-    const reference = createScanCleanupInkReference();
-    for (const sheet of included) {
-        addScanCleanupInkReferenceSheet(reference, options, sheet);
-    }
-    const {referenceHeightPoints, toleranceNormalized} = resolveScanCleanupInkScale(reference);
-    const samples = included.flatMap((sheet) =>
-        Object.entries(collectScanCleanupSheetInkTops(options, sheet, referenceHeightPoints)).map(([half, yNormalized]) => ({
-            pageNumber: requirePageNumber(sheet.pageNumber),
-            half: half as TScanCleanupOutputHalf,
-            yNormalized,
-        })),
-    );
-    return resolveScanCleanupPlacementAnchors(samples, toleranceNormalized);
 }
 
 export function resolveScanCleanupPageLayout(layoutMode: IScanCleanupOptions['layoutMode'], override: TScanCleanupPageLayoutOverride) {

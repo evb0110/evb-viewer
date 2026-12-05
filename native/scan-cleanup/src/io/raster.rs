@@ -3,8 +3,8 @@
 use super::{decode_limits, write_atomic_with, MAX_COMPRESSED_BYTES};
 use evb_native_support::{bounded_io::read_file_bounded, NativeError, NativeErrorCode};
 use evb_raster_io::{
-    decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, read_png_dimensions,
-    read_ppm_dimensions,
+    decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, png_may_have_chroma,
+    read_png_dimensions, read_ppm_dimensions,
 };
 use jbig2_codec::{decode_pdf_generic_source, DecodeLimits, Jbig2Error};
 use scan_primitives::{GrayImage, RgbImage};
@@ -40,6 +40,28 @@ pub fn read_gray(
         decode_png_gray(file, limits)
     }
     .map_err(map_decoder_error)
+}
+
+pub(crate) fn input_may_have_chroma(
+    path: &Path,
+    max_pixels: u64,
+    max_dimension: u32,
+) -> Result<bool, RasterReadError> {
+    let (file, is_ppm) = open_sniffed(path)?;
+    Ok(is_ppm
+        || png_may_have_chroma(file, decode_limits(max_pixels, max_dimension))
+            .map_err(map_decoder_error)?)
+}
+
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+pub(crate) fn bytes_may_have_chroma(
+    bytes: &[u8],
+    max_pixels: u64,
+    max_dimension: u32,
+) -> Result<bool, RasterReadError> {
+    Ok(is_ppm_signature(bytes)
+        || png_may_have_chroma(Cursor::new(bytes), decode_limits(max_pixels, max_dimension))
+            .map_err(map_decoder_error)?)
 }
 
 pub fn read_foreground_selection(

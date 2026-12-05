@@ -1,3 +1,16 @@
+import {
+    createScanCleanupFacingFixture,
+    facingInk,
+    FACING_FIXTURE_DPI,
+    FACING_FIXTURE_INDEX,
+    FACING_FIXTURE_PAGES,
+    FACING_FIXTURE_PLATE,
+    readScanCleanupFacingPreview,
+} from '@tests/helpers/createScanCleanupFacingFixture';
+import {createCanvas} from '@napi-rs/canvas';
+import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {encode} from 'fast-png';
@@ -283,6 +296,113 @@ describe('browser Scan Cleanup workspace', () => {
             await label.waitFor({state: 'hidden'});
             await action.hover();
             await tooltip.waitFor({state: 'visible'});
+        } finally {
+            await context.close();
+        }
+    });
+
+    it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
+        const context = await lifecycle.browser.newContext({viewport: {width: 1440, height: 950}});
+        try {
+            const page = await context.newPage();
+            await installProbe(page);
+            await openWorkspace(page, {
+                name: 'facing-index.pdf',
+                mimeType: 'application/pdf',
+                buffer: await createScanCleanupFacingFixture(0.5),
+            });
+            await select(page, 'Output', 'Black and white');
+            await expect
+                .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), {timeout: 90_000})
+                .toBe('completed');
+
+            await waitForPixels(page, FACING_FIXTURE_INDEX, FACING_FIXTURE_PAGES);
+            const preview = async () =>
+                (await page.evaluate(readScanCleanupFacingPreview)).map(({half, png, dpi}) => ({
+                    half,
+                    dpi,
+                    ...facingInk(Buffer.from(png, 'base64'), dpi),
+                }));
+            const before = await preview();
+            expect(before.map(({half}) => half)).toEqual(['left', 'right']);
+            const [left, right] = before;
+            for (const landmark of ['bodyX', 'headX', 'headY'] as const) {
+                expect(left![landmark]).not.toBeNull();
+                expect(right![landmark]).not.toBeNull();
+                expect(Math.abs(left![landmark]! - right![landmark]!)).toBeLessThan((2 * 72) / 25.4);
+            }
+            expect(left!.tallestColumnShare).toBeLessThan(0.42);
+
+            const leftControl = page.locator('.placement-control[aria-label*="left half"]');
+            await drag(page, leftControl, 16, 0);
+            await expect
+                .poll(async () => {
+                    const placedX = (await preview()).find(({half}) => half === 'left')?.bodyX;
+                    return placedX != null && placedX !== left!.bodyX;
+                })
+                .toBe(true);
+            const placed = (await preview()).find(({half}) => half === 'left')!;
+            await page.getByRole('radio', {name: 'Right to left', exact: true}).click();
+            await page.getByRole('checkbox', {name: 'Skip blank pages', exact: true}).check();
+            await expect
+                .poll(() =>
+                    page
+                        .locator('.cleaned-outputs [data-output-half]')
+                        .evaluateAll((areas) => areas.map((area) => area.getAttribute('data-output-half'))),
+                )
+                .toEqual(['right', 'left']);
+
+            const original = await documentRef(page);
+            const plateThumbnail = page.locator(
+                `.scan-thumbnail-list [data-document-thumbnail-item]:has(.scan-thumbnail-overlay[data-page-number="${FACING_FIXTURE_PLATE}"])`,
+            );
+            await plateThumbnail.click({modifiers: ['ControlOrMeta']});
+            await page.locator('[data-settings-tab="pages"]').click();
+            await page.locator('[data-run-selection]').click();
+            await expect.poll(() => newDocumentRef(page, original), {timeout: 120_000}).toBe(true);
+            await settleActiveOpen(page);
+            await page.getByRole('button', {name: 'Save options', exact: true}).click();
+            const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', {name: /^Save As/u}).click()]);
+            const savedBytes = await readDownloadBytes(download);
+            const saved = await inspectConversionPdf(savedBytes);
+            const stamp = decodeScanCleanupProvenanceStampHex(saved.stamps[0]!);
+            const indexOptions = stamp.effectiveOptions.perSourcePage.find(({sourcePage}) => sourcePage === FACING_FIXTURE_INDEX)?.options;
+            expect(indexOptions).toMatchObject({layoutMode: 'auto', pageAlignment: 'ink', readingOrder: 'rtl', skipBlankPages: true});
+            expect(indexOptions?.placementOverrides.left).toBeDefined();
+            expect(indexOptions?.placementOverrides.right).toBeUndefined();
+            expect(stamp.outputMappings.filter(({sourcePage}) => sourcePage === FACING_FIXTURE_INDEX).map(({half}) => half)).toEqual([
+                'right',
+                'left',
+            ]);
+            expect(saved.pages).toHaveLength(4);
+            const loadingTask = getDocument({data: Uint8Array.from(savedBytes), ...createPdfjsNodeDocumentOptions()});
+            try {
+                const pdf = await loadingTask.promise;
+                const savedInk = async (source: number, half: 'left' | 'right', dpi = placed.dpi) => {
+                    const ordinal = stamp.outputMappings.find((entry) => entry.sourcePage === source && entry.half === half)?.outputOrdinal;
+                    expect(ordinal).toBeTypeOf('number');
+                    const savedPage = await pdf.getPage(ordinal!);
+                    const viewport = savedPage.getViewport({scale: dpi / 72});
+                    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+                    await savedPage.render({
+                        canvas: canvas as unknown as HTMLCanvasElement,
+                        canvasContext: canvas.getContext('2d') as unknown as CanvasRenderingContext2D,
+                        viewport,
+                    }).promise;
+                    return facingInk(canvas.toBuffer('image/png'), dpi);
+                };
+                const printed = await savedInk(FACING_FIXTURE_INDEX, 'left');
+                expect(printed.tallestColumnShare).toBeLessThan(0.42);
+                for (const landmark of ['bodyX', 'headX', 'headY'] as const) {
+                    expect(printed[landmark], JSON.stringify({landmark, printed, placed})).not.toBeNull();
+                    expect(Math.abs(printed[landmark]! - placed[landmark]!)).toBeLessThanOrEqual(72 / placed.dpi + 0.15);
+                }
+                const plate = await savedInk(FACING_FIXTURE_PLATE, 'right', FACING_FIXTURE_DPI);
+                expect(plate.tallestColumnShare).toBeGreaterThan(0.5);
+                expect(plate.bodyX).not.toBeNull();
+            } finally {
+                await loadingTask.destroy();
+            }
         } finally {
             await context.close();
         }

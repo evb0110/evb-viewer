@@ -2,6 +2,7 @@ import type {
     INativeScanCleanupManifestV3,
     IScanCleanupDocumentPrior,
     IScanCleanupOptions,
+    IScanCleanupSourceCleanupGeometry,
     TScanCleanupLayoutClassification,
     TScanCleanupOutputMode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -42,6 +43,8 @@ export interface IScanCleanupManifestPageFacts {
     automaticSplit?: TManifestPageOptions['automaticSplit'];
     automaticContentBoxes?: TManifestPageOptions['automaticContentBoxes'];
     automaticSkewDegrees?: TManifestPageOptions['automaticSkewDegrees'];
+    /** The page plan's owned acquisition marks and certified cut boundaries. */
+    sourceCleanupGeometry?: IScanCleanupSourceCleanupGeometry;
     placementAnchors?: TManifestPageOptions['placementAnchors'];
     /** Trusted replay values supplied by a core consumer such as the corpus harness. */
     resolvedOptions?: Partial<IEffectiveNativeScanCleanupOptionsV3>;
@@ -123,6 +126,8 @@ export function resolveScanCleanupManifestPageOptions({
             ...(page.automaticSplit === undefined ? {} : {automaticSplit: page.automaticSplit}),
             ...(page.automaticContentBoxes === undefined ? {} : {automaticContentBoxes: page.automaticContentBoxes}),
             ...(page.automaticSkewDegrees === undefined ? {} : {automaticSkewDegrees: page.automaticSkewDegrees}),
+            // Page-plan analysis measures this geometry; it never replays it.
+            ...(page.sourceCleanupGeometry === undefined || pagePlan ? {} : {sourceCleanupGeometry: page.sourceCleanupGeometry}),
             ...(page.placementAnchors === undefined ? {} : {placementAnchors: page.placementAnchors}),
             qualityPath,
             ...(experimental === undefined ? {} : {experimental}),

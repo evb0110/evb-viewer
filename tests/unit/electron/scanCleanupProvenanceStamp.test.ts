@@ -1,3 +1,7 @@
+import {decodeNativeScanCleanupPageMetadata} from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import {scanCleanupSourceGeometry, railKnots} from '@tests/helpers/scanCleanupGeometryFixture';
+import {buildScanCleanupConversionProvenanceStamp} from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
+import {digestScanCleanupSourceCleanupGeometry} from '@evb/scan-cleanup/core/provenanceStamp';
 import {createHash} from 'node:crypto';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -313,6 +317,67 @@ describe('scan-cleanup provenance stamp contract', () => {
         // A run that never resolved an anchor keeps the shape every earlier
         // stamp has, so already-stamped documents still verify.
         expect(buildSinglePageStamp().effectiveOptions.perSourcePage[0]?.options).not.toHaveProperty('placementAnchors');
+    });
+
+    it('stamps the render-resolved boundaries and ownership digest, and hashes X and cut changes', () => {
+        const leafBoundaries = {leftEndXNormalized: 0.48, rightStartXNormalized: 0.51, certification: 'repaired' as const};
+        const planned = scanCleanupSourceGeometry({leafBoundaries, verticalOwnership: []});
+        const rendered = scanCleanupSourceGeometry({
+            leafBoundaries: {...leafBoundaries, leftEndXNormalized: 0.49},
+        });
+        const createStamp = (targetOffsetPoints: number, resolvedGeometry = rendered) => {
+            const nativeOptions = resolveEffectiveScanCleanupOptions({
+                options: {...options, pageAlignment: 'ink'},
+                pageOverride: createScanCleanupPageOverride(),
+                dpi: 300,
+                qualityPath: 'raster',
+                observedLayout: 'two-page-spread',
+                automaticSplit: {xNormalized: 0.5, rotationDegrees: 0},
+                sourceCleanupGeometry: planned,
+                placementAnchors: {
+                    left: {
+                        x: {
+                            source: {xNormalized: 0.18, yNormalized: 0.3},
+                            targetOffsetPoints,
+                            landmark: 'body-left',
+                        },
+                    },
+                },
+            });
+            return buildScanCleanupConversionProvenanceStamp({
+                options,
+                pageNumbers: resolveScanCleanupPageScope(undefined, 1),
+                qualityPath: 'raster',
+                sourceSha256: 'a'.repeat(64),
+                nativeOptionsBySource: new Map([[1, nativeOptions]]),
+                pageMetadataBySource: new Map([
+                    [
+                        1,
+                        decodeNativeScanCleanupPageMetadata({
+                            layoutClassification: 'two-page-spread',
+                            layoutConfidence: 1,
+                            cutterXPx: 800,
+                            rotationDegrees: 0,
+                            canvasScope: 'document',
+                            excluded: false,
+                            blankOutputsSkipped: 0,
+                            outputCount: 2,
+                            sourceCleanupGeometry: resolvedGeometry,
+                        }),
+                    ],
+                ]),
+                outputMappings: buildSinglePageStamp().outputMappings,
+                buildIds: buildFixtureBuildIds(),
+            });
+        };
+
+        const {stampHex, stamp} = createStamp(-75);
+        const decoded = decodeScanCleanupProvenanceStampHex(stampHex);
+        const geometry = decoded.effectiveOptions.perSourcePage[0]?.options.sourceCleanupGeometry;
+        expect(geometry).toEqual(digestScanCleanupSourceCleanupGeometry(rendered));
+        expect(JSON.stringify(decoded)).not.toContain(railKnots);
+        expect(createStamp(-70).stamp.resolvedPlanSha256).not.toBe(stamp.resolvedPlanSha256);
+        expect(createStamp(-75, {...rendered, leafBoundaries}).stamp.resolvedPlanSha256).not.toBe(stamp.resolvedPlanSha256);
     });
 
     it('keeps the resolved plan digest identical with and without gitSha', () => {

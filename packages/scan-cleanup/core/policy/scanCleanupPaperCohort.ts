@@ -62,6 +62,20 @@ export function resolveScanCleanupPaperCohortKey(rect: IScanCleanupPaperRect) {
     return cohortKey(...cohortCoordinates(rect));
 }
 
+/** The compatible grid cells, with the exact cell first. */
+export function scanCleanupPaperCohortNeighbors(key: string) {
+    const [widthStep, heightStep] = key.split(':').map(Number) as [number, number];
+    const keys = [key];
+    for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dy = -1; dy <= 1; dy += 1) {
+            if (dx !== 0 || dy !== 0) {
+                keys.push(cohortKey(widthStep + dx, heightStep + dy));
+            }
+        }
+    }
+    return keys;
+}
+
 /** Larger by area, then width, then height: one answer for any arrival order. */
 export function isLargerScanCleanupPaperRect(candidate: IScanCleanupPaperRect, current: IScanCleanupPaperRect | null) {
     if (current === null) {
@@ -153,22 +167,18 @@ export function resolveScanCleanupDominantPaperCohort(tally: IScanCleanupPaperCo
         keys: Set<string>;
     } | null = null;
     for (const key of tally.cohorts.keys()) {
-        const [widthStep, heightStep] = key.split(':').map(Number) as [number, number];
         let count = 0;
         let rect: IScanCleanupPaperRect | null = null;
         const keys = new Set<string>();
-        for (let dx = -1; dx <= 1; dx += 1) {
-            for (let dy = -1; dy <= 1; dy += 1) {
-                const neighbourKey = cohortKey(widthStep + dx, heightStep + dy);
-                const neighbour = tally.cohorts.get(neighbourKey);
-                if (neighbour === undefined) {
-                    continue;
-                }
-                keys.add(neighbourKey);
-                count += neighbour.count;
-                if (isLargerScanCleanupPaperRect(neighbour.rect, rect)) {
-                    rect = neighbour.rect;
-                }
+        for (const neighbourKey of scanCleanupPaperCohortNeighbors(key)) {
+            const neighbour = tally.cohorts.get(neighbourKey);
+            if (neighbour === undefined) {
+                continue;
+            }
+            keys.add(neighbourKey);
+            count += neighbour.count;
+            if (isLargerScanCleanupPaperRect(neighbour.rect, rect)) {
+                rect = neighbour.rect;
             }
         }
         if (rect === null) {

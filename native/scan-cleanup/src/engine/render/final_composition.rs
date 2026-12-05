@@ -10,6 +10,8 @@ pub(crate) struct Input<'a> {
     pub picture_mask: &'a BinaryImage,
     pub chroma_picture_mask: Option<&'a BinaryImage>,
     pub removed_edge_bands: Option<&'a BinaryImage>,
+    /// Vertical acquisition support whose source taps already carry paper.
+    pub source_ownership: Option<&'a BinaryImage>,
     pub text_mask: Option<&'a BinaryImage>,
     pub text_vicinity_mask: Option<&'a BinaryImage>,
     pub dpi: f64,
@@ -34,6 +36,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         picture_mask,
         chroma_picture_mask,
         removed_edge_bands,
+        source_ownership,
         text_mask,
         text_vicinity_mask,
         dpi,
@@ -67,7 +70,16 @@ pub(crate) fn run(input: Input<'_>) -> Output {
     // soft-alpha composition, has the same protection against leaked ink.
     let protection_radius = picture_protection_radius(dpi);
     let protected_picture_mask = dilate(picture_mask, protection_radius, protection_radius);
-    let owned_binary = binary.subtract(&protected_picture_mask);
+    let mut owned_binary = binary.subtract(&protected_picture_mask);
+    if let Some(owned) = source_ownership {
+        owned_binary = owned_binary.subtract(owned);
+    }
+    // The resampled paper belongs to the background even where edge
+    // filtering also rejected foreground ink.
+    let paper_edge_bands = removed_edge_bands
+        .zip(source_ownership)
+        .map(|(bands, owned)| bands.subtract(owned));
+    let removed_edge_bands = paper_edge_bands.as_ref().or(removed_edge_bands);
     debug_assert_eq!(
         owned_binary.and(&protected_picture_mask).count_black(),
         0,
@@ -84,6 +96,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
             &protected_picture_mask,
             chroma_picture_mask,
             removed_edge_bands,
+            source_ownership,
             text_mask,
             text_vicinity_mask,
             dpi,
@@ -504,6 +517,7 @@ fn compose_soft_alpha_mixed(
     protected_picture_mask: &BinaryImage,
     chroma_picture_mask: Option<&BinaryImage>,
     removed_edge_bands: Option<&BinaryImage>,
+    source_ownership: Option<&BinaryImage>,
     text_mask: Option<&BinaryImage>,
     text_vicinity_mask: Option<&BinaryImage>,
     dpi: f64,
@@ -559,6 +573,7 @@ fn compose_soft_alpha_mixed(
                 if (plate_ownership.get(x, y)
                     && (chromatic_plate_pixel || (!trusted_text && !owns_binary_core)))
                     || removed_edge_bands.is_some_and(|mask| mask.get(x, y))
+                    || source_ownership.is_some_and(|mask| mask.get(x, y))
                 {
                     continue;
                 }
@@ -713,6 +728,44 @@ fn compose_soft_alpha_mixed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_source_support_keeps_plate_paper_out_of_soft_foreground() {
+        let gray = GrayImage::new(20, 20, 171);
+        let color = RgbImage::new(20, 20, [145, 174, 199]);
+        let mut binary = BinaryImage::new(20, 20);
+        binary.set(10, 10, true);
+        binary.set(11, 10, true);
+        let mut owned = BinaryImage::new(20, 20);
+        owned.set(10, 10, true);
+        let mut picture = BinaryImage::new(20, 20);
+        picture.set(9, 10, true);
+        picture.set(10, 10, true);
+        let result = run(Input {
+            gray: &gray,
+            raw_gray: Some(&gray),
+            color: Some(&color),
+            binary: &binary,
+            picture_mask: &picture,
+            chroma_picture_mask: Some(&picture),
+            removed_edge_bands: Some(&owned),
+            source_ownership: Some(&owned),
+            text_mask: Some(&binary),
+            text_vicinity_mask: Some(&binary),
+            dpi: 150.0,
+            preserve_confirmed_photo_tones: true,
+            use_soft_alpha_foreground: true,
+            create_layers: true,
+            create_composite: true,
+        });
+        let layers = result.mixed_layers.unwrap();
+        assert_eq!(layers.background.get(10, 10), 171);
+        assert_eq!(
+            layers.color_background.unwrap().get(10, 10),
+            [145, 174, 199]
+        );
+        assert_eq!(layers.foreground_alpha.unwrap().get(10, 10), 0);
+    }
 
     fn reference_fill_picture_stencil_knockouts(
         background: &mut GrayImage,
@@ -925,6 +978,7 @@ mod tests {
                     binary: &binary,
                     picture_mask: &picture_mask,
                     chroma_picture_mask: Some(&picture_mask),
+                    source_ownership: None,
                     removed_edge_bands: None,
                     text_mask: None,
                     text_vicinity_mask: None,
@@ -941,6 +995,7 @@ mod tests {
                     binary: &binary,
                     picture_mask: &picture_mask,
                     chroma_picture_mask: Some(&picture_mask),
+                    source_ownership: None,
                     removed_edge_bands: None,
                     text_mask: None,
                     text_vicinity_mask: None,
@@ -980,6 +1035,7 @@ mod tests {
                     binary: &binary,
                     picture_mask: &picture_mask,
                     chroma_picture_mask: Some(&picture_mask),
+                    source_ownership: None,
                     removed_edge_bands: None,
                     text_mask: None,
                     text_vicinity_mask: None,
@@ -1027,6 +1083,7 @@ mod tests {
                     binary: &binary,
                     picture_mask: &picture_mask,
                     chroma_picture_mask: Some(&picture_mask),
+                    source_ownership: None,
                     removed_edge_bands: Some(&removed_edge_bands),
                     text_mask: None,
                     text_vicinity_mask: None,

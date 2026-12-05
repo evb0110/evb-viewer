@@ -1,6 +1,7 @@
 use super::*;
 use crate::auto_dewarp::AutoDewarpResult;
 use crate::content::ContentResult;
+use crate::domain::source_geometry::{rasterize_ribbons, ribbon_columns_at};
 use crate::DewarpOptions;
 use source_gray::render_source_gray;
 
@@ -84,6 +85,23 @@ pub(crate) fn render_detail_page(
         normalized_color = color_source_crop.cloned();
         source_crop
     };
+    let owned_crop = if options.output_mode == OutputMode::Bw {
+        detail_ownership_crop(base_metadata, plan, processing_source)?
+    } else {
+        None
+    };
+    let rotation = base_metadata.rotation;
+    let unrotate = match rotation {
+        OrthogonalRotation::Clockwise90 => OrthogonalRotation::Clockwise270,
+        OrthogonalRotation::Clockwise270 => OrthogonalRotation::Clockwise90,
+        other => other,
+    };
+    let cleaned_crop = owned_crop.as_ref().map(|owned| {
+        let mut upright = rotate_orthogonal(processing_source, rotation);
+        super::paper_cleanup::paint_owned_as_paper(&mut upright, None, owned);
+        rotate_orthogonal(&upright, unrotate)
+    });
+    let processing_source = cleaned_crop.as_ref().unwrap_or(processing_source);
     let processing_color = normalized_color.as_ref();
     let sampled_width = sampled_region.width.ceil().max(1.0) as usize;
     let sampled_height = sampled_region.height.ceil().max(1.0) as usize;
@@ -139,6 +157,7 @@ pub(crate) fn render_detail_page(
     tile_options.layout = crate::LayoutMode::Single;
     tile_options.manual_split_x = None;
     tile_options.automatic_split = None;
+    tile_options.source_cleanup_geometry = None;
     tile_options.manual_skew_degrees = Some(0.0);
     tile_options.manual_content_boxes = Default::default();
     tile_options.automatic_skew_degrees = Default::default();
@@ -230,6 +249,11 @@ pub(crate) fn render_detail_page(
                 binary.subtract(&mapped)
             };
         }
+        if let Some(owned) = owned_crop.as_ref() {
+            let owned = rotate_binary_orthogonal(owned, unrotate);
+            let mapped = render_binary_mask(&owned, binary.width(), binary.height(), map_output);
+            *binary = binary.subtract(&mapped);
+        }
     }
     let payload = apply_payload_crop(PayloadCropInput {
         image: output.image,
@@ -291,7 +315,53 @@ pub(crate) fn render_detail_page(
         excluded: false,
         rotation: base_metadata.rotation,
         output_mode_recommendation: None,
+        source_cleanup_geometry: None,
     })
+}
+
+/// Rebuilds only the rail support intersecting the source crop, on the
+/// upright zoom grid. The same source crop then follows the base inverse
+/// transform for both raster sampling and the final faint-stroke veto.
+fn detail_ownership_crop(
+    base: &CleanupMetadata,
+    plan: &DetailRenderGeometry,
+    source: &GrayImage,
+) -> Result<Option<BinaryImage>, super::AnalysisError> {
+    let Some(geometry) = base.source_cleanup_geometry.as_ref() else {
+        return Ok(None);
+    };
+    geometry.validate(base.rotation, None)?;
+    let ribbons = geometry.ribbons();
+    let (width, height) = (plan.full_source_width_px, plan.full_source_height_px);
+    let (w, h) = (source.width(), source.height());
+    let (x, y) = (
+        plan.source_crop.x_px as usize,
+        plan.source_crop.y_px as usize,
+    );
+    let (sheet_w, sheet_h, left, top, crop_w, crop_h) = match base.rotation {
+        OrthogonalRotation::None => (width, height, x, y, w, h),
+        OrthogonalRotation::Clockwise90 => (height, width, height.saturating_sub(y + h), x, h, w),
+        OrthogonalRotation::Clockwise180 => (
+            width,
+            height,
+            width.saturating_sub(x + w),
+            height.saturating_sub(y + h),
+            w,
+            h,
+        ),
+        OrthogonalRotation::Clockwise270 => (height, width, y, width.saturating_sub(x + w), h, w),
+    };
+    let mut owned = BinaryImage::new(crop_w, crop_h);
+    for knots in ribbons {
+        for row in 0..crop_h {
+            if let Some((from, to)) = ribbon_columns_at(&knots, top + row, sheet_w, sheet_h) {
+                for column in from.saturating_sub(left)..to.saturating_sub(left).min(crop_w) {
+                    owned.set(column, row, true);
+                }
+            }
+        }
+    }
+    Ok((owned.count_black() > 0).then_some(owned))
 }
 
 pub(crate) struct PageRenderInput<'a, 'b, 'p> {
@@ -328,6 +398,8 @@ pub(crate) fn render_page(
     } = input;
     render_policy.check_canceled()?;
     options.validate()?;
+    let recertified_options = options.without_unsealed_automatic_crops();
+    let options = recertified_options.as_ref().unwrap_or(options);
     if options.excluded {
         return Ok(PageCleanupResult {
             outputs: Vec::new(),
@@ -345,6 +417,7 @@ pub(crate) fn render_page(
             excluded: true,
             rotation: options.rotation,
             output_mode_recommendation: None,
+            source_cleanup_geometry: None,
         });
     }
     let prepared = prepare_page(
@@ -377,8 +450,8 @@ pub(crate) fn render_page(
             &resolved_options
         };
     let PreparedPage {
-        rotated_source,
-        normalized,
+        mut rotated_source,
+        mut normalized,
         analysis_normalized,
         canonical_routing_source,
         canonical_routing_dpi,
@@ -387,8 +460,9 @@ pub(crate) fn render_page(
         analysis_scale_x,
         analysis_scale_y,
         calibration,
-        rotated_color,
+        mut rotated_color,
         acquisition_edge_mask,
+        source_cleanup_geometry,
         content_picture_mask,
         faint_stroke_masks,
         faint_core,
@@ -409,6 +483,30 @@ pub(crate) fn render_page(
         use_soft_alpha_foreground,
         resolved_output_mode,
     } = prepared;
+    // Keep analysis on its canonical pixels, and clean the source taps once
+    // for both leaves before deskew, dewarp, or any output resampling.
+    let analysis_normalized = analysis_normalized.unwrap_or_else(|| Arc::clone(&normalized));
+    let vertical_geometry = source_cleanup_geometry
+        .as_ref()
+        .filter(|g| !g.vertical_ownership.is_empty());
+    let source_ownership_mask = (resolved_output_mode != ResolvedOutputMode::Bw)
+        .then(|| {
+            let geometry = vertical_geometry?;
+            let mask =
+                rasterize_ribbons(&geometry.ribbons(), normalized.width(), normalized.height());
+            super::paper_cleanup::paint_owned_as_paper(
+                Arc::make_mut(&mut normalized),
+                rotated_color.as_mut(),
+                &mask,
+            );
+            if resolved_output_mode == ResolvedOutputMode::Mixed {
+                if let Some(raw) = rotated_source.as_mut() {
+                    super::paper_cleanup::paint_owned_as_paper(raw.to_mut(), None, &mask);
+                }
+            }
+            Some(mask)
+        })
+        .flatten();
     let working_regions = output_regions(
         normalized.width(),
         normalized.height(),
@@ -481,7 +579,7 @@ pub(crate) fn render_page(
     } else {
         canonical_regions.iter().map(|_| None).collect::<Vec<_>>()
     };
-    let analysis_gray = analysis_normalized.as_deref().unwrap_or(&normalized);
+    let analysis_gray = &analysis_normalized;
     // The joint keeps the base illumination-normalized evidence meaning,
     // now on the fixed canonical plane. Leaf routes remain raw-canonical;
     // full canonical leaves own intensity anchors, while established
@@ -522,7 +620,7 @@ pub(crate) fn render_page(
     };
     let spread_plans = resolve_spread_plans(options);
     let mut outputs = Vec::with_capacity(regions.len());
-    let encoded_faint_strokes = if render_policy.encode_faint_stroke_masks {
+    let encoded_faint_strokes = if render_policy.retain_detail_evidence {
         let [preserved, rejected] =
             [faint_core.as_deref(), faint_stroke_masks[1].as_deref()].map(|mask| {
                 mask.map(|mask| crate::io::png::encode_gray(&binary_to_gray(mask)))
@@ -532,6 +630,13 @@ pub(crate) fn render_page(
     } else {
         [None, None]
     };
+    let detail_geometry = vertical_geometry
+        .filter(|_| render_policy.retain_detail_evidence)
+        .cloned()
+        .map(|mut geometry| {
+            geometry.leaf_boundaries = None;
+            geometry
+        });
     let render_half = |region: Rect,
                        half: PageHalf,
                        canonical_routing_input,
@@ -547,7 +652,7 @@ pub(crate) fn render_page(
             source,
             routing_source: rotated_source.as_deref().unwrap_or(&normalized),
             normalized: &normalized,
-            analysis_normalized: analysis_normalized.as_deref().unwrap_or(&normalized),
+            analysis_normalized: &analysis_normalized,
             analysis_scale_x,
             analysis_scale_y,
             canonical_routing_sample: canonical_routing_input,
@@ -556,6 +661,7 @@ pub(crate) fn render_page(
             calibration,
             color_source: rotated_color.as_ref(),
             acquisition_edge_mask: acquisition_edge_mask.as_deref(),
+            source_ownership_mask: source_ownership_mask.as_ref(),
             analysis_picture_mask: content_picture_mask.as_deref(),
             faint_stroke_masks: faint_stroke_masks.each_ref().map(|mask| mask.as_deref()),
             faint_core: faint_core.as_deref(),
@@ -620,6 +726,8 @@ pub(crate) fn render_page(
         let mut right = right_result?;
         left.metadata.faint_stroke_masks = encoded_faint_strokes.clone();
         right.metadata.faint_stroke_masks = encoded_faint_strokes;
+        left.metadata.source_cleanup_geometry = detail_geometry.clone();
+        right.metadata.source_cleanup_geometry = detail_geometry;
         outputs.push(left);
         outputs.push(right);
         render_policy.check_canceled()?;
@@ -637,6 +745,7 @@ pub(crate) fn render_page(
                 timings,
             )?;
             output.metadata.faint_stroke_masks = encoded_faint_strokes.clone();
+            output.metadata.source_cleanup_geometry = detail_geometry.clone();
             outputs.push(output);
             render_policy.check_canceled()?;
         }
@@ -658,6 +767,7 @@ pub(crate) fn render_page(
         excluded: false,
         rotation: options.rotation,
         output_mode_recommendation,
+        source_cleanup_geometry,
     })
 }
 
@@ -833,6 +943,7 @@ fn assemble_region_result(
             matched_canvas_intrinsic_overflow_top: 0,
             fold_clip_left: 0,
             fold_clip_right: 0,
+            ink_landmark_intrinsic_x: None,
             pdf_image_placement: None,
             source_pdf_placement: None,
             output_mode: emitted_output_mode,
@@ -846,6 +957,7 @@ fn assemble_region_result(
             illumination_normalized: options.normalize_illumination,
             text_tone_diagnostics,
             faint_stroke_masks: Default::default(),
+            source_cleanup_geometry: None,
             binarization_mode,
             binarization_diagnostics,
             ink_consistency_diagnostics,
@@ -932,6 +1044,7 @@ struct OutputProcessingInput<'a> {
     normalized_width: usize,
     normalized_height: usize,
     base_dpi: f64,
+    rendered_source_ownership: Option<&'a BinaryImage>,
 }
 
 struct OutputModeProcessingInput<'a> {
@@ -973,6 +1086,7 @@ struct OutputModeProcessingInput<'a> {
     output_width: usize,
     output_height: usize,
     timings: &'a mut PageStageTimings,
+    rendered_source_ownership: Option<&'a BinaryImage>,
 }
 
 struct OutputModeProcessingOutput {
@@ -1028,6 +1142,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         output_width,
         output_height,
         timings,
+        rendered_source_ownership,
     } = input;
     let mut ink_consistency_diagnostics = None;
     let mut conservation_warnings = Vec::new();
@@ -1124,6 +1239,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     emitted_output_mode: branch_output_mode,
                     conservation_warnings: branch_warnings,
                 } = process_mixed_output(MixedProcessingInput {
+                    rendered_source_ownership,
                     rendered_gray,
                     rendered_source_gray: rendered_source_gray
                         .expect(SOURCE_GRAY_FOR_BILEVEL_MODES),
@@ -1265,6 +1381,7 @@ fn process_region_output(
         normalized_width,
         normalized_height,
         base_dpi,
+        rendered_source_ownership,
     } = input;
     let output_processing_started = Instant::now();
     let BlanknessPolicyOutput {
@@ -1305,6 +1422,7 @@ fn process_region_output(
         ink_consistency_diagnostics,
         conservation_warnings,
     } = process_output_mode(OutputModeProcessingInput {
+        rendered_source_ownership,
         rendered_gray,
         rendered_source_gray,
         rendered_color,
@@ -1834,6 +1952,9 @@ pub(crate) struct Input<'a, 'p> {
     pub calibration: PageCalibration,
     pub color_source: Option<&'a RgbImage>,
     pub acquisition_edge_mask: Option<&'a BinaryImage>,
+    /// The page's owned vertical acquisition tracks, part of
+    /// `acquisition_edge_mask`; continuous-tone planes paint them as paper.
+    pub source_ownership_mask: Option<&'a BinaryImage>,
     pub analysis_picture_mask: Option<&'a BinaryImage>,
     pub faint_stroke_masks: [Option<&'a BinaryImage>; 2],
     /// The page's printed faint-mark core, computed once per page.
@@ -3143,6 +3264,7 @@ struct MixedProcessingInput<'a> {
     deskew: DeskewResult,
     effective_dewarp: bool,
     timings: &'a mut PageStageTimings,
+    rendered_source_ownership: Option<&'a BinaryImage>,
 }
 
 struct MixedProcessingOutput {
@@ -3183,6 +3305,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         pale_tonal_structure,
         create_mixed_layers,
         timings,
+        rendered_source_ownership,
         ..
     } = input;
     let mut conservation_warnings = Vec::new();
@@ -3273,7 +3396,10 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         dpi: options.dpi,
         canonical_dpi: calibration.effective_dpi,
     });
-    let binary = fold_output.kept;
+    let binary = match rendered_source_ownership {
+        Some(owned) => fold_output.kept.subtract(owned),
+        None => fold_output.kept,
+    };
     let fold_removed_edge_bands = fold_output.removed;
     let (image, mixed_layers, emitted_output_mode) = if !effectively_blank
         && pale_bilevel_collapse(&binary, pale_tonal_structure)
@@ -3358,6 +3484,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
         deskew,
         effective_dewarp,
         timings,
+        rendered_source_ownership,
         ..
     } = input;
     let mut conservation_warnings = Vec::new();
@@ -3545,6 +3672,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             picture_mask,
             chroma_picture_mask: rendered_chroma_picture_mask.as_ref(),
             removed_edge_bands: removed_edge_bands.as_ref(),
+            source_ownership: rendered_source_ownership,
             text_mask: text_recall.as_ref(),
             text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
             dpi: options.dpi,
@@ -3729,6 +3857,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         text_vicinity_mask,
         trusted_foreground_mask,
         acquisition_edge_mask,
+        source_ownership_mask,
         options,
         resolved_output_mode,
         source_page_index,
@@ -3874,6 +4003,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
             text_vicinity_mask,
             trusted_foreground_mask,
             acquisition_edge_mask,
+            source_ownership_mask,
             options,
             resolved_output_mode,
             source_page_index,
@@ -3931,6 +4061,7 @@ struct LeafRenderInput<'a, 'p> {
     text_vicinity_mask: Option<&'a BinaryImage>,
     trusted_foreground_mask: Option<&'a BinaryImage>,
     acquisition_edge_mask: Option<&'a BinaryImage>,
+    source_ownership_mask: Option<&'a BinaryImage>,
     options: &'a CleanupOptions,
     resolved_output_mode: ResolvedOutputMode,
     source_page_index: usize,
@@ -3984,6 +4115,7 @@ fn render_leaf_output(
         text_vicinity_mask,
         trusted_foreground_mask,
         acquisition_edge_mask,
+        source_ownership_mask,
         options,
         resolved_output_mode,
         source_page_index,
@@ -4092,6 +4224,17 @@ fn render_leaf_output(
         dewarp_model,
         timings,
     })?;
+    let rendered_source_ownership = source_ownership_mask
+        .filter(|_| resolved_output_mode == ResolvedOutputMode::Mixed)
+        .map(|mask| {
+            render_auxiliary_mask(
+                mask,
+                normalized,
+                &render_plan,
+                rendered_width,
+                rendered_height,
+            )
+        });
     render_policy.check_canceled()?;
     let MaskPreparationOutput {
         rendered_picture_mask,
@@ -4144,7 +4287,34 @@ fn render_leaf_output(
             rendered
         }
     });
+    // A horizontal Ink landmark rides the same composed plan as the pixels:
+    // the uncropped source point through deskew, dewarp, crop and any
+    // enlargement, onto the intrinsic raster the canvas fit places.
+    let ink_landmark_intrinsic_x = options
+        .placement_anchor_for(half)
+        .and_then(|anchor| anchor.x)
+        .filter(|_| {
+            options.placement_for(half) == crate::PageAlignment::Ink
+                && options.render_crop.is_none()
+        })
+        .and_then(|anchor| {
+            let (sheet_width, sheet_height) = match options.rotation {
+                OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => {
+                    (source.width(), source.height())
+                }
+                OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270 => {
+                    (source.height(), source.width())
+                }
+            };
+            render_plan.source_to_output(Point::new(
+                anchor.source.x_normalized * sheet_width as f64,
+                anchor.source.y_normalized * sheet_height as f64,
+            ))
+        })
+        .map(|point| point.x)
+        .filter(|x| x.is_finite());
     let output = process_region_output(OutputProcessingInput {
+        rendered_source_ownership: rendered_source_ownership.as_ref(),
         content_present: content.content.is_some(),
         faint_strokes,
         rendered_gray,
@@ -4199,7 +4369,10 @@ fn render_leaf_output(
         base_dpi,
     });
     render_policy.check_canceled()?;
-    output.map(|output| (output, enlargement.is_some()))
+    output.map(|mut output| {
+        output.metadata.ink_landmark_intrinsic_x = ink_landmark_intrinsic_x;
+        (output, enlargement.is_some())
+    })
 }
 
 #[cfg(test)]

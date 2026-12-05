@@ -73,6 +73,34 @@ fn add_faint_surface_valley(gray: &mut GrayImage, x: usize) {
 }
 
 #[test]
+fn repairs_a_cut_in_a_narrow_clear_gutter_at_150_dpi() {
+    use super::cutter_safety::{ProtectedSupport, SupportInput};
+    use crate::domain::source_geometry::CutterCertification;
+
+    for (clear_columns, expected_cut) in [(8, Some(44.0)), (7, Some(43.0)), (6, None), (0, None)] {
+        let mut ink = BinaryImage::new(100, 80);
+        for y in 0..ink.height() {
+            for x in (0..40).chain(40 + clear_columns..ink.width()) {
+                ink.set(x, y, true);
+            }
+        }
+        let support = ProtectedSupport::measure(SupportInput {
+            binary: &ink,
+            faint: &ink,
+            owned: None,
+            dpi: 150.0,
+            x_height_px: Some(11.0),
+        });
+        let cut = support.certify(55.0, (55.0, 55.0), (30.0, 65.0), 55.0);
+        assert_eq!(
+            cut.map(|cut| (cut.x, cut.certification)),
+            expected_cut.map(|x| (x, CutterCertification::Repaired)),
+            "{clear_columns} clear columns"
+        );
+    }
+}
+
+#[test]
 fn locates_known_two_page_gutter() {
     let mut gray = GrayImage::new(360, 240, 245);
     add_text_lines(&mut gray, 20, 160);
@@ -624,6 +652,41 @@ fn populated_offcut_uses_its_dark_boundary_and_sparse_secondary_strip() {
         result.diagnostics.offcut_no_text_rows_score >= 0.90,
         "{result:#?}"
     );
+
+    // The dark boundary separates the neighboring fragment from the page.
+    // Its own print does not invalidate a clear cut.
+    let mut options = crate::CleanupOptions {
+        dpi: 300.0,
+        crop_content: false,
+        ..crate::CleanupOptions::default()
+    };
+    let result = crate::engine::render::analyze_page(&image, &options).unwrap();
+    assert_eq!(result.classification, LayoutClassification::PageWithOffcut);
+    assert!((result.cutter_x.unwrap() - 686.0).abs() <= 3.0);
+    assert_eq!(result.outputs[0].source_region.width, 686.0);
+
+    // A scalar pin carries no evidence that the printed strip is discardable.
+    options.layout = LayoutMode::PageWithOffcut;
+    options.automatic_split = Some(crate::NormalizedSplit {
+        x: 686.0 / 900.0,
+        rotation: crate::OrthogonalRotation::None,
+    });
+    let pinned = crate::engine::render::analyze_page(&image, &options).unwrap();
+    assert_eq!(pinned.classification, LayoutClassification::SingleUncutPage);
+    assert_eq!(pinned.outputs[0].source_region.width, 900.0);
+
+    // A manual cut still takes precedence even when it crosses print.
+    for y in 340..354 {
+        image.row_mut(y)[658..712].fill(22);
+    }
+    options.layout = LayoutMode::KeepLeft;
+    options.manual_split_x = options.automatic_split;
+    let operator = crate::engine::render::analyze_page(&image, &options).unwrap();
+    assert_eq!(
+        operator.classification,
+        LayoutClassification::PageWithOffcut
+    );
+    assert_eq!(operator.outputs[0].source_region.width, 686.0);
 }
 
 #[test]

@@ -1226,6 +1226,56 @@ describe('scan cleanup document canvas', () => {
             expect(canvas!.heightPoints).toBeLessThan(683.04);
         });
 
+        it('lets a genuine picture set either axis after the rail is absent from the body crop', () => {
+            const sheets = Array.from({length: 6}, (_, index) =>
+                page({
+                    pageNumber: index + 1,
+                    widthPoints: 500,
+                    heightPoints: 600,
+                }),
+            );
+            const layouts: TScanCleanupLayoutByPage = Object.fromEntries(
+                sheets.map(({pageNumber}) => [pageNumber, 'single-uncut-page'] as const),
+            );
+            const makeEvidence = (bodyHeight: number, pictureWidth: number, pictureHeight: number) =>
+                Object.fromEntries(
+                    sheets.map(({pageNumber}) => [
+                        pageNumber,
+                        {
+                            pageNumber: requirePageNumber(pageNumber),
+                            rotationDegrees: 0 as const,
+                            layoutClassification: 'single-uncut-page' as const,
+                            outputs: {
+                                full: {
+                                    contentBox: {
+                                        xNormalized: 0.05,
+                                        yNormalized: bodyHeight >= 0.9 ? 0 : 0.05,
+                                        widthNormalized: pageNumber === 6 ? pictureWidth : 0.68,
+                                        heightNormalized: pageNumber === 6 ? pictureHeight : bodyHeight,
+                                        rotationDegrees: 0 as const,
+                                    },
+                                },
+                            },
+                        },
+                    ]),
+                );
+            const canvas = (bodyHeight: number, pictureWidth: number, pictureHeight: number) =>
+                resolveScanCleanupDocumentCanvas(
+                    sheets,
+                    150,
+                    croppedOptions,
+                    layouts,
+                    undefined,
+                    makeEvidence(bodyHeight, pictureWidth, pictureHeight),
+                );
+            expect(canvas(0.7, 0.8, 0.6)).toMatchObject({
+                widthPoints: 400 + marginPt,
+                heightPoints: 420 + marginPt,
+            });
+            expect(canvas(0.7, 0.6, 0.82)?.heightPoints).toBeCloseTo(492 + marginPt);
+            expect(canvas(0.98, 0.6, 0.82)?.heightPoints).toBeGreaterThan(canvas(0.7, 0.6, 0.82)!.heightPoints);
+        });
+
         it('uses manual content box overrides and falls back cleanly before crops are observed', () => {
             const pages = [
                 page({

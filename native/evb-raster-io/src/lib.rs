@@ -188,6 +188,13 @@ pub fn read_png_dimensions<R: Read>(
     let header = walk_chunks(reader, WalkMode::Dimensions(limits))?.header;
     Ok((header.width as usize, header.height as usize))
 }
+pub fn png_may_have_chroma<R: Read>(reader: R, limits: DecodeLimits) -> Result<bool, RasterError> {
+    let header = walk_chunks(reader, WalkMode::Dimensions(limits))?.header;
+    Ok(!matches!(
+        header.color_type,
+        PngColorType::Gray8 | PngColorType::GrayAlpha8
+    ))
+}
 pub fn decode_png<R: Read>(reader: R, limits: DecodeLimits) -> Result<DecodedRaster, RasterError> {
     let pixels = PngPixels::read(reader, limits)?;
     let (width, height, color_type) = (pixels.width, pixels.height, pixels.color_type);
