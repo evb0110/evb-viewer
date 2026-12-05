@@ -166,14 +166,15 @@ export function createScanCleanupEnginePartialPath(destinationPath: string, call
     return `${destinationPath}.partial-${callId}`;
 }
 
+/** The client compiles each variant once through the verified loader; workers only instantiate. */
 export interface IScanCleanupEngineWorkerData {
-    wasmPath: string;
-    expectedSha256: string;
+    module: WebAssembly.Module;
+    moduleSha256: string;
 }
 
 export interface IScanCleanupEngineThreadsControllerWorkerData {
-    wasmPath: string;
-    expectedSha256: string;
+    module: WebAssembly.Module;
+    moduleSha256: string;
     threads: number;
     maximumMemoryPages?: number;
 }

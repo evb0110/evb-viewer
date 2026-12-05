@@ -148,7 +148,8 @@ export async function loadVerifiedWasmModule({
     })();
     if (cache && entries !== undefined) {
         const activeEntries = entries;
-        const maxPaths = role === 'page-ops' ? 16 : role === 'search' ? 1 : Infinity;
+        const maxPaths =
+            role === 'page-ops' ? 16 : role === 'search' || role === 'scan-cleanup' || role === 'scan-cleanup-threads' ? 1 : Infinity;
         activeEntries.delete(path);
         if (activeEntries.size >= maxPaths) {
             activeEntries.delete(activeEntries.keys().next().value!);

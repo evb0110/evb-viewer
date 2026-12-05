@@ -13,10 +13,6 @@ const SCANNED_SOURCE_GLOBS = [
 const SYNC_WASM_CONSTRUCTORS = new Set(['Module', 'Instance']);
 const WASM_BYTE_COMPILERS = new Set(['compile', 'compileStreaming', 'instantiate', 'instantiateStreaming']);
 const VERIFIED_LOADER = 'packages/node-runtime/verifiedWasmLoader.ts';
-const SCAN_CLEANUP_VERIFIERS = [
-    'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
-    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
-];
 const MODULE_ONLY_INSTANTIATIONS = new Map([
     ['packages/node-runtime/qpdfWasmRunner.ts', 'wasmModule'],
     ['packages/djvu-core/djvuLibreEngine.ts', 'engine.module'],
@@ -25,8 +21,7 @@ const MODULE_ONLY_INSTANTIATIONS = new Map([
 const HOST_COMBINE_RUNNER = 'packages/node-runtime/pdfImageCombineHostWasmRunner.ts';
 const HOST_COMBINE_GATEWAY = 'packages/node-runtime/pdfImageCombineHostBindings.ts';
 
-// Dedicated worker threads may compile and instantiate synchronously: they
-// never block the Electron main thread.
+// Dedicated worker threads may instantiate compiled modules synchronously.
 const WORKER_ENTRY_FILES = new Set([
     'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
     'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
@@ -282,18 +277,11 @@ describe('Wasm constructor policy', () => {
         expect(pendingHostInstances).toMatchObject([{path: HOST_COMBINE_GATEWAY, finding: 'new WebAssembly.Instance'}]);
         expect(pendingHostInstances.map(({workerSource}) => workerSource)).toEqual([undefined]);
     });
-    it('allows byte compilation only in the verified loader and the two existing Scan Cleanup verifiers', () => {
+    it('allows byte compilation only in the verified loader', () => {
         const {compileSites} = analyzeRepository();
         expect(compileSites.map(({path, finding, workerSource}) => [path, finding, workerSource])).toEqual([
-            ...SCAN_CLEANUP_VERIFIERS.toSorted().map((path) => [path, 'new WebAssembly.Module', undefined]),
             [VERIFIED_LOADER, 'new WebAssembly.Module', undefined],
             [VERIFIED_LOADER, 'WebAssembly.compile', undefined],
         ]);
-        for (const path of SCAN_CLEANUP_VERIFIERS) {
-            const source = readFileSync(`${repoRoot}${path}`, 'utf8');
-            expect(source).toMatch(
-                /createHash\('sha256'\)\.update\(wasmBytes\)\.digest\('hex'\);\s*if \(compiledSha256 !== workerData\.expectedSha256\) \{[^]*?return;\s*\}\s*const compiledModule = new WebAssembly\.Module\(wasmBytes\);/u,
-            );
-        }
     });
 });

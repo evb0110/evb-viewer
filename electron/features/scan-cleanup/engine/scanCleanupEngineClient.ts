@@ -12,11 +12,12 @@ import {
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import {loadVerifiedWasmModule, readWasmFileIdentity, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
 import {
     assertScanCleanupEngineLinearMemoryWithinBound,
     SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES,
@@ -105,6 +106,7 @@ interface IManagedWorkerGroup {
     controller: IManagedWorker;
     threadWorkers: IManagedWorker[];
     wasmPath: string;
+    wasmFileIdentity: string;
     moduleSha256: string;
     memory: WebAssembly.Memory | null;
     faultPointer: number;
@@ -113,6 +115,13 @@ interface IManagedWorkerGroup {
     busy: boolean;
     ending: boolean;
     teardownResult: {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} | null;
+}
+
+interface IVerifiedScanCleanupModule {
+    wasmPath: string;
+    fileIdentity: string;
+    module: WebAssembly.Module;
+    sha256: string;
 }
 
 interface ILeaseSlotWaiter {
@@ -161,6 +170,8 @@ export interface IScanCleanupEngineThreadsTestOptions {
 }
 
 let nextCallId = 1;
+// Bumped synchronously at shutdown so a call whose shared module load settles late never spawns a group.
+let shutdownGeneration = 0;
 let totalWorkersSpawned = 0;
 let totalWorkersRecycled = 0;
 const allLiveWorkers = new Set<IManagedWorker>();
@@ -1090,8 +1101,7 @@ function createManagedWorkerEntry(worker: Worker, wasmPath: string, moduleSha256
 async function spawnManagedSingleGroup(
     leaseState: ILeaseState,
     workerPath: string,
-    wasmPath: string,
-    expectedSha256: string,
+    verified: IVerifiedScanCleanupModule,
     signal: AbortSignal,
     brokerRun: IJobBrokerRunContext,
     onUnprovenExitProof: (proof: Promise<boolean>) => void,
@@ -1099,7 +1109,8 @@ async function spawnManagedSingleGroup(
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
     }
-    const worker = createWorkerInstance(workerPath, {wasmPath, expectedSha256});
+    const {wasmPath, sha256: expectedSha256} = verified;
+    const worker = createWorkerInstance(workerPath, {module: verified.module, moduleSha256: expectedSha256});
     const controller = createManagedWorkerEntry(worker, wasmPath, expectedSha256, brokerRun);
     const group: IManagedWorkerGroup = {
         variant: 'single',
@@ -1107,6 +1118,7 @@ async function spawnManagedSingleGroup(
         controller,
         threadWorkers: [],
         wasmPath,
+        wasmFileIdentity: verified.fileIdentity,
         moduleSha256: expectedSha256,
         memory: null,
         faultPointer: 0,
@@ -1208,8 +1220,7 @@ async function spawnManagedThreadsGroup(
     leaseState: ILeaseState,
     controllerWorkerPath: string,
     threadWorkerPath: string,
-    wasmPath: string,
-    expectedSha256: string,
+    verified: IVerifiedScanCleanupModule,
     threads: number,
     maximumMemoryPages: number | undefined,
     signal: AbortSignal,
@@ -1219,9 +1230,10 @@ async function spawnManagedThreadsGroup(
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
     }
+    const {wasmPath, sha256: expectedSha256} = verified;
     const controllerWorker = createThreadsControllerWorkerInstance(controllerWorkerPath, {
-        wasmPath,
-        expectedSha256,
+        module: verified.module,
+        moduleSha256: expectedSha256,
         threads,
         ...(maximumMemoryPages === undefined ? {} : {maximumMemoryPages}),
     });
@@ -1232,6 +1244,7 @@ async function spawnManagedThreadsGroup(
         controller,
         threadWorkers: [],
         wasmPath,
+        wasmFileIdentity: verified.fileIdentity,
         moduleSha256: expectedSha256,
         memory: null,
         faultPointer: 0,
@@ -1898,6 +1911,7 @@ export async function runScanCleanupEngineCall(
     request: IScanCleanupEngineRequest,
     options: IScanCleanupEngineCallOptions,
 ): Promise<IScanCleanupEngineResult> {
+    const generation = shutdownGeneration;
     if (options.signal.aborted) {
         throw abortErrorFromSignal(options.signal);
     }
@@ -1917,6 +1931,7 @@ export async function runScanCleanupEngineCall(
                   cpuTokens: options.cpuTokens,
               });
 
+    const wasmRole: TDesktopWasmRole = selection.variant === 'threads' ? 'scan-cleanup-threads' : 'scan-cleanup';
     let wasmPath: string;
     let wasmSha256: string;
     let singleWorkerPath: string | null = null;
@@ -1979,6 +1994,14 @@ export async function runScanCleanupEngineCall(
             if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
                 throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
             }
+            // A replaced file at the same path gets a new witness, so it misses warm groups and re-enters verification.
+            const wasmFileIdentity = await readWasmFileIdentity(wasmPath).catch(() => null);
+            if (wasmFileIdentity === null) {
+                throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM engine module is unavailable');
+            }
+            if (executionSignal.aborted) {
+                throw abortErrorFromSignal(executionSignal);
+            }
             let group =
                 leaseState.sessionDepth > 0
                     ? [...leaseState.groups].find(
@@ -1991,35 +2014,61 @@ export async function runScanCleanupEngineCall(
                               candidate.variant === selection.variant &&
                               candidate.threads === selection.threads &&
                               candidate.wasmPath === wasmPath &&
+                              candidate.wasmFileIdentity === wasmFileIdentity &&
                               candidate.moduleSha256 === wasmSha256,
                       )
                     : undefined;
             if (group) {
                 group.busy = true;
                 registerGroupExitProofs(group, options.brokerRun);
-            } else if (selection.variant === 'threads') {
-                group = await spawnManagedThreadsGroup(
-                    leaseState,
-                    threadsControllerWorkerPath!,
-                    threadWorkerPath!,
-                    wasmPath,
-                    wasmSha256,
-                    selection.threads,
-                    threadsTestOptionsOverride?.maximumMemoryPages,
-                    executionSignal,
-                    options.brokerRun,
-                    recordUnprovenExitProof,
-                );
             } else {
-                group = await spawnManagedSingleGroup(
-                    leaseState,
-                    singleWorkerPath!,
-                    wasmPath,
-                    wasmSha256,
+                // Concurrent misses share one verified read, hash and compile per role, path, digest and witness.
+                // Each waiter races only its own signal; the shared load keeps running for the others.
+                const loaded = await raceWithAbortSignal(
+                    loadVerifiedWasmModule({
+                        role: wasmRole,
+                        filePath: wasmPath,
+                        expectedSha256: wasmSha256,
+                        expectedFileIdentity: wasmFileIdentity,
+                    }),
                     executionSignal,
-                    options.brokerRun,
-                    recordUnprovenExitProof,
                 );
+                if (executionSignal.aborted) {
+                    throw abortErrorFromSignal(executionSignal);
+                }
+                if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                    throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
+                }
+                if (generation !== shutdownGeneration) {
+                    throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+                }
+                const verified: IVerifiedScanCleanupModule = {
+                    wasmPath,
+                    fileIdentity: wasmFileIdentity,
+                    module: loaded.module,
+                    sha256: loaded.sha256,
+                };
+                group =
+                    selection.variant === 'threads'
+                        ? await spawnManagedThreadsGroup(
+                              leaseState,
+                              threadsControllerWorkerPath!,
+                              threadWorkerPath!,
+                              verified,
+                              selection.threads,
+                              threadsTestOptionsOverride?.maximumMemoryPages,
+                              executionSignal,
+                              options.brokerRun,
+                              recordUnprovenExitProof,
+                          )
+                        : await spawnManagedSingleGroup(
+                              leaseState,
+                              singleWorkerPath!,
+                              verified,
+                              executionSignal,
+                              options.brokerRun,
+                              recordUnprovenExitProof,
+                          );
             }
             return dispatchCallOnGroup(
                 leaseState,
@@ -2061,6 +2110,7 @@ export async function runScanCleanupEngineCall(
 
 /** Terminates all live engine workers (used on app quit / tests). */
 export async function shutdownScanCleanupEngineClient(): Promise<void> {
+    shutdownGeneration += 1;
     const proofs: Array<Promise<boolean>> = [];
     for (const entry of [...allLiveWorkers]) {
         const {exitProof} = endManagedWorker(entry);

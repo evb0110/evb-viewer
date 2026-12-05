@@ -479,7 +479,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -656,7 +656,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -750,7 +750,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -848,7 +848,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -956,7 +956,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -1084,7 +1084,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -1212,7 +1212,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -1576,7 +1576,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
@@ -1682,7 +1682,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             queueMicrotask(() => {
                 fake.emit('message', {
                     type: 'ready',
-                    moduleSha256: workerData.expectedSha256,
+                    moduleSha256: workerData.moduleSha256,
                     linearMemoryBytes: 4 * MIB,
                 } satisfies TScanCleanupEngineWorkerReply);
             });
