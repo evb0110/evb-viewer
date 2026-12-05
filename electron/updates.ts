@@ -1277,8 +1277,17 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
             throw error;
         }
         // Cleanup has already shut updater listeners down; invoke the native
-        // installer without re-registering renderer status listeners.
+        // installer without re-registering renderer status listeners. On macOS
+        // Squirrel fetches the update only now, so a failure arrives later as an
+        // event; quitting then lets the next launch report the failed install.
         const {autoUpdater} = await loadElectronUpdaterModule();
+        autoUpdater.on('error', (error: unknown) => {
+            logger.error('Native update installation failed after cleanup', {
+                code: 'MAIN_UPDATE_INSTALL_FAILED',
+                cause: error,
+            });
+            app.quit();
+        });
         autoUpdater.quitAndInstall(false, true);
     }, restoreReadyAfterHeldQuit);
     return {started: true};

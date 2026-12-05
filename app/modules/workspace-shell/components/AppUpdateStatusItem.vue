@@ -6,6 +6,7 @@
         <AppTooltip
             v-if="kind !== null"
             :text="tooltip"
+            :usefulness="tooltip === label ? 'auto' : 'always'"
             :delay-duration="400"
         >
             <button

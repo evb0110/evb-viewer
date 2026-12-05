@@ -422,9 +422,7 @@ describe('useAppShellUpdatesDialog toasts', () => {
         expect(activeToasts.size).toBe(0);
         updatesStatus.value = {...updatesStatus.value, requestedHere: true};
         await nextTick();
-        expect([...activeToasts.values()].map((toast) => [toast.title, toast.color])).toEqual([
-            ['updates.restartHeldTitle', 'warning'],
-        ]);
+        expect([...activeToasts.values()].map((toast) => [toast.title, toast.color])).toEqual([['updates.restartHeldTitle', 'warning']]);
 
         activeToasts.clear();
         updatesStatus.value = {
@@ -437,6 +435,8 @@ describe('useAppShellUpdatesDialog toasts', () => {
             requestedHere: true,
         };
         await nextTick();
-        expect([...activeToasts.values()].map((toast) => [toast.title, toast.color])).toEqual([['updates.appliedTitle:{"version":"2.0.0"}', 'success']]);
+        expect([...activeToasts.values()].map((toast) => [toast.title, toast.color])).toEqual([
+            ['updates.appliedTitle:{"version":"2.0.0"}', 'success'],
+        ]);
     });
 });

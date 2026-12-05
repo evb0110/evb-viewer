@@ -93,6 +93,7 @@ const mocks = vi.hoisted(() => {
         app: {
             getVersion: vi.fn(() => '1.0.0'),
             isPackaged: true,
+            quit: vi.fn(),
         },
         CancellationToken: TestCancellationToken,
         autoUpdater,
@@ -1865,6 +1866,24 @@ describe('updates robustness', () => {
         // A second request installs the same download.
         await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
         expect(held).toHaveLength(2);
+    });
+
+    it('quits after cleanup when the native installer fails after it was started', async () => {
+        const updates = await loadUpdatesModule();
+        const installs: Array<() => Promise<void>> = [];
+        updates.configureUpdateInstallShutdown((install) => {
+            installs.push(install);
+        });
+        updates.initializeUpdates(() => undefined);
+        await stageDownloadedUpdate(updates);
+        await updates.installDownloadedUpdate(requester);
+        await installs[0]?.();
+        expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+        expect(mocks.app.quit).not.toHaveBeenCalled();
+
+        // Squirrel reports its failure only after quitAndInstall returned.
+        mocks.autoUpdater.emit('error', new Error('No space left on device'));
+        expect(mocks.app.quit).toHaveBeenCalledOnce();
     });
 
     it('hands the applied-update report to the first window that claims it', async () => {

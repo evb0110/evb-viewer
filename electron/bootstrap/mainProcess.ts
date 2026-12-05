@@ -714,6 +714,14 @@ function requestSystemShutdown(event?: {preventDefault(): void}) {
 }
 app.on('browser-window-created', (_event, window) => {
     window.on('query-session-end', requestSystemShutdown);
+    // macOS keeps update progress on the Dock tile after the last window
+    // closes, where a finished download could no longer clear it.
+    window.on('close', () => {
+        if (updateProgressBarValue !== -1 && getAllRegisteredAppWindows().every((registered) => registered === window)) {
+            window.setProgressBar(-1);
+            updateProgressBarValue = -1;
+        }
+    });
 });
 void app.whenReady().then(() => {
     powerMonitor.on('shutdown', requestSystemShutdown);

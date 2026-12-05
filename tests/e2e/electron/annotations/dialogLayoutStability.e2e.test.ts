@@ -591,6 +591,17 @@ describe('Electron E2E - dialog layout stability', () => {
                 await waitForStatusItemLabel(messages.updates.downloadingStatus.replace('{version}', '9.9.9').replace('{percent}', '10'));
                 observations.modalAt10 = await isDialogOpen();
                 observations.labelAt10 = await statusItemLabel();
+                // The offer toast leaves, so nothing covers the status item.
+                await page.waitForFunction(() => !document.querySelector('.app-toast'), {timeout: DIALOG_TIMEOUT_MS});
+                observations.statusItemUncoveredAt10 = await page.evaluate(() => {
+                    const control = document.querySelector<HTMLElement>('.update-status-control');
+                    const rect = control?.getBoundingClientRect();
+                    if (!control || !rect || rect.width === 0) {
+                        return false;
+                    }
+                    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+                    return Boolean(hit && control.contains(hit));
+                });
                 await page.screenshot({path: join(evidenceDirectory, 'downloading-nonblocking.png')});
 
                 // The app stays interactive during download: Settings opens and shows inline progress.
@@ -659,6 +670,7 @@ describe('Electron E2E - dialog layout stability', () => {
                     toolbarButtonWhilePreparing: false,
                     modalAt10: false,
                     labelAt10: messages.updates.downloadingStatus.replace('{version}', '9.9.9').replace('{percent}', '10'),
+                    statusItemUncoveredAt10: true,
                     modalAt65: false,
                     modalOnDownloaded: false,
                     readyDialogOpenedOnDemand: true,
