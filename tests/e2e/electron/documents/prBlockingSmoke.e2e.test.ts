@@ -1055,9 +1055,8 @@ describe('Electron E2E - PR Blocking Smoke', () => {
         // opening a modal overlay; reader controls remain reachable throughout.
         await page.mouse.click(downloadUpdate.x, downloadUpdate.y);
         await emitUpdateStatus('downloading', 'manual', 35);
-        await waitForFunctionInPage(page, () => Boolean(document.querySelector('button[data-update-phase="downloading"]')), {
-            timeout: UPDATE_OFFER_UI_TIMEOUT_MS,
-        });
+        // Progress shows in the status bar, not over the document.
+        await waitForVisibleText('Updating to 9.9.9: 35%', '.update-status *');
         expect(await evaluateInPage(page, () => Boolean(document.querySelector('[role="dialog"]')))).toBe(false);
         expect((await readToggleSidebarTarget())?.hit).toBe(true);
 
