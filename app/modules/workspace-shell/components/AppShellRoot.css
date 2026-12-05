@@ -166,12 +166,20 @@
     transform: translateY(4px);
 }
 
+.editor-global-status-row {
+    /* Collapses to nothing on a tool page unless an update shows its item. */
+    display: flex;
+    flex: 0 0 auto;
+    min-width: 0;
+}
+
 .editor-global-status-host {
     display: flex;
     flex-direction: column;
+    flex: 1 1 0%;
+    min-width: 0;
     height: var(--app-statusbar-height);
     min-height: var(--app-statusbar-height);
-    flex: 0 0 var(--app-statusbar-height);
 }
 
 .editor-global-status-host:empty {
@@ -187,7 +195,7 @@
 
 .app-shell-root.is-zen-mode .browser-install-hint,
 .app-shell-root.is-zen-mode .editor-global-toolbar-shell,
-.app-shell-root.is-zen-mode .editor-global-status-host {
+.app-shell-root.is-zen-mode .editor-global-status-row {
     display: none;
 }
 
@@ -202,7 +210,6 @@
     .editor-global-status-host {
         height: auto;
         min-height: var(--app-statusbar-height);
-        flex: 0 0 auto;
         padding-bottom: env(safe-area-inset-bottom);
         background: var(--app-status-bar-bg);
     }

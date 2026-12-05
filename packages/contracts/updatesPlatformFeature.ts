@@ -5,7 +5,7 @@ import * as v from 'valibot';
 const APP_UPDATE_VERSION_MAX_LENGTH = 128;
 const APP_UPDATE_MESSAGE_MAX_LENGTH = 4_096;
 const appUpdatePhaseSchema = v.picklist(
-    ['idle', 'checking', 'available', 'downloading', 'downloaded', 'no-update', 'error', 'unsupported'],
+    ['idle', 'checking', 'available', 'downloading', 'downloaded', 'installing', 'no-update', 'error', 'unsupported'],
     'invalid app update status',
 );
 const appUpdateStatusSchema = v.object(
@@ -24,6 +24,10 @@ const appUpdateStatusSchema = v.object(
                     'store-updates',
                     'signed-build-required',
                     'runtime-unsupported',
+                    // A downloaded update whose restart was held so open work could be kept.
+                    'restart-held',
+                    // The running version is an update this app installed, reported once.
+                    'update-applied',
                 ],
                 'invalid app update reason',
             ),
@@ -39,6 +43,24 @@ const appUpdateStatusSchema = v.object(
                 v.finite('invalid app update status'),
                 v.minValue(0, 'invalid app update status'),
                 v.maxValue(100, 'invalid app update status'),
+            ),
+        ),
+        // Bytes received while downloading, when the updater knows the total size.
+        bytes: v.optional(
+            v.object(
+                {
+                    transferred: v.pipe(
+                        v.number('invalid app update status'),
+                        v.finite('invalid app update status'),
+                        v.minValue(0, 'invalid app update status'),
+                    ),
+                    total: v.pipe(
+                        v.number('invalid app update status'),
+                        v.finite('invalid app update status'),
+                        v.minValue(1, 'invalid app update status'),
+                    ),
+                },
+                'invalid app update status',
             ),
         ),
         message: v.nullable(

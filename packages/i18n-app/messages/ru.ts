@@ -2139,6 +2139,17 @@ export default {
         checkingAction: 'Проверка...',
         unknownVersion: 'неизвестная версия',
         unknownError: 'неизвестная ошибка',
+        preparingStatus: 'Подготовка обновления...',
+        downloadingStatus: 'Обновление до {version}: {percent}%',
+        downloadedBytes: 'Загружено {transferred} из {total}',
+        restartStatus: 'Перезапустить для обновления',
+        restartingStatus: 'Перезапуск для обновления...',
+        retryStatus: 'Повторить обновление',
+        restartHeldTitle: 'Перезапуск отложен',
+        restartHeldDescription:
+            'EVB Viewer остался открытым: часть открытой работы не удалось сохранить. Сохраните документы и перезапустите приложение для обновления.',
+        appliedTitle: 'Обновлено до {version}',
+        appliedDescription: 'Обновление установлено.',
     },
     browser: {
         filePicker: {

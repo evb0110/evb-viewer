@@ -2089,6 +2089,17 @@ export default {
         checkingAction: 'Controllo...',
         unknownVersion: 'versione sconosciuta',
         unknownError: 'errore sconosciuto',
+        preparingStatus: 'Preparazione aggiornamento...',
+        downloadingStatus: 'Aggiornamento a {version}: {percent}%',
+        downloadedBytes: '{transferred} di {total} scaricati',
+        restartStatus: 'Riavvia per aggiornare',
+        restartingStatus: 'Riavvio per l’aggiornamento...',
+        retryStatus: 'Riprova aggiornamento',
+        restartHeldTitle: 'Riavvio rimandato',
+        restartHeldDescription:
+            'EVB Viewer è rimasto aperto perché non è stato possibile salvare parte del lavoro aperto. Salva i documenti, poi riavvia per aggiornare.',
+        appliedTitle: 'Aggiornato a {version}',
+        appliedDescription: 'L’aggiornamento è stato installato.',
     },
     browser: {
         filePicker: {

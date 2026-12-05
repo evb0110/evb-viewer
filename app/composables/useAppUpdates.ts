@@ -22,7 +22,7 @@ import {getUpdatesCapability, isUpdatesCapabilitySupported} from '@app/utils/pla
 
 type TUpdateFailureCapture = IPresentedFailureCapture & {technicalDetails?: string};
 
-export type TStatusDialogPhase = Exclude<TAppUpdatePhase, 'idle' | 'downloaded'>;
+export type TStatusDialogPhase = Exclude<TAppUpdatePhase, 'idle' | 'downloaded' | 'installing'>;
 
 export interface IUpdateDialogState {
     readonly open: boolean;
@@ -194,7 +194,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         // Background downloads never block the window with a modal. A manual
         // check result opens the dialog here unless the caller says otherwise;
         // automatic offers and ready-to-install updates stay non-blocking.
-        if (nextStatus.phase === 'downloading') {
+        if (nextStatus.phase === 'downloading' || nextStatus.phase === 'installing') {
             closeDialog();
         } else if (nextStatus.phase === 'error' && !opensDialog) {
             closeDialog();
@@ -266,8 +266,8 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             }
             initialized.value = true;
             applyStatus(nextStatus, null, nextStatus.origin === 'manual' && nextStatus.requestedHere === true);
-            if (nextStatus.reason === 'install-failed' && nextStatus.requestedHere === false) {
-                void hydrateStatus().catch((error) => BrowserLogger.warn('updates', 'Failed to claim startup update failure', error));
+            if ((nextStatus.reason === 'install-failed' || nextStatus.reason === 'update-applied') && nextStatus.requestedHere === false) {
+                void hydrateStatus().catch((error) => BrowserLogger.warn('updates', 'Failed to claim startup update report', error));
             }
         });
         if (statusUnsubscribe && statusUnsubscribe !== unsubscribe) {
@@ -512,6 +512,8 @@ const updateReasonKeys = {
     'store-updates': 'updates.storeUpdates',
     'signed-build-required': 'updates.signedBuildRequired',
     'runtime-unsupported': 'updates.unsupportedDescription',
+    'restart-held': 'updates.restartHeldDescription',
+    'update-applied': 'updates.appliedDescription',
 } as const satisfies Record<TAppUpdateReason, TTranslationKey>;
 
 function projectAppUpdates(owner: IAppUpdatesOwner) {
@@ -521,7 +523,12 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
         return Object.freeze({
             open: owner.dialogOpen.value,
             kind: current.phase === 'downloaded' ? 'ready' : current.phase === 'available' ? 'available' : 'status',
-            phase: current.phase === 'idle' ? 'checking' : current.phase === 'downloaded' ? 'downloading' : current.phase,
+            phase:
+                current.phase === 'idle'
+                    ? 'checking'
+                    : current.phase === 'downloaded' || current.phase === 'installing'
+                      ? 'downloading'
+                      : current.phase,
             version: current.version,
             percent: current.percent,
             reason: current.reason,

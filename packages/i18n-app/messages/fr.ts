@@ -2108,6 +2108,17 @@ export default {
         checkingAction: 'Vérification...',
         unknownVersion: 'version inconnue',
         unknownError: 'erreur inconnue',
+        preparingStatus: 'Préparation de la mise à jour...',
+        downloadingStatus: 'Mise à jour vers {version} : {percent}%',
+        downloadedBytes: '{transferred} sur {total} téléchargés',
+        restartStatus: 'Redémarrer pour mettre à jour',
+        restartingStatus: 'Redémarrage pour la mise à jour...',
+        retryStatus: 'Réessayer la mise à jour',
+        restartHeldTitle: 'Redémarrage reporté',
+        restartHeldDescription:
+            'EVB Viewer reste ouvert, car une partie du travail ouvert n’a pas pu être enregistrée. Enregistrez vos documents, puis redémarrez pour mettre à jour.',
+        appliedTitle: 'Mis à jour vers {version}',
+        appliedDescription: 'La mise à jour a été installée.',
     },
     browser: {
         filePicker: {

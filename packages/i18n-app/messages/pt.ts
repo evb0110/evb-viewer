@@ -2101,6 +2101,17 @@ export default {
         checkingAction: 'A verificar...',
         unknownVersion: 'versão desconhecida',
         unknownError: 'erro desconhecido',
+        preparingStatus: 'A preparar a atualização...',
+        downloadingStatus: 'A atualizar para {version}: {percent}%',
+        downloadedBytes: '{transferred} de {total} transferidos',
+        restartStatus: 'Reiniciar para atualizar',
+        restartingStatus: 'A reiniciar para atualizar...',
+        retryStatus: 'Tentar atualizar novamente',
+        restartHeldTitle: 'Reinício adiado',
+        restartHeldDescription:
+            'O EVB Viewer continua aberto porque não foi possível guardar parte do trabalho aberto. Guarde os seus documentos e reinicie para atualizar.',
+        appliedTitle: 'Atualizado para {version}',
+        appliedDescription: 'A atualização foi instalada.',
     },
     browser: {
         filePicker: {

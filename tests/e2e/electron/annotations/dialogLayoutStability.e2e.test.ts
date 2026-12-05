@@ -538,6 +538,14 @@ describe('Electron E2E - dialog layout stability', () => {
                         ...status,
                     },
                 );
+            const statusItemLabel = () =>
+                page.evaluate(() => document.querySelector<HTMLElement>('.update-status-label')?.innerText.trim() ?? '');
+            const waitForStatusItemLabel = (label: string) =>
+                page.waitForFunction(
+                    (expected: string) => document.querySelector<HTMLElement>('.update-status-label')?.innerText.trim() === expected,
+                    {timeout: DIALOG_TIMEOUT_MS},
+                    label,
+                );
             const isDialogOpen = async () => {
                 await page.evaluate(() => (window as IE2EWindow).electronAPI?.updates.getState());
                 return page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
@@ -563,22 +571,26 @@ describe('Electron E2E - dialog layout stability', () => {
                     messages.updates.downloadAction,
                     {description: 'Download update toast button'},
                 );
+                // Until bytes arrive the status bar says the update is being prepared.
+                await emitUpdateStatus({
+                    origin: 'manual',
+                    phase: 'downloading',
+                    percent: null,
+                    requestedHere: true,
+                });
+                await waitForStatusItemLabel(messages.updates.preparingStatus);
+                observations.toolbarButtonWhilePreparing = await page.evaluate(() =>
+                    Boolean(document.querySelector('button[data-update-phase]')),
+                );
                 await emitUpdateStatus({
                     origin: 'manual',
                     phase: 'downloading',
                     percent: 10,
                     requestedHere: true,
                 });
-                await page.waitForSelector('button[data-update-phase="downloading"]', {
-                    timeout: DIALOG_TIMEOUT_MS,
-                    visible: true,
-                });
+                await waitForStatusItemLabel(messages.updates.downloadingStatus.replace('{version}', '9.9.9').replace('{percent}', '10'));
                 observations.modalAt10 = await isDialogOpen();
-                observations.labelAt10 = await page.evaluate(
-                    () =>
-                        document.querySelector<HTMLButtonElement>('button[data-update-phase="downloading"]')?.getAttribute('aria-label') ??
-                        '',
-                );
+                observations.labelAt10 = await statusItemLabel();
                 await page.screenshot({path: join(evidenceDirectory, 'downloading-nonblocking.png')});
 
                 // The app stays interactive during download: Settings opens and shows inline progress.
@@ -600,13 +612,7 @@ describe('Electron E2E - dialog layout stability', () => {
                     percent: 65,
                     requestedHere: true,
                 });
-                await page.waitForFunction(
-                    (expectedLabel: string) =>
-                        document.querySelector<HTMLButtonElement>('button[data-update-phase="downloading"]')?.getAttribute('aria-label') ===
-                        expectedLabel,
-                    {timeout: DIALOG_TIMEOUT_MS},
-                    messages.updates.downloadingDescription.replace('{version}', '9.9.9').replace('{percent}', '65'),
-                );
+                await waitForStatusItemLabel(messages.updates.downloadingStatus.replace('{version}', '9.9.9').replace('{percent}', '65'));
                 observations.modalAt65 = await isDialogOpen();
 
                 // Finishing the download stays non-blocking and exposes Install and Restart in toast, toolbar, and Settings.
@@ -627,6 +633,7 @@ describe('Electron E2E - dialog layout stability', () => {
                     {timeout: DIALOG_TIMEOUT_MS},
                     messages.updates.installAction,
                 );
+                await waitForStatusItemLabel(messages.updates.restartStatus);
                 observations.modalOnDownloaded = await isDialogOpen();
                 await page.screenshot({path: join(evidenceDirectory, 'downloaded-ready.png')});
 
@@ -649,8 +656,9 @@ describe('Electron E2E - dialog layout stability', () => {
                 writeFileSync(join(evidenceDirectory, 'observations.json'), JSON.stringify(observations, null, 2));
                 expect(observations).toEqual({
                     modalOnAvailable: false,
+                    toolbarButtonWhilePreparing: false,
                     modalAt10: false,
-                    labelAt10: messages.updates.downloadingDescription.replace('{version}', '9.9.9').replace('{percent}', '10'),
+                    labelAt10: messages.updates.downloadingStatus.replace('{version}', '9.9.9').replace('{percent}', '10'),
                     modalAt65: false,
                     modalOnDownloaded: false,
                     readyDialogOpenedOnDemand: true,

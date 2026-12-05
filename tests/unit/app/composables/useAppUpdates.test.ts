@@ -392,6 +392,8 @@ describe('useAppUpdates', () => {
             'check-failed': 'checkFailed',
             'install-failed': 'installFailed',
             'install-permission-denied': 'installPermissionDenied',
+            'restart-held': 'restartHeldDescription',
+            'update-applied': 'appliedDescription',
         } as const satisfies Record<TAppUpdateReason, keyof (typeof LOCALE_MESSAGES)['en']['updates']>;
         const raw = 'Raw English technical fault';
         const version = '9.9.9';

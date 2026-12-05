@@ -35,6 +35,8 @@ interface ICreateShutdownCoordinatorOptions {
 
 interface IGracefulQuitOptions {
     afterCleanup?: () => void | Promise<void>;
+    // Runs when a retryable preservation failure holds this quit and the windows stay open.
+    onHeld?: () => void;
     preserveRecoveryState?: boolean;
     reason?: 'graceful' | 'recovery-relaunch' | 'system-shutdown';
 }
@@ -201,6 +203,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                     return;
                 }
                 if (cleanupContext?.retryablePreservationFailure === true) {
+                    quitOptions?.onHeld?.();
                     return;
                 }
                 clearSystemShutdownForceTimer();

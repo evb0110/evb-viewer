@@ -618,6 +618,23 @@ describe('shutdown coordinator', () => {
         expect(fixture.app.exit).not.toHaveBeenCalled();
     });
 
+    it('tells the requester when a held quit keeps the windows open instead of installing', async () => {
+        const fixture = createCoordinator({
+            runPreservationSteps: async (context) => {
+                context.retryablePreservationFailure = true;
+            },
+        });
+        const install = vi.fn();
+        const onHeld = vi.fn();
+
+        fixture.coordinator.requestGracefulQuit({afterCleanup: install, onHeld});
+        await vi.waitFor(() => {
+            expect(onHeld).toHaveBeenCalledOnce();
+        });
+        expect(install).not.toHaveBeenCalled();
+        expect(fixture.app.quit).not.toHaveBeenCalled();
+    });
+
     it('upgrades an in-progress graceful shutdown to preserve recovery state after a fatal error', async () => {
         const preservation = createDeferred();
         let observedContext: {preserveRecoveryState: boolean} | undefined;
