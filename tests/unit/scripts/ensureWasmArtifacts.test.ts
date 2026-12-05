@@ -254,8 +254,9 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
 
     it('stages and restores valid WASM, and preserves it when a new build or cache entry drifts', async () => {
         const sharedCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-cache-'));
+        const rootA = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-a-'));
         const rootB = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-b-'));
-        tempRoots.push(sharedCacheDir, rootB);
+        tempRoots.push(sharedCacheDir, rootA, rootB);
 
         // A module exporting memory and ping: (i32) -> ().
         const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
@@ -409,10 +410,9 @@ describe('codec WASM build receipts', () => {
         const root = createStagedWorkspace();
         const cacheDir = mkdtempSync(path.join(tmpdir(), 'evb-codec-wasm-cache-'));
         tempRoots.push(cacheDir);
-        const artifact = {
-            ...WASM_ARTIFACTS.find(({id}) => id === 'pdf-image-combine')!,
-            requiredExports: [],
-        };
+        const artifact = WASM_ARTIFACTS.find(({id}) => id === 'pdf-image-combine')!;
+        const realBytes = readFileSync(path.join(process.cwd(), artifact.publicRelativePath));
+        const realSha256 = createHash('sha256').update(realBytes).digest('hex');
         const keys = WASM_ARTIFACTS.map((entry) => ({
             artifact: entry,
             buildId: computeWasmBuildIdentity(root, entry, {}),
@@ -420,9 +420,9 @@ describe('codec WASM build receipts', () => {
         }));
         const cacheKey = computeWasmCacheKey(root, artifact, {});
         const cacheOptions = {artifact, cacheDir, cacheKey, root};
-        storeCachedWasmArtifact({...cacheOptions, bytes: emptyWasm, sha256});
+        storeCachedWasmArtifact({...cacheOptions, bytes: realBytes, sha256: realSha256});
         expect(findWasmArtifactsToBuild(root, {env: {}})).toEqual([]);
-        expect(restoreCachedWasmArtifact(cacheOptions)).toBe(sha256);
+        expect(restoreCachedWasmArtifact(cacheOptions)).toBe(realSha256);
 
         writeFixtureFile(root, script, `${readFileSync(path.join(root, script), 'utf8')}\n# recipe-only edit\n`);
 

@@ -198,6 +198,12 @@
       }
     },
     {
+      "files": ["app/**", "electron/**", "packages/**", "server/**", "landing/**", "scripts/**"],
+      "rules": {
+        "invariants/no-raw-wasm-instantiation": "error"
+      }
+    },
+    {
       "files": ["app/**/*.{ts,vue}"],
       "rules": {
         "no-restricted-globals": [

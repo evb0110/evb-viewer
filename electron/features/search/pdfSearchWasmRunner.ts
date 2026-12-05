@@ -42,7 +42,6 @@ export class PdfSearchNativeError extends Error {
     }
 }
 
-
 /**
  * Reusable single-threaded runner over one compiled `evb-pdf-search.wasm`
  * module. Drops its instance whenever linear memory grows past the high-water

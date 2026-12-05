@@ -497,7 +497,7 @@ async function ensureBrowserWasmArtifacts({env}) {
             await buildWasmArtifactBatch(group, /** @type {string} */ (cargoTargetDirectory));
         }
         for (const {artifact, buildId, cacheKey} of group) {
-            const bytes = await readFile(path.join(projectRoot, artifact.publicRelativePath));
+            const bytes = readFileSync(path.join(projectRoot, artifact.publicRelativePath));
             const sha256 = sha256Hex(bytes);
             recorded[artifact.id] = {
                 buildId: /** @type {string} */ (buildId),

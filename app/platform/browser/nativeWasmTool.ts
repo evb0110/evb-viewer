@@ -49,7 +49,6 @@ export interface INativeWasmToolDescriptor extends INativeWasmToolAbi {
     threads?: INativeWasmThreadsDescriptor;
 }
 
-
 function failure(code: INativeErrorEnvelope['code'], message: string): TNativeWasmCallResult {
     return {
         status: 'failed',
