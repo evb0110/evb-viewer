@@ -9,6 +9,8 @@ import {PDFDict, PDFDocument, PDFHexString, PDFName, PDFString} from 'pdf-lib';
 import type {Browser} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
+import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {SCAN_CLEANUP_LOAD_BUDGET, scanCleanupLosslessFixture} from '@tests/helpers/scanCleanupLosslessFixture';
 import type {IBrowserPageOpsWorkerResultMap} from '@contracts/browserPageOpsWorker';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
@@ -180,10 +182,17 @@ async function shaOfWasm(name: string) {
 }
 
 async function checkQpdf(path: string) {
-    await expect(runTool('qpdf', ['--check', path])).resolves.toMatchObject({
-        stdout: expect.stringContaining('No syntax or stream encoding errors found'),
+    const check = await runDesktopQpdfWasm(['--check', path], {
+        allowedExitCodes: [0, 3],
+        commandLabel: 'qpdf(browser-lossless-check)',
     });
-    await expect(runTool('qpdf', ['--show-npages', path])).resolves.toMatchObject({stdout: '1\n'});
+    expect(check.exitCode, check.stderr).toBe(0);
+    expect(check.stdout).toContain('No syntax or stream encoding errors found');
+    const pages = await runDesktopQpdfWasm(['--show-npages', path], {
+        allowedExitCodes: [0],
+        commandLabel: 'qpdf(browser-lossless-npages)',
+    });
+    expect(pages.stdout).toBe('1\n');
 }
 
 function provenance(pdf: PDFDocument) {
@@ -264,7 +273,10 @@ describe('P3-07c Lossless Scan Cleanup in Chromium', () => {
             await handle.close();
         }
         await checkQpdf(file);
-        const {stdout: json} = await runTool('qpdf', ['--json', '--json-key=qpdf', '--json-stream-data=none', file]);
+        const {stdout: json} = await runDesktopQpdfWasm(['--json', '--json-key=qpdf', '--json-stream-data=none', file], {
+            allowedExitCodes: [0],
+            commandLabel: 'qpdf(browser-lossless-json)',
+        });
         const stamp = JSON.parse(json).qpdf[1];
         const info = Object.values(stamp)
             .map((entry) => (entry as {value?: Record<string, string>}).value?.['/EVBScanCleanup'])
@@ -299,7 +311,7 @@ describe('P3-07c Lossless Scan Cleanup in Chromium', () => {
         const file = join(temporaryDirectory, `${name}.pdf`);
         await writeFile(file, output);
         await checkQpdf(file);
-        const {stdout} = await runTool('pdftotext', [file, '-']);
+        const {stdout} = await runTool(resolveExternalPdfOracle('pdftotext'), [file, '-']);
         expect(stdout.trim()).toBe(name === 'noop' ? '' : 'Range-backed text');
     });
 

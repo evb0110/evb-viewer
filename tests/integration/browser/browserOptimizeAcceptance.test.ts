@@ -6,6 +6,8 @@ import {promisify} from 'node:util';
 import {build} from 'esbuild';
 import {chromium, type BrowserContext, type Page} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import type {IOptimizeFixtureLayout} from './browserOptimizeAcceptanceEntry';
 
 const run = promisify(execFile);
@@ -224,10 +226,13 @@ describe('browser Optimize PDF over store files in Chromium', () => {
             await (await downloading).saveAs(target);
             try {
                 expect((await stat(target)).size).toBe(optimizedBytes);
-                await expect(run('qpdf', ['--check', target], {maxBuffer: 16 * MIB})).resolves.toMatchObject({
-                    stdout: expect.stringContaining('No syntax or stream encoding errors found'),
+                const check = await runDesktopQpdfWasm(['--check', target], {
+                    allowedExitCodes: [0, 3],
+                    commandLabel: 'qpdf(browser-optimize-acceptance-check)',
                 });
-                const {stdout: info} = await run('pdfinfo', [target]);
+                expect(check.exitCode, check.stderr).toBe(0);
+                expect(check.stdout).toContain('No syntax or stream encoding errors found');
+                const {stdout: info} = await run(resolveExternalPdfOracle('pdfinfo'), [target]);
                 expect(info).toMatch(/^Pages:\s+1$/mu);
                 expect(info).toMatch(new RegExp(`^File size:\\s+${optimizedBytes} bytes$`, 'mu'));
             } finally {

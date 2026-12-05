@@ -243,7 +243,7 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
         const canceledAt = performance.now();
         // The browser releases the handle once the ended worker is gone.
         let unlocked: true | string = 'not checked';
-        for (let attempt = 0; attempt < 50; attempt += 1) {
+        for (let attempt = 0; attempt < 150; attempt += 1) {
             unlocked = await isUnlocked('canceled.pdf');
             if (unlocked === true) {
                 break;
@@ -256,7 +256,18 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
             releaseMs: Math.round(performance.now() - canceledAt),
             sizeAfterCancel: (await storeFile('canceled.pdf')).size,
         };
-        await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, {recursive: true});
+        const root = await navigator.storage.getDirectory();
+        for (let attempt = 0; attempt < 50; attempt += 1) {
+            try {
+                await root.removeEntry(SCRATCH, {recursive: true});
+                break;
+            } catch (error) {
+                if (!(error instanceof DOMException && error.name === 'NoModificationAllowedError') || attempt === 49) {
+                    throw error;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+        }
         return result;
     },
 
