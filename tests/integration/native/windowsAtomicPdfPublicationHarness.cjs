@@ -93,7 +93,7 @@ async function main() {
         await writeFile(heldWorkerScript, `const fs = require('node:fs');
 const {parentPort} = require('node:worker_threads');
 parentPort.on('message', (message) => {
-    if (message && Array.isArray(message.args) && message.args.includes('--check')) {
+    if (message && message.command && message.command.command === 'check') {
         fs.writeFileSync(${JSON.stringify(`${controlPath}.utility-ready`)}, String(process.pid));
         setInterval(() => {}, 60_000);
     }
