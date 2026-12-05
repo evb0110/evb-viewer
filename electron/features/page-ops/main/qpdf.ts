@@ -1,5 +1,6 @@
 import {stat} from 'fs/promises';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import {runDesktopQpdfWasm, type IRunDesktopQpdfWasmOptions} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
@@ -14,11 +15,8 @@ export interface IQpdfOperationOptions {
     cancelGroup?: string;
 }
 
-type TRunQpdfCommandOptions = IRunDesktopQpdfWasmOptions & {scratchDirectory?: string};
-
-export async function runQpdfCommand(args: string[], options: TRunQpdfCommandOptions) {
-    const {scratchDirectory: _unusedScratchDirectory, ...qpdfOptions} = options;
-    await runDesktopQpdfWasm(args, qpdfOptions);
+export async function runQpdfCommand(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions) {
+    await runDesktopQpdfWasm(command, options);
 }
 
 /** Strict reopen/xref gate: warning-corrupt output is not promotable. */
@@ -27,12 +25,15 @@ export async function verifyPdfStructureStrict(pdfPath: string, options: IQpdfOp
     // rewrite without stream decoding covers what they can break. `qpdf --check`
     // also decodes every image, which takes most of a minute on a large scan.
     try {
-        await runDesktopQpdfWasm(['--decode-level=none', '--compress-streams=n', pdfPath, '/dev/null'], {
-            timeoutMs: QPDF_TIMEOUT_MS,
-            allowedExitCodes: [0],
-            commandLabel: 'qpdf(strict-structure-check)',
-            ...options,
-        });
+        await runDesktopQpdfWasm(
+            {command: 'discard', inputPath: pdfPath},
+            {
+                timeoutMs: QPDF_TIMEOUT_MS,
+                allowedExitCodes: [0],
+                commandLabel: 'qpdf(strict-structure-check)',
+                ...options,
+            },
+        );
     } catch (error) {
         if (hasNativeErrorCode(error) && error.code === 'too-large') {
             // A single PDF stream > 2 GiB exceeds wasm32's 32-bit std::string

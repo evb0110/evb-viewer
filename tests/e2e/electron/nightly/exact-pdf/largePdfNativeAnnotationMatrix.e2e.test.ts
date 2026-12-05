@@ -165,7 +165,16 @@ async function readShapeIndex(page: Page, documentPath: string) {
 
 async function readObject(documentPath: string, ref: IAnnotationRef) {
     const {stdout} = await runDesktopQpdfWasm(
-        [`--show-object=${ref.objectNumber},${ref.generationNumber}`, '--raw-stream-data', documentPath],
+        {
+            command: 'inspect',
+            inspect: {
+                kind: 'object',
+                inputPath: documentPath,
+                objectNumber: String(ref.objectNumber),
+                generation: String(ref.generationNumber),
+                stream: 'raw',
+            },
+        },
         {
             timeoutMs: 30_000,
             commandLabel: 'qpdf(e2e-matrix-read-object)',
@@ -811,10 +820,13 @@ async function assertAnnotationStoreClean(page: Page) {
 async function saveCanonicalRevision(page: Page, documentPath: string, label: string) {
     const event = await saveViaVisibleToolbarWithDeadline(page, NATIVE_SAVE_TIMEOUT_MS, documentPath, {label});
     expect(event.detail.documentRevisionToken).toEqual(expect.any(String));
-    await runDesktopQpdfWasm(['--check', documentPath], {
-        timeoutMs: 60_000,
-        commandLabel: 'qpdf(e2e-matrix-check)',
-    });
+    await runDesktopQpdfWasm(
+        {command: 'check', inputPath: documentPath},
+        {
+            timeoutMs: 60_000,
+            commandLabel: 'qpdf(e2e-matrix-check)',
+        },
+    );
     return event.detail.documentRevisionToken;
 }
 

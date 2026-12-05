@@ -1,15 +1,16 @@
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const runNativeToolCommandMock = vi.hoisted(() => vi.fn());
+const {runNativeToolCommandMock, runQpdfMock} = vi.hoisted(() => ({runNativeToolCommandMock: vi.fn(), runQpdfMock: vi.fn()}));
 
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: (...args: unknown[]) => runNativeToolCommandMock(...args),
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (args: string[], options?: unknown) => runNativeToolCommandMock('/native/qpdf', args, options),
+    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => runQpdfMock(command, options),
 }));
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/native/evb-pdf-page-ops'}));
 
@@ -45,6 +46,7 @@ describe('normalizePdfAppendBase rewrite failures', () => {
         pageTreePath = `${workingPath}.page-tree.pdf`;
         writeFileSync(sourcePath, 'damaged');
         runNativeToolCommandMock.mockReset();
+        runQpdfMock.mockReset();
     });
 
     afterEach(() => {
@@ -55,10 +57,8 @@ describe('normalizePdfAppendBase rewrite failures', () => {
     });
 
     it('refuses a source qpdf cannot rewrite as an invalid PDF and leaves no rewrite leftover', async () => {
-        runNativeToolCommandMock.mockImplementation(async (_binary: string, args: string[]) => {
-            if (args[0] === 'append-admission') {
-                return {stdout: REPAIRABLE_XREF};
-            }
+        runNativeToolCommandMock.mockResolvedValue({stdout: REPAIRABLE_XREF});
+        runQpdfMock.mockImplementation(async () => {
             writeFileSync(rewrittenPath, 'partial');
             throw new Error('qpdf: unable to recover');
         });
@@ -70,10 +70,8 @@ describe('normalizePdfAppendBase rewrite failures', () => {
     });
 
     it('refuses a rewrite that still cannot take an edit and removes it', async () => {
-        runNativeToolCommandMock.mockImplementation(async (_binary: string, args: string[]) => {
-            if (args[0] === 'append-admission') {
-                return {stdout: REPAIRABLE_XREF};
-            }
+        runNativeToolCommandMock.mockResolvedValue({stdout: REPAIRABLE_XREF});
+        runQpdfMock.mockImplementation(async () => {
             writeFileSync(rewrittenPath, 'still damaged');
             return {stdout: ''};
         });
@@ -100,6 +98,7 @@ describe('normalizePdfAppendBase rewrite failures', () => {
 
         await expect(normalizePdfAppendBase(sourcePath, workingPath)).resolves.toBe(true);
         expect(calls.map((args) => args[0])).toEqual(['append-admission', 'repair-page-tree', 'append-admission']);
+        expect(runQpdfMock).not.toHaveBeenCalled();
         expect(existsSync(workingPath)).toBe(true);
         expect(existsSync(pageTreePath)).toBe(false);
     });
@@ -117,10 +116,6 @@ describe('normalizePdfAppendBase rewrite failures', () => {
                 }
                 return {stdout: APPENDABLE};
             }
-            if (args[0] === '--stream-data=preserve') {
-                writeFileSync(rewrittenPath, 'qpdf-rewritten');
-                return {stdout: ''};
-            }
             if (args[0] === 'repair-page-tree') {
                 writeFileSync(pageTreePath, 'repaired-mixed');
                 return {stdout: ''};
@@ -128,14 +123,19 @@ describe('normalizePdfAppendBase rewrite failures', () => {
             throw new Error(`unexpected command: ${args.join(' ')}`);
         });
 
+        runQpdfMock.mockImplementation(async () => {
+            writeFileSync(rewrittenPath, 'qpdf-rewritten');
+            return {stdout: ''};
+        });
+
         await expect(normalizePdfAppendBase(sourcePath, workingPath)).resolves.toBe(true);
-        expect(calls.map((args) => args[0])).toEqual([
-            'append-admission',
-            '--stream-data=preserve',
-            'append-admission',
-            'repair-page-tree',
-            'append-admission',
-        ]);
+        expect(runQpdfMock).toHaveBeenCalledExactlyOnceWith(
+            {command: 'rewrite', inputPath: sourcePath, outputPath: rewrittenPath},
+            expect.any(Object),
+        );
+        expect(runQpdfMock.mock.invocationCallOrder[0]).toBeGreaterThan(runNativeToolCommandMock.mock.invocationCallOrder[0]!);
+        expect(runQpdfMock.mock.invocationCallOrder[0]).toBeLessThan(runNativeToolCommandMock.mock.invocationCallOrder[1]!);
+        expect(calls.map((args) => args[0])).toEqual(['append-admission', 'append-admission', 'repair-page-tree', 'append-admission']);
         expect(existsSync(workingPath)).toBe(true);
         expect(existsSync(rewrittenPath)).toBe(false);
         expect(existsSync(pageTreePath)).toBe(false);

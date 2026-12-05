@@ -1,3 +1,4 @@
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {linkSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
@@ -20,7 +21,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (args: string[], options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', args, options),
+    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', command, options),
 }));
 
 const bookmark = (title: string, pageIndex: number | null, items: IPdfBookmarkEntry[] = []): IPdfBookmarkEntry => ({
@@ -82,9 +83,9 @@ describe('page metadata remap', () => {
             bookmarks: [pending],
             untitledBookmarkLabel: 'Untitled',
         };
-        mocks.runNativeToolCommand.mockImplementation(async (_binary, args) => ({
+        mocks.runNativeToolCommand.mockImplementation(async (_binary: string, args: TQpdfCommand | string[]) => ({
             stdout:
-                args[0] === '--show-npages'
+                !Array.isArray(args) && args.command === 'page-count'
                     ? '2'
                     : JSON.stringify({
                           bookmarks: [
@@ -130,9 +131,9 @@ describe('page metadata remap', () => {
     });
 
     it('resolves an accepted name from the source catalog before deleting its page', async () => {
-        mocks.runNativeToolCommand.mockImplementation(async (_binary, args) => ({
+        mocks.runNativeToolCommand.mockImplementation(async (_binary: string, args: TQpdfCommand | string[]) => ({
             stdout:
-                args[0] === '--show-npages'
+                !Array.isArray(args) && args.command === 'page-count'
                     ? '3'
                     : JSON.stringify({
                           bookmarks: [
@@ -199,15 +200,12 @@ describe('page metadata remap', () => {
                 pageIndex: item.namedDest === 'missing' ? null : requirePageIndex(2),
                 items: resolve(item.items),
             }));
-        mocks.runNativeToolCommand.mockImplementation(async (_binary: string, args: string[]) => ({
-            stdout:
-                args[0] === '--show-npages'
-                    ? '3'
-                    : JSON.stringify({
-                          bookmarks: resolve(
-                              JSON.parse(await readFile(args[args.indexOf('--mutations-file') + 1]!, 'utf8')).bookmarks.items,
-                          ),
-                      }),
+        mocks.runNativeToolCommand.mockImplementation(async (_binary: string, args: TQpdfCommand | string[]) => ({
+            stdout: !Array.isArray(args)
+                ? '3'
+                : JSON.stringify({
+                      bookmarks: resolve(JSON.parse(await readFile(args[args.indexOf('--mutations-file') + 1]!, 'utf8')).bookmarks.items),
+                  }),
             stderr: '',
             exitCode: 0,
         }));

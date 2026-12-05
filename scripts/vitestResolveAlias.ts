@@ -15,6 +15,7 @@ export const vitestResolveAlias = {
     '@pdf-core': resolve(projectRoot, 'packages/pdf-core'),
     '@djvu-core': resolve(projectRoot, 'packages/djvu-core'),
     '@ocr-core': resolve(projectRoot, 'packages/ocr-core'),
+    '@wasm-runtime': resolve(projectRoot, 'packages/wasm-runtime'),
     '@evb/scan-cleanup': resolve(projectRoot, 'packages/scan-cleanup'),
     '@evb/scan-cleanup/core': resolve(projectRoot, 'packages/scan-cleanup/core'),
     '@evb/scan-cleanup/adapters': resolve(projectRoot, 'packages/scan-cleanup/adapters'),

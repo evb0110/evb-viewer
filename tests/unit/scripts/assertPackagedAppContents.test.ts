@@ -67,9 +67,15 @@ describe('assert-packaged-app-contents', () => {
                 ),
             );
             await Promise.all(
-                ['evb-pdf-page-ops.wasm', 'evb-qpdf.mjs', 'evb-qpdf.wasm', 'evb-scan-cleanup.wasm', 'evb-scan-cleanup-threads.wasm'].map(
-                    (file) => writeFile(join(unpackedWasmDir, file), ''),
-                ),
+                [
+                    'evb-tesseract.mjs',
+                    'evb-tesseract.wasm',
+                    'evb-pdf-page-ops.wasm',
+                    'evb-qpdf.mjs',
+                    'evb-qpdf.wasm',
+                    'evb-scan-cleanup.wasm',
+                    'evb-scan-cleanup-threads.wasm',
+                ].map((file) => writeFile(join(unpackedWasmDir, file), '')),
             );
             await writeFile(join(unpackedDesktopWasmDir, 'evb-pdf-image-combine-host.wasm'), '');
             await writeFile(join(unpackedDistElectron, 'main-chunk-fixture.js'), '');
@@ -102,6 +108,8 @@ describe('assert-packaged-app-contents', () => {
             await writeFile(join(unpackedDesktopWasmDir, 'evb-pdf-image-combine-host.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-pdf-page-ops.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-qpdf.wasm'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-tesseract.mjs'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-tesseract.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup-threads.wasm'), '');
 

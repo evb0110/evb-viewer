@@ -5,17 +5,19 @@ import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {createTempSiblingPath, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
 import {
     executeDesktopQpdfCommand,
-    inspectDesktopQpdfWriteTarget,
+    getDesktopQpdfOutputPath,
     loadQpdfModuleFactory,
     loadQpdfWasmModule,
     resolveDesktopQpdfMjsPath,
     resolveDesktopQpdfWasmPath,
+    type IDesktopQpdfResult,
     type IExecuteDesktopQpdfOptions,
 } from '@node-runtime/qpdfWasmRunner';
-import type {IProcessResult} from '@electron/native-tools/processResult';
 import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
@@ -38,10 +40,10 @@ const QPDF_WASM_RESOURCES: Readonly<IJobResourceVector> = {
     ioWeight: 1,
 };
 
-interface IWorkerReply {
+interface IWorkerReply extends Partial<IWasmLinearMemorySample> {
     id: number;
     ok: boolean;
-    data?: IProcessResult;
+    data?: IDesktopQpdfResult;
     error?: string;
     nativeErrorCode?: TNativeErrorCode;
     exitCode?: number;
@@ -73,14 +75,14 @@ export interface IRunDesktopQpdfWasmOptions {
 
 interface IQueuedQpdfTask {
     wasmPath: string;
-    args: string[];
+    command: TQpdfCommand;
     options: IRunDesktopQpdfWasmOptions;
     deadlineMs: number | null;
     effectiveTimeoutMs: number;
     deadlineTimer: NodeJS.Timeout | null;
     timedOut: boolean;
     cancelActive: ((reason: unknown) => Promise<boolean>) | null;
-    resolve: (value: IProcessResult) => void;
+    resolve: (value: IDesktopQpdfResult) => void;
     reject: (reason: unknown) => void;
     onAbort?: () => void;
     onCancelGroup?: () => Promise<boolean>;
@@ -441,8 +443,8 @@ function createQpdfWorkerPool() {
         entry.worker.ref();
         clearIdleTimer(entry);
         const requestId = ++nextRequestId;
-        const writeTarget = inspectDesktopQpdfWriteTarget(task.args, task.options.cwd);
-        const stagedOutputPath = writeTarget ? createTempSiblingPath(writeTarget.outputPath) : undefined;
+        const outputPath = getDesktopQpdfOutputPath(task.command, task.options.cwd);
+        const stagedOutputPath = outputPath === null ? undefined : createTempSiblingPath(outputPath);
         let settled = false;
         let terminationProofPromise: Promise<boolean> | null = null;
 
@@ -459,7 +461,7 @@ function createQpdfWorkerPool() {
             unregisterCancel(task.options.cancelGroup, onCancelGroup);
         };
 
-        const finishSuccess = (data: IProcessResult) => {
+        const finishSuccess = (data: IDesktopQpdfResult) => {
             if (settled) {
                 void trackPendingCleanup(cleanupStagedOutput(stagedOutputPath));
                 return;
@@ -472,9 +474,9 @@ function createQpdfWorkerPool() {
                 void finishError(new Error('qpdf WASM worker pool shut down'), true);
                 return;
             }
-            if (writeTarget && stagedOutputPath) {
+            if (outputPath !== null && stagedOutputPath) {
                 try {
-                    renameSync(stagedOutputPath, writeTarget.outputPath);
+                    renameSync(stagedOutputPath, outputPath);
                 } catch (error) {
                     void finishError(error, false);
                     return;
@@ -578,7 +580,7 @@ function createQpdfWorkerPool() {
         try {
             entry.worker.postMessage({
                 id: requestId,
-                args: task.args,
+                command: task.command,
                 options: buildWorkerExecuteOptions(task.options, stagedOutputPath, stagedOutputPath !== undefined),
             });
         } catch (error) {
@@ -586,14 +588,18 @@ function createQpdfWorkerPool() {
         }
     }
 
-    async function runInlineFallback(wasmPath: string, args: string[], options: IRunDesktopQpdfWasmOptions): Promise<IProcessResult> {
+    async function runInlineFallback(
+        wasmPath: string,
+        command: TQpdfCommand,
+        options: IRunDesktopQpdfWasmOptions,
+    ): Promise<IDesktopQpdfResult> {
         options.signal?.throwIfAborted();
         const [wasmModule, factory] = await Promise.all([
             loadQpdfWasmModule(wasmPath),
             loadQpdfModuleFactory(resolveDesktopQpdfMjsPath(wasmPath)),
         ]);
         options.signal?.throwIfAborted();
-        const result = await executeDesktopQpdfCommand(wasmModule, factory, args, buildWorkerExecuteOptions(options, undefined, false));
+        const result = await executeDesktopQpdfCommand(wasmModule, factory, command, buildWorkerExecuteOptions(options, undefined, false));
         options.signal?.throwIfAborted();
         return result;
     }
@@ -602,8 +608,8 @@ function createQpdfWorkerPool() {
         options: IRunDesktopQpdfWasmOptions,
         effectiveTimeoutMs: number,
         deadlineMs: number | null,
-        execute: (effectiveTerminationProof: TTerminationProofSink | undefined) => Promise<IProcessResult>,
-    ): Promise<IProcessResult> {
+        execute: (effectiveTerminationProof: TTerminationProofSink | undefined) => Promise<IDesktopQpdfResult>,
+    ): Promise<IDesktopQpdfResult> {
         const configuredBroker = getConfiguredMainJobBroker();
         const heldLease = getActiveJobBrokerLease(options.brokerRun, configuredBroker ?? undefined);
         const callerTerminationProof =
@@ -693,14 +699,14 @@ function createQpdfWorkerPool() {
         }
     }
 
-    function run(args: string[], options: IRunDesktopQpdfWasmOptions = {}): Promise<IProcessResult> {
+    function run(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions = {}): Promise<IDesktopQpdfResult> {
         if (shuttingDown) {
             return Promise.reject(new Error('qpdf WASM worker pool shut down'));
         }
         if (options.signal?.aborted) {
             return Promise.reject(getAbortReason(options.signal));
         }
-        const argsSnapshot = [...args];
+        const commandSnapshot = structuredClone(command);
         const wasmPath =
             options.wasmPath ??
             resolveDesktopQpdfWasmPath({
@@ -730,14 +736,14 @@ function createQpdfWorkerPool() {
             };
             if (!existsSync(workerPath)) {
                 if (process.env.VITEST === 'true' && !__dirname.includes('app.asar')) {
-                    return runInlineFallback(wasmPath, argsSnapshot, taskOptions);
+                    return runInlineFallback(wasmPath, commandSnapshot, taskOptions);
                 }
                 return Promise.reject(new Error(`evb-qpdf.wasm worker is missing: ${workerPath}`));
             }
             return new Promise((resolve, reject) => {
                 const task: IQueuedQpdfTask = {
                     wasmPath,
-                    args: [...argsSnapshot],
+                    command: commandSnapshot,
                     options: taskOptions,
                     deadlineMs,
                     effectiveTimeoutMs,
@@ -899,11 +905,11 @@ export function resolveDesktopQpdfPath() {
 }
 
 /**
- * Single desktop entry point for executing qpdf commands through the pooled
- * worker-backed `evb-qpdf.wasm` runner with virtual paths only.
+ * Single desktop entry point for executing named qpdf commands through the
+ * pooled worker-backed `evb-qpdf.wasm` runner with virtual paths only.
  */
-export function runDesktopQpdfWasm(args: string[], options: IRunDesktopQpdfWasmOptions = {}) {
-    return qpdfWorkerPool.run(args, options);
+export function runDesktopQpdfWasm(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions = {}) {
+    return qpdfWorkerPool.run(command, options);
 }
 
 export function cancelDesktopQpdfWasmGroup(cancelGroup: string) {

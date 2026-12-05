@@ -176,14 +176,20 @@ printLayoutSmokeDescribe('Electron E2E - macOS PDF print composition smoke', () 
             expect(printResult).toEqual(expect.objectContaining({success: true}));
             expect(existsSync(printLayoutSmokeOutputPath)).toBe(true);
 
-            await runDesktopQpdfWasm(['--check', printLayoutSmokeOutputPath], {
-                timeoutMs: 60_000,
-                commandLabel: 'qpdf(e2e-visible-print-check)',
-            });
-            const {stdout: pageCountOutput} = await runDesktopQpdfWasm(['--show-npages', printLayoutSmokeOutputPath], {
-                timeoutMs: 60_000,
-                commandLabel: 'qpdf(e2e-visible-print-page-count)',
-            });
+            await runDesktopQpdfWasm(
+                {command: 'check', inputPath: printLayoutSmokeOutputPath},
+                {
+                    timeoutMs: 60_000,
+                    commandLabel: 'qpdf(e2e-visible-print-check)',
+                },
+            );
+            const {stdout: pageCountOutput} = await runDesktopQpdfWasm(
+                {command: 'page-count', inputPath: printLayoutSmokeOutputPath},
+                {
+                    timeoutMs: 60_000,
+                    commandLabel: 'qpdf(e2e-visible-print-page-count)',
+                },
+            );
             expect(Number.parseInt(pageCountOutput.trim(), 10)).toBe(3);
 
             const sheetPaths: string[] = [];

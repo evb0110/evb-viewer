@@ -2,6 +2,10 @@ import {
     combineBrowserImageFilesIntoStoreFile,
     runBrowserPdfCombineWorkerRequest,
 } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
+import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser-api/browserPdfImageCombineHost';
+import {compileWasmModuleOnce} from '@app/platform/browser/loadWasmWithDeadline';
 import type {IBrowserPdfCombineFileInput} from '@contracts/browserPdfCombineWorker';
 
 const SCRATCH = 'scratch';
@@ -144,7 +148,118 @@ async function verifyCrossReference(file: File, imageBytes: number) {
     };
 }
 
+async function productionScratch(fault: string) {
+    const controller = new AbortController();
+    const removed = Promise.withResolvers<void>();
+    const phases: string[] = [];
+    const NativeWorker = Worker;
+    const timers: Pick<Window, 'setTimeout'> = window;
+    const nativeSetTimeout = timers.setTimeout;
+    let storeWorker: Worker | undefined;
+    let name: string | undefined;
+    let engineFault = fault;
+    let terminated = false;
+    let expire: (() => void) | undefined;
+    timers.setTimeout = (handler, delay, ...args) => {
+        if (fault === 'timeout' && typeof handler === 'function' && delay !== undefined && delay >= 300_000) {
+            expire = () => handler(...args);
+        }
+        return nativeSetTimeout(handler, delay, ...args);
+    };
+    globalThis.Worker = class extends NativeWorker {
+        constructor(scriptURL: URL | string, options?: WorkerOptions) {
+            const url = new URL(scriptURL, location.href);
+            const combine = url.pathname.endsWith('/browserPdfCombine.worker.ts');
+            const store = url.pathname.endsWith('/opfsStore.worker.ts');
+            if (combine || store) {
+                url.search = combine ? engineFault : fault;
+                if (url.protocol === 'chrome-extension:') {
+                    url.pathname = url.pathname.replace(/\.ts$/u, '.js');
+                }
+            }
+            super(url, options);
+            if (store) {
+                storeWorker = this;
+                this.addEventListener('message', ({data}) => {
+                    if (typeof data?.scratchPhase === 'string') {
+                        name ??= data.name;
+                        if (name === data.name) {
+                            phases.push(data.scratchPhase);
+                            if (data.scratchPhase === 'removed') {
+                                removed.resolve();
+                            }
+                        }
+                    }
+                });
+            }
+            if (combine) {
+                const terminate = this.terminate.bind(this);
+                this.terminate = () => {
+                    terminate();
+                    terminated = true;
+                };
+                this.addEventListener('message', ({data}) => {
+                    if (typeof data?.scratchHeld === 'string') {
+                        name = data.scratchHeld;
+                        if (fault === 'timeout') {
+                            expire!();
+                        } else {
+                            controller.abort();
+                        }
+                    }
+                });
+            }
+        }
+    };
+    try {
+        const filename = fault === 'quota' ? 'padded.jpg' : 'tiny.jpg';
+        const bytes = await fixture(filename);
+        const source = await browserDocumentStore.createStoredDocument(filename, bytes, {mimeType: 'image/jpeg'});
+        let error: string | null = null;
+        let header: string | null = null;
+        try {
+            const ref = await createCombinedPdfFromPaths(
+                fault === 'quota' ? [source, source] : [source],
+                fault === 'abort' || fault === 'quarantine' ? {signal: controller.signal} : undefined,
+            );
+            header = await (await browserDocumentStore.readableBlob(ref)).slice(0, 5).text();
+        } catch (cause) {
+            error = cause instanceof Error ? `${cause.name}: ${cause.message} ${String(cause.cause ?? '')}` : String(cause);
+        }
+        const {durable} = await browserDocumentStore.stores();
+        const beforeRelease = await durable!.port.list('combine-scratch');
+        const documents = (await durable!.port.list('documents')).length;
+        if (fault === 'quarantine') {
+            engineFault = 'success';
+            const next = await createCombinedPdfFromPaths([source]);
+            header = await (await browserDocumentStore.readableBlob(next)).slice(0, 5).text();
+            storeWorker!.postMessage('release-quarantine');
+        }
+        if (beforeRelease.length > 0) {
+            await removed.promise;
+        }
+        const afterRelease = await durable!.port.list('combine-scratch');
+        const saved = await browserDocumentStore.read(source);
+        return {
+            error,
+            name,
+            beforeRelease,
+            afterRelease,
+            phases,
+            documents,
+            sourceIntact: saved.length === bytes.length && saved.every((byte, index) => byte === bytes[index]),
+            terminated,
+            header,
+        };
+    } finally {
+        globalThis.Worker = NativeWorker;
+        timers.setTimeout = nativeSetTimeout;
+    }
+}
+
 Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
+    productionScratch,
+    warmHost: async () => (await compileWasmModuleOnce(PDF_IMAGE_COMBINE_HOST_WASM_PATH)).digest,
     async reset() {
         await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, {recursive: true}).catch(() => undefined);
         await scratchDirectory();

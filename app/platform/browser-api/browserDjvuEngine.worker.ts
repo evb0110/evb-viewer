@@ -15,7 +15,7 @@ import type {
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
 } from '@djvu-core/djvuLibreTypes';
-import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
+import {DJVU_ENGINE_WASM_PATH} from '@contracts/djvuEngine';
 import {buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex} from '@djvu-core/djvuOutline';
 import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {getErrorMessage} from '@app/utils/error';
@@ -143,7 +143,7 @@ function loadDjvuFactory(): Promise<TDjvuLibreModuleFactory> {
 
 function loadDjvuWasmModule(): Promise<WebAssembly.Module> {
     if (!cachedModulePromise) {
-        const wasmUrl = new URL(`/wasm/evb-djvulibre.wasm?revision=${DJVU_ENGINE_REVISION}`, self.location.href).href;
+        const wasmUrl = new URL(DJVU_ENGINE_WASM_PATH, self.location.href).href;
         const pending = compileWasmWithDeadline(wasmUrl, DJVU_FETCH_STALL_TIMEOUT_MS);
         pending.catch(() => {
             if (cachedModulePromise === pending) {

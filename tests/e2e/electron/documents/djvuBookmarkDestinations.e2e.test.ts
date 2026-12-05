@@ -227,9 +227,12 @@ describe('DjVu converted bookmark destinations', () => {
             },
         );
         await expect.poll(() => existsSync(outputPath), {timeout: 300_000}).toBe(true);
-        const {stdout: outlineJson} = await runDesktopQpdfWasm(['--json', '--json-key=outlines', outputPath], {
-            commandLabel: 'qpdf(e2e-djvu-outlines)',
-        });
+        const {stdout: outlineJson} = await runDesktopQpdfWasm(
+            {command: 'inspect', inspect: {kind: 'json', key: 'outlines', inputPath: outputPath}},
+            {
+                commandLabel: 'qpdf(e2e-djvu-outlines)',
+            },
+        );
         const outline = JSON.parse(outlineJson) as {
             outlines: Array<{
                 action?: unknown;

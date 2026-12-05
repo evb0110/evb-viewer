@@ -342,7 +342,7 @@ async function createGeneratedTextPdfWithForeignNotes() {
 // The saved file must be structurally clean, not merely recoverable, and carry
 // every page's original text.
 async function expectSavedPdfKeepsGeneratedText(path: string) {
-    await runDesktopQpdfWasm(['--check', path], {commandLabel: 'qpdf(e2e-save-pipeline-check)'});
+    await runDesktopQpdfWasm({command: 'check', inputPath: path}, {commandLabel: 'qpdf(e2e-save-pipeline-check)'});
     expect(await extractTextWithPdfjs(path)).toEqual(await extractTextWithPdfjs(GENERATED_TEXT_FIXTURE));
 }
 

@@ -1,8 +1,9 @@
 import {closeSync, existsSync, fsyncSync, ftruncateSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
-import {devNull} from 'node:os';
 import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import {buildQpdfCommandArgs, type TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {createTempSiblingPath, PdfPageOpsNativeError, type IPageOpsProcessResult} from '@node-runtime/pdfPageOpsWasmRunner';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -22,12 +23,10 @@ const ERRNO_ENOENT = 44;
 const ERRNO_EINVAL = 28;
 const ERRNO_EIO = 29;
 
-const QPDF_PAGE_RANGE_PATTERN = /^(?:r?\d+|z)(?:-(?:r?\d+|z))?(?:,(?:r?\d+|z)(?:-(?:r?\d+|z))?)*(?::(?:even|odd))?$/u;
 const WASM_TOO_LARGE_ERROR_PATTERN =
     /\b(?:cannot enlarge memory|out of memory|abort\(oom\)|std::bad_alloc|bad_alloc|std::length_error|length_error|memory growth|unable to grow)\b/iu;
 const QPDF_STREAM_LIMIT_STDERR_PATTERN =
     /error decoding stream data for object \d+ \d+:\s*(?:std::)?(?:basic_string|bad_alloc|length_error|vector)\b/iu;
-const QPDF_VIRTUAL_NULL_PATH = '/dev/null';
 
 interface IQpdfFsNode {
     id: number;
@@ -69,7 +68,7 @@ export interface IVirtualQpdfInput {
     virtualPath: string;
 }
 
-export interface IRewrittenQpdfInvocation {
+export interface IDesktopQpdfInvocation {
     virtualArgs: string[];
     inputs: IVirtualQpdfInput[];
     outputHostPath: string | null;
@@ -85,6 +84,8 @@ export interface IExecuteDesktopQpdfOptions {
     rejectOnStdoutTruncation?: boolean;
     stagedOutputPath?: string;
 }
+
+export interface IDesktopQpdfResult extends IPageOpsProcessResult, IWasmLinearMemorySample {}
 
 export interface IResolveQpdfWasmPathOptions {
     currentDir?: string;
@@ -171,220 +172,50 @@ export function loadQpdfModuleFactory(mjsPath: string): Promise<TQpdfEmscriptenF
     return pending;
 }
 
-function isNullDevicePath(filePath: string, platform: NodeJS.Platform = process.platform) {
-    if (filePath === devNull || filePath === QPDF_VIRTUAL_NULL_PATH) {
-        return true;
-    }
-    if (platform !== 'win32') {
-        return false;
-    }
-    const lower = filePath.toLowerCase();
-    return lower === 'nul' || lower === '\\\\.\\nul';
+const QPDF_VIRTUAL_OUTPUT_PATH = '/out/0.pdf';
+
+/** A relative host path resolves against the command's `cwd`, the same way for inputs and the output. */
+function resolveQpdfHostPath(rawPath: string, cwd?: string) {
+    return cwd !== undefined && !isAbsolute(rawPath) ? resolve(cwd, rawPath) : rawPath;
 }
 
-function isQpdfPageRangeToken(token: string) {
-    return !isAbsolute(token) && QPDF_PAGE_RANGE_PATTERN.test(token);
+/** The host file a command writes, or null when it only reads. */
+export function getDesktopQpdfOutputPath(command: TQpdfCommand, cwd?: string): string | null {
+    return 'outputPath' in command ? resolveQpdfHostPath(command.outputPath, cwd) : null;
 }
 
 /**
- * Translates a desktop qpdf CLI argument vector into Emscripten virtual paths
- * (`/in/<N>.pdf`, `/out/0.pdf`, `/dev/null`). Host filesystem paths never cross
- * into qpdf argv, avoiding Windows drive letters, UNC paths, Unicode, and CR/LF.
+ * Maps a named qpdf command onto Emscripten virtual paths: each distinct host
+ * input mounts once as `/in/<N>.pdf` in first-use order and the output stages
+ * as `/out/0.pdf`. Host filesystem paths never cross into qpdf argv, avoiding
+ * Windows drive letters, UNC paths, Unicode, and CR/LF.
  */
-export function rewriteQpdfArgsToVirtualPaths(
-    args: readonly string[],
-    cwd?: string,
-    platform: NodeJS.Platform = process.platform,
-): IRewrittenQpdfInvocation {
+export function buildDesktopQpdfInvocation(command: TQpdfCommand, cwd?: string): IDesktopQpdfInvocation {
     const inputByHostPath = new Map<string, IVirtualQpdfInput>();
-    const inputs: IVirtualQpdfInput[] = [];
-    let outputHostPath: string | null = null;
-
-    const resolveHostPath = (rawPath: string) => (cwd !== undefined && !isAbsolute(rawPath) ? resolve(cwd, rawPath) : rawPath);
-
-    const registerInput = (rawHostPath: string, extension = '.pdf') => {
-        const hostPath = resolveHostPath(rawHostPath);
-        const existing = inputByHostPath.get(hostPath);
-        if (existing) {
-            return existing.virtualPath;
+    const registerInput = (rawHostPath: string) => {
+        const hostPath = resolveQpdfHostPath(rawHostPath, cwd);
+        let entry = inputByHostPath.get(hostPath);
+        if (entry === undefined) {
+            const virtualName = `${inputByHostPath.size}.pdf`;
+            entry = {hostPath, virtualName, virtualPath: `/in/${virtualName}`};
+            inputByHostPath.set(hostPath, entry);
         }
-        const virtualName = `${inputs.length}${extension}`;
-        const entry: IVirtualQpdfInput = {
-            hostPath,
-            virtualName,
-            virtualPath: `/in/${virtualName}`,
-        };
-        inputByHostPath.set(hostPath, entry);
-        inputs.push(entry);
         return entry.virtualPath;
     };
-
-    const registerOutput = (rawHostPath: string) => {
-        if (isNullDevicePath(rawHostPath, platform)) {
-            return QPDF_VIRTUAL_NULL_PATH;
-        }
-        const hostPath = resolveHostPath(rawHostPath);
-        if (outputHostPath !== null && outputHostPath !== hostPath) {
-            throw new PdfPageOpsNativeError('invalid-request', 'qpdf command specified multiple output paths');
-        }
-        outputHostPath = hostPath;
-        return '/out/0.pdf';
-    };
-
-    const pagesFlagIndex = args.indexOf('--pages');
-    if (pagesFlagIndex >= 0) {
-        const beforePages = args.slice(0, pagesFlagIndex);
-        const afterPages = args.slice(pagesFlagIndex + 1);
-        const virtualArgs: string[] = [];
-        let hasEmpty = false;
-        let hasPrimaryInput = false;
-
-        for (let index = 0; index < beforePages.length; index += 1) {
-            const token = beforePages[index]!;
-            if (token === '--encrypt') {
-                const closeIndex = beforePages.indexOf('--', index + 1);
-                if (closeIndex < 0) {
-                    throw new PdfPageOpsNativeError('invalid-request', 'qpdf --encrypt invocation is missing terminating --');
-                }
-                virtualArgs.push(...beforePages.slice(index, closeIndex + 1));
-                index = closeIndex;
-            } else if (token === '--empty') {
-                hasEmpty = true;
-                virtualArgs.push(token);
-            } else if (token.startsWith('--update-from-json=')) {
-                const jsonHostPath = token.slice('--update-from-json='.length);
-                virtualArgs.push(`--update-from-json=${registerInput(jsonHostPath, '.json')}`);
-            } else if (token.startsWith('-')) {
-                virtualArgs.push(token);
-            } else {
-                if (hasEmpty || hasPrimaryInput) {
-                    throw new PdfPageOpsNativeError('invalid-request', 'Unexpected primary input before --pages');
-                }
-                hasPrimaryInput = true;
-                virtualArgs.push(registerInput(token));
-            }
-        }
-
-        virtualArgs.push('--pages');
-        const endPagesIndex = afterPages.indexOf('--');
-        if (endPagesIndex < 0) {
-            throw new PdfPageOpsNativeError('invalid-request', 'qpdf --pages invocation is missing terminating --');
-        }
-
-        let lastWasSource = false;
-        for (const token of afterPages.slice(0, endPagesIndex)) {
-            if (token === '.') {
-                virtualArgs.push('.');
-                lastWasSource = true;
-            } else if (token.startsWith('--')) {
-                virtualArgs.push(token);
-            } else if (lastWasSource && isQpdfPageRangeToken(token)) {
-                virtualArgs.push(token);
-                lastWasSource = false;
-            } else {
-                virtualArgs.push(registerInput(token));
-                lastWasSource = true;
-            }
-        }
-
-        virtualArgs.push('--');
-        const trailingPositionals: string[] = [];
-        const trailingTokens = afterPages.slice(endPagesIndex + 1);
-        let afterTrailingDoubleDash = false;
-        for (let index = 0; index < trailingTokens.length; index += 1) {
-            const token = trailingTokens[index]!;
-            if (!afterTrailingDoubleDash && token === '--encrypt') {
-                const closeIndex = trailingTokens.indexOf('--', index + 1);
-                if (closeIndex < 0) {
-                    throw new PdfPageOpsNativeError('invalid-request', 'qpdf --encrypt invocation is missing terminating --');
-                }
-                virtualArgs.push(...trailingTokens.slice(index, closeIndex + 1));
-                index = closeIndex;
-            } else if (!afterTrailingDoubleDash && token === '--') {
-                afterTrailingDoubleDash = true;
-            } else if (!afterTrailingDoubleDash && token.startsWith('--update-from-json=')) {
-                const jsonHostPath = token.slice('--update-from-json='.length);
-                virtualArgs.push(`--update-from-json=${registerInput(jsonHostPath, '.json')}`);
-            } else if (!afterTrailingDoubleDash && token.startsWith('-')) {
-                virtualArgs.push(token);
-            } else {
-                trailingPositionals.push(token);
-            }
-        }
-        if (trailingPositionals.length !== 1) {
-            throw new PdfPageOpsNativeError(
-                'invalid-request',
-                `qpdf --pages expected one output path after --, received ${trailingPositionals.length}`,
-            );
-        }
-        virtualArgs.push(registerOutput(trailingPositionals[0]!));
-        return {
-            virtualArgs,
-            inputs,
-            outputHostPath,
-        };
-    }
-
-    const flagTokens: string[] = [];
-    const positionals: string[] = [];
-    let hasEmpty = false;
-    let afterDoubleDash = false;
-
-    for (let index = 0; index < args.length; index += 1) {
-        const token = args[index]!;
-        if (!afterDoubleDash && token === '--encrypt') {
-            const closeIndex = args.indexOf('--', index + 1);
-            if (closeIndex < 0) {
-                throw new PdfPageOpsNativeError('invalid-request', 'qpdf --encrypt invocation is missing terminating --');
-            }
-            flagTokens.push(...args.slice(index, closeIndex + 1));
-            index = closeIndex;
-            continue;
-        }
-        if (!afterDoubleDash && token === '--') {
-            afterDoubleDash = true;
-            continue;
-        }
-        if (!afterDoubleDash && token.startsWith('-')) {
-            if (token === '--empty') {
-                hasEmpty = true;
-            }
-            if (token.startsWith('--update-from-json=')) {
-                const jsonHostPath = token.slice('--update-from-json='.length);
-                flagTokens.push(`--update-from-json=${registerInput(jsonHostPath, '.json')}`);
-            } else {
-                flagTokens.push(token);
-            }
-        } else {
-            positionals.push(token);
-        }
-    }
-
-    if (positionals.length > 2) {
-        throw new PdfPageOpsNativeError('invalid-request', `qpdf expected at most two positional paths, received ${positionals.length}`);
-    }
-
-    const virtualPositionals: string[] = [];
-    if (positionals.length === 1) {
-        virtualPositionals.push(hasEmpty ? registerOutput(positionals[0]!) : registerInput(positionals[0]!));
-    } else if (positionals.length === 2) {
-        virtualPositionals.push(registerInput(positionals[0]!), registerOutput(positionals[1]!));
-    }
-
-    return {
-        virtualArgs: [...flagTokens, ...virtualPositionals],
-        inputs,
-        outputHostPath,
-    };
-}
-
-export function inspectDesktopQpdfWriteTarget(args: readonly string[], cwd?: string): {outputPath: string} | null {
+    let virtualArgs: string[];
     try {
-        const rewritten = rewriteQpdfArgsToVirtualPaths(args, cwd);
-        return rewritten.outputHostPath === null ? null : {outputPath: rewritten.outputHostPath};
-    } catch {
-        return null;
+        virtualArgs = buildQpdfCommandArgs(command, {input: registerInput, output: QPDF_VIRTUAL_OUTPUT_PATH});
+    } catch (error) {
+        if (error instanceof RangeError) {
+            throw new PdfPageOpsNativeError('invalid-request', error.message);
+        }
+        throw error;
     }
+    return {
+        virtualArgs,
+        inputs: [...inputByHostPath.values()],
+        outputHostPath: getDesktopQpdfOutputPath(command, cwd),
+    };
 }
 
 function toSafePosition(value: number | bigint) {
@@ -960,184 +791,223 @@ function extractFirstStderrSummary(stderr: string) {
     return lines.slice(0, 3).join(' | ');
 }
 
+/** Counts qpdf instances this runner created; a command that bound none reports generation 0. */
+let qpdfInstanceGeneration = 0;
+
+function findWasmMemory(instance: WebAssembly.Instance, imports: WebAssembly.Imports) {
+    // Export names can be minified, so discover the memory by value.
+    const candidates = [
+        ...Object.values(instance.exports),
+        ...Object.values(imports).flatMap((namespace) =>
+            typeof namespace === 'object' && namespace !== null ? Object.values(namespace) : [],
+        ),
+    ];
+    return candidates.find((value): value is WebAssembly.Memory => value instanceof WebAssembly.Memory) ?? null;
+}
+
 /**
- * Executes one desktop qpdf CLI command inside a fresh Emscripten instance
- * created from the pre-compiled `evb-qpdf.wasm` module.
+ * Executes one named qpdf command inside a fresh Emscripten instance created
+ * from the pre-compiled `evb-qpdf.wasm` module.
  *
- * Host files are exposed strictly under virtual paths (`/in/<N>.pdf`, `/out/0.pdf`,
- * `/dev/null`). Outputs are staged into a sibling temporary file and atomically
- * renamed into place only on an allowed exit code with no wasm32 memory/stream
- * truncation error, guaranteeing that a failed or >2 GiB single-stream run never
- * writes truncated output.
+ * Host files are exposed strictly under virtual paths (`/in/<N>.pdf`, `/out/0.pdf`).
+ * Outputs are staged into a sibling temporary file and atomically renamed into
+ * place only on an allowed exit code with no wasm32 memory/stream truncation
+ * error, guaranteeing that a failed or >2 GiB single-stream run never writes
+ * truncated output. The instance is command-local, so its linear memory is
+ * released with the command: the sample reports its capacity as the peak and
+ * retains nothing.
  */
 export async function executeDesktopQpdfCommand(
     wasmModule: WebAssembly.Module,
     factory: TQpdfEmscriptenFactory,
-    args: readonly string[],
+    command: TQpdfCommand,
     options: IExecuteDesktopQpdfOptions = {},
-): Promise<IPageOpsProcessResult> {
+    onMemorySample?: (sample: IWasmLinearMemorySample) => void,
+): Promise<IDesktopQpdfResult> {
     const label = options.commandLabel ?? 'qpdf';
     const allowedExitCodes = options.allowedExitCodes ?? [0];
     const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES;
     const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
 
-    const rewritten = rewriteQpdfArgsToVirtualPaths(args, options.cwd);
-    const stdoutCapture = new BoundedByteCapture(maxStdoutBytes);
-    const stderrCapture = new BoundedStderrCapture(maxStderrBytes);
+    let memory: WebAssembly.Memory | null = null;
+    let generation = 0;
+    const readMemorySample = (): IWasmLinearMemorySample => ({
+        peakLinearBytes: memory?.buffer.byteLength ?? 0,
+        retainedLinearBytes: 0,
+        generation,
+        scope: 'qpdf',
+    });
 
-    let instance: IQpdfEmscriptenModule;
     try {
-        let rejectInstantiate!: (reason: unknown) => void;
-        const instantiateFailed = new Promise<never>((_resolve, reject) => {
-            rejectInstantiate = reject;
-        });
-        instance = await Promise.race([
-            factory({
-                instantiateWasm(imports, receive) {
-                    WebAssembly.instantiate(wasmModule, imports).then(
-                        (created) => receive(created, wasmModule),
-                        (error) => rejectInstantiate(error),
-                    );
-                    return {};
-                },
-                thisProgram: 'qpdf',
-                stdout(byte) {
-                    stdoutCapture.pushByte(byte);
-                },
-                stderr(byte) {
-                    stderrCapture.pushByte(byte);
-                },
-                printErr(line) {
-                    stderrCapture.recordLine(line);
-                },
-            }),
-            instantiateFailed,
-        ]);
-    } catch (error) {
-        const stderr = stderrCapture.toString();
-        const tooLargeDetail = stderrCapture.getTooLargeDetail();
-        if (tooLargeDetail !== null || isWasmTooLargeFailure(error, stderr)) {
-            throw new PdfPageOpsNativeError(
-                'too-large',
-                `${label} exceeded WebAssembly memory limits: ${tooLargeDetail || (error instanceof Error ? error.message : String(error))}`,
-            );
-        }
-        throw new PdfPageOpsNativeError(
-            'native-failure',
-            `${label} failed to initialize evb-qpdf.wasm: ${error instanceof Error ? error.message : String(error)}`,
-        );
-    }
+        const invocation = buildDesktopQpdfInvocation(command, options.cwd);
+        const stdoutCapture = new BoundedByteCapture(maxStdoutBytes);
+        const stderrCapture = new BoundedStderrCapture(maxStderrBytes);
 
-    if (options.deferPublish && rewritten.outputHostPath !== null && !options.stagedOutputPath) {
-        throw new PdfPageOpsNativeError('invalid-request', `${label} requires stagedOutputPath when deferPublish is enabled`);
-    }
-
-    const stagedOutputPath =
-        rewritten.outputHostPath === null ? null : (options.stagedOutputPath ?? createTempSiblingPath(rewritten.outputHostPath));
-    let outputCommitted = false;
-
-    const inputMount = mountHostInputs(instance.FS, rewritten.inputs);
-    let outputMount: ReturnType<typeof mountHostOutput> | null = null;
-    try {
-        if (rewritten.outputHostPath !== null) {
-            const normalizedOutput = resolve(rewritten.outputHostPath);
-            let outputStat: ReturnType<typeof statSync> | null = null;
-            try {
-                outputStat = statSync(rewritten.outputHostPath);
-            } catch {
-                outputStat = null;
-            }
-            for (const entry of inputMount.entries) {
-                const samePath = resolve(entry.hostPath) === normalizedOutput;
-                const sameInode =
-                    outputStat !== null && outputStat.ino !== 0 && outputStat.dev === entry.dev && outputStat.ino === entry.ino;
-                if (samePath || sameInode) {
-                    throw new PdfPageOpsNativeError(
-                        'invalid-request',
-                        `${label} refuses to write output over an input file: ${rewritten.outputHostPath}`,
-                    );
-                }
-            }
-        }
-        if (stagedOutputPath !== null) {
-            outputMount = mountHostOutput(instance.FS, stagedOutputPath);
-        }
-
-        let exitCode: number;
+        let instance: IQpdfEmscriptenModule;
         try {
-            exitCode = instance.callMain(rewritten.virtualArgs);
+            let rejectInstantiate!: (reason: unknown) => void;
+            const instantiateFailed = new Promise<never>((_resolve, reject) => {
+                rejectInstantiate = reject;
+            });
+            // Both promises are observed before the factory's first continuation,
+            // so an asynchronous instantiation failure settles the race at once.
+            instance = await Promise.race([
+                Promise.resolve().then(() =>
+                    factory({
+                        instantiateWasm(imports, receive) {
+                            void Promise.resolve()
+                                .then(() => WebAssembly.instantiate(wasmModule, imports))
+                                .then((created) => {
+                                    memory = findWasmMemory(created, imports);
+                                    generation = ++qpdfInstanceGeneration;
+                                    receive(created, wasmModule);
+                                })
+                                .catch(rejectInstantiate);
+                            return {};
+                        },
+                        thisProgram: 'qpdf',
+                        stdout(byte) {
+                            stdoutCapture.pushByte(byte);
+                        },
+                        stderr(byte) {
+                            stderrCapture.pushByte(byte);
+                        },
+                        printErr(line) {
+                            stderrCapture.recordLine(line);
+                        },
+                    }),
+                ),
+                instantiateFailed,
+            ]);
         } catch (error) {
             const stderr = stderrCapture.toString();
             const tooLargeDetail = stderrCapture.getTooLargeDetail();
             if (tooLargeDetail !== null || isWasmTooLargeFailure(error, stderr)) {
-                const detail =
-                    tooLargeDetail || extractFirstStderrSummary(stderr) || (error instanceof Error ? error.message : String(error));
                 throw new PdfPageOpsNativeError(
                     'too-large',
-                    `${label} exceeded qpdf WebAssembly memory or single-stream limits: ${detail}`,
+                    `${label} exceeded WebAssembly memory limits: ${tooLargeDetail || (error instanceof Error ? error.message : String(error))}`,
                 );
             }
             throw new PdfPageOpsNativeError(
                 'native-failure',
-                `${label} aborted in evb-qpdf.wasm: ${error instanceof Error ? error.message : String(error)}`,
+                `${label} failed to initialize evb-qpdf.wasm: ${error instanceof Error ? error.message : String(error)}`,
             );
         }
 
-        const stdout = stdoutCapture.toString();
-        const stderr = stderrCapture.toString();
-        const tooLargeDetail = stderrCapture.getTooLargeDetail();
-
-        // In wasm32, a single stream exceeding 2 GiB causes std::basic_string
-        // length_error inside qpdf's stream copy/decode path; qpdf may still
-        // exit 3 while skipping the stream and writing a truncated file. Fail
-        // closed with a typed 'too-large' error and never publish staged output,
-        // even if earlier warnings filled the stderr capture buffer.
-        if (tooLargeDetail !== null || isWasmTooLargeFailure(null, stderr)) {
-            const detail = tooLargeDetail || extractFirstStderrSummary(stderr);
-            throw new PdfPageOpsNativeError('too-large', `${label} exceeded qpdf WebAssembly single-stream or memory limits: ${detail}`);
+        if (options.deferPublish && invocation.outputHostPath !== null && !options.stagedOutputPath) {
+            throw new PdfPageOpsNativeError('invalid-request', `${label} requires stagedOutputPath when deferPublish is enabled`);
         }
 
-        if (options.rejectOnStdoutTruncation && stdoutCapture.isTruncated()) {
-            throw new PdfPageOpsNativeError('too-large', `${label} stdout exceeded ${maxStdoutBytes} bytes`);
-        }
+        const stagedOutputPath =
+            invocation.outputHostPath === null ? null : (options.stagedOutputPath ?? createTempSiblingPath(invocation.outputHostPath));
+        let outputCommitted = false;
+        let result: IPageOpsProcessResult;
 
-        if (!allowedExitCodes.includes(exitCode)) {
-            const detail = extractFirstStderrSummary(stderr);
-            const failure = new Error(
-                detail ? `${label} exited with code ${exitCode}: ${detail}` : `${label} exited with code ${exitCode}`,
-            ) as Error & {
-                exitCode?: number;
-                stdout?: string;
-                stderr?: string;
-            };
-            failure.exitCode = exitCode;
-            failure.stdout = stdout;
-            failure.stderr = stderr;
-            throw failure;
-        }
-
-        if (rewritten.outputHostPath !== null && stagedOutputPath !== null && outputMount !== null) {
-            outputMount.syncAndClose();
-            if (!options.deferPublish) {
-                renameSync(stagedOutputPath, rewritten.outputHostPath);
+        const inputMount = mountHostInputs(instance.FS, invocation.inputs);
+        let outputMount: ReturnType<typeof mountHostOutput> | null = null;
+        try {
+            if (invocation.outputHostPath !== null) {
+                const normalizedOutput = resolve(invocation.outputHostPath);
+                let outputStat: ReturnType<typeof statSync> | null = null;
+                try {
+                    outputStat = statSync(invocation.outputHostPath);
+                } catch {
+                    outputStat = null;
+                }
+                for (const entry of inputMount.entries) {
+                    const samePath = resolve(entry.hostPath) === normalizedOutput;
+                    const sameInode =
+                        outputStat !== null && outputStat.ino !== 0 && outputStat.dev === entry.dev && outputStat.ino === entry.ino;
+                    if (samePath || sameInode) {
+                        throw new PdfPageOpsNativeError(
+                            'invalid-request',
+                            `${label} refuses to write output over an input file: ${invocation.outputHostPath}`,
+                        );
+                    }
+                }
             }
-            outputCommitted = true;
-        }
+            if (stagedOutputPath !== null) {
+                outputMount = mountHostOutput(instance.FS, stagedOutputPath);
+            }
 
-        return {
-            stdout,
-            stderr,
-            exitCode,
-        };
-    } finally {
-        outputMount?.closeQuietly();
-        inputMount.close();
-        if (stagedOutputPath !== null && !outputCommitted) {
+            let exitCode: number;
             try {
-                unlinkSync(stagedOutputPath);
-            } catch {
-                // Staging file may not exist or already been removed.
+                exitCode = instance.callMain(invocation.virtualArgs);
+            } catch (error) {
+                const stderr = stderrCapture.toString();
+                const tooLargeDetail = stderrCapture.getTooLargeDetail();
+                if (tooLargeDetail !== null || isWasmTooLargeFailure(error, stderr)) {
+                    const detail =
+                        tooLargeDetail || extractFirstStderrSummary(stderr) || (error instanceof Error ? error.message : String(error));
+                    throw new PdfPageOpsNativeError(
+                        'too-large',
+                        `${label} exceeded qpdf WebAssembly memory or single-stream limits: ${detail}`,
+                    );
+                }
+                throw new PdfPageOpsNativeError(
+                    'native-failure',
+                    `${label} aborted in evb-qpdf.wasm: ${error instanceof Error ? error.message : String(error)}`,
+                );
+            }
+
+            const stdout = stdoutCapture.toString();
+            const stderr = stderrCapture.toString();
+            const tooLargeDetail = stderrCapture.getTooLargeDetail();
+
+            // In wasm32, a single stream exceeding 2 GiB causes std::basic_string
+            // length_error inside qpdf's stream copy/decode path; qpdf may still
+            // exit 3 while skipping the stream and writing a truncated file. Fail
+            // closed with a typed 'too-large' error and never publish staged output,
+            // even if earlier warnings filled the stderr capture buffer.
+            if (tooLargeDetail !== null || isWasmTooLargeFailure(null, stderr)) {
+                const detail = tooLargeDetail || extractFirstStderrSummary(stderr);
+                throw new PdfPageOpsNativeError(
+                    'too-large',
+                    `${label} exceeded qpdf WebAssembly single-stream or memory limits: ${detail}`,
+                );
+            }
+
+            if (options.rejectOnStdoutTruncation && stdoutCapture.isTruncated()) {
+                throw new PdfPageOpsNativeError('too-large', `${label} stdout exceeded ${maxStdoutBytes} bytes`);
+            }
+
+            if (!allowedExitCodes.includes(exitCode)) {
+                const detail = extractFirstStderrSummary(stderr);
+                const failure = new Error(
+                    detail ? `${label} exited with code ${exitCode}: ${detail}` : `${label} exited with code ${exitCode}`,
+                ) as Error & {
+                    exitCode?: number;
+                    stdout?: string;
+                    stderr?: string;
+                };
+                failure.exitCode = exitCode;
+                failure.stdout = stdout;
+                failure.stderr = stderr;
+                throw failure;
+            }
+
+            if (invocation.outputHostPath !== null && stagedOutputPath !== null && outputMount !== null) {
+                outputMount.syncAndClose();
+                if (!options.deferPublish) {
+                    renameSync(stagedOutputPath, invocation.outputHostPath);
+                }
+                outputCommitted = true;
+            }
+
+            result = {stdout, stderr, exitCode};
+        } finally {
+            outputMount?.closeQuietly();
+            inputMount.close();
+            if (stagedOutputPath !== null && !outputCommitted) {
+                try {
+                    unlinkSync(stagedOutputPath);
+                } catch {
+                    // Staging file may not exist or already been removed.
+                }
             }
         }
+        return {...result, ...readMemorySample()};
+    } finally {
+        onMemorySample?.(readMemorySample());
     }
 }

@@ -9,7 +9,7 @@ import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
 import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
 import {PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES, PDF_IMAGE_COMBINE_HOST_STATUS} from '@contracts/pdfImageCombineHostAbi';
-import {createPdfImageCombineHostWasmRunner, loadPdfImageCombineHostWasmModuleSync} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {createPdfImageCombineHostWasmRunner, loadPdfImageCombineHostWasmModule} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {
     SparseBlob,
     SparseSyncAccessHandle,
@@ -537,7 +537,7 @@ describe('browser file-backed image combine on the shipped host engine', () => {
             writeFileSync(path, bytes as Uint8Array);
             return path;
         });
-        const runner = createPdfImageCombineHostWasmRunner(loadPdfImageCombineHostWasmModuleSync(HOST_WASM_PATH));
+        const runner = createPdfImageCombineHostWasmRunner(await loadPdfImageCombineHostWasmModule(HOST_WASM_PATH));
         try {
             const desktopPath = join(workDir, 'desktop-combined.pdf');
             runner.combineImagesToFile({inputPaths: paths, outputPath: desktopPath, rotationDegrees: [90, 0, 0]});

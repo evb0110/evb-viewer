@@ -337,7 +337,7 @@ const isDirectCliRun = process.argv[1] !== undefined && path.resolve(process.arg
 if (isDirectCliRun) {
     try {
         const options = parseArguments(process.argv.slice(2));
-        if (options) {
+        if (options && !(options.ifPublished && process.env.EVB_RELEASE_BUNDLED_TESSDATA === '1')) {
             const result = await fetchRuntimeBinaries({
                 ...(options.cacheDirectory === undefined ? {} : {cacheDirectory: options.cacheDirectory}),
                 ...(options.familyIds === undefined ? {} : {familyIds: options.familyIds}),

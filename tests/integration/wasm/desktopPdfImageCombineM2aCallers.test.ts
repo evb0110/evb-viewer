@@ -11,10 +11,12 @@ import {encodePbmP4, encodePpmP6} from '@djvu-core/djvuPnm';
 import {readTiffFrameDpi} from '@electron/image/imageDpi';
 import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {encode as encodePng} from 'fast-png';
-import {ensureHostWasmBuilt} from './ensureHostWasmFixture';
+import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
 
 const PROJECT_ROOT = resolve(process.cwd());
-const DJVU_WASM_DIR = join(PROJECT_ROOT, 'public/wasm');
+// Inputs: staged host Combine WASM and receipt, pinned DjVuLibre WASM and glue, and checked-in images.
+const DJVU_GLUE = 'public/wasm/evb-djvulibre.mjs';
+const DJVU_WASM = 'public/wasm/evb-djvulibre.wasm';
 
 const state = vi.hoisted(() => ({
     appTempDir: '',
@@ -34,11 +36,10 @@ vi.mock('@electron/utils/appTempDir', () => ({
 
 async function getRealDjvuEngine(): Promise<IDjvuLibreEngine> {
     if (!state.djvuEngine) {
-        const imported = (await import(pathToFileURL(join(DJVU_WASM_DIR, 'evb-djvulibre.mjs')).href)) as {
+        const imported = (await import(pathToFileURL(resolvePinnedWasmGlue(DJVU_GLUE)).href)) as {
             default: TDjvuLibreModuleFactory;
         };
-        const wasmBytes = readFileSync(join(DJVU_WASM_DIR, 'evb-djvulibre.wasm'));
-        const module = await WebAssembly.compile(wasmBytes);
+        const {module} = loadStagedWasmFixture(DJVU_WASM);
         state.djvuEngine = createDjvuLibreEngine({
             loadEngine: async () => ({
                 factory: imported.default,
@@ -194,22 +195,19 @@ describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI 
         initializeHostResourceProfile({
             app: {
                 getGPUFeatureStatus: () =>
-                    ({}) as unknown as ReturnType<
-                        Parameters<typeof initializeHostResourceProfile>[0]['app']['getGPUFeatureStatus']
-                    >,
+                    ({}) as unknown as ReturnType<Parameters<typeof initializeHostResourceProfile>[0]['app']['getGPUFeatureStatus']>,
             },
             performanceMode: 'auto',
             availableParallelism: () => 4,
             totalmem: () => 8 * 1024 ** 3,
         });
-        hostWasmPath = ensureHostWasmBuilt(PROJECT_ROOT);
-        expect(existsSync(hostWasmPath)).toBe(true);
+        hostWasmPath = loadStagedWasmFixture('resources/wasm/evb-pdf-image-combine-host.wasm').path;
     });
 
     beforeEach(() => {
         // Point native evb-pdf-image-combine CLI to a nonexistent path and keep the host Wasm active.
         vi.stubEnv('EVB_PDF_IMAGE_COMBINE_PATH', join(workDir, 'nonexistent-evb-pdf-image-combine'));
-        vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', hostWasmPath);
+        vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', undefined);
         vi.stubEnv('EVB_PDF_IMAGE_COMBINE_ENABLE', '1');
         vi.stubEnv('EVB_PDF_ASSEMBLER_NATIVE_ENABLE', '1');
     });
@@ -339,7 +337,7 @@ describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI 
         expect(new Set(observedDpis).size).toBeGreaterThanOrEqual(2);
     });
 
-    it('host-I/O Wasm TIFF combine writes Deflate pages, labels only RGBA as unassociated alpha, and never unlinks a pre-existing stage', async () => {
+    it('host-I/O Wasm TIFF combine writes Deflate pages and labels only RGBA as unassociated alpha', async () => {
         const readIfdValues = (ifd: unknown, tag: string): number[] | undefined => {
             const value = (ifd as Record<string, unknown> | undefined)?.[tag];
             return Array.isArray(value) ? value.map(Number) : undefined;
@@ -368,21 +366,5 @@ describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI 
         expect(readTiffFrameDpi(hostIfds[0] as unknown as Parameters<typeof readTiffFrameDpi>[0])).toBe(300);
         UTIF.decodeImage(hostBytes, hostIfds[0]!);
         expect(Array.from(UTIF.toRGBA8(hostIfds[0]!).slice(0, 4))).toEqual([255, 0, 128, 128]);
-
-        // S4 regression: a pre-existing sentinel at the staged path fails cleanly with EEXIST and is never unlinked.
-        const sentinelContent = Buffer.from('SENTINEL-DO-NOT-DELETE-TIFF-TEMP');
-        const hostSentinelPath = join(workDir, 'existing-host-sentinel.tmp');
-        writeFileSync(hostSentinelPath, sentinelContent);
-        await expect(
-            runPdfImageCombineHostTiffInWorker({
-                wasmPath: hostWasmPath,
-                inputPaths: [alphaPage, rgbPage],
-                outputPath: join(workDir, 'host-eexist-out.tif'),
-                stagedOutputPath: hostSentinelPath,
-                dpi: 300,
-            }),
-        ).rejects.toThrow(/EEXIST/i);
-        expect(existsSync(hostSentinelPath)).toBe(true);
-        expect(readFileSync(hostSentinelPath).equals(sentinelContent)).toBe(true);
     });
 });

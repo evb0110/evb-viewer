@@ -170,10 +170,7 @@ describe('native placed-image lifecycle integration', () => {
             ], {
                 timeoutMs: NATIVE_LIFECYCLE_TIMEOUT_MS,
             });
-            await runDesktopQpdfWasm([
-                '--check',
-                pdfPath,
-            ], {
+            await runDesktopQpdfWasm({command: 'check', inputPath: pdfPath}, {
                 timeoutMs: NATIVE_LIFECYCLE_TIMEOUT_MS,
             });
         };

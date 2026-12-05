@@ -329,10 +329,10 @@ async function hashFile(path: string, timeoutMs: number, signal?: AbortSignal) {
     });
 }
 
-async function runQpdf(args: string[], timeoutMs: number, signal?: AbortSignal) {
+async function runQpdf(command: {command: 'check' | 'page-count'; inputPath: string}, timeoutMs: number, signal?: AbortSignal) {
     try {
         throwIfAborted(signal);
-        return await runDesktopQpdfWasm(args, {
+        return await runDesktopQpdfWasm(command, {
             commandLabel: 'qpdf(stage-exact-fixture)',
             maxStdoutBytes: 128 * 1024,
             maxStderrBytes: 128 * 1024,
@@ -340,7 +340,7 @@ async function runQpdf(args: string[], timeoutMs: number, signal?: AbortSignal) 
             ...(signal === undefined ? {} : {signal}),
         });
     } catch (error) {
-        throw new Error(`qpdf failed for ${args.at(-1) ?? '<fixture>'}`, {cause: error});
+        throw new Error(`qpdf failed for ${command.inputPath}`, {cause: error});
     }
 }
 
@@ -364,7 +364,7 @@ export async function readExactPdfFixtureIdentity(path: string, options: IExactP
     let sha256: string;
     try {
         [{stdout: pageCountOutput}, sha256] = await Promise.all([
-            runQpdf(['--show-npages', path], timeoutMs, siblingController.signal),
+            runQpdf({command: 'page-count', inputPath: path}, timeoutMs, siblingController.signal),
             hashFile(path, timeoutMs, siblingController.signal),
         ]);
     } catch (error) {
@@ -373,7 +373,7 @@ export async function readExactPdfFixtureIdentity(path: string, options: IExactP
     } finally {
         options.signal?.removeEventListener('abort', onAbort);
     }
-    await runQpdf(['--check', path], timeoutMs, options.signal);
+    await runQpdf({command: 'check', inputPath: path}, timeoutMs, options.signal);
     const pages = Number.parseInt(pageCountOutput.trim(), 10);
     if (!Number.isSafeInteger(pages) || pages <= 0) {
         throw new Error(`qpdf returned an invalid page count for ${path}: ${pageCountOutput}`);

@@ -21,6 +21,7 @@ import {
     resolveBrowserPageLanes,
 } from '@app/platform/browser-api/browserWorkerClient';
 import {PDF_IMAGE_COMBINE_WASM_PATH} from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
+import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser-api/browserPdfImageCombineHost';
 import {getErrorMessage} from '@app/utils/error';
 import {captureRendererFailure} from '@app/utils/failureReporter';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
@@ -162,7 +163,7 @@ export function canUseBrowserPdfCombineWorker() {
 function createBrowserPdfCombineWorkerClient() {
     return new BrowserWorkerClient<IPendingBrowserPdfCombineRequest>({
         idleTtlMs: BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS,
-        preloadWasmPaths: () => [PDF_IMAGE_COMBINE_WASM_PATH],
+        preloadWasmPaths: () => [PDF_IMAGE_COMBINE_WASM_PATH, PDF_IMAGE_COMBINE_HOST_WASM_PATH],
         createWorker: () => {
             try {
                 return new Worker(new URL('./browserPdfCombine.worker.ts', import.meta.url), {type: 'module'});
@@ -246,7 +247,13 @@ export async function runBrowserPdfCombineWorkerRequest<K extends TBrowserPdfCom
                             return true;
                         },
                         // A caller that aborted names its own reason; that is not a combine failure.
-                        reject: (error) => reject(signal?.aborted ? error : reportWorkerFailure(error)),
+                        reject: (error) => {
+                            // A file-backed failure can mean close itself failed. End that writer before store cleanup.
+                            if (type === 'combineImageFiles' && client.getCurrentWorker() === worker) {
+                                client.resetWorker();
+                            }
+                            reject(signal?.aborted ? error : reportWorkerFailure(error));
+                        },
                     },
                     () =>
                         reportWorkerFailure(
@@ -280,7 +287,8 @@ export function cloneCombineWorkerInput(fileName: string, data: Uint8Array): IBr
  * Combines stored images into a PDF written into the store file at `output` (`opfsFileHandle`), which the caller
  * owns and no other context opens until this settles. Inputs are read by range where they are stored, so their
  * total and the output may pass what one wasm32 request holds. `unavailable` means this browser cannot run the
- * file-backed engine and the caller combines in memory instead; canceling ends the worker, which releases the file.
+ * file-backed engine and the caller combines in memory instead. After cancellation the caller must prove
+ * that the browser released the worker's access handle before touching the file.
  */
 export async function combineBrowserImageFilesIntoStoreFile(
     inputs: IBrowserPdfCombineFileInput[],

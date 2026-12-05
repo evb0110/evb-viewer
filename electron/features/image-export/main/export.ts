@@ -1469,14 +1469,15 @@ async function usingPreparedSourcePdf<T>(pdfPath: string, options: IExportPdfOpt
     return usingExportScratch(options, 'pdfExport-scope-', async (tempDir) => {
         const subsetPdfPath = join(tempDir, 'subset.pdf');
         throwIfAborted(options.signal);
-        const qpdfArgs = [pdfPath, '--pages', pdfPath, formatPageList(normalizedPages), '--', subsetPdfPath];
-        await runQpdfCommand(qpdfArgs, {
-            scratchDirectory: tempDir,
-            timeoutMs: QPDF_TIMEOUT_MS,
-            commandLabel: 'qpdf(export-subset)',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        });
+        await runQpdfCommand(
+            {command: 'page-subset', inputPath: pdfPath, range: formatPageList(normalizedPages), outputPath: subsetPdfPath},
+            {
+                timeoutMs: QPDF_TIMEOUT_MS,
+                commandLabel: 'qpdf(export-subset)',
+                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            },
+        );
         return run(subsetPdfPath);
     });
 }

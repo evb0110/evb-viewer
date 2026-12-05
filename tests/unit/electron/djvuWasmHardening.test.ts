@@ -201,6 +201,49 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
         });
     }, DJVU_TEST_TIMEOUT_MS);
 
+    it.each(['instantiate', 'receiver'] as const)(
+        'recovers from a failed %s on a fresh instance',
+        async (failure) => {
+            const imported = (await import(pathToFileURL(resolve('public/wasm/evb-djvulibre.mjs')).href)) as {
+                default: TDjvuLibreModuleFactory;
+            };
+            const module = await WebAssembly.compile(await readFile(resolve('public/wasm/evb-djvulibre.wasm')));
+            const expected = new TypeError(`${failure} failed`);
+            let attempts = 0;
+            const factory: TDjvuLibreModuleFactory = (options) => {
+                attempts += 1;
+                if (attempts > 1) {
+                    return imported.default(options);
+                }
+                return new Promise(() => {
+                    options.instantiateWasm({}, () => {
+                        throw expected;
+                    });
+                });
+            };
+            const instance = createDjvuLibreEngine({loadEngine: async () => ({factory, module})});
+            const instantiate = vi.spyOn(WebAssembly, 'instantiate');
+            if (failure === 'instantiate') {
+                instantiate.mockRejectedValueOnce(expected);
+            } else {
+                instantiate.mockResolvedValueOnce(
+                    new WebAssembly.Instance(await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))),
+                );
+            }
+            try {
+                await expect(instance.openDocument({initBytes: photoArtBytes})).rejects.toBe(expected);
+                const document = await instance.openDocument({initBytes: photoArtBytes});
+                expect((await document.getDocInfo()).pageCount).toBe(1);
+                document.close();
+                expect(attempts).toBe(2);
+            } finally {
+                instantiate.mockRestore();
+                instance.dispose();
+            }
+        },
+        DJVU_TEST_TIMEOUT_MS,
+    );
+
     afterAll(async () => {
         engine?.dispose();
         if (tempDir) {

@@ -30,6 +30,8 @@ import {
     isRootVendorPath,
 } from './check-web-deploy-source.mjs';
 import {assertWasmArtifactsCurrent} from './ensure-wasm-artifacts.mjs';
+import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
+import {assertTransferredWasm, assertTransferredWasmOutput} from './wasm-transfer.mjs';
 import {BROWSER_WASM_PUBLIC_PATHS} from './wasm-artifacts.mjs';
 export {promoteLandingVercelOutput} from './promoteLandingVercelOutput.mjs';
 
@@ -170,10 +172,7 @@ function configureDeployManifest(sourceRoot, deployTarget) {
     writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`, 'utf8');
 }
 
-// public/wasm is built or fetched locally, not tracked, and the remote build
-// has no Rust toolchain, so a viewer upload carries the files `pnpm run build`
-// produced. assertWasmArtifactsCurrent has already checked them against the
-// native sources and the pinned downloads.
+// The remote viewer build has no Rust sources. Send the WASM inputs with the source snapshot.
 function copyBrowserWasm(projectRoot, sourceRoot) {
     for (const publicRelativePath of BROWSER_WASM_PUBLIC_PATHS) {
         mkdirSync(path.dirname(path.join(sourceRoot, publicRelativePath)), {recursive: true});
@@ -202,7 +201,12 @@ function copyTrackedDeploySource(projectRoot, sourceRoot, deployTarget) {
     }
 }
 
-export function preparePrivateDeploySource({deployTarget = 'viewer', prebuilt = false, projectRoot = defaultProjectRoot} = {}) {
+export function preparePrivateDeploySource({
+    deployTarget = 'viewer',
+    prebuilt = false,
+    projectRoot = defaultProjectRoot,
+    verifiedWasmRoot,
+} = {}) {
     if (!supportedDeployTargets.has(deployTarget)) {
         throw new Error(`Unsupported deploy target: ${deployTarget}`);
     }
@@ -218,7 +222,9 @@ export function preparePrivateDeploySource({deployTarget = 'viewer', prebuilt = 
     }
 
     assertCleanTrackedWebDeploySource(projectRoot);
-    if (deployTarget === 'viewer') {
+    if (verifiedWasmRoot) {
+        assertTransferredWasm(verifiedWasmRoot);
+    } else if (deployTarget === 'viewer') {
         assertWasmArtifactsCurrent(projectRoot);
     }
 
@@ -236,7 +242,7 @@ export function preparePrivateDeploySource({deployTarget = 'viewer', prebuilt = 
         mkdirSync(sourceRoot, {recursive: true});
         copyTrackedDeploySource(projectRoot, sourceRoot, deployTarget);
         if (deployTarget === 'viewer' && !prebuilt) {
-            copyBrowserWasm(projectRoot, sourceRoot);
+            copyBrowserWasm(verifiedWasmRoot ?? projectRoot, sourceRoot);
         }
         mkdirSync(path.join(sourceRoot, '.vercel'), {recursive: true});
         cpSync(projectJson, path.join(sourceRoot, '.vercel', 'project.json'));
@@ -710,6 +716,7 @@ export async function runPrivateVercelDeploy({
     env = process.env,
     fetchImpl,
     spawnSyncImpl = spawnSync,
+    promoteWasm,
 } = {}) {
     const {deployArgs, deployTarget, prebuilt: explicitPrebuilt} = parsePrivateDeployOptions(rawArgs);
     // A viewer deploy that reports to Sentry builds locally so its source maps
@@ -721,20 +728,36 @@ export async function runPrivateVercelDeploy({
     const prebuilt = explicitPrebuilt || reportsToSentry;
     const isProduction = deployArgs.includes('--prod');
     const appVersion = deployTarget === 'viewer' ? resolveViewerAppVersion(projectRoot) : undefined;
-    if (reportsToSentry) {
-        runViewerPrebuiltBuild({
-            appVersion,
-            env,
-            isProduction,
-            projectRoot,
-            spawnSyncImpl,
-        });
+    const verifiedWasmRoot =
+        deployTarget === 'viewer' && promoteWasm
+            ? reportsToSentry
+                ? projectRoot
+                : mkdtempSync(path.join(tmpdir(), 'evb-vercel-wasm-'))
+            : undefined;
+    let prepared;
+    try {
+        if (verifiedWasmRoot) {
+            assertCleanTrackedWebDeploySource(projectRoot);
+            await promoteWasm(projectRoot, verifiedWasmRoot);
+        }
+        if (reportsToSentry) {
+            runViewerPrebuiltBuild({
+                appVersion,
+                env: verifiedWasmRoot ? {...env, EVB_CONSUME_WASM_TRANSFER: '1'} : env,
+                isProduction,
+                projectRoot,
+                spawnSyncImpl,
+            });
+        }
+        if (verifiedWasmRoot && prebuilt) {
+            assertTransferredWasmOutput(verifiedWasmRoot, path.join(projectRoot, '.vercel/output/static'));
+        }
+        prepared = preparePrivateDeploySource({deployTarget, prebuilt, projectRoot, verifiedWasmRoot});
+    } finally {
+        if (verifiedWasmRoot && verifiedWasmRoot !== projectRoot) {
+            rmSync(verifiedWasmRoot, {recursive: true, force: true});
+        }
     }
-    const prepared = preparePrivateDeploySource({
-        deployTarget,
-        prebuilt,
-        projectRoot,
-    });
     const commandArgs = buildPrivateDeployArgs(prepared.sourceRoot, deployArgs, {
         appVersion,
         prebuilt,
@@ -855,6 +878,6 @@ if (isMain) {
         console.error('Production deploys require macOS or Linux for the inherited flock; previews support Windows.');
         process.exitCode = 1;
     } else {
-        process.exitCode = await runPrivateVercelDeploy();
+        process.exitCode = await runPrivateVercelDeploy({promoteWasm: promoteCiBrowserWasm});
     }
 }

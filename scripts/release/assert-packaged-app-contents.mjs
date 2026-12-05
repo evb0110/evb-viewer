@@ -8,6 +8,7 @@ import {
     isForbiddenPublicArtifactPath,
     shouldScanPublicArtifactContent,
 } from '../check-build-artifacts-hygiene.mjs';
+import {activePdfjsManifest, readActivePdfjsSnapshot} from '../package-pdfjs.cjs';
 import {WASM_ARTIFACTS} from '../wasm-artifacts.mjs';
 
 /** @typedef {{fileName: string}} IWorkerBundle */
@@ -128,7 +129,7 @@ export function collectEntryViolations(entries) {
     }
 
     for (const entry of entries) {
-        if (FORBIDDEN_EXACT_ENTRIES.includes(entry)) {
+        if (FORBIDDEN_EXACT_ENTRIES.includes(entry) || /^\/nuxt-output\/public\/wasm\/evb-tesseract-.*\.(?:mjs|wasm)$/u.test(entry)) {
             problems.push(`forbidden entry present: ${entry}`);
             continue;
         }
@@ -229,6 +230,8 @@ export function collectUnpackedViolations(asarPath) {
 
     const unpackedWasmDir = path.join(`${asarPath}.unpacked`, 'nuxt-output', 'public', 'wasm');
     for (const wasmFile of [
+        'evb-tesseract.mjs',
+        'evb-tesseract.wasm',
         'evb-pdf-page-ops.wasm',
         'evb-qpdf.mjs',
         'evb-qpdf.wasm',
@@ -267,6 +270,12 @@ export async function main() {
     }
 
     const failures = [];
+    const publicRoot = path.join(process.cwd(), 'public');
+    const activePdf = readActivePdfjsSnapshot(publicRoot);
+    const pdfRoot = '/nuxt-output/public/pdf';
+    const manifestEntry = `${pdfRoot}/assets.json`;
+    const snapshotEntry = `${pdfRoot}/${activePdf}`;
+    const snapshotFiles = readdirSync(path.join(publicRoot, 'pdf', activePdf), {recursive: true, encoding: 'utf8'});
     for (const asarPath of archives) {
         const entries = normalizeAsarEntries(asar.listPackage(asarPath, {isPack: false}));
         const contentProblems = [];
@@ -286,6 +295,29 @@ export async function main() {
             }
         }
         const problems = [...collectEntryViolations(entries), ...collectUnpackedViolations(asarPath), ...contentProblems];
+        const entrySet = new Set(entries);
+        if (
+            !entrySet.has(manifestEntry) ||
+            asar.extractFile(asarPath, manifestEntry.slice(1)).toString('utf8') !== activePdfjsManifest(activePdf)
+        ) {
+            problems.push('Packaged PDF.js manifest must name only the active snapshot');
+        }
+        for (const relative of snapshotFiles.filter((file) => !path.basename(file).startsWith('.'))) {
+            const required = `${snapshotEntry}/${relative.split(path.sep).join('/')}`;
+            if (!entrySet.has(required)) {
+                problems.push(`Missing active PDF.js entry: ${required}`);
+            }
+        }
+        for (const entry of entries) {
+            if (
+                entry.startsWith(`${pdfRoot}/`) &&
+                entry !== manifestEntry &&
+                entry !== snapshotEntry &&
+                !entry.startsWith(`${snapshotEntry}/`)
+            ) {
+                problems.push(`Redundant PDF.js entry: ${entry}`);
+            }
+        }
         if (problems.length > 0) {
             failures.push({
                 asarPath,

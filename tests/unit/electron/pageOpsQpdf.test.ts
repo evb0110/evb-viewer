@@ -37,16 +37,22 @@ describe.runIf(process.platform !== 'win32')('desktop qpdf WASM virtual path sea
                 operand = `source${separator}name.pdf`;
             }
             try {
-                await runQpdfCommand([operand, '--pages', operand, '1-z', '--', output], {
-                    commandLabel: 'qpdf(path-regression)',
-                    ...(scenario === 'relative' ? {cwd: directory} : {}),
-                });
+                await runQpdfCommand(
+                    {command: 'page-subset', inputPath: operand, range: '1-z', outputPath: output},
+                    {
+                        commandLabel: 'qpdf(path-regression)',
+                        ...(scenario === 'relative' ? {cwd: directory} : {}),
+                    },
+                );
                 const reopened = await PDFDocument.load(await readFile(output));
                 expect(reopened.getPageCount()).toBe(1);
-                const pages = await runDesktopQpdfWasm(['--show-pages', output]);
+                const pages = await runDesktopQpdfWasm({command: 'inspect', inspect: {kind: 'pages', inputPath: output}});
                 const content = /content:\s+(\d+) (\d+) R/u.exec(pages.stdout);
                 expect(content).not.toBeNull();
-                const stream = await runDesktopQpdfWasm([`--show-object=${content![1]},${content![2]}`, '--filtered-stream-data', output]);
+                const stream = await runDesktopQpdfWasm({
+                    command: 'inspect',
+                    inspect: {kind: 'object', inputPath: output, objectNumber: content![1]!, generation: content![2]!, stream: 'filtered'},
+                });
                 expect(stream.stdout.toUpperCase()).toContain(Buffer.from(sentinel).toString('hex').toUpperCase());
                 expect(existsSync(join(directory, 'output name.pdf'))).toBe(false);
             } finally {

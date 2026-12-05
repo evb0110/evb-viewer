@@ -437,7 +437,14 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         const scratchRoot = join(root, 'scratch');
 
         const protectedPath = join(root, 'password-protected.pdf');
-        await runDesktopQpdfWasm(['--encrypt', 'secret-user', 'secret-owner', '256', '--', CROP_FIXTURE_PATH, protectedPath]);
+        await runDesktopQpdfWasm({
+            command: 'fixture-encrypt',
+            userPassword: 'secret-user',
+            ownerPassword: 'secret-owner',
+            revision: 6,
+            inputPath: CROP_FIXTURE_PATH,
+            outputPath: protectedPath,
+        });
         const broker = createTestBroker();
         await expect(
             createPdfDerivedView({

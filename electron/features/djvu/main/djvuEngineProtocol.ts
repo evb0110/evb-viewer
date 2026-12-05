@@ -10,6 +10,7 @@ import type {
 
 export interface IDjvuEngineWorkerData {
     engineDir: string;
+    wasmModule?: WebAssembly.Module;
 }
 
 export type TDjvuNetpbmFormat = 'pbm' | 'pgm' | 'ppm';

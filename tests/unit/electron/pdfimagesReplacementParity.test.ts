@@ -15,16 +15,14 @@ import {
     loadPdfPageOpsWasmModule,
     resolvePdfPageOpsWasmPath,
 } from '@node-runtime/pdfPageOpsWasmRunner';
+import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
 import {detectSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
 import {extractPdfMrcLayers, extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
-import {
-    createPdfJobDecryptScope,
-    detectSourceDpiDetails as detectElectronSourceDpiDetails,
-    verifyPdfPageOpsRasterCapabilities,
-} from '@electron/pdf/sourceDpiDetection';
+import {createPdfJobDecryptScope, detectSourceDpiDetails as detectElectronSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
 import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
 import {resolveDesktopQpdfPath, runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {resolveHostImageCombineWasmPath} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
 import {runPdfImageCombineHostInWorker} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {resolveScanCleanupSingleWasmPath, runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
@@ -2389,7 +2387,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         try {
             const stripped = createProductEnvWithoutPopplerOracle(process.env, {shadowDirRoot: scratch});
             process.env.PATH = stripped.PATH ?? '';
-            expect(verifyPdfPageOpsRasterCapabilities(WASM_PATH!)).toBe(true);
+            await expect(assertPdfPageOpsRasterCapabilities(wasmRunner)).resolves.toBeUndefined();
         } finally {
             process.env.PATH = origPath;
         }
@@ -2671,7 +2669,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         };
         const conversionRunner: TScanCleanupRunCommand = async (command, args, opts) => {
             if (command === resolveDesktopQpdfPath()) {
-                await runDesktopQpdfWasm(args, {
+                await runNativeToolCommand(command, args, {
                     ...(opts?.signal === undefined ? {} : {signal: opts.signal}),
                     ...(opts?.timeoutMs === undefined ? {} : {timeoutMs: opts.timeoutMs}),
                 });
@@ -2869,18 +2867,25 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
 
         // 1. Empty-password encrypted revisions R2, R3, R4, R6 (and R5 if qpdf supports --force-R5):
         //    decrypt-empty-password runs AT MOST ONCE per job across multiple batches and disposes cleanly.
-        const revisionSpecs: ReadonlyArray<{label: string; qpdfArgs: string[]; expectedRev: number}> = [
-            {label: 'R2', qpdfArgs: ['--allow-weak-crypto', '--encrypt', '', 'owner', '40', '--'], expectedRev: 2},
-            {label: 'R3', qpdfArgs: ['--allow-weak-crypto', '--encrypt', '', 'owner', '128', '--use-aes=n', '--'], expectedRev: 3},
-            {label: 'R4', qpdfArgs: ['--encrypt', '', 'owner', '128', '--use-aes=y', '--'], expectedRev: 4},
-            {label: 'R5', qpdfArgs: ['--allow-weak-crypto', '--encrypt', '', 'owner', '256', '--force-R5', '--'], expectedRev: 5},
-            {label: 'R6', qpdfArgs: ['--encrypt', '', 'owner', '256', '--'], expectedRev: 6},
+        const revisionSpecs: ReadonlyArray<{label: string; expectedRev: 2 | 3 | 4 | 5 | 6}> = [
+            {label: 'R2', expectedRev: 2},
+            {label: 'R3', expectedRev: 3},
+            {label: 'R4', expectedRev: 4},
+            {label: 'R5', expectedRev: 5},
+            {label: 'R6', expectedRev: 6},
         ];
 
         for (const spec of revisionSpecs) {
             const encPath = join(scratch, `enc-empty-${spec.label}.pdf`);
             try {
-                await runDesktopQpdfWasm([...spec.qpdfArgs, plainPath, encPath]);
+                await runDesktopQpdfWasm({
+                    command: 'fixture-encrypt',
+                    userPassword: '',
+                    ownerPassword: 'owner',
+                    revision: spec.expectedRev,
+                    inputPath: plainPath,
+                    outputPath: encPath,
+                });
             } catch (qpdfError) {
                 if (spec.label === 'R5') {
                     // Skip only if the bundled qpdf build removed deprecated R5 writer support.
@@ -2948,7 +2953,14 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
 
         // 2. Required (non-empty) user password -> typed `needs-password`, incomplete inventory, never retried per page!
         const protectedPath = join(scratch, 'enc-password-required.pdf');
-        await runDesktopQpdfWasm(['--encrypt', 'user-secret', 'owner-secret', '256', '--', plainPath, protectedPath]);
+        await runDesktopQpdfWasm({
+            command: 'fixture-encrypt',
+            userPassword: 'user-secret',
+            ownerPassword: 'owner-secret',
+            revision: 6,
+            inputPath: plainPath,
+            outputPath: protectedPath,
+        });
         {
             let decryptCalls = 0;
             const scope = createPdfJobDecryptScope({
@@ -3168,7 +3180,14 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const plainPath = join(scratch, 'r1-plain.pdf');
         await writeFile(plainPath, await plainDoc.save({useObjectStreams: false}));
         const encPath = join(scratch, 'r1-enc.pdf');
-        await runDesktopQpdfWasm(['--encrypt', '', 'owner', '256', '--', plainPath, encPath]);
+        await runDesktopQpdfWasm({
+            command: 'fixture-encrypt',
+            userPassword: '',
+            ownerPassword: 'owner',
+            revision: 6,
+            inputPath: plainPath,
+            outputPath: encPath,
+        });
 
         // S3: Two concurrent encrypted reads on one scope call createDerivedView AT MOST ONCE.
         {

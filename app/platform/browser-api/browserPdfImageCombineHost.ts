@@ -405,8 +405,9 @@ export interface ICombineImageFilesOptions {
 
 /**
  * Combines `inputs` into a PDF written into the store file at `output`, which this call holds exclusively until it
- * returns. A failure leaves the file empty, and every path closes it; a worker ended mid-call (canceling, a
- * timeout) has its handle and lock released by the browser. A browser that cannot run this answers `unavailable`.
+ * returns. On failure the worker attempts to empty and close its output. The store reacquires the handle
+ * before publishing or discarding the scratch file, including when the worker is terminated mid-call.
+ * A browser that cannot run this answers `unavailable`.
  */
 export async function combineImageFilesIntoStoreFile(
     inputs: readonly IBrowserPdfCombineFileInput[],

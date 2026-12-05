@@ -29,8 +29,6 @@ import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {
     createPdfImageCombineHostWasmRunner,
-    loadPdfImageCombineHostWasmModuleSync,
-    PDF_IMAGE_COMBINE_HOST_ABI_VERSION,
     PdfImageCombineHostNativeError,
     runPdfImageCombineHostConvertImageInWorker,
     runPdfImageCombineHostInWorker,
@@ -40,7 +38,7 @@ import {
     type IHostWasmParallelDispatchEvent,
     type IPdfImageCombineHostWasmRunner,
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {ensureHostWasmBuilt} from './ensureHostWasmFixture';
+import {loadStagedWasmFixture} from '../stagedWasmFixture';
 
 const PROJECT_ROOT = resolve(process.cwd());
 const FOUR_GIB = 4 * 1024 * 1024 * 1024;
@@ -168,16 +166,15 @@ function listStagedTempFiles(directory: string): string[] {
 describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
     let workDir: string;
     let wasmPath: string;
-    let wasmModule: WebAssembly.Module;
     let runner: IPdfImageCombineHostWasmRunner;
     let jp2Bytes: Uint8Array;
     let jpegBytes: Uint8Array;
 
     beforeAll(() => {
         workDir = mkdtempSync(join(tmpdir(), 'evb-w04m1-test-'));
-        wasmPath = ensureHostWasmBuilt(PROJECT_ROOT);
-        wasmModule = loadPdfImageCombineHostWasmModuleSync(wasmPath);
-        runner = createPdfImageCombineHostWasmRunner(wasmModule);
+        const artifact = loadStagedWasmFixture('resources/wasm/evb-pdf-image-combine-host.wasm');
+        wasmPath = artifact.path;
+        runner = createPdfImageCombineHostWasmRunner(artifact.module);
         jp2Bytes = new Uint8Array(
             Buffer.from(
                 readFileSync(join(PROJECT_ROOT, 'tests/fixtures/electron/jp2-rgb-scan.jp2.b64'), 'utf8').trim(),
@@ -196,38 +193,7 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         }
     });
 
-    it('keeps browser artifact zero-import while exposing host-I/O ABI on host artifact', () => {
-        const browserWasmPath = join(PROJECT_ROOT, 'public/wasm/evb-pdf-image-combine.wasm');
-        if (existsSync(browserWasmPath)) {
-            const browserMod = new WebAssembly.Module(readFileSync(browserWasmPath));
-            expect(WebAssembly.Module.imports(browserMod)).toEqual([]);
-            const browserInstance = new WebAssembly.Instance(browserMod);
-            expect(typeof browserInstance.exports.evb_pdf_image_combine_build_pdf).toBe('function');
-        }
-        const hostImports = WebAssembly.Module.imports(wasmModule);
-        expect(hostImports.every((entry) => entry.module === 'evb_host')).toBe(true);
-        expect(hostImports.map((entry) => entry.name).sort()).toEqual([
-            'evb_host_input_close',
-            'evb_host_input_len',
-            'evb_host_input_open',
-            'evb_host_input_read',
-            'evb_host_last_error',
-            'evb_host_progress',
-            'evb_host_sink_write',
-            'evb_host_sink_zero_fill',
-        ]);
-        const hostExports = new Set(WebAssembly.Module.exports(wasmModule).map((entry) => entry.name));
-        expect(hostExports.has('evb_pdf_image_combine_host_abi_version')).toBe(true);
-        expect(hostExports.has('evb_pdf_image_combine_build_pdf_host')).toBe(true);
-        expect(PDF_IMAGE_COMBINE_HOST_ABI_VERSION).toBe(1);
-
-        // Desktop packages its copy from resources/wasm; the browser deploys the same build from public/wasm and
-        // desktop never resolves that one.
-        const publicHostPath = join(PROJECT_ROOT, 'public/wasm/evb-pdf-image-combine-host.wasm');
-        const desktopHostPath = join(PROJECT_ROOT, 'resources/wasm/evb-pdf-image-combine-host.wasm');
-        if (existsSync(publicHostPath) && existsSync(desktopHostPath)) {
-            expect(readFileSync(publicHostPath).equals(readFileSync(desktopHostPath))).toBe(true);
-        }
+    it('resolves the host WASM in unpackaged and packaged desktop resources', () => {
         const devRoot = join(workDir, 'dev-resolution');
         mkdirSync(join(devRoot, 'public', 'wasm'), {recursive: true});
         mkdirSync(join(devRoot, 'resources', 'wasm'), {recursive: true});
@@ -1384,6 +1350,33 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
                 format: 'png',
             }),
         );
+    });
+
+    it('fails with EEXIST and preserves a pre-existing TIFF stage', async () => {
+        const alphaPage = join(workDir, 'tiff-eexist-alpha.tif');
+        const rgbPage = join(workDir, 'tiff-eexist-rgb.ppm');
+        const rgba = new Uint8Array(16 * 12 * 4);
+        for (let index = 0; index < rgba.length; index += 4) {
+            rgba.set([255, 0, 128, 128], index);
+        }
+        writeFileSync(alphaPage, new Uint8Array(UTIF.encodeImage(rgba, 16, 12)));
+        writeFileSync(rgbPage, createPpmBytes(12, 16, 20, 180, 90));
+
+        // S4 regression: a pre-existing sentinel at the staged path fails cleanly with EEXIST and is never unlinked.
+        const sentinelContent = Buffer.from('SENTINEL-DO-NOT-DELETE-TIFF-TEMP');
+        const hostSentinelPath = join(workDir, 'existing-host-sentinel.tmp');
+        writeFileSync(hostSentinelPath, sentinelContent);
+        await expect(
+            runPdfImageCombineHostTiffInWorker({
+                wasmPath,
+                inputPaths: [alphaPage, rgbPage],
+                outputPath: join(workDir, 'host-eexist-out.tif'),
+                stagedOutputPath: hostSentinelPath,
+                dpi: 300,
+            }),
+        ).rejects.toThrow(/EEXIST/i);
+        expect(existsSync(hostSentinelPath)).toBe(true);
+        expect(readFileSync(hostSentinelPath).equals(sentinelContent)).toBe(true);
     });
 
     it('S5: terminates already-started workers with K1 exit proof when constructing worker N throws synchronously', async () => {

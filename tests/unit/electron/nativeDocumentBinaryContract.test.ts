@@ -183,10 +183,13 @@ describe('shipped native document binary contracts', () => {
         'keeps qpdf WASM JSON compatible with the JavaScript page contract',
         async () => {
             const fixture = resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
-            const {stdout} = await runDesktopQpdfWasm(['--json', fixture], {
-                timeoutMs: nativeToolCommandTimeoutMs,
-                commandLabel: 'qpdf(json-contract-test)',
-            });
+            const {stdout} = await runDesktopQpdfWasm(
+                {command: 'inspect', inspect: {kind: 'json', inputPath: fixture}},
+                {
+                    timeoutMs: nativeToolCommandTimeoutMs,
+                    commandLabel: 'qpdf(json-contract-test)',
+                },
+            );
             const result = JSON.parse(stdout) as {
                 pages?: unknown[];
                 qpdf?: unknown;

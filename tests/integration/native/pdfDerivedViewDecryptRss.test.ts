@@ -55,17 +55,7 @@ async function createEncryptedPdf(root: string, numStreams: number, streamBytes:
     }
 
     try {
-        await runDesktopQpdfWasm([
-            '--stream-data=preserve',
-            '--object-streams=disable',
-            '--encrypt',
-            '',
-            'owner',
-            '256',
-            '--',
-            plainPath,
-            encPath,
-        ]);
+        await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: '', ownerPassword: 'owner', revision: 6, preserveStreamData: true, disableObjectStreams: true, inputPath: plainPath, outputPath: encPath});
     } finally {
         await rm(plainPath, {force: true}).catch(() => undefined);
     }

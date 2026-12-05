@@ -1,3 +1,4 @@
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {join} from 'node:path';
 
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => {
     const runNativeToolCommand = vi.fn(
         async (
             _command: string,
-            _args: string[],
+            _args: string[] | TQpdfCommand,
             options?: {
                 cancelGroup?: string;
                 commandLabel?: string;
@@ -78,13 +79,13 @@ vi.mock('pdf-lib', () => ({PDFDocument: {load: mocks.load}}));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runNativeToolCommand}));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: (
-        args: string[],
+        command: TQpdfCommand,
         options?: {
             cancelGroup?: string;
             commandLabel?: string;
             signal?: AbortSignal;
         },
-    ) => mocks.runNativeToolCommand('/native/qpdf', args, options),
+    ) => mocks.runNativeToolCommand('/native/qpdf', command, options),
 }));
 
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: mocks.resolveNativePageOpsPath}));
@@ -119,7 +120,7 @@ describe('embedBookmarksIntoPdfFile native path', () => {
         mocks.runNativeToolCommand.mockImplementation(
             async (
                 _command: string,
-                _args: string[],
+                _args: string[] | TQpdfCommand,
                 options?: {
                     cancelGroup?: string;
                     commandLabel?: string;
@@ -154,7 +155,7 @@ describe('embedBookmarksIntoPdfFile native path', () => {
         expect(size).toBe(321);
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            ['--show-npages', '/tmp/input.pdf'],
+            {command: 'page-count', inputPath: '/tmp/input.pdf'},
             expect.objectContaining({
                 commandLabel: 'qpdf(djvu-bookmark-page-count)',
                 allowedExitCodes: [0, 3],

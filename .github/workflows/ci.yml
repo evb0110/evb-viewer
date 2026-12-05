@@ -38,6 +38,7 @@ on:
 # gates. A dispatched run selects every gated job.
 
 permissions:
+  attestations: read
   actions: read
   contents: read
   pull-requests: read
@@ -129,6 +130,12 @@ jobs:
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'build_wasm') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      attempt: ${{ steps.pack.outputs.attempt }}
 
     steps:
       - name: Checkout
@@ -143,27 +150,23 @@ jobs:
           install-dependencies: 'false'
           wasm: 'true'
 
-      # Unit, strict_build, and browser_integration shards all consume this
-      # source-checked build and its receipt instead of building WASM separately.
+      - name: Seal browser WASM transfer
+        id: pack
+        run: |
+          node scripts/run-wasm-transfer.mjs pack browser browser-wasm.tar
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Attest browser WASM transfer
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: browser-wasm.tar
+
       - name: Share browser WASM builds
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: browser-wasm
           retention-days: 1
-          path: |
-            public/wasm
-            .tmp/wasm-build-ids.json
-          include-hidden-files: true
-          if-no-files-found: error
-
-      # Desktop's copy of the file-backed image combiner (resources/wasm), the same
-      # build browser-wasm carries in public/wasm, for desktop unit and Electron builds.
-      - name: Share desktop WASM builds
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: desktop-wasm
-          retention-days: 1
-          path: resources/wasm
+          path: browser-wasm.tar
           if-no-files-found: error
 
   lint:
@@ -251,11 +254,15 @@ jobs:
         with:
           name: browser-wasm
 
-      - name: Download desktop WASM builds
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: desktop-wasm
-          path: resources/wasm
+      - name: Verify and restore browser WASM
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
       - name: Restore typecheck cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -276,6 +283,12 @@ jobs:
       - name: Typecheck
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm run typecheck
+
+      # The required gates_ok job already requires unit to pass. Run the Node
+      # WASM contracts against the upstream artifacts before building Electron.
+      - name: Staged WASM integration
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: pnpm exec vitest run --project integration-wasm
 
       - name: Build Electron bundle
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -399,11 +412,15 @@ jobs:
         with:
           name: browser-wasm
 
-      - name: Download desktop WASM builds
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: desktop-wasm
-          path: resources/wasm
+      - name: Verify and restore browser WASM
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
       # A staged tool is reused only when its build receipt matches the exact
       # source inputs, so a stale restore costs a rebuild, never a wrong binary.
@@ -496,6 +513,16 @@ jobs:
         with:
           name: browser-wasm
 
+      - name: Verify and restore browser WASM
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+
       - name: Restore Windows launcher build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -569,6 +596,16 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
+
+      - name: Verify and restore browser WASM
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
       - name: Browser integration tests
         timeout-minutes: 12

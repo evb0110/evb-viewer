@@ -101,7 +101,7 @@ async function readPdfConformanceFactsFromPath(
             ({stdout} = await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (scratchDir) => {
                 const repairedPath = join(scratchDir, 'repaired.pdf');
                 await runDesktopQpdfWasm(
-                    ['--warning-exit-0', '--preserve-unreferenced', '--stream-data=preserve', filePath, repairedPath],
+                    {command: 'conformance-repair', inputPath: filePath, outputPath: repairedPath},
                     {
                         timeoutMs: options.timeoutMs ?? PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS,
                         maxStdoutBytes: PDF_CONFORMANCE_FACTS_MAX_BYTES,

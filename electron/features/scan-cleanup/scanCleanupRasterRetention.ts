@@ -415,6 +415,8 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             },
             signal,
             async () => {
+                const detected = (await dependencies.isRasterDetectionAvailable?.()) ?? dependencies.detectRasterPages !== undefined;
+                document.lifetime.signal.throwIfAborted();
                 let pageSizeStore: IPdfPageSizeStore | null = null;
                 try {
                     pageSizeStore = await resolvePageSizeStore(document, signal);
@@ -674,7 +676,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                 };
                 document.rasterPageSourceReader = getPageRasterWithCaller;
                 const source: IScanCleanupPageRasterSource = {
-                    detected: dependencies.isRasterDetectionAvailable?.() ?? dependencies.detectRasterPages !== undefined,
+                    detected,
                     get documentDpi() {
                         return Math.max(documentDpi ?? 0, document.pageGeometryDpi ?? 0) || null;
                     },

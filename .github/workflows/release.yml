@@ -21,6 +21,7 @@ on:
         type: boolean
 
 permissions:
+  attestations: read
   contents: read
 
 env:
@@ -168,6 +169,12 @@ jobs:
     runs-on: ubuntu-26.04
     environment: release
     timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      attempt: ${{ steps.pack.outputs.attempt }}
     env:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
@@ -223,13 +230,18 @@ jobs:
         run: node scripts/upload-sentry-sourcemaps.mjs dist-electron
 
       - name: Pack shared build
+        id: pack
         shell: bash
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
         run: |
-          paths=(nuxt-output/public dist-electron public/wasm .tmp/wasm-build-ids.json)
-          if node -e "import('./scripts/wasm-artifacts.mjs').then((m) => process.exit(Array.isArray(m.WASM_ARTIFACTS) && m.WASM_ARTIFACTS.some((a) => a.desktopRelativePath) ? 0 : 1)).catch(() => process.exit(1))"; then
-            paths+=(resources/wasm)
-          fi
-          tar -cf release-shared-build.tar "${paths[@]}"
+          node --import tsx scripts/run-wasm-transfer.mjs pack release release-shared-build.tar "$TAG"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Attest shared build
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-shared-build.tar
 
       - name: Upload shared build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -282,17 +294,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           rust-targets: ${{ matrix.platform == 'win' && matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || '' }}
           needs-system-fpm: ${{ matrix.platform == 'linux' }}
-
-      - name: Fetch pinned runtime data
-        shell: bash
-        run: |
-          case "$EVB_RELEASE_TARGET_PLATFORM" in
-            mac) platform=darwin ;;
-            win) platform=win32 ;;
-            linux) platform=linux ;;
-            *) echo "Unsupported platform: $EVB_RELEASE_TARGET_PLATFORM" >&2; exit 1 ;;
-          esac
-          node --import tsx scripts/fetchRuntimeBinaries.ts --target "$platform-$EVB_RELEASE_TARGET_ARCH"
+          bundled-tessdata: 'true'
 
       - name: Set application version from release tag
         shell: bash
@@ -305,9 +307,17 @@ jobs:
         with:
           name: release-shared-build
 
-      - name: Unpack shared build
+      - name: Verify and restore shared build
         shell: bash
-        run: tar -xf release-shared-build.tar && rm release-shared-build.tar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
+          EVB_RELEASE_BUNDLED_TESSDATA: '1'
+        run: |
+          node --import tsx scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
+          rm release-shared-build.tar
+          pnpm run generate:build-artifacts
 
       - name: Build macOS PDF print dialog helper
         if: runner.os == 'macOS'
@@ -742,10 +752,9 @@ jobs:
             release/*-provenance.json
           if-no-files-found: error
 
-
   finalize:
     name: Validate assets, checksum, mirror, promote
-    needs: [gate, package]
+    needs: [gate, package, prepare_shared]
     if: ${{ always() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -763,6 +772,7 @@ jobs:
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          bundled-tessdata: ${{ hashFiles('scripts/wasm-transfer.mjs') != '' }}
       - name: Download package matrix
         if: ${{ needs.package.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -783,6 +793,20 @@ jobs:
           done < <(find artifacts -type f -print0)
           rm -rf artifacts
           mv final-assets artifacts
+      - name: Download shared Store inputs
+        if: ${{ needs.package.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: release-shared-build
+          path: artifacts
+      - name: Verify shared Store inputs before publication
+        if: ${{ needs.package.result == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
+        run: node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
       - name: Download published release assets
         if: ${{ needs.gate.outputs.public_release == 'true' }}
         env:
@@ -799,7 +823,12 @@ jobs:
         if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
           EVB_RELEASE_HAS_MAC_SIGNING: ${{ needs.gate.outputs.public_release == 'true' || (secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '') }}
-        run: node scripts/release/assert-final-release-assets.mjs artifacts "${{ needs.gate.outputs.version }}" "$EVB_RELEASE_HAS_MAC_SIGNING"
+        run: |
+          if [ -f scripts/wasm-transfer.mjs ]; then
+            test -s artifacts/release-shared-build.tar
+          fi
+          node scripts/release/assert-final-release-assets.mjs artifacts "${{ needs.gate.outputs.version }}" "$EVB_RELEASE_HAS_MAC_SIGNING"
+        shell: bash
       - name: Create or reuse draft release and upload immutable assets
         if: ${{ needs.package.result == 'success' }}
         env:

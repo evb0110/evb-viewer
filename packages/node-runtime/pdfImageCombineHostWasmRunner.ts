@@ -781,15 +781,21 @@ interface ICachedWasmDigestEntry {
     sha256: string;
 }
 
+interface ILoadedWasmModule {
+    wasmPath: string;
+    module: WebAssembly.Module;
+    sha256: string;
+}
+
 interface ICachedWasmModuleEntry {
     size: number;
     mtimeMs: number;
-    sha256: string;
-    module: WebAssembly.Module;
+    loaded: Promise<ILoadedWasmModule>;
 }
 
 const cachedHostWasmDigests = new Map<string, ICachedWasmDigestEntry>();
 const cachedHostWasmModules = new Map<string, ICachedWasmModuleEntry>();
+const compilingHostWasmModules = new Map<string, Promise<WebAssembly.Module>>();
 const cachedSharedHostRunners = new Map<string, {sha256: string; runner: IPdfImageCombineHostWasmRunner}>();
 
 export function getPdfImageCombineHostWasmIdentity(options?: IHostResolveWasmPathOptions): string | null {
@@ -816,80 +822,41 @@ export function getPdfImageCombineHostWasmIdentity(options?: IHostResolveWasmPat
     }
 }
 
-export function getCachedPdfImageCombineHostWasmModuleSync(wasmPath?: string): {
-    wasmPath: string;
-    module: WebAssembly.Module;
-    sha256: string;
-} {
+export async function getCachedPdfImageCombineHostWasmModule(wasmPath?: string): Promise<ILoadedWasmModule> {
     const resolvedPath = resolvePdfImageCombineHostWasmPath({overridePath: wasmPath});
-    const st = statSync(resolvedPath);
+    const {size, mtimeMs} = await stat(resolvedPath);
     const existing = cachedHostWasmModules.get(resolvedPath);
-    if (existing && existing.size === st.size && existing.mtimeMs === st.mtimeMs) {
-        return {
-            wasmPath: resolvedPath,
-            module: existing.module,
-            sha256: existing.sha256,
-        };
+    if (existing && existing.size === size && existing.mtimeMs === mtimeMs) {
+        return existing.loaded;
     }
-    const bytes = readFileSync(resolvedPath);
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const module = new WebAssembly.Module(bytes);
-    cachedHostWasmDigests.set(resolvedPath, {
-        size: st.size,
-        mtimeMs: st.mtimeMs,
-        sha256,
-    });
-    cachedHostWasmModules.set(resolvedPath, {
-        size: st.size,
-        mtimeMs: st.mtimeMs,
-        sha256,
-        module,
-    });
-    return {
-        wasmPath: resolvedPath,
-        module,
-        sha256,
-    };
+
+    const loaded = readFile(resolvedPath)
+        .then(async (bytes) => {
+            const sha256 = createHash('sha256').update(bytes).digest('hex');
+            // All callers compile the host variant. Share a compile even when two paths name those same bytes.
+            let compiling = compilingHostWasmModules.get(sha256);
+            if (!compiling) {
+                compiling = WebAssembly.compile(bytes).finally(() => compilingHostWasmModules.delete(sha256));
+                compilingHostWasmModules.set(sha256, compiling);
+            }
+            const module = await compiling;
+            if (cachedHostWasmModules.get(resolvedPath)?.loaded === loaded) {
+                cachedHostWasmDigests.set(resolvedPath, {size, mtimeMs, sha256});
+            }
+            return {wasmPath: resolvedPath, module, sha256};
+        })
+        .catch((error: unknown) => {
+            if (cachedHostWasmModules.get(resolvedPath)?.loaded === loaded) {
+                cachedHostWasmModules.delete(resolvedPath);
+            }
+            throw error;
+        });
+    cachedHostWasmModules.set(resolvedPath, {size, mtimeMs, loaded});
+    return loaded;
 }
 
-export async function getCachedPdfImageCombineHostWasmModule(wasmPath?: string): Promise<{
-    wasmPath: string;
-    module: WebAssembly.Module;
-    sha256: string;
-}> {
-    const resolvedPath = resolvePdfImageCombineHostWasmPath({overridePath: wasmPath});
-    const st = await stat(resolvedPath);
-    const existing = cachedHostWasmModules.get(resolvedPath);
-    if (existing && existing.size === st.size && existing.mtimeMs === st.mtimeMs) {
-        return {
-            wasmPath: resolvedPath,
-            module: existing.module,
-            sha256: existing.sha256,
-        };
-    }
-    const bytes = await readFile(resolvedPath);
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const module = new WebAssembly.Module(bytes);
-    cachedHostWasmDigests.set(resolvedPath, {
-        size: st.size,
-        mtimeMs: st.mtimeMs,
-        sha256,
-    });
-    cachedHostWasmModules.set(resolvedPath, {
-        size: st.size,
-        mtimeMs: st.mtimeMs,
-        sha256,
-        module,
-    });
-    return {
-        wasmPath: resolvedPath,
-        module,
-        sha256,
-    };
-}
-
-export function getSharedPdfImageCombineHostWasmRunner(wasmPath?: string): IPdfImageCombineHostWasmRunner {
-    const {wasmPath: resolvedPath, module, sha256} = getCachedPdfImageCombineHostWasmModuleSync(wasmPath);
+export async function getSharedPdfImageCombineHostWasmRunner(wasmPath?: string): Promise<IPdfImageCombineHostWasmRunner> {
+    const {wasmPath: resolvedPath, module, sha256} = await getCachedPdfImageCombineHostWasmModule(wasmPath);
     const existing = cachedSharedHostRunners.get(resolvedPath);
     if (existing && existing.sha256 === sha256) {
         return existing.runner;
@@ -1220,15 +1187,7 @@ function prepareConvertImagePlan(options: {
 }
 
 export async function loadPdfImageCombineHostWasmModule(wasmPath?: string): Promise<WebAssembly.Module> {
-    const resolvedPath = resolvePdfImageCombineHostWasmPath({overridePath: wasmPath});
-    const bytes = await readFile(resolvedPath);
-    return new WebAssembly.Module(bytes);
-}
-
-export function loadPdfImageCombineHostWasmModuleSync(wasmPath?: string): WebAssembly.Module {
-    const resolvedPath = resolvePdfImageCombineHostWasmPath({overridePath: wasmPath});
-    const bytes = readFileSync(resolvedPath);
-    return new WebAssembly.Module(bytes);
+    return (await getCachedPdfImageCombineHostWasmModule(wasmPath)).module;
 }
 
 /**

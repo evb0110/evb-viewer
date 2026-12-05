@@ -10,6 +10,8 @@ import * as v from 'valibot';
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {getWebDeployVendorDependencies} from './check-web-deploy-source.mjs';
 import {acquireProductionDeployLock, shouldCopyPrivateDeployPath} from './deployVercelPrivate.mjs';
+import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
+import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
 import {resolveViewerAppVersion} from './lib/release-version.mjs';
 
 interface IS3RequestOptions {
@@ -222,64 +224,6 @@ async function publicBytes(url: string) {
     return Buffer.from(await response.arrayBuffer());
 }
 
-function successfulCiRun(sha: string) {
-    const runs = v.parse(
-        v.array(
-            v.object({
-                databaseId: v.number(),
-                headSha: v.string(),
-                status: v.string(),
-                conclusion: v.nullable(v.string()),
-            }),
-        ),
-        JSON.parse(
-            command('gh', [
-                'run',
-                'list',
-                '--workflow',
-                'CI',
-                '--commit',
-                sha,
-                '--limit',
-                '20',
-                '--json',
-                'databaseId,status,conclusion,headSha',
-            ]),
-        ),
-    );
-    return runs.find((candidate) => candidate.headSha === sha && candidate.status === 'completed' && candidate.conclusion === 'success');
-}
-
-function hasBrowserWasm(runId: number) {
-    return (
-        command('gh', [
-            'api',
-            `repos/{owner}/{repo}/actions/runs/${runId}/artifacts`,
-            '--jq',
-            '.artifacts[] | select(.name == "browser-wasm" and (.expired | not)) | .name',
-        ]) !== ''
-    );
-}
-
-// A push run on a merge whose tree its pull request head already proved skips
-// the WASM build (scripts/ci/push-diff-base.sh). Under the same conditions,
-// that head's run built the same tree: the head contains the merged-into main,
-// so GitHub's synthetic merge for the pull request run equals the head.
-function mergedHeadWasmRun(sha: string) {
-    const [, base, head] = command('git', ['rev-list', '--parents', '-n', '1', sha]).split(' ');
-    const tree = (commit: string) => command('git', ['rev-parse', `${commit}^{tree}`]);
-    if (!base || !head || tree(head) !== tree(sha)) {
-        return undefined;
-    }
-    try {
-        command('git', ['merge-base', '--is-ancestor', base, head]);
-    } catch {
-        return undefined;
-    }
-    const run = successfulCiRun(head);
-    return run && hasBrowserWasm(run.databaseId) ? run : undefined;
-}
-
 async function deploy() {
     const args = process.argv.slice(2);
     if (args.includes('--help')) {
@@ -312,14 +256,6 @@ async function deploy() {
     }
     const sha = command('git', ['rev-parse', 'HEAD']);
     const version = resolveViewerAppVersion(projectRoot);
-    const run = successfulCiRun(sha);
-    if (!run) {
-        throw new Error(`HEAD ${sha} has no successful CI run. Wait for CI before deploying.`);
-    }
-    const wasmRun = hasBrowserWasm(run.databaseId) ? run : mergedHeadWasmRun(sha);
-    if (!wasmRun) {
-        throw new Error(`CI run ${run.databaseId} has no browser-wasm artifact, and no run on a merged head with the same tree has one.`);
-    }
     const releaseLock = await acquireProductionDeployLock({
         env: process.env,
         projectId: `yandex:${bucket}`,
@@ -334,7 +270,7 @@ async function deploy() {
         command('git', ['archive', '--output', archive, sha]);
         command('tar', ['-xf', archive, '-C', source]);
         await sanitizeSource(source);
-        command('gh', ['run', 'download', String(wasmRun.databaseId), '--name', 'browser-wasm', '--dir', source]);
+        const {producer} = await promoteCiBrowserWasm(projectRoot, source);
         const env: NodeJS.ProcessEnv = {
             ...pick(process.env, [
                 'PATH',
@@ -366,11 +302,12 @@ async function deploy() {
             NUXT_PUBLIC_SITE_URL: `https://${bucket}.website.yandexcloud.net`,
             NUXT_PUBLIC_ANALYTICS_ENABLED: '0',
             GITHUB_SHA: sha,
+            EVB_CONSUME_WASM_TRANSFER: '1',
             GIT_CEILING_DIRECTORIES: scratch,
             SENTRY_AUTH_TOKEN: '',
             SENTRY_BROWSER_DSN: '',
         };
-        console.log(`Building ${version} (${sha}), WASM from CI run ${wasmRun.databaseId}.`);
+        console.log(`Building ${version} (${sha}), WASM from CI run ${producer.runId}.`);
         for (const args of [
             ['install', '--frozen-lockfile', '--ignore-scripts'],
             ['exec', 'nuxi', 'prepare'],
@@ -408,6 +345,7 @@ async function deploy() {
             ),
         );
         const output = path.join(source, '.vercel/output');
+        assertTransferredWasmOutput(source, path.join(output, 'static'));
         const config = v.parse(
             v.object({routes: v.array(v.object({headers: v.optional(v.record(v.string(), v.string()))}))}),
             JSON.parse(await readFile(path.join(output, 'config.json'), 'utf8')),
@@ -568,7 +506,7 @@ async function deploy() {
                                 url,
                                 source_sha: sha,
                                 version,
-                                ci_run: run.databaseId,
+                                ci_run: Number(producer.runId),
                                 assets: assets.length,
                                 ocr_models: modelData.length,
                                 published_at: new Date().toISOString(),

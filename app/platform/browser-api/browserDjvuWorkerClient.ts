@@ -13,6 +13,7 @@ import type {IBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserD
 import {getErrorMessage} from '@app/utils/error';
 import {BROWSER_RASTER_IO_WASM_PATH} from '@app/platform/browser-api/browserRasterIoWasm';
 import {postPrecompiledWasmModules, registerPrecompiledWasmModule, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
+import {DJVU_ENGINE_WASM_PATH} from '@contracts/djvuEngine';
 import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
 
 export type {IDjvuPageSize} from '@contracts/electronApiDjvu';
@@ -111,7 +112,10 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
         // starts with it instead of fetching and compiling it again.
         const precompiled = parsePrecompiledWasmModuleMessage(event.data);
         if (precompiled !== null) {
-            if (precompiled.path === resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH)) {
+            if (
+                precompiled.path === resolveWasmUrl(DJVU_ENGINE_WASM_PATH) ||
+                precompiled.path === resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH)
+            ) {
                 registerPrecompiledWasmModule(precompiled.path, precompiled.module, precompiled.digest);
             }
             return;
@@ -181,6 +185,8 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader): I
     const terminate = () => {
         shutdown(new DOMException('DjVu worker was terminated', 'AbortError'));
     };
+
+    postPrecompiledWasmModules(worker, [DJVU_ENGINE_WASM_PATH]);
 
     return {
         worker,

@@ -43,15 +43,20 @@ describe('build-browser-extension', () => {
             'robots.txt': 'excluded',
             'pdf/assets.json': `${JSON.stringify([currentId, retainedId])}\n`,
             'pdf/pdf.worker.min.mjs': 'export const root = true;',
+            'pdf/wasm/openjpeg.wasm': 'WASM',
+            [`pdf/${currentId}/wasm/openjpeg.wasm`]: 'WASM',
+            [`pdf/${retainedId}/wasm/openjpeg.wasm`]: 'WASM',
             [`pdf/${currentId}/pdf.worker.min.mjs`]: 'export const current = true;',
             [`pdf/${retainedId}/pdf.worker.min.mjs`]: 'export const retained = true;',
         });
 
         copyWorkspaceOutput(sourceRoot, targetRoot);
 
-        expect((await readdir(path.join(targetRoot, 'pdf'))).sort()).toEqual([currentId, 'assets.json', 'pdf.worker.min.mjs']);
+        expect((await readdir(path.join(targetRoot, 'pdf'))).sort()).toEqual([currentId, 'assets.json']);
         expect(JSON.parse(await readFile(path.join(targetRoot, 'pdf/assets.json'), 'utf8'))).toEqual([currentId]);
         expect(await readdir(targetRoot)).not.toContain('robots.txt');
+        expect(await readFile(path.join(targetRoot, 'pdf', currentId, 'wasm/openjpeg.wasm'), 'utf8')).toBe('WASM');
+        expect(await readFile(path.join(sourceRoot, 'pdf/wasm/openjpeg.wasm'), 'utf8')).toBe('WASM');
     });
 
     it('rejects a workspace build without a current PDF.js snapshot', async () => {

@@ -2,6 +2,8 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {probeDesktopPageOpsRasterCapabilities} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {
     clearPdfPageOpsRasterCapabilityCacheForTests,
     detectSourceDpi,
@@ -16,6 +18,7 @@ import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from 
 const mocks = vi.hoisted(() => ({runOcrCommand: vi.fn()}));
 
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runOcrCommand}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({probeDesktopPageOpsRasterCapabilities: vi.fn()}));
 
 const tempDirs: string[] = [];
 
@@ -602,14 +605,21 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
         expect(result.documentDpi).toBe(300);
     });
 
-    it('verifies I1, I2, and I3 Wasm capabilities directly without requiring Poppler or pdfimages', async () => {
-        expect(verifyPdfPageOpsRasterCapabilities()).toBe(true);
-        expect(verifyPdfPageOpsRasterCapabilities(null)).toBe(false);
+    it('uses the PageOps worker result and declines unavailable artifacts', async () => {
+        const probe = vi.mocked(probeDesktopPageOpsRasterCapabilities);
+        probe.mockResolvedValueOnce(true).mockRejectedValueOnce(new WebAssembly.CompileError('invalid Wasm'));
+        const wasmPath = resolvePdfPageOpsWasmPath();
+        expect(wasmPath).not.toBeNull();
+        await expect(verifyPdfPageOpsRasterCapabilities()).resolves.toBe(true);
+        expect(probe).toHaveBeenNthCalledWith(1, wasmPath, await readPdfPageOpsWasmIdentity(wasmPath!));
+        await expect(verifyPdfPageOpsRasterCapabilities(null)).resolves.toBe(false);
 
         const dir = await makeTempDir();
         const bogusWasm = join(dir, 'corrupt.wasm');
         await writeFile(bogusWasm, 'not-a-wasm-module');
-        expect(verifyPdfPageOpsRasterCapabilities(bogusWasm)).toBe(false);
-        expect(verifyPdfPageOpsRasterCapabilities(join(dir, 'missing.wasm'))).toBe(false);
+        await expect(verifyPdfPageOpsRasterCapabilities(bogusWasm)).resolves.toBe(false);
+        expect(probe).toHaveBeenNthCalledWith(2, bogusWasm, await readPdfPageOpsWasmIdentity(bogusWasm));
+        await expect(verifyPdfPageOpsRasterCapabilities(join(dir, 'missing.wasm'))).resolves.toBe(false);
+        expect(probe).toHaveBeenCalledTimes(2);
     });
 });

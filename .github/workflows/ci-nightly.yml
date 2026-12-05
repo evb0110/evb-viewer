@@ -438,14 +438,14 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI environment
+        env:
+          EVB_RELEASE_BUNDLED_TESSDATA: '1'
+          EVB_BUILD_ARTIFACTS_PREPARED: '1'
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
-
-      - name: Fetch pinned runtime data
-        shell: bash
-        run: node --import tsx scripts/fetchRuntimeBinaries.ts --target win32-arm64
+          runtime-data-cache: 'false'
 
   # Each group needs a fresh image so apt downloads its full missing set.
   # The scan-cleanup job already warms pdf-poppler on this runner.

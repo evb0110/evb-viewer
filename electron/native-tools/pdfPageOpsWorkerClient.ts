@@ -28,7 +28,7 @@ import {
 } from '@electron/resources/jobBroker';
 import {createAbortError} from '@electron/utils/abort';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import {resolveUnpackedWorkerPath, runResultWorkerTask} from '@electron/utils/workerTask';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIB = 1024 * 1024;
@@ -107,6 +107,16 @@ interface IQueuedTask {
     reject: (reason: unknown) => void;
     onAbort?: () => void;
     onCancelGroup?: () => Promise<boolean>;
+}
+
+function resolveWorkerScriptPath() {
+    const fileName = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
+    const primary = resolveUnpackedWorkerPath(__dirname, fileName);
+    if (existsSync(primary) || __dirname.includes('app.asar')) {
+        return primary;
+    }
+    const devBundle = join(process.cwd(), 'dist-electron', fileName);
+    return existsSync(devBundle) ? devBundle : primary;
 }
 
 function getWorkerSessionNamespace(command: string | undefined): string | undefined {
@@ -516,16 +526,6 @@ function createPageOpsWorkerPool() {
         if (handlers.size === 0) {
             activeCancelHandlers.delete(cancelGroup);
         }
-    }
-
-    function resolveWorkerScriptPath() {
-        const fileName = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
-        const primary = resolveUnpackedWorkerPath(__dirname, fileName);
-        if (existsSync(primary) || __dirname.includes('app.asar')) {
-            return primary;
-        }
-        const devBundle = join(process.cwd(), 'dist-electron', fileName);
-        return existsSync(devBundle) ? devBundle : primary;
     }
 
     function clearTaskDeadline(task: IQueuedTask) {
@@ -1467,6 +1467,31 @@ const pageOpsWorkerPool = createPageOpsWorkerPool();
 
 export function runDesktopPageOpsWasm(wasmPath: string, args: string[], options: IRunDesktopPageOpsWasmOptions = {}) {
     return pageOpsWorkerPool.run(wasmPath, args, options);
+}
+
+/**
+ * Runs the Scan Cleanup raster witnesses against the PageOps artifact at
+ * `wasmPath` inside a one-shot PageOps worker. `identity` pins the bytes the
+ * caller selected; a replaced file rejects instead of probing other bytes.
+ * Resolves `false` when a witness fails and rejects on transport or I/O
+ * failures, including a missing built worker.
+ */
+export async function probeDesktopPageOpsRasterCapabilities(wasmPath: string, identity: string): Promise<boolean> {
+    const workerPath = resolveWorkerScriptPath();
+    const wasmModule = await loadPdfPageOpsWasmModule(wasmPath, identity);
+    return runResultWorkerTask<boolean>({
+        workerPath,
+        workerData: {
+            kind: 'page-ops-raster-capability',
+            wasmModule,
+        },
+        timeoutMs: DEFAULT_PAGE_OPS_TIMEOUT_MS,
+        invalidPayloadMessage: 'evb-pdf-page-ops worker returned an invalid raster capability payload',
+        invalidResultMessage: 'evb-pdf-page-ops worker returned an invalid raster capability result',
+        createStartupError: (message) => new Error(`evb-pdf-page-ops worker failed to start: ${message}`),
+        createWorkerExitError: (code) => new Error(`evb-pdf-page-ops worker exited unexpectedly with code ${code}`),
+        decodeResult: (data) => (typeof data === 'boolean' ? data : null),
+    });
 }
 
 export function cancelDesktopPageOpsWasmGroup(cancelGroup: string) {

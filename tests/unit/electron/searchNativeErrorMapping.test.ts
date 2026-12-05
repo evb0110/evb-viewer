@@ -1,3 +1,4 @@
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
 import {mkdtemp, readdir, readFile, readlink, rm, writeFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
@@ -221,9 +222,6 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
             stderr: '',
             exitCode: 0,
         });
-        if (command === '/fake/qpdf' && args[0] === '--show-npages') {
-            return result(`${fake.pageTexts.size}\n`);
-        }
         if (args[0] === 'ocr-text-visibility') {
             const closeIndex = args.indexOf('--close-session');
             if (closeIndex >= 0) {
@@ -292,15 +290,15 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     },
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: async (args: string[]) => {
-        if (args[0] === '--show-npages') {
+    runDesktopQpdfWasm: async (command: TQpdfCommand) => {
+        if (command.command === 'page-count') {
             return {
                 stdout: `${fake.pageTexts.size}\n`,
                 stderr: '',
                 exitCode: 0,
             };
         }
-        throw new Error(`Unexpected qpdf command in search test: ${args.join(' ')}`);
+        throw new Error(`Unexpected qpdf command in search test: ${command.command}`);
     },
 }));
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({

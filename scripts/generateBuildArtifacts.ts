@@ -21,7 +21,10 @@ export async function generateBuildArtifacts({
         ...(isVercelBuild
             ? []
             : [
-                  generateElectronBuilderResources({projectRoot: targetRoot}),
+                  generateElectronBuilderResources({
+                      projectRoot: targetRoot,
+                      bundledTessdataOnly: env.EVB_RELEASE_BUNDLED_TESSDATA === '1',
+                  }),
                   generateFirstUnsupportedAnnotationCharacter({projectRoot: targetRoot}),
                   generateReleaseTargetManifest({projectRoot: targetRoot}),
               ]),

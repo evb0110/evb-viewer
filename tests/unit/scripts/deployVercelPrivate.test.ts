@@ -10,6 +10,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from 'node:fs';
+import {createHash} from 'node:crypto';
 import {homedir, hostname, tmpdir} from 'node:os';
 import path, {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -355,7 +356,17 @@ function stampWasmFixture(projectRoot: string) {
     writeFileSync(
         path.join(projectRoot, '.tmp', 'wasm-build-ids.json'),
         `${JSON.stringify(
-            Object.fromEntries(WASM_ARTIFACTS.map((artifact) => [artifact.id, computeWasmBuildIdentity(projectRoot, artifact)])),
+            Object.fromEntries(
+                WASM_ARTIFACTS.map((artifact) => [
+                    artifact.id,
+                    {
+                        buildId: computeWasmBuildIdentity(projectRoot, artifact),
+                        sha256: createHash('sha256')
+                            .update(readFileSync(path.join(projectRoot, artifact.publicRelativePath)))
+                            .digest('hex'),
+                    },
+                ]),
+            ),
             null,
             2,
         )}\n`,

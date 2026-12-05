@@ -1,3 +1,4 @@
+import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import type * as TNodeFsPromises from 'node:fs/promises';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
 import type * as TPdfCore from '@pdf-core';
@@ -153,7 +154,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     },
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (args: string[], options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', args, options),
+    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', command, options),
 }));
 vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/mock/page-ops'}));
 vi.mock('@electron/utils/createLogger', () => ({
@@ -444,7 +445,7 @@ describe('analyzePdfConformanceFileDirect', () => {
         expect(mocks.runNativeToolCommand).toHaveBeenNthCalledWith(
             2,
             '/mock/qpdf',
-            expect.arrayContaining(['--warning-exit-0', '--preserve-unreferenced', '/tmp/corrupt-xref.pdf']),
+            {command: 'conformance-repair', inputPath: '/tmp/corrupt-xref.pdf', outputPath: expect.stringContaining('repaired.pdf')},
             expect.objectContaining({
                 commandLabel: 'qpdf(conformance-repair)',
                 brokerRun: expect.objectContaining({
@@ -508,11 +509,15 @@ describe('validatePdfFile', () => {
             errors: [],
             warnings: ['warning: repaired xref'],
         });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith('/mock/qpdf', ['--check', '/tmp/input.pdf'], {
-            timeoutMs: 30_000,
-            allowedExitCodes: [0, 3],
-            commandLabel: 'qpdf(validate-pdf)',
-        });
+        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
+            '/mock/qpdf',
+            {command: 'check', inputPath: '/tmp/input.pdf'},
+            {
+                timeoutMs: 30_000,
+                allowedExitCodes: [0, 3],
+                commandLabel: 'qpdf(validate-pdf)',
+            },
+        );
         expect(mocks.open).not.toHaveBeenCalled();
     });
 
@@ -526,7 +531,7 @@ describe('validatePdfFile', () => {
 
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/mock/qpdf',
-            ['--check', '/tmp/large.pdf'],
+            {command: 'check', inputPath: '/tmp/large.pdf'},
             expect.objectContaining({timeoutMs: 90_000}),
         );
     });
@@ -612,12 +617,20 @@ describe('validatePdfFileForOpening', () => {
             errors: [],
             warnings: [],
         });
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith('/mock/qpdf', ['--show-npages', '/tmp/large.pdf'], {
-            timeoutMs: 10_000,
-            allowedExitCodes: [0, 3],
-            commandLabel: 'qpdf(validate-pdf-opening)',
-        });
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith('/mock/qpdf', expect.arrayContaining(['--check']), expect.anything());
+        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
+            '/mock/qpdf',
+            {command: 'page-count', inputPath: '/tmp/large.pdf'},
+            {
+                timeoutMs: 10_000,
+                allowedExitCodes: [0, 3],
+                commandLabel: 'qpdf(validate-pdf-opening)',
+            },
+        );
+        expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith(
+            '/mock/qpdf',
+            expect.objectContaining({command: 'check'}),
+            expect.anything(),
+        );
     });
 
     it('rejects a zero-page PDF with a typed no-pages refusal on opening', async () => {
@@ -708,13 +721,17 @@ describe('validatePdfFileForSave', () => {
 
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/mock/qpdf',
-            ['--show-npages', '/tmp/large.pdf'],
+            {command: 'page-count', inputPath: '/tmp/large.pdf'},
             expect.objectContaining({
                 timeoutMs: 10_000,
                 commandLabel: 'qpdf(validate-pdf-structure)',
             }),
         );
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith('/mock/qpdf', expect.arrayContaining(['--check']), expect.anything());
+        expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith(
+            '/mock/qpdf',
+            expect.objectContaining({command: 'check'}),
+            expect.anything(),
+        );
     });
 });
 

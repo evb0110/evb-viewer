@@ -2158,7 +2158,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
                     ?.textContent?.includes('Edited skewed comment with real input') === true,
         );
         await page.screenshot({path: join(directory, 'reopened.png')});
-        await runDesktopQpdfWasm(['--check', sourcePath], {commandLabel: 'qpdf(e2e-draw-check)'});
+        await runDesktopQpdfWasm({command: 'check', inputPath: sourcePath}, {commandLabel: 'qpdf(e2e-draw-check)'});
         console.log(`A37 saved-byte evidence: ${directory}`);
     });
 
@@ -2439,7 +2439,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
         await saveViaWindowHandle(page);
         await waitForInkCountOnDisk(fixturePath, 1);
         const qdfPath = join(outputDirectory, 'page-exit.qdf.pdf');
-        await runDesktopQpdfWasm(['--qdf', '--object-streams=disable', fixturePath, qdfPath], {commandLabel: 'qpdf(e2e-draw-qdf)'});
+        await runDesktopQpdfWasm({command: 'qdf', inputPath: fixturePath, outputPath: qdfPath}, {commandLabel: 'qpdf(e2e-draw-qdf)'});
         const inkDictionary =
             readFileSync(qdfPath, 'latin1')
                 .split('endobj')
@@ -2567,9 +2567,9 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
         ).toBe(true);
 
         const pdftoppm = resolveExternalPdfOracle('pdftoppm');
-        await runDesktopQpdfWasm(['--check', outputPath], {commandLabel: 'qpdf(e2e-draw-arrow-check)'});
+        await runDesktopQpdfWasm({command: 'check', inputPath: outputPath}, {commandLabel: 'qpdf(e2e-draw-arrow-check)'});
         const qdfPath = join(outputDirectory, 'arrow.qdf.pdf');
-        await runDesktopQpdfWasm(['--qdf', '--object-streams=disable', outputPath, qdfPath], {commandLabel: 'qpdf(e2e-draw-arrow-qdf)'});
+        await runDesktopQpdfWasm({command: 'qdf', inputPath: outputPath, outputPath: qdfPath}, {commandLabel: 'qpdf(e2e-draw-arrow-qdf)'});
         const qdf = readFileSync(qdfPath, 'latin1');
         const lineDictionary = qdf.split('endobj')?.find((dictionary) => dictionary.includes('/ClosedArrow')) ?? '';
         expect(lineDictionary).toContain('/IC');

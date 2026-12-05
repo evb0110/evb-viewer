@@ -1,0 +1,11 @@
+{
+  "name": "@evb/wasm-runtime",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./*.ts"
+  },
+  "dependencies": {
+    "@evb/contracts": "workspace:*"
+  }
+}

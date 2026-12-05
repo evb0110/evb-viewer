@@ -40,7 +40,9 @@ const SOURCE_ROOTS = [
     join(REPO_ROOT, 'packages', 'electron-worker-bundles'),
     join(REPO_ROOT, 'packages', 'i18n-app'),
     join(REPO_ROOT, 'packages', 'i18n-core'),
+    join(REPO_ROOT, 'packages', 'node-runtime'),
     join(REPO_ROOT, 'packages', 'pdf-core'),
+    join(REPO_ROOT, 'packages', 'wasm-runtime'),
 ];
 
 interface IBundleCheck {
@@ -103,6 +105,7 @@ const MAIN_FORBIDDEN_EAGER_INPUT_SUBSTRINGS = [
     '/packages/i18n-app/messages/pt.ts',
     '/packages/i18n-app/messages/ptBr.ts',
     '/packages/i18n-app/messages/ru.ts',
+    '/packages/wasm-runtime/nativeWasmTool.ts',
 ];
 const PRELOAD_FORBIDDEN_INPUT_SUBSTRINGS = [
     '/node_modules/pdf-lib/',
@@ -116,6 +119,7 @@ const PRELOAD_FORBIDDEN_INPUT_SUBSTRINGS = [
     '/packages/contracts/pageOpsPlatformFeature.ts',
     '/packages/contracts/ocrPlatformFeature.ts',
     '/packages/contracts/scanCleanupPlatformFeature.ts',
+    '/packages/wasm-runtime/',
 ];
 
 let latestSourceMtimeMs = 0;
@@ -124,10 +128,14 @@ let mainBundleFixture: IElectronBundleMetafileFixture;
 const WORKER_BUNDLE_FILES = new Set(WORKER_BUNDLES.map((bundle) => bundle.fileName));
 const ELECTRON_FREE_WORKER_BUNDLE_FILES = new Set(
     WORKER_BUNDLES
-        // The OCR utility process and its engine threads, plus the DjVu engine worker, run outside Electron main.
+        // The OCR utility process and its engine threads, the DjVu engine worker and the Search worker run outside Electron main.
         .filter(
             (bundle) =>
-                bundle.id === 'pdf-text' || bundle.id === 'djvu-engine' || bundle.id === 'ocr-engine-host' || bundle.id === 'ocr-engine',
+                bundle.id === 'pdf-search' ||
+                bundle.id === 'pdf-text' ||
+                bundle.id === 'djvu-engine' ||
+                bundle.id === 'ocr-engine-host' ||
+                bundle.id === 'ocr-engine',
         )
         .map((bundle) => bundle.fileName),
 );

@@ -4,6 +4,7 @@ import {tmpdir} from 'os';
 import {join} from 'path';
 import {existsSync} from 'node:fs';
 import {isPathWithinRoot} from '@tests/helpers/isPathWithinRoot';
+import {probeDesktopPageOpsRasterCapabilities} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {defaultDependencies, scanCleanupPreviewLifecycle} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
 import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -37,6 +38,10 @@ import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationPr
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 
 const HOST_RAM_BYTES = 16 * 1024 * 1024 * 1024;
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@electron/native-tools/pdfPageOpsWorkerClient')>()),
+    probeDesktopPageOpsRasterCapabilities: vi.fn(),
+}));
 vi.mock('@electron/resources/hostResourceProfile', () => ({
     getHostResourceProfileSnapshot: () => ({
         logicalCpus: 8,
@@ -1810,7 +1815,10 @@ describe('scanCleanupPreviewCompositionTest', () => {
             ).resolves.toBe('preview-ok');
             expect(defaultDependencies.resolvePageOpsBinary()).toSatisfy((value) => value === null || typeof value === 'string');
             expect(defaultDependencies.getPdftoppmBinary()).toEqual(expect.any(String));
-            expect(defaultDependencies.isRasterDetectionAvailable!()).toBe(true);
+            const probe = vi.mocked(probeDesktopPageOpsRasterCapabilities);
+            probe.mockResolvedValueOnce(true);
+            await expect(defaultDependencies.isRasterDetectionAvailable!()).resolves.toBe(true);
+            expect(probe).toHaveBeenCalledWith(defaultDependencies.resolvePageOpsBinary(), expect.any(String));
             await expect(readFile(sourcePath, 'utf8')).resolves.toBe('fixture');
         } finally {
             await rm(scratch, {
@@ -2186,6 +2194,23 @@ describe('scanCleanupPreviewCompositionTest', () => {
             await service.dispose();
         }
         expect(observedProbeLeases.length).toBeGreaterThan(0);
+    });
+
+    it('reports raster detection unavailable when the asynchronous capability check resolves false', async () => {
+        const {scanCleanupRasterRetention} = await import('@electron/features/scan-cleanup/scanCleanupRasterRetention');
+        const {dir, deps} = await createScanCleanupPreviewTestContext(dirs);
+        const capability = Promise.withResolvers<boolean>();
+        deps.isRasterDetectionAvailable = () => capability.promise;
+        const retention = scanCleanupRasterRetention(deps);
+        const doc = await retention.openDocument({sourcePdfPath: join(dir, 'source.pdf'), documentRevision: 'rev-1'});
+        try {
+            const source = retention.rasterPageSource(doc, new AbortController().signal);
+            capability.resolve(false);
+            await expect(source).resolves.toMatchObject({detected: false});
+        } finally {
+            await retention.release(doc);
+            await retention.dispose();
+        }
     });
 
     it('serves both a sibling preview and an immediate replacement cleanly when the starting preview cancels during sourceDpi', async () => {

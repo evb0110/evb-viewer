@@ -103,8 +103,9 @@ describe('browserStorePort typed worker RPC', () => {
                 case 'flush':
                     return {result: undefined};
                 case 'close':
-                    return {result: undefined};
                 case 'copyIn':
+                case 'copyPrefix':
+                case 'finishCombineScratch':
                     return {result: undefined};
                 case 'remove':
                     return {error: {name: 'QuotaExceededError', message: 'disk full'}};
@@ -122,6 +123,8 @@ describe('browserStorePort typed worker RPC', () => {
         expect(await port.witnessBlob(new Blob([payload]))).toBe('content-v2:blob');
         expect(await port.copyIn('from', 'to')).toBeUndefined();
         expect(await port.copy('from', 'to')).toBeUndefined();
+        expect(await port.copyPrefix!('from', 'to', 3)).toBeUndefined();
+        expect(await port.finishCombineScratch('scratch', 'to')).toBeUndefined();
 
         const file = await port.open('documents/a/r1.pdf');
         expect(await file.size()).toBe(3);
@@ -150,6 +153,8 @@ describe('browserStorePort typed worker RPC', () => {
             'witnessBlob',
             'copyIn',
             'copyIn',
+            'copyPrefix',
+            'finishCombineScratch',
             'open',
             'size',
             'readAt',

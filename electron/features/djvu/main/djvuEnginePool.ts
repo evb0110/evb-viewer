@@ -1,4 +1,5 @@
 import {existsSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
@@ -20,7 +21,7 @@ import {
     type IJobResourceVector,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
@@ -156,6 +157,7 @@ class DjvuEnginePool {
     private readonly registeredReclaimBrokers = new WeakSet<NonNullable<ReturnType<typeof getConfiguredMainJobBroker>>>();
     private readonly unregisterReclaimers: Array<() => void> = [];
     private readonly pageSizeCache = new Map<string, Map<number, IDjvuPageDimensions>>();
+    private engineStartup: Promise<IDjvuEngineWorkerData> | null = null;
     private nextId = 1;
     private largeRenderActive = false;
     private closed = false;
@@ -362,12 +364,37 @@ class DjvuEnginePool {
         return null;
     }
 
-    private spawnWorker(): IDjvuPoolWorker {
+    private getEngineStartup(): Promise<IDjvuEngineWorkerData> {
+        if (!this.engineStartup) {
+            const engineDir = resolveDjvuEngineDir();
+            const startup = readFile(join(engineDir, 'evb-djvulibre.wasm'))
+                .then((bytes) => WebAssembly.compile(bytes))
+                .then((wasmModule): IDjvuEngineWorkerData => ({engineDir, wasmModule}))
+                .catch((): IDjvuEngineWorkerData => {
+                    if (this.engineStartup === startup) {
+                        this.engineStartup = null;
+                    }
+                    return {engineDir};
+                });
+            this.engineStartup = startup;
+        }
+        return this.engineStartup;
+    }
+
+    private spawnWorker(workerData: IDjvuEngineWorkerData): IDjvuPoolWorker {
         const workerPath = resolveDjvuEngineWorkerPath();
-        const worker = new Worker(workerPath, {
-            workerData: {engineDir: resolveDjvuEngineDir()} satisfies IDjvuEngineWorkerData,
-            resourceLimits: WORKER_RESOURCE_LIMITS,
-        });
+        let worker: Worker;
+        try {
+            worker = new Worker(workerPath, {workerData, resourceLimits: WORKER_RESOURCE_LIMITS});
+        } catch (error) {
+            if (!workerData.wasmModule || !(error instanceof Error) || error.name !== 'DataCloneError') {
+                throw error;
+            }
+            worker = new Worker(workerPath, {
+                workerData: {engineDir: workerData.engineDir},
+                resourceLimits: WORKER_RESOURCE_LIMITS,
+            });
+        }
         const exitDeferred = Promise.withResolvers<boolean>();
         const entry: IDjvuPoolWorker = {
             worker,
@@ -397,6 +424,7 @@ class DjvuEnginePool {
     }
 
     private async acquire(signal?: AbortSignal, serializeLargeRender = false): Promise<IDjvuPoolWorker> {
+        let startup: IDjvuEngineWorkerData | undefined;
         for (;;) {
             if (signal?.aborted) {
                 throw abortErrorFromSignal(signal);
@@ -415,7 +443,11 @@ class DjvuEnginePool {
                     return idle;
                 }
                 if (this.workers.size < getPoolSize()) {
-                    const spawned = this.spawnWorker();
+                    if (startup === undefined) {
+                        startup = await raceWithAbortSignal(this.getEngineStartup(), signal);
+                        continue;
+                    }
+                    const spawned = this.spawnWorker(startup);
                     if (serializeLargeRender) {
                         this.largeRenderActive = true;
                     }
@@ -448,7 +480,17 @@ class DjvuEnginePool {
     ): Promise<TDjvuEngineResultMap[TType]> {
         const {signal, timeoutMs = ENGINE_TASK_TIMEOUT_MS, onTerminationProof, serializeLargeRender = false} = options;
         const scratchProofSink = captureManagedScratchTerminationProofSink();
-        const entry = await this.acquire(signal, serializeLargeRender);
+        const started = performance.now();
+        const deadline = new AbortController();
+        const acquisitionTimer = setTimeout(() => deadline.abort(new Error('DjVuLibre engine timed out')), timeoutMs);
+        acquisitionTimer.unref();
+        let entry: IDjvuPoolWorker;
+        try {
+            entry = await this.acquire(signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal, serializeLargeRender);
+        } finally {
+            clearTimeout(acquisitionTimer);
+        }
+        const remainingMs = Math.max(0, timeoutMs - (performance.now() - started));
         let holdsLargeRender = serializeLargeRender;
         const releaseLargeRender = () => {
             if (!holdsLargeRender) {
@@ -607,7 +649,7 @@ class DjvuEnginePool {
             };
             const timer = setTimeout(() => {
                 failAfterExit(new Error('DjVuLibre engine timed out'));
-            }, timeoutMs);
+            }, remainingMs);
             timer.unref();
 
             worker.on('message', onMessage);

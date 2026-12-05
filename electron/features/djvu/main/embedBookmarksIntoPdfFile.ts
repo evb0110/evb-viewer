@@ -65,14 +65,17 @@ function createNativeModifiedAt() {
 }
 
 async function getBookmarkInputPdfPageCount(inputPdfPath: string, options: IBookmarkNativeCommandOptions = {}) {
-    const result = await runDesktopQpdfWasm(['--show-npages', inputPdfPath], {
-        timeoutMs: QPDF_DJVU_BOOKMARK_PAGE_COUNT_TIMEOUT_MS,
-        allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
-        commandLabel: 'qpdf(djvu-bookmark-page-count)',
-        ...(options.signal ? {signal: options.signal} : {}),
-        ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        ...(options.brokerRun ? {onTerminationProof: options.brokerRun.onTerminationProof} : {}),
-    });
+    const result = await runDesktopQpdfWasm(
+        {command: 'page-count', inputPath: inputPdfPath},
+        {
+            timeoutMs: QPDF_DJVU_BOOKMARK_PAGE_COUNT_TIMEOUT_MS,
+            allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
+            commandLabel: 'qpdf(djvu-bookmark-page-count)',
+            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            ...(options.brokerRun ? {onTerminationProof: options.brokerRun.onTerminationProof} : {}),
+        },
+    );
     const pageCount = Number.parseInt(result.stdout.trim(), 10);
     if (!Number.isSafeInteger(pageCount) || pageCount < 1) {
         throw new Error('Failed to read PDF page count for DjVu bookmarks');

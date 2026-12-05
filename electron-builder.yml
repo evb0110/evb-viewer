@@ -32,6 +32,7 @@ asarUnpack:
   # External Pi CLI loads EVB's MCP bridge extension directly from the filesystem.
   - scripts/evb-pi-mcp-extension.mjs
 npmRebuild: false
+beforePack: ./scripts/package-pdfjs.cjs
 afterPack: ./scripts/afterPack.cjs
 afterSign: ./scripts/afterSign.cjs
 
@@ -54,6 +55,11 @@ files:
   - "!dist-electron/**/*.meta.json"
   # Desktop packages its copy of the file-backed image combiner from resources/wasm.
   - "!nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm"
+  # Desktop OCR uses the unpacked canonical engine. The beforePack hook
+  # selects the active PDF.js snapshot separately from the hosted tree.
+  - "!nuxt-output/public/wasm/evb-tesseract-*.mjs"
+  - "!nuxt-output/public/wasm/evb-tesseract-*.wasm"
+  - '!nuxt-output/public/pdf/**'
   # Web-only marketing/SEO surface — unreachable from the desktop shell.
   - "!nuxt-output/public/evb-viewer-seo.png"
   - "!nuxt-output/public/evb-viewer-preview-cropped.png"

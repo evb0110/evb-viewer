@@ -283,26 +283,43 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
     let limitDiagnostic: string | null = null;
     let instance: IQpdfModule;
     try {
-        instance = await engine.factory({
-            instantiateWasm(imports, receive) {
-                void WebAssembly.instantiate(engine.module, imports).then((created) => receive(created, engine.module));
-                return {};
-            },
-            thisProgram: 'qpdf',
-            print: (line) => {
-                log.stdout = appendBounded(log.stdout, line);
-            },
-            printErr: (line) => {
-                // Read before the bound, so earlier warnings cannot hide a limit qpdf skipped a stream for.
-                if (
-                    limitDiagnostic === null &&
-                    (BROWSER_QPDF_STREAM_LIMIT_PATTERN.test(line) || BROWSER_QPDF_MEMORY_LIMIT_PATTERN.test(line))
-                ) {
-                    limitDiagnostic = line.trim();
-                }
-                log.stderr = appendBounded(log.stderr, line);
-            },
+        let rejectInstantiate!: (reason: unknown) => void;
+        const instantiateFailed = new Promise<never>((_resolve, reject) => {
+            rejectInstantiate = reject;
         });
+        // Both promises are observed before the factory's first continuation, so
+        // a failed instantiation settles the request at once instead of leaving
+        // the factory pending until the client's timeout.
+        instance = await Promise.race([
+            Promise.resolve().then(() =>
+                engine.factory({
+                    instantiateWasm(imports, receive) {
+                        void Promise.resolve()
+                            .then(() => WebAssembly.instantiate(engine.module, imports))
+                            .then((created) => {
+                                receive(created, engine.module);
+                            })
+                            .catch(rejectInstantiate);
+                        return {};
+                    },
+                    thisProgram: 'qpdf',
+                    print: (line) => {
+                        log.stdout = appendBounded(log.stdout, line);
+                    },
+                    printErr: (line) => {
+                        // Read before the bound, so earlier warnings cannot hide a limit qpdf skipped a stream for.
+                        if (
+                            limitDiagnostic === null &&
+                            (BROWSER_QPDF_STREAM_LIMIT_PATTERN.test(line) || BROWSER_QPDF_MEMORY_LIMIT_PATTERN.test(line))
+                        ) {
+                            limitDiagnostic = line.trim();
+                        }
+                        log.stderr = appendBounded(log.stderr, line);
+                    },
+                }),
+            ),
+            instantiateFailed,
+        ]);
     } catch (error) {
         throw new EngineUnavailableError(getErrorMessage(error));
     }

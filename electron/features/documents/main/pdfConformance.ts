@@ -2,8 +2,6 @@ import {stat} from 'fs/promises';
 import type {IPdfConformanceProfile, IPdfValidationResult} from '@contracts/pdfConformance';
 import {
     extractQpdfWarnings,
-    getQpdfCheckArgs,
-    getQpdfPageCountArgs,
     parseQpdfPageCount,
     QPDF_SUCCESS_EXIT_CODES,
     resolveQpdfValidationTimeoutMs,
@@ -136,13 +134,16 @@ export async function validatePdfFile(filePath: string, options: IPdfConformance
     const fileStat = await tryStatPdfFile(filePath);
     const validationTimeoutMs = resolveQpdfValidationTimeoutMs(fileStat?.size);
     try {
-        const result = await runDesktopQpdfWasm(getQpdfCheckArgs(filePath), {
-            timeoutMs: validationTimeoutMs,
-            allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
-            commandLabel: QPDF_VALIDATE_COMMAND_LABEL,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        });
+        const result = await runDesktopQpdfWasm(
+            {command: 'check', inputPath: filePath},
+            {
+                timeoutMs: validationTimeoutMs,
+                allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
+                commandLabel: QPDF_VALIDATE_COMMAND_LABEL,
+                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            },
+        );
 
         return {
             isValid: true,
@@ -176,13 +177,16 @@ async function validatePdfFileWithPageCount(
     options: IPdfConformancePathAnalysisOptions = {},
 ): Promise<IPdfValidationResult> {
     try {
-        const result = await runDesktopQpdfWasm(getQpdfPageCountArgs(filePath), {
-            timeoutMs: QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
-            allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
-            commandLabel,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        });
+        const result = await runDesktopQpdfWasm(
+            {command: 'page-count', inputPath: filePath},
+            {
+                timeoutMs: QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
+                allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
+                commandLabel,
+                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            },
+        );
         const pageCount = parseQpdfPageCount(result.stdout);
         if (pageCount === 0) {
             if (commandLabel === QPDF_OPENING_VALIDATE_COMMAND_LABEL) {

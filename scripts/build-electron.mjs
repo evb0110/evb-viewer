@@ -1,3 +1,4 @@
+import {statSync} from 'node:fs';
 import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
@@ -204,7 +205,37 @@ const buildMetadataDefine = {
 const mainSentryDefine = {
     ...buildMetadataDefine,
     __EVB_SENTRY_DSN__: JSON.stringify(buildEnv.SENTRY_DESKTOP_DSN?.trim() ?? ''),
+    __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__: JSON.stringify(qualifyStagedPageOpsRaster()),
 };
+
+// Packaged Scan Cleanup trusts the default PageOps artifact only when its exact
+// bytes passed the raster witnesses here. A bundle-only build without a staged
+// artifact ships unqualified and probes the artifact in a worker at runtime.
+function qualifyStagedPageOpsRaster() {
+    const stagedPath = resolve(REPO_ROOT, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
+    try {
+        statSync(stagedPath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return null;
+        }
+        throw error;
+    }
+    const output = execFileSync(
+        process.execPath,
+        ['--import', 'tsx', resolve(REPO_ROOT, 'scripts', 'qualifyPdfPageOpsRaster.ts'), stagedPath],
+        {
+            cwd: REPO_ROOT,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'inherit'],
+        },
+    );
+    const {sha256} = JSON.parse(output);
+    if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(sha256)) {
+        throw new Error(`PageOps raster qualification printed an invalid digest: ${output.trim()}`);
+    }
+    return sha256;
+}
 const preloadSplitPlugins = await createPreloadSplitPlugins();
 const initialBundleOptions = {
     sourcemap: emitSourceMaps ? 'external' : false,
@@ -274,6 +305,7 @@ await Promise.all(
             minify: true,
             keepNames: true,
             platform: 'node',
+            tsconfig: 'tsconfig.base.json',
             ...build,
         });
         if (metafileOutput && result.metafile) {

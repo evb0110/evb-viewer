@@ -1746,7 +1746,7 @@ console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().m
 
             // 5. Encrypted PDF with empty user password extracts cleanly.
             const encryptedPdfPath = join(tempDir, 'encrypted-empty-user-pass.pdf');
-            await runDesktopQpdfWasm(['--encrypt', '', 'owner-secret', '256', '--', plainPdfPath, encryptedPdfPath]);
+            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: '', ownerPassword: 'owner-secret', revision: 6, inputPath: plainPdfPath, outputPath: encryptedPdfPath});
             const encryptedPages = await readPdfPageTexts(encryptedPdfPath, [1, 40]);
             expect(encryptedPages.map((p) => p.pageNumber)).toEqual([1, 40]);
             expect(encryptedPages[0]!.text).toContain('PAGE_MARKER_01');

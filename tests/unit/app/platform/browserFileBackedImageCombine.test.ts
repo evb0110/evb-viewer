@@ -4,7 +4,7 @@ import {BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES} from '@contracts/browserPdfCombin
 
 const GiB = 1024 ** 3;
 
-/** A store whose documents are OPFS files: a rewrite hands the writer the revision file's store path. */
+/** A store whose documents are OPFS files: a combine rewrite hands the writer a scratch path. */
 const storeMock = vi.hoisted(() => {
     const sizes = new Map<string, number>();
     return {
@@ -23,9 +23,11 @@ const storeMock = vi.hoisted(() => {
                 ref: string,
                 _token: null,
                 write: (source: Blob, output: string | null) => Promise<Uint8Array | undefined>,
-                _options: {imported?: boolean},
+                options: {imported?: boolean; combineScratch?: boolean},
             ) => {
-                await write(new Blob([]), storeMock.opfs ? `docs/${ref.split('/').at(-2)}/r1.pdf` : null);
+                const id = ref.split('/').at(-2);
+                const path = options.combineScratch ? `combine-scratch/${id}` : `docs/${id}/r1.pdf`;
+                await write(new Blob([]), storeMock.opfs ? path : null);
             },
         ),
         remove: vi.fn(async () => {}),
@@ -63,7 +65,7 @@ describe('browser image combine into a stored document', () => {
         combineMock.fileBacked.mockResolvedValue({status: 'written', outputLength: 4096, pageCount: 3, wasmMemoryBytes: 1});
     });
 
-    it('writes images past the in-memory request ceiling straight into the document file, with page progress', async () => {
+    it('writes images past the in-memory request ceiling to store scratch, with page progress', async () => {
         storeMock.sizes.set('browser://documents/a/scan-1.jpg', 1.2 * GiB);
         storeMock.sizes.set('browser://documents/b/scan-2.tif', 1.2 * GiB);
         combineMock.fileBacked.mockImplementation(async (_inputs, _output, options: {onProgress: (done: number, of: number) => void}) => {
@@ -85,9 +87,12 @@ describe('browser image combine into a stored document', () => {
             {fileName: 'scan-1.jpg', blob: expect.any(Blob)},
             {fileName: 'scan-2.tif', blob: expect.any(Blob)},
         ]);
-        expect(combineMock.fileBacked.mock.calls[0]![1]).toBe('docs/created-1/r1.pdf');
+        expect(combineMock.fileBacked.mock.calls[0]![1]).toBe('combine-scratch/created-1');
         // The write names the new document's own revision, which a working copy requires.
-        expect(storeMock.rewrite).toHaveBeenCalledWith(ref, `token-of-${ref}`, expect.any(Function), {imported: true});
+        expect(storeMock.rewrite).toHaveBeenCalledWith(ref, `token-of-${ref}`, expect.any(Function), {
+            imported: true,
+            combineScratch: true,
+        });
         expect(storeMock.read).not.toHaveBeenCalled();
         expect(combineMock.inMemory).not.toHaveBeenCalled();
         expect(storeMock.remove).not.toHaveBeenCalled();
