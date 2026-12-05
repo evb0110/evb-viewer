@@ -54,8 +54,6 @@ function readJsonResponse(output: Uint8Array): unknown {
 export async function runBrowserDecryptFileWasm(
     tool: IPdfPageOpsWasmExports,
     payload: IBrowserPageOpsWorkerRequestMap['decrypt'],
-    skipHighWaterRelease: boolean,
-    onFinish: (tool: IPdfPageOpsWasmExports) => void,
 ): Promise<IBrowserPageOpsWorkerResultMap['decrypt'] | IBrowserPageOpsWasmFailure> {
     let sink = new Uint8Array(0);
     let sinkLength = 0;
@@ -109,7 +107,6 @@ export async function runBrowserDecryptFileWasm(
                           },
                       }
                     : {}),
-                ...(skipHighWaterRelease ? {skipHighWaterRelease: true} : {}),
             }),
         );
         if (called.status === 'failed') {
@@ -132,6 +129,5 @@ export async function runBrowserDecryptFileWasm(
             : createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
     } finally {
         request.fill(0, FILE_REQUEST_HEADER.bytes);
-        onFinish(tool);
     }
 }

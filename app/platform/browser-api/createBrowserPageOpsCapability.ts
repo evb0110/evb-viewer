@@ -35,7 +35,6 @@ import {ensurePdfExtension} from '@app/platform/browser-api/browserFileName';
 import {
     BrowserPageOpsWorkerUnavailableError,
     canUseBrowserPageOpsWorker,
-    evictBrowserPageOpsDocumentCache,
     runBrowserPageOpsWorkerRequest,
 } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
@@ -406,7 +405,6 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 return result.data;
             },
         );
-        evictBrowserPageOpsDocumentCache(`${operation.workingCopyPath}\u0000`);
         browserScanCleanupRasterCache.invalidateByRef(operation.workingCopyPath);
         await options.clearSearchCaches();
         return pageCount;
@@ -510,7 +508,6 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 await browserDocumentStore.discardAppend(operation.workingCopyPath, lease).catch(() => undefined);
                 throw error;
             }
-            evictBrowserPageOpsDocumentCache(`${operation.workingCopyPath}\u0000`);
             browserScanCleanupRasterCache.invalidateByRef(operation.workingCopyPath);
             await options.clearSearchCaches();
             return {

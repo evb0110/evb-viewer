@@ -221,6 +221,92 @@ async function summarizePdf(data: Uint8Array): Promise<IPdfPageSummary[]> {
     });
 }
 
+interface IRangeReadLog {
+    /** Every `slice()` the engine's host took, as absolute byte ranges of the whole Blob. */
+    slices: Array<{start: number; end: number}>;
+    wholeReads: number;
+}
+
+/**
+ * A Blob read only by range, as `FileReaderSync` reads a slice of one in a worker: whole reads are refused and
+ * counted, and every slice is logged. `readAt` supplies the bytes, so a multi-GiB document can be synthesized.
+ */
+class RangeBlob extends Blob {
+    public constructor(
+        private readonly length: number,
+        private readonly readAt: (start: number, end: number) => Uint8Array,
+        public readonly log: IRangeReadLog = {slices: [], wholeReads: 0},
+        private readonly offset = 0,
+    ) {
+        super([]);
+    }
+
+    public override get size() {
+        return this.length;
+    }
+
+    public override slice(start = 0, end = this.length) {
+        const from = Math.max(0, Math.min(this.length, start));
+        const to = Math.max(from, Math.min(this.length, end));
+        this.log.slices.push({start: this.offset + from, end: this.offset + to});
+        return new RangeBlob(to - from, this.readAt, this.log, this.offset + from);
+    }
+
+    public read(): ArrayBuffer {
+        return toArrayBuffer(this.readAt(this.offset, this.offset + this.length));
+    }
+
+    public override arrayBuffer(): Promise<ArrayBuffer> {
+        this.log.wholeReads += 1;
+        return Promise.reject(new Error('A range-backed scan raster must never read its document whole'));
+    }
+}
+
+function rangeBlob(bytes: Uint8Array) {
+    return new RangeBlob(bytes.byteLength, (start, end) => bytes.slice(start, end));
+}
+
+/** Lends the engine `FileReaderSync`, which only a worker has; it reads `RangeBlob` slices. */
+function stubFileReaderSync() {
+    vi.stubGlobal(
+        'FileReaderSync',
+        class {
+            public readAsArrayBuffer(blob: Blob) {
+                if (!(blob instanceof RangeBlob)) {
+                    throw new TypeError('Expected a RangeBlob slice');
+                }
+                return blob.read();
+            }
+        },
+    );
+}
+
+/** Loads the engine with a worker's range reader, as `browserPageOps.worker` runs it. */
+async function loadRangeWasmRunner() {
+    const wasm = await loadWasmRunner();
+    stubFileReaderSync();
+    return wasm;
+}
+
+/** The report `renderScanCleanupRasterFile` gives an exact page of this P6 PPM, whose header names its size. */
+function renderedReportOf(ppm: Uint8Array, compatibility: 'exact' | 'near' = 'exact') {
+    const header = /^P6\n(\d+) (\d+)\n255\n/u.exec(new TextDecoder().decode(ppm.subarray(0, 32)))!;
+    return {
+        status: 'rendered',
+        format: 'ppm',
+        width: Number(header[1]),
+        height: Number(header[2]),
+        compatibility,
+        byteLength: ppm.byteLength,
+    };
+}
+
+/** An exact 1x1 P6 raster, as the engine frames it, for fake workers to answer with. */
+function framedP6Pixel() {
+    const data = new Uint8Array([...new TextEncoder().encode('P6\n1 1\n255\n'), 1, 2, 3]);
+    return {data, report: renderedReportOf(data)};
+}
+
 async function stubSuccessfulWasmFetch() {
     vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
@@ -1358,10 +1444,7 @@ describe('browser page-ops WASM fast path', () => {
             workerB.reply(closeBReq.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
 
             // Complete the unrelated op on Worker A -> closeSession must now dispatch to Worker A too.
-            workerA.reply(unrelatedReq.id!, 'renderScanCleanupRaster', {
-                data: new Uint8Array([1, 2, 3]),
-                report: {width: 1, height: 1, compatibility: 'exact'},
-            });
+            workerA.reply(unrelatedReq.id!, 'renderScanCleanupRaster', framedP6Pixel());
             await unrelatedPromise;
 
             await vi.waitFor(() => expect(workerA.calls).toHaveLength(3));
@@ -1430,6 +1513,27 @@ describe('browser page-ops WASM fast path', () => {
             secondHolder.reply(secondHolder.calls.at(-1)!.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
             await close78Promise;
             expect(FakeMultiHolderWorker.instances).toHaveLength(workerCountBeforeClose);
+
+            // 6. A raster that names a session records its worker as a holder, so the session's close reaches it.
+            const render79 = runBrowserPageOpsWorkerRequest('renderScanCleanupRaster', {
+                source: blob,
+                sessionId: 79,
+                request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 100_000},
+            });
+            const lastCallOf79 = (worker: FakeMultiHolderWorker) =>
+                worker.calls.at(-1)?.type === 'renderScanCleanupRaster' && worker.calls.at(-1)?.payload?.sessionId === 79;
+            await vi.waitFor(() => expect(FakeMultiHolderWorker.instances.some(lastCallOf79)).toBe(true));
+            const renderHolder = FakeMultiHolderWorker.instances.find(lastCallOf79)!;
+            renderHolder.reply(renderHolder.calls.at(-1)!.id!, 'renderScanCleanupRaster', framedP6Pixel());
+            await render79;
+            const close79Promise = runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {data: new Uint8Array(0), pages: [], closeSession: 79},
+                {dedicated: true, requireWorker: true},
+            );
+            await vi.waitFor(() => expect(renderHolder.calls.at(-1)?.payload?.closeSession).toBe(79));
+            renderHolder.reply(renderHolder.calls.at(-1)!.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
+            await close79Promise;
         } finally {
             fakeWindow.dispatchEvent(new Event('pagehide'));
             vi.unstubAllGlobals();
@@ -1479,14 +1583,14 @@ describe('browser page-ops WASM fast path', () => {
                 renderBox: 'cropBox',
             },
         ],
-    ] as const)('rasterizes the %s scan page with the RGB bytes pdftoppm wrote for it', async (vector, request) => {
+    ] as const)('rasterizes the %s scan page by range into the P6 PPM pdftoppm wrote for it', async (vector, request) => {
         const fixture = join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster', vector);
         const expected = new Uint8Array(await readFile(join(fixture, 'expected.ppm')));
-        const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/u.exec(new TextDecoder().decode(expected.subarray(0, 32)))!;
-        const wasm = await loadWasmRunner();
+        const wasm = await loadRangeWasmRunner();
+        const source = rangeBlob(new Uint8Array(await readFile(join(fixture, 'input.pdf'))));
 
         const rendered = await wasm.run('renderScanCleanupRaster', {
-            data: new Uint8Array(await readFile(join(fixture, 'input.pdf'))),
+            source,
             request: {
                 pageNumber: 1,
                 maxPixels: 1_000_000,
@@ -1494,15 +1598,12 @@ describe('browser page-ops WASM fast path', () => {
             },
         });
 
-        if (rendered === null || 'status' in rendered) {
-            throw new Error('raster failed');
+        if (isBrowserPageOpsWasmFailure(rendered)) {
+            throw new Error(`raster failed: ${rendered.error.message}`);
         }
-        expect(rendered.report).toEqual({
-            width: Number(header[1]),
-            height: Number(header[2]),
-            compatibility: 'exact',
-        });
-        expect(rendered.data).toEqual(expected.subarray(header[0].length));
+        expect(rendered.report).toEqual(renderedReportOf(expected));
+        expect(rendered.data).toEqual(expected);
+        expect(source.log.wholeReads).toBe(0);
     });
 
     // JPEG 2000 pages and the RGB bytes bundled Poppler 26.02.0 `pdftoppm
@@ -1510,15 +1611,14 @@ describe('browser page-ops WASM fast path', () => {
     // (with the color transform), 16-bit, 1-bit, signed, alpha and sYCC
     // components. The engine decodes JPX with OpenJPEG, as Poppler does.
     it.each(['gray', 'rgb', 'gray16', 'rgb16', 'gray1', 'gray-signed', 'gray-alpha', 'rgb-alpha', 'sycc444'] as const)(
-        'rasterizes a %s JPEG 2000 scan page with the RGB bytes pdftoppm wrote for it',
+        'rasterizes a %s JPEG 2000 scan page by range into the P6 PPM pdftoppm wrote for it',
         async (name) => {
             const fixture = join(process.cwd(), 'native/pdf-page-ops/tests/fixtures/scan-raster-jpx');
             const expected = new Uint8Array(await readFile(join(fixture, `${name}-expected.ppm`)));
-            const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/u.exec(new TextDecoder().decode(expected.subarray(0, 32)))!;
-            const wasm = await loadWasmRunner();
+            const wasm = await loadRangeWasmRunner();
 
             const rendered = await wasm.run('renderScanCleanupRaster', {
-                data: new Uint8Array(await readFile(join(fixture, `${name}.pdf`))),
+                source: rangeBlob(new Uint8Array(await readFile(join(fixture, `${name}.pdf`)))),
                 request: {
                     pageNumber: 1,
                     dpi: 96,
@@ -1527,15 +1627,11 @@ describe('browser page-ops WASM fast path', () => {
                 },
             });
 
-            if (rendered === null || 'status' in rendered) {
-                throw new Error('raster failed');
+            if (isBrowserPageOpsWasmFailure(rendered)) {
+                throw new Error(`raster failed: ${rendered.error.message}`);
             }
-            expect(rendered.report).toEqual({
-                width: Number(header[1]),
-                height: Number(header[2]),
-                compatibility: 'exact',
-            });
-            expect(rendered.data).toEqual(expected.subarray(header[0].length));
+            expect(rendered.report).toEqual(renderedReportOf(expected));
+            expect(rendered.data).toEqual(expected);
         },
     );
 
@@ -1547,10 +1643,10 @@ describe('browser page-ops WASM fast path', () => {
                 object.dict.set(PDFName.of('DecodeParms'), pdfDocument.context.obj({ColorTransform: 1}));
             }
         }
-        const wasm = await loadWasmRunner();
+        const wasm = await loadRangeWasmRunner();
 
         const rendered = await wasm.run('renderScanCleanupRaster', {
-            data: new Uint8Array(await pdfDocument.save()),
+            source: rangeBlob(new Uint8Array(await pdfDocument.save())),
             request: {
                 pageNumber: 1,
                 dpi: 72,
@@ -1559,10 +1655,10 @@ describe('browser page-ops WASM fast path', () => {
             },
         });
 
-        if (rendered === null || 'status' in rendered) {
-            throw new Error('raster failed');
+        if (isBrowserPageOpsWasmFailure(rendered)) {
+            throw new Error(`raster failed: ${rendered.error.message}`);
         }
-        expect(rendered.report).toMatchObject({compatibility: 'near'});
+        expect(rendered.report).toMatchObject({status: 'rendered', compatibility: 'near'});
     });
 
     it('fails a scan raster whose JPEG libjpeg rejects, and paints the next page with a fresh engine', async () => {
@@ -1573,7 +1669,7 @@ describe('browser page-ops WASM fast path', () => {
         const start = Buffer.from(broken).indexOf(Buffer.from([0xff, 0xd8, 0xff]));
         expect(start).toBeGreaterThan(0);
         broken[start + 1] = 0x00;
-        const wasm = await loadWasmRunner();
+        const wasm = await loadRangeWasmRunner();
         const request = {
             pageNumber: 1,
             dpi: 72,
@@ -1582,11 +1678,11 @@ describe('browser page-ops WASM fast path', () => {
         } as const;
 
         const failed = await wasm.run('renderScanCleanupRaster', {
-            data: broken,
+            source: rangeBlob(broken),
             request,
         });
         const rendered = await wasm.run('renderScanCleanupRaster', {
-            data: valid,
+            source: rangeBlob(valid),
             request,
         });
 
@@ -1596,10 +1692,10 @@ describe('browser page-ops WASM fast path', () => {
             status: 'failed',
             error: {code: 'too-large'},
         });
-        if (rendered === null || 'status' in rendered) {
-            throw new Error('raster failed');
+        if (isBrowserPageOpsWasmFailure(rendered)) {
+            throw new Error(`raster failed: ${rendered.error.message}`);
         }
-        expect(rendered.report).toMatchObject({compatibility: 'exact'});
+        expect(rendered.report).toMatchObject({status: 'rendered', compatibility: 'exact'});
     });
 
     it('reports a page with vector content unsupported, for PDF.js to paint', async () => {
@@ -1610,9 +1706,9 @@ describe('browser page-ops WASM fast path', () => {
             width: 50,
             height: 20,
         });
-        const wasm = await loadWasmRunner();
+        const wasm = await loadRangeWasmRunner();
         const rendered = await wasm.run('renderScanCleanupRaster', {
-            data: new Uint8Array(await pdfDocument.save()),
+            source: rangeBlob(new Uint8Array(await pdfDocument.save())),
             request: {
                 pageNumber: 1,
                 dpi: 72,
@@ -1621,10 +1717,10 @@ describe('browser page-ops WASM fast path', () => {
             },
         });
 
-        if (rendered === null || 'status' in rendered) {
-            throw new Error('raster failed');
+        if (isBrowserPageOpsWasmFailure(rendered)) {
+            throw new Error(`raster failed: ${rendered.error.message}`);
         }
-        expect(rendered.report).toHaveProperty('unsupported');
+        expect(rendered.report).toEqual({status: 'unsupported', unsupported: expect.any(String), reason: expect.any(String)});
         expect(rendered.data.byteLength).toBe(0);
     });
 
@@ -3273,10 +3369,9 @@ describe('browser page-ops WASM fast path', () => {
         expect(readAsArrayBuffer).not.toHaveBeenCalled();
     });
 
-    it('judges appendAdmission and caches parsed documents across scan-cleanup raster renders', async () => {
+    it('judges appendAdmission and reuses a scan-cleanup session across range-backed raster renders', async () => {
         const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
         const wasm = await loadWasmRunner();
-        const {evictCachedBrowserPageOpsDocument} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
         const verdict = await wasm.run('appendAdmission', {source: new Blob([pdf.slice()])});
         expect(verdict).toEqual({verdict: 'appendable', reason: null});
@@ -3289,122 +3384,171 @@ describe('browser page-ops WASM fast path', () => {
             reason: expect.any(String),
         });
 
-        const scanPdf = new Uint8Array(
-            await readFile(join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb/input.pdf')),
-        );
-        const uncached = await wasm.run('renderScanCleanupRaster', {
-            data: scanPdf.slice(),
-            request: {
-                pageNumber: 1,
-                dpi: 72,
-                renderBox: 'cropBox',
-                maxPixels: 4_000_000,
-            },
-        });
-        const cachedFirst = await wasm.run('renderScanCleanupRaster', {
-            data: scanPdf.slice(),
-            cacheKey: 'doc-1:rev-1',
-            request: {
-                pageNumber: 1,
-                dpi: 72,
-                renderBox: 'cropBox',
-                maxPixels: 4_000_000,
-            },
-        });
-        const cachedSecond = await wasm.run('renderScanCleanupRaster', {
-            data: scanPdf.slice(),
-            cacheKey: 'doc-1:rev-1',
-            request: {
-                pageNumber: 1,
-                dpi: 72,
-                renderBox: 'cropBox',
-                maxPixels: 4_000_000,
-            },
-        });
-        expect(isBrowserPageOpsWasmFailure(uncached)).toBe(false);
-        expect(isBrowserPageOpsWasmFailure(cachedFirst)).toBe(false);
-        expect(isBrowserPageOpsWasmFailure(cachedSecond)).toBe(false);
-        if (!uncached || isBrowserPageOpsWasmFailure(uncached) || !('width' in uncached.report)) {
-            throw new Error('Expected successful uncached scan-cleanup raster');
-        }
-        expect(uncached.report.width).toBeGreaterThan(0);
-        expect(uncached.report.height).toBeGreaterThan(0);
-        expect(uncached.data.byteLength).toBe(uncached.report.width * uncached.report.height * 3);
-        expect(cachedFirst).toEqual(uncached);
-        expect(cachedSecond).toEqual(uncached);
-        await evictCachedBrowserPageOpsDocument('doc-1:rev-1');
+        stubFileReaderSync();
+        const fixture = join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb');
+        const expected = new Uint8Array(await readFile(join(fixture, 'expected.ppm')));
+        const source = rangeBlob(new Uint8Array(await readFile(join(fixture, 'input.pdf'))));
+        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000} as const;
+        const oneShot = await wasm.run('renderScanCleanupRaster', {source, request});
+        const sessionFirst = await wasm.run('renderScanCleanupRaster', {source, sessionId: 11, request});
+        const sessionSecond = await wasm.run('renderScanCleanupRaster', {source, sessionId: 11, request});
+
+        expect(oneShot).toEqual({data: expected, report: renderedReportOf(expected)});
+        expect(sessionFirst).toEqual(oneShot);
+        expect(sessionSecond).toEqual(oneShot);
+        expect(source.log.wholeReads).toBe(0);
     });
 
-    it('evicts the cached parsed PDF and discards the WASM instance when a cached raster crosses the high-water memory threshold', async () => {
-        const scanPdf = new Uint8Array(
-            await readFile(join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb/input.pdf')),
-        );
-        const wasm = await loadWasmRunner();
+    it('renders a different equal-length revision under a session ID once its close has dropped the old parse', async () => {
+        // Two revisions whose files differ only in their pixels: the engine knows a session by its source's
+        // length, so an ID must be closed before any other revision may use it (and the browser never reuses one).
+        const buildRevision = async (shade: number) => {
+            const pdfDocument = await PDFDocument.create({updateMetadata: false});
+            const page = pdfDocument.addPage([72, 72]);
+            const image = pdfDocument.context.register(
+                pdfDocument.context.stream(new Uint8Array(8 * 8).fill(shade), {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 8,
+                    Height: 8,
+                    ColorSpace: 'DeviceGray',
+                    BitsPerComponent: 8,
+                }),
+            );
+            page.node.setXObject(PDFName.of('Im0'), image);
+            page.node.set(PDFName.of('Contents'), pdfDocument.context.register(pdfDocument.context.stream('q 72 0 0 72 0 0 cm /Im0 Do Q')));
+            return new Uint8Array(await pdfDocument.save({useObjectStreams: false}));
+        };
+        const dark = await buildRevision(0x20);
+        const light = await buildRevision(0xd0);
+        expect(dark.byteLength).toBe(light.byteLength);
+        expect(dark).not.toEqual(light);
+        const wasm = await loadRangeWasmRunner();
+        const engine = await import('@app/platform/browser/pdfPageEngine');
+        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000} as const;
+        const render = async (bytes: Uint8Array, sessionId?: number) => {
+            const rendered = await wasm.run('renderScanCleanupRaster', {
+                source: rangeBlob(bytes),
+                ...(sessionId === undefined ? {} : {sessionId}),
+                request,
+            });
+            if (isBrowserPageOpsWasmFailure(rendered) || rendered.report.status !== 'rendered') {
+                throw new Error(`raster failed: ${JSON.stringify(rendered)}`);
+            }
+            return rendered.data;
+        };
+        const darkRaster = await render(dark);
+        const lightRaster = await render(light);
+        expect(darkRaster).not.toEqual(lightRaster);
+
+        expect(await render(dark, 21)).toEqual(darkRaster);
+        expect(isBrowserPageOpsWasmFailure(await engine.inspectScanCleanupPdfFile({closeSession: 21}))).toBe(false);
+        expect(await render(light, 21)).toEqual(lightRaster);
+        // A second revision under its own ID never meets the first's parse.
+        expect(await render(dark, 22)).toEqual(darkRaster);
+        expect(await render(light, 23)).toEqual(lightRaster);
+    });
+
+    it('rasterizes a scan page of a cold multi-GiB PDF by bounded range reads, never materializing it', async () => {
+        const {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} = await import('@contracts/browserPageOpsLimits');
+        // One 8x8 gray scan page whose objects sit past 3 GiB of whitespace, with a classic cross-reference table.
+        const buildSparsePdf = (padding: number) => {
+            const head = new TextEncoder().encode('%PDF-1.7\n%âãÏÓ\n');
+            const pixels = Array.from({length: 64}, (_, index) => String.fromCharCode((index * 37) & 0xff)).join('');
+            const content = 'q 72 0 0 72 0 0 cm /Im0 Do Q';
+            const objects = [
+                '<< /Type /Catalog /Pages 2 0 R >>',
+                '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+                '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>',
+                `<< /Length ${String(content.length)} >>\nstream\n${content}\nendstream`,
+                `<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 64 >>\nstream\n${pixels}\nendstream`,
+            ];
+            const base = head.byteLength + padding;
+            let body = '';
+            const offsets: number[] = [];
+            objects.forEach((object, index) => {
+                offsets.push(base + body.length);
+                body += `${String(index + 1)} 0 obj\n${object}\nendobj\n`;
+            });
+            const xrefAt = base + body.length;
+            body += `xref\n0 ${String(objects.length + 1)}\n0000000000 65535 f \n`;
+            body += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+            body += `trailer\n<< /Size ${String(objects.length + 1)} /Root 1 0 R >>\nstartxref\n${String(xrefAt)}\n%%EOF\n`;
+            const tail = Uint8Array.from(body, (character) => character.charCodeAt(0));
+            const size = base + tail.byteLength;
+            const readAt = (start: number, end: number) => {
+                const out = new Uint8Array(end - start).fill(0x20);
+                const headEnd = Math.min(end, head.byteLength);
+                if (start < headEnd) {
+                    out.set(head.subarray(start, headEnd), 0);
+                }
+                const tailStart = Math.max(start, base);
+                if (tailStart < end) {
+                    out.set(tail.subarray(tailStart - base, end - base), tailStart - start);
+                }
+                return out;
+            };
+            return {size, readAt};
+        };
+        const wasm = await loadRangeWasmRunner();
+        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000} as const;
+        const compact = buildSparsePdf(0);
+        const expected = await wasm.run('renderScanCleanupRaster', {
+            source: new RangeBlob(compact.size, compact.readAt),
+            request,
+        });
+        const sparse = buildSparsePdf(3 * 1024 * 1024 * 1024);
+        expect(sparse.size).toBeGreaterThan(BROWSER_PAGE_OPS_MAX_REQUEST_BYTES);
+        const source = new RangeBlob(sparse.size, sparse.readAt);
+
+        const rendered = await wasm.run('renderScanCleanupRaster', {source, request});
+
+        if (isBrowserPageOpsWasmFailure(rendered) || isBrowserPageOpsWasmFailure(expected)) {
+            throw new Error(`raster failed: ${JSON.stringify(isBrowserPageOpsWasmFailure(rendered) ? rendered : expected)}`);
+        }
+        expect(rendered.report).toMatchObject({status: 'rendered', compatibility: 'exact', width: 72, height: 72});
+        expect(rendered).toEqual(expected);
+        expect(source.log.wholeReads).toBe(0);
+        const bytesRead = source.log.slices.reduce((total, slice) => total + slice.end - slice.start, 0);
+        expect(bytesRead).toBeLessThan(8 * 1024 * 1024);
+        expect(Math.max(...source.log.slices.map((slice) => slice.end - slice.start))).toBeLessThanOrEqual(1024 * 1024);
+    });
+
+    it('releases a WASM instance a range-backed raster left past the high-water mark', async () => {
+        const fixture = join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb');
+        const source = rangeBlob(new Uint8Array(await readFile(join(fixture, 'input.pdf'))));
+        const wasm = await loadRangeWasmRunner();
         const {loadPdfPageOpsWasm} = await import('@app/platform/browser/pdfPageEngine');
         const {wasmMemoryHighWaterBytes} = await import('@app/platform/browser/loadWasmWithDeadline');
-        const {evictCachedBrowserPageOpsDocument} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000} as const;
 
-        const first = await wasm.run('renderScanCleanupRaster', {
-            data: scanPdf.slice(),
-            cacheKey: 'doc-high-water:rev-1',
-            request: {
-                pageNumber: 1,
-                dpi: 72,
-                renderBox: 'cropBox',
-                maxPixels: 4_000_000,
-            },
-        });
+        const first = await wasm.run('renderScanCleanupRaster', {source, sessionId: 31, request});
         expect(isBrowserPageOpsWasmFailure(first)).toBe(false);
         const toolBefore = await loadPdfPageOpsWasm();
         const highWater = wasmMemoryHighWaterBytes();
         const currentBytes = toolBefore.memory.buffer.byteLength;
         expect(currentBytes).toBeLessThanOrEqual(highWater);
 
-        // Simulate a large page growing the cached WASM heap past the high-water limit.
-        const pagesNeeded = Math.ceil((highWater - currentBytes) / 65_536) + 1;
-        toolBefore.memory.grow(pagesNeeded);
+        // Simulate a large page growing the heap past the high-water limit.
+        toolBefore.memory.grow(Math.ceil((highWater - currentBytes) / 65_536) + 1);
         expect(toolBefore.memory.buffer.byteLength).toBeGreaterThan(highWater);
 
-        const second = await wasm.run('renderScanCleanupRaster', {
-            data: scanPdf.slice(),
-            cacheKey: 'doc-high-water:rev-1',
-            request: {
-                pageNumber: 1,
-                dpi: 72,
-                renderBox: 'cropBox',
-                maxPixels: 4_000_000,
-            },
-        });
-        expect(isBrowserPageOpsWasmFailure(second)).toBe(false);
+        // The session's parse goes with the instance; the next request parses the source again.
+        const second = await wasm.run('renderScanCleanupRaster', {source, sessionId: 31, request});
         expect(second).toEqual(first);
-
-        // The oversized WASM instance must be discarded immediately after copying out the raster.
         const toolAfter = await loadPdfPageOpsWasm();
         expect(toolAfter).not.toBe(toolBefore);
         expect(toolAfter.memory.buffer.byteLength).toBeLessThanOrEqual(highWater);
-        evictCachedBrowserPageOpsDocument('doc-high-water:rev-1');
+        expect(await wasm.run('renderScanCleanupRaster', {source, sessionId: 31, request})).toEqual(first);
     });
 
-    it('evicts the cached parsed PDF and discards the oversized WASM instance when a shared-worker range read throws', async () => {
+    it('rethrows a stale Blob read as NotReadableError and discards an oversized WASM instance', async () => {
         const scanPdf = new Uint8Array(
             await readFile(join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb/input.pdf')),
         );
         const wasm = await loadWasmRunner();
         const {loadPdfPageOpsWasm} = await import('@app/platform/browser/pdfPageEngine');
         const {wasmMemoryHighWaterBytes} = await import('@app/platform/browser/loadWasmWithDeadline');
-        const {evictCachedBrowserPageOpsDocument} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-
-        const first = await wasm.run('renderScanCleanupRaster', {
-            data: scanPdf.slice(),
-            cacheKey: 'doc-high-water-throw:rev-1',
-            request: {
-                pageNumber: 1,
-                dpi: 72,
-                renderBox: 'cropBox',
-                maxPixels: 4_000_000,
-            },
-        });
-        expect(isBrowserPageOpsWasmFailure(first)).toBe(false);
         const toolBefore = await loadPdfPageOpsWasm();
         const highWater = wasmMemoryHighWaterBytes();
 
@@ -3423,10 +3567,34 @@ describe('browser page-ops WASM fast path', () => {
             const toolAfter = await loadPdfPageOpsWasm();
             expect(toolAfter).not.toBe(toolBefore);
             expect(toolAfter.memory.buffer.byteLength).toBeLessThanOrEqual(highWater);
+            // A raster's stale Blob surfaces as itself, so its caller refreshes the Blob and asks again.
+            await expect(
+                wasm.run('renderScanCleanupRaster', {
+                    source: rangeBlob(scanPdf),
+                    sessionId: 41,
+                    request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000},
+                }),
+            ).rejects.toMatchObject({name: 'NotReadableError'});
         } finally {
             vi.unstubAllGlobals();
-            evictCachedBrowserPageOpsDocument('doc-high-water-throw:rev-1');
         }
+    });
+
+    it('refuses a range-backed raster without FileReaderSync instead of reading the Blob whole', async () => {
+        const wasm = await loadWasmRunner();
+        vi.stubGlobal('FileReaderSync', undefined);
+        const source = new RangeBlob(5 * 1024 * 1024 * 1024, () => {
+            throw new Error('A refused raster reads nothing');
+        });
+
+        const result = await wasm.run('renderScanCleanupRaster', {
+            source,
+            request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000},
+        });
+
+        expect(result).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
+        expect(source.log.wholeReads).toBe(0);
+        expect(source.log.slices).toHaveLength(0);
     });
 
     it('repairs eligible page-tree defects natively via repairPageTree and refuses sole-freed-kid as no-pages', async () => {

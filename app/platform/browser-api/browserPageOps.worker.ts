@@ -10,16 +10,8 @@ import type {
     TBrowserPageOpsWorkerRequest,
     TBrowserPageOpsWorkerResponse,
 } from '@contracts/browserPageOpsWorker';
-import {
-    EVICT_BROWSER_PAGE_OPS_DOCUMENT_MESSAGE_TYPE,
-    getBrowserPageOpsWorkerRequestId,
-    parseBrowserPageOpsWorkerRequest,
-} from '@contracts/browserPageOpsWorker';
-import {
-    evictCachedBrowserPageOpsDocument,
-    tryRunBrowserPageOpsWithWasm,
-    isBrowserPageOpsWasmFailure,
-} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import {getBrowserPageOpsWorkerRequestId, parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
+import {tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     createMemorySink,
     createSyncBlobSource,
@@ -32,8 +24,6 @@ import {
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {handlePrecompiledWasmModuleMessage, readLoadedWasmDigest} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {createPpmRaster} from '@ocr-core/ppmRaster';
 import {getErrorMessage} from '@app/utils/error';
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
@@ -137,24 +127,6 @@ function isWasmWriterRequest(
     return (WASM_WRITER_REQUEST_TYPES as readonly string[]).includes(request.type);
 }
 
-function packScanCleanupRasterPpm(
-    result: Exclude<IBrowserPageOpsWorkerResultMap['renderScanCleanupRaster'], {status: 'failed'}>,
-): Uint8Array<ArrayBuffer> {
-    if (!('width' in result.report)) {
-        return toTransferableUint8Array(result.data);
-    }
-    const {width, height} = result.report;
-    if (width > SCAN_CLEANUP_MAX_DIMENSION_PX || height > SCAN_CLEANUP_MAX_DIMENSION_PX) {
-        return new Uint8Array(0);
-    }
-    if (result.data.byteLength !== width * height * 3) {
-        throw new Error('Scan cleanup page raster does not match its size');
-    }
-    const ppm = createPpmRaster(width, height);
-    ppm.image.set(result.data, ppm.offset);
-    return ppm.image;
-}
-
 async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
     if (request.type === 'printAppearances') {
         return runPrintAppearances(request.payload.source);
@@ -209,23 +181,8 @@ async function postResponse(message: Record<string, unknown> & {ok: boolean}, tr
     );
 }
 
-function handleEvictDocumentMessage(data: unknown): boolean {
-    if (typeof data !== 'object' || data === null) {
-        return false;
-    }
-    const record = data as Record<string, unknown>;
-    if (record.type !== EVICT_BROWSER_PAGE_OPS_DOCUMENT_MESSAGE_TYPE) {
-        return false;
-    }
-    evictCachedBrowserPageOpsDocument(typeof record.keyPrefix === 'string' ? record.keyPrefix : undefined);
-    return true;
-}
-
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
-        return;
-    }
-    if (handleEvictDocumentMessage(event.data)) {
         return;
     }
     const request = parseBrowserPageOpsWorkerRequest(event.data);
@@ -253,16 +210,12 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             if (isBrowserPageOpsWasmFailure(data) || !('data' in data) || !(data.data instanceof Uint8Array)) {
                 await postResponse(response);
             } else {
+                // A scan raster arrives framed as the P6 PPM its engine wrote.
                 const result = data as Exclude<
                     IBrowserPageOpsWorkerResultMap[TWasmWriterRequestType],
                     {status: 'failed'} | {outcome: 'opened'}
                 >;
-                const transferableData =
-                    request.type === 'renderScanCleanupRaster'
-                        ? packScanCleanupRasterPpm(
-                              result as Exclude<IBrowserPageOpsWorkerResultMap['renderScanCleanupRaster'], {status: 'failed'}>,
-                          )
-                        : toTransferableUint8Array(result.data);
+                const transferableData = toTransferableUint8Array(result.data);
                 await postResponse(
                     {
                         ...response,

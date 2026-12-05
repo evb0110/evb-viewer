@@ -7,21 +7,30 @@ import type {IDetectedPageRaster, IPdfPageSize} from '@evb/scan-cleanup/core/typ
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError} from '@app/platform/browser/browserDocumentReadError';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
-import {evictBrowserPageOpsDocumentCache, runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
 
 export const BROWSER_SCAN_CLEANUP_INSPECT_WINDOW_PAGES = 128;
 
-let nextInspectSessionId = 1;
-function allocateInspectSessionId(): number {
-    const id = nextInspectSessionId;
-    nextInspectSessionId = (nextInspectSessionId % 0x7fff_fffe) + 1;
+// The page-ops engine knows a session only by its ID and its source's length, so each opened revision gets
+// an ID no other revision has used.
+let nextScanCleanupSessionId = 1;
+function allocateScanCleanupSessionId(): number {
+    const id = nextScanCleanupSessionId;
+    nextScanCleanupSessionId = (nextScanCleanupSessionId % 0x7fff_fffe) + 1;
     return id;
+}
+
+interface IOpenedSource {
+    source: IBrowserScanCleanupSource;
+    /** Ends the source's page-ops session in every worker holding it. */
+    closeSession: () => Promise<void>;
 }
 
 interface ISourceEntry {
     borrowers: number;
     controller: AbortController;
+    opened: Promise<IOpenedSource>;
     promise: Promise<IBrowserScanCleanupSource>;
 }
 
@@ -66,9 +75,11 @@ export async function readBoundedRevisionBlobBytes(blob: Blob, maxBytes: number,
  * Opens one revision of a source: its page records, read in bounded page
  * windows via range-backed `inspectScanCleanupPdfFile` over the revision-pinned
  * Blob (never buffering the whole PDF into JS or WASM linear memory), and its
- * PDF.js document.
+ * PDF.js document. The page-ops session that inspection parsed the revision
+ * under stays open for the revision's rasters until the source closes; a failed
+ * open closes it at once.
  */
-async function openSource(ref: string, revision: string, signal: AbortSignal): Promise<IBrowserScanCleanupSource> {
+async function openSource(ref: string, revision: string, signal: AbortSignal): Promise<IOpenedSource> {
     const token = requireDocumentRevisionToken(revision);
     const {blob: initialSource, instance, byteRevision} = await browserDocumentStore.readableRevision(ref, {token});
     let currentSource = initialSource;
@@ -94,21 +105,21 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
 
     await assertCurrent();
     let pageOpsEngineSha256: string | null = null;
-    const inspectSessionId = allocateInspectSessionId();
-    let inspectSessionOpened = false;
-    let inspectSessionClosed = false;
-    const closeInspectSession = async () => {
-        if (!inspectSessionOpened || inspectSessionClosed) {
+    const sessionId = allocateScanCleanupSessionId();
+    let sessionClosed = false;
+    const closeSession = async () => {
+        if (sessionClosed) {
             return;
         }
-        inspectSessionClosed = true;
+        sessionClosed = true;
         try {
+            // Reaches only the workers that hold the session; none means nothing to close.
             await runBrowserPageOpsWorkerRequest(
                 'inspectScanCleanupPdf',
                 {
                     data: new Uint8Array(0),
                     pages: [],
-                    closeSession: inspectSessionId,
+                    closeSession: sessionId,
                 },
                 {
                     dedicated: true,
@@ -120,16 +131,15 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
         }
     };
     const inspectWindow = async (firstPage: number, lastPage: number) => {
-        const runWindow = (blob: Blob) => {
-            inspectSessionOpened = true;
-            return runBrowserPageOpsWorkerRequest(
+        const runWindow = (blob: Blob) =>
+            runBrowserPageOpsWorkerRequest(
                 'inspectScanCleanupPdf',
                 {
                     source: blob,
                     data: new Uint8Array(0),
                     pages: [],
                     pageRange: {firstPage, lastPage},
-                    sessionId: inspectSessionId,
+                    sessionId,
                 },
                 {
                     dedicated: true,
@@ -140,7 +150,6 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
                     },
                 },
             );
-        };
         try {
             return await runWindow(currentSource);
         } catch (error) {
@@ -159,7 +168,7 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
     let totalPageCount: number | null = null;
     let nextPageNumber = 1;
 
-    try {
+    const inspectAndLoadPdf = async () => {
         while (totalPageCount === null || nextPageNumber <= totalPageCount) {
             signal.throwIfAborted();
             const windowEnd =
@@ -213,38 +222,50 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
                 }
             }
         }
-    } finally {
-        await closeInspectSession();
-    }
-    if (totalPageCount === null || pageSizes.length !== totalPageCount) {
-        throw new Error('Scan cleanup page geometry does not cover the document in page order');
-    }
-    signal.throwIfAborted();
-    const pdf = await loadBrowserPdfjsDocument(ref);
-    try {
+        if (totalPageCount === null || pageSizes.length !== totalPageCount) {
+            throw new Error('Scan cleanup page geometry does not cover the document in page order');
+        }
         signal.throwIfAborted();
-        await assertCurrent();
+        const pdf = await loadBrowserPdfjsDocument(ref);
+        try {
+            signal.throwIfAborted();
+            await assertCurrent();
+        } catch (error) {
+            await pdf.loadingTask.destroy();
+            throw error;
+        }
+        return pdf;
+    };
+    let pdf: Awaited<ReturnType<typeof inspectAndLoadPdf>>;
+    try {
+        pdf = await inspectAndLoadPdf();
     } catch (error) {
-        await pdf.loadingTask.destroy();
+        await closeSession();
         throw error;
     }
     return {
-        ref,
-        revision,
-        pageSizes,
-        incompleteRasterPages,
-        pageOpsEngineSha256,
-        rasterFacts: {
-            documentDpi: documentDpi > 0 ? documentDpi : null,
-            rasterByPage,
+        source: {
+            ref,
+            revision,
+            pageSizes,
+            incompleteRasterPages,
+            pageOpsEngineSha256,
+            rasterFacts: {
+                documentDpi: documentDpi > 0 ? documentDpi : null,
+                rasterByPage,
+            },
+            annotatedPages,
+            assertCurrent,
+            get source() {
+                return currentSource;
+            },
+            refreshSource,
+            get sessionId() {
+                return sessionClosed ? undefined : sessionId;
+            },
+            pdf,
         },
-        annotatedPages,
-        assertCurrent,
-        get source() {
-            return currentSource;
-        },
-        refreshSource,
-        pdf,
+        closeSession,
     };
 }
 
@@ -263,10 +284,12 @@ export function borrowBrowserScanCleanupSource(ref: string, revision: string) {
     let entry = sources.get(key);
     if (entry === undefined) {
         const controller = new AbortController();
-        const promise = openSource(ref, revision, controller.signal);
+        const opened = openSource(ref, revision, controller.signal);
+        const promise = opened.then(({source}) => source);
         const created: ISourceEntry = {
             borrowers: 0,
             controller,
+            opened,
             promise,
         };
         promise.catch(() => retire(key, created));
@@ -296,9 +319,10 @@ export function borrowBrowserScanCleanupSource(ref: string, revision: string) {
                 return;
             }
             retire(key, borrowed);
-            evictBrowserPageOpsDocumentCache(key);
             borrowed.controller.abort(new DOMException('Scan cleanup source was released.', 'AbortError'));
-            void borrowed.promise.then((opened) => opened.pdf.loadingTask.destroy()).catch(() => undefined);
+            void borrowed.opened
+                .then(({source, closeSession}) => Promise.all([closeSession(), source.pdf.loadingTask.destroy()]))
+                .catch(() => undefined);
         },
     };
 }

@@ -329,51 +329,26 @@ describe('browser worker request parsers', () => {
                 payload: {source: data},
             }),
         ).toBeNull();
+        const rasterRequest = {pageNumber: 3, dpi: 150, renderBox: 'cropBox', maxPixels: 4_000_000} as const;
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 21,
                 type: 'renderScanCleanupRaster',
-                payload: {
-                    source: blobSource,
-                    cacheKey: 'doc-1:rev-2',
-                    request: {
-                        pageNumber: 3,
-                        dpi: 150,
-                        renderBox: 'cropBox',
-                        maxPixels: 4_000_000,
-                    },
-                },
+                payload: {source: blobSource, sessionId: 9, request: rasterRequest},
             }),
         ).toEqual({
             id: 21,
             type: 'renderScanCleanupRaster',
-            payload: {
-                source: blobSource,
-                cacheKey: 'doc-1:rev-2',
-                request: {
-                    pageNumber: 3,
-                    dpi: 150,
-                    renderBox: 'cropBox',
-                    maxPixels: 4_000_000,
-                },
-            },
+            payload: {source: blobSource, sessionId: 9, request: rasterRequest},
         });
-        expect(
-            parseBrowserPageOpsWorkerRequest({
-                id: 22,
-                type: 'renderScanCleanupRaster',
-                payload: {
-                    source: blobSource,
-                    cacheKey: '',
-                    request: {
-                        pageNumber: 3,
-                        dpi: 150,
-                        renderBox: 'cropBox',
-                        maxPixels: 4_000_000,
-                    },
-                },
-            }),
-        ).toBeNull();
+        // A raster reads its document by range: session 0 is the engine's one-shot open, never named, and
+        // a document in the request buffer is refused.
+        for (const [id, payload] of [
+            [22, {source: blobSource, sessionId: 0, request: rasterRequest}],
+            [23, {data, request: rasterRequest}],
+        ] as const) {
+            expect(parseBrowserPageOpsWorkerRequest({id, type: 'renderScanCleanupRaster', payload})).toBeNull();
+        }
 
         expect(
             parseBrowserPdfCombineWorkerRequest({

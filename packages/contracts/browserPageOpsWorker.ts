@@ -60,8 +60,6 @@ export function isBrowserWorkerResponseEnvelope(value: unknown): value is TBrows
     );
 }
 
-export const EVICT_BROWSER_PAGE_OPS_DOCUMENT_MESSAGE_TYPE = 'evb:evict-page-ops-document';
-
 /**
  * What the Rust OCR writer appends for each recognized page: the target page
  * and the index of its serialized structured layer
@@ -96,15 +94,39 @@ export const SCAN_CLEANUP_RASTER_REQUEST_SCHEMA = v.strictObject({
     maxPixels: positiveIntegerSchema,
 });
 
-/** A page's raster size and how closely its samples match desktop's, or why it has no scan raster. */
-const SCAN_CLEANUP_RASTER_REPORT_SCHEMA = v.union([
+/**
+ * What `renderScanCleanupRasterFile` reports, as desktop reads it: the P6 PPM it wrote with its size and how
+ * closely its samples match desktop's, or why the page has no scan raster.
+ */
+const SCAN_CLEANUP_RASTER_REPORT_SCHEMA = v.variant('status', [
     v.strictObject({
+        status: v.literal('rendered'),
+        format: v.literal('ppm'),
         width: positiveIntegerSchema,
         height: positiveIntegerSchema,
         compatibility: v.picklist(['exact', 'near']),
+        byteLength: positiveIntegerSchema,
     }),
-    v.strictObject({unsupported: v.string()}),
+    v.strictObject({
+        status: v.literal('unsupported'),
+        unsupported: v.string(),
+        reason: v.string(),
+    }),
 ]);
+
+/** A rendered page is exactly its P6 header and RGB rows; an unsupported one has no bytes. */
+function isFramedScanCleanupRaster(value: {data: Uint8Array; report: v.InferOutput<typeof SCAN_CLEANUP_RASTER_REPORT_SCHEMA>}) {
+    if (value.report.status === 'unsupported') {
+        return value.data.byteLength === 0;
+    }
+    const {width, height, byteLength} = value.report;
+    const header = new TextEncoder().encode(`P6\n${String(width)} ${String(height)}\n255\n`);
+    return (
+        byteLength === header.byteLength + width * height * 3 &&
+        value.data.byteLength === byteLength &&
+        header.every((byte, index) => value.data[index] === byte)
+    );
+}
 
 const blobSourceSchema = v.object({source: v.instance(Blob)});
 
@@ -178,15 +200,15 @@ const workerRequestPayloadSchemas = {
         sessionId: v.optional(positiveIntegerSchema),
         closeSession: v.optional(positiveIntegerSchema),
     }),
-    renderScanCleanupRaster: v.pipe(
-        v.object({
-            source: v.optional(v.instance(Blob)),
-            data: v.optional(pdfBytesSchema),
-            cacheKey: v.optional(v.pipe(v.string(), v.minLength(1))),
-            request: SCAN_CLEANUP_RASTER_REQUEST_SCHEMA,
-        }),
-        v.check((value) => value.source !== undefined || value.data !== undefined),
-    ),
+    /**
+     * One page's scan raster, read from `source` by range (`renderScanCleanupRasterFile`). `sessionId` reuses the
+     * parsed source an `inspectScanCleanupPdf` session of the same revision opened; its `closeSession` ends both.
+     */
+    renderScanCleanupRaster: v.object({
+        source: v.instance(Blob),
+        request: SCAN_CLEANUP_RASTER_REQUEST_SCHEMA,
+        sessionId: v.optional(positiveIntegerSchema),
+    }),
     splitPages: v.object({
         data: pdfBytesSchema,
         instructions: SPLIT_PAGES_INSTRUCTIONS_SCHEMA,
@@ -361,12 +383,15 @@ const workerResultSchemas = {
         }),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
-    // `data` is the page's RGB rows, top-down, empty when it has no scan raster.
+    // `data` is the page's P6 PPM, header included, empty when it has no scan raster.
     renderScanCleanupRaster: v.union([
-        v.object({
-            data: pdfBytesSchema,
-            report: SCAN_CLEANUP_RASTER_REPORT_SCHEMA,
-        }),
+        v.pipe(
+            v.object({
+                data: pdfBytesSchema,
+                report: SCAN_CLEANUP_RASTER_REPORT_SCHEMA,
+            }),
+            v.check(isFramedScanCleanupRaster),
+        ),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
     splitPages: v.union([reportedPdfResultSchema(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),

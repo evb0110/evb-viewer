@@ -161,6 +161,27 @@ class FakeWorker {
     }
 }
 
+/** An exact P6 page raster as `renderScanCleanupRasterFile` writes and reports it. */
+function framedP6Raster(width: number, height: number) {
+    const header = new TextEncoder().encode(`P6\n${String(width)} ${String(height)}\n255\n`);
+    const data = new Uint8Array(header.byteLength + width * height * 3);
+    data.set(header);
+    for (let index = header.byteLength; index < data.byteLength; index += 1) {
+        data[index] = (index * 17) & 0xff;
+    }
+    return {
+        data,
+        report: {
+            status: 'rendered' as const,
+            format: 'ppm' as const,
+            width,
+            height,
+            compatibility: 'exact' as const,
+            byteLength: data.byteLength,
+        },
+    };
+}
+
 function workerRequestId(worker: FakeWorker) {
     const id = getBrowserPageOpsWorkerRequestId(worker.postMessageCalls.at(-1)?.message);
     if (id === null) {
@@ -1236,7 +1257,6 @@ describe('browserPageOpsWorkerClient', () => {
                     type: 'renderScanCleanupRaster',
                     payload: {
                         source: new Blob([Uint8Array.of(1, 2, 3)]),
-                        cacheKey: 'stale-blob-doc\u0000rev-1',
                         request: {
                             pageNumber: 1,
                             dpi: 72,
@@ -1280,17 +1300,12 @@ describe('browserPageOpsWorkerClient', () => {
         vi.doUnmock('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
     });
 
-    it('emits P6 PPM headers directly in browserPageOps.worker and transfers the buffer for renderScanCleanupRaster', async () => {
+    it('transfers the P6 PPM the engine framed for renderScanCleanupRaster without repacking it', async () => {
         const workerListeners: Array<(event: MessageEvent<unknown>) => Promise<void> | void> = [];
         const posted: Array<{message: unknown; transfer?: Transferable[] | undefined}> = [];
-        const rgb = new Uint8Array(3 * 2 * 3);
-        for (let index = 0; index < rgb.byteLength; index += 1) {
-            rgb[index] = (index * 17) & 0xff;
-        }
-        let mockResult: unknown = {
-            data: rgb,
-            report: {width: 3, height: 2, compatibility: 'exact'},
-        };
+        const framed = framedP6Raster(3, 2);
+        let mockResult: unknown = framed;
+        const runs: unknown[] = [];
 
         vi.stubGlobal('self', {
             addEventListener: (type: string, listener: (event: MessageEvent<unknown>) => Promise<void> | void) => {
@@ -1305,96 +1320,69 @@ describe('browserPageOpsWorkerClient', () => {
         vi.resetModules();
         vi.doMock('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm', async (original) => ({
             ...(await original<typeof import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm')>()),
-            tryRunBrowserPageOpsWithWasm: async () => mockResult,
+            tryRunBrowserPageOpsWithWasm: async (type: string, payload: unknown) => {
+                runs.push({type, payload});
+                return mockResult;
+            },
         }));
         await import('@app/platform/browser-api/browserPageOps.worker');
+        const source = new Blob([Uint8Array.of(1, 2, 3)]);
+        const request = {
+            pageNumber: 1,
+            dpi: 300,
+            renderBox: 'cropBox',
+            maxPixels: 1_000_000,
+        } as const;
 
         await workerListeners.at(-1)!({
             data: {
                 id: 91,
                 type: 'renderScanCleanupRaster',
-                payload: {
-                    source: new Blob([Uint8Array.of(1, 2, 3)]),
-                    cacheKey: 'p6-worker-doc\u0000rev-1',
-                    request: {
-                        pageNumber: 1,
-                        dpi: 300,
-                        renderBox: 'cropBox',
-                        maxPixels: 1_000_000,
-                    },
-                },
+                payload: {source, sessionId: 5, request},
             },
         } as MessageEvent<unknown>);
 
+        expect(runs.at(-1)).toEqual({type: 'renderScanCleanupRaster', payload: {source, sessionId: 5, request}});
         const p6Reply = posted.at(-1)!;
         const p6Message = p6Reply.message as {
             id: number;
             ok: boolean;
-            data: {data: Uint8Array; report: {width: number; height: number}};
+            data: typeof framed;
         };
-        const expectedHeader = new TextEncoder().encode('P6\n3 2\n255\n');
         expect(p6Message.ok).toBe(true);
-        expect(p6Message.data.data.subarray(0, expectedHeader.byteLength)).toEqual(expectedHeader);
-        expect(p6Message.data.data.subarray(expectedHeader.byteLength)).toEqual(rgb);
-        expect(p6Reply.transfer).toEqual([p6Message.data.data.buffer]);
+        expect(p6Message.data.data).toBe(framed.data);
+        expect(p6Message.data.report).toEqual(framed.report);
+        expect(p6Reply.transfer).toEqual([framed.data.buffer]);
 
-        // Unsupported pages keep their empty payload with no synthetic P6 header.
+        // An unsupported page keeps its empty payload and the engine's reason.
         mockResult = {
             data: new Uint8Array(0),
-            report: {unsupported: 'vector-content'},
+            report: {status: 'unsupported', unsupported: 'vector-content', reason: 'vector-content'},
         };
         await workerListeners.at(-1)!({
             data: {
                 id: 92,
                 type: 'renderScanCleanupRaster',
-                payload: {
-                    source: new Blob([Uint8Array.of(1, 2, 3)]),
-                    request: {
-                        pageNumber: 1,
-                        dpi: 300,
-                        renderBox: 'cropBox',
-                        maxPixels: 1_000_000,
-                    },
-                },
+                payload: {source, request},
             },
         } as MessageEvent<unknown>);
         const unsupportedReply = posted.at(-1)!.message as {
             ok: boolean;
-            data: {data: Uint8Array; report: {unsupported: string}};
+            data: {data: Uint8Array; report: unknown};
         };
         expect(unsupportedReply.ok).toBe(true);
         expect(unsupportedReply.data.data.byteLength).toBe(0);
-        expect(unsupportedReply.data.report).toEqual({unsupported: 'vector-content'});
+        expect(unsupportedReply.data.report).toEqual({status: 'unsupported', unsupported: 'vector-content', reason: 'vector-content'});
 
-        // Oversized dimensions skip P6 allocation so the main thread can reject with too-large.
-        const {SCAN_CLEANUP_MAX_DIMENSION_PX} = await import('@contracts/scan-cleanup/inputLimits');
-        const oversizedWidth = SCAN_CLEANUP_MAX_DIMENSION_PX + 1;
-        mockResult = {
-            data: new Uint8Array(0),
-            report: {width: oversizedWidth, height: 2, compatibility: 'exact'},
-        };
+        // The request carries its document as a Blob only: in-buffer bytes are refused at the worker boundary.
         await workerListeners.at(-1)!({
             data: {
                 id: 93,
                 type: 'renderScanCleanupRaster',
-                payload: {
-                    source: new Blob([Uint8Array.of(1, 2, 3)]),
-                    request: {
-                        pageNumber: 1,
-                        dpi: 300,
-                        renderBox: 'cropBox',
-                        maxPixels: 1_000_000,
-                    },
-                },
+                payload: {data: Uint8Array.of(1, 2, 3), request},
             },
         } as MessageEvent<unknown>);
-        const oversizedReply = posted.at(-1)!.message as {
-            ok: boolean;
-            data: {data: Uint8Array; report: {width: number; height: number}};
-        };
-        expect(oversizedReply.ok).toBe(true);
-        expect(oversizedReply.data.data.byteLength).toBe(0);
-        expect(oversizedReply.data.report.width).toBe(oversizedWidth);
+        expect(posted.at(-1)!.message).toMatchObject({id: 93, ok: false, error: 'Invalid browser page operation worker request'});
 
         vi.doUnmock('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
     });
@@ -1497,7 +1485,7 @@ describe('browserPageOpsWorkerClient', () => {
                             id,
                             type: 'renderScanCleanupRaster',
                             ok: true,
-                            data: {data: new Uint8Array([2]), report: {width: 1, height: 1, compatibility: 'exact'}},
+                            data: framedP6Raster(1, 1),
                         });
                     }
                 }
@@ -1562,7 +1550,7 @@ describe('browserPageOpsWorkerClient', () => {
             id: workerRequestId(previewWorker),
             type: 'renderScanCleanupRaster',
             ok: true,
-            data: {data: new Uint8Array([3]), report: {width: 1, height: 1, compatibility: 'exact'}},
+            data: framedP6Raster(1, 1),
         });
         await interactivePreview;
 
