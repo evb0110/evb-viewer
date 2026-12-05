@@ -11,6 +11,8 @@ use scan_primitives::{
 };
 use std::ops::Range;
 
+pub(crate) mod vertical_tracks;
+
 /// Rasterizing a page whose size is not a whole number of pixels leaves a
 /// pixel of paper along its edges, so an object that close still touches one.
 const RASTER_EDGE_SLIVER_PX: usize = 2;
@@ -456,7 +458,9 @@ impl AcquisitionEdgeVerdict {
 }
 
 /// Physical outer acquisition sides `[left, top, right, bottom]` for a leaf.
-/// Spread halves exclude their fold side, which belongs to `fold_edge_filtering`.
+/// Spread halves exclude their fold side: the page-level vertical track
+/// ownership owns binding marks there, and `fold_edge_filtering` keeps its
+/// measured-band fragment cleanup.
 pub(crate) fn allowed_acquisition_sides(half: PageHalf) -> [bool; 4] {
     match half {
         PageHalf::Full => [true, true, true, true],

@@ -441,17 +441,69 @@ pub struct PlacementOverrides {
     pub right: Option<PageAlignment>,
 }
 
-/// How far down the margin box this leaf's ink top goes, as a fraction of the
-/// box's height. `ink` moves content vertically only — horizontally it is
-/// centred exactly like `top-center` — so the anchor carries one axis. The
-/// caller owns the measurement and any document-wide clustering behind it;
-/// native only places what it is told.
+/// Where `ink` places one leaf. `yNormalized` is how far down the margin box
+/// the leaf's ink top goes, as a fraction of the box's height. `x` names a
+/// source landmark and where its print frame puts it, as a signed physical
+/// offset from the usable canvas midpoint. Either axis may be absent; an
+/// absent axis keeps the ordinary Ink behaviour on it. The caller owns the
+/// measurement and the document-wide calibration behind both; native only
+/// places what it is told.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlacementAnchor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub y_normalized: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub x: Option<PlacementAnchorX>,
+}
+
+impl PlacementAnchor {
+    /// A vertical-only anchor, the shape every anchor had before print
+    /// frames.
+    pub fn vertical(y_normalized: f64) -> Self {
+        Self {
+            y_normalized: Some(y_normalized),
+            x: None,
+        }
+    }
+}
+
+/// The print-frame landmark a horizontal anchor names.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum PrintLandmarkKind {
+    BodyLeft,
+    BodyRight,
+    HeadCenter,
+}
+
+/// A point on the entire upright source sheet, normalized on its width and
+/// height.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SheetPoint {
+    pub x_normalized: f64,
     pub y_normalized: f64,
 }
+
+/// A horizontal Ink anchor: the source landmark lands this many physical
+/// points from the usable canvas midpoint.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlacementAnchorX {
+    pub source: SheetPoint,
+    pub target_offset_points: f64,
+    pub landmark: PrintLandmarkKind,
+}
+
+/// The largest horizontal anchor offset a physical page can use, in points.
+pub const MAX_PLACEMENT_OFFSET_POINTS: f64 = 14_400.0;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -640,6 +692,12 @@ pub struct CleanupOptions {
     #[serde(default)]
     #[serde(skip_serializing_if = "PlacementAnchors::is_empty")]
     pub placement_anchors: PlacementAnchors,
+    /// The page plan's measured source-space cleanup geometry: owned vertical
+    /// acquisition marks and the certified cut's leaf boundaries. A direct
+    /// request without it measures the same geometry from canonical pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
     #[serde(rename = "margins")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub margins_mm: Option<MarginsMm>,
@@ -717,6 +775,7 @@ impl Default for CleanupOptions {
             page_alignment: PageAlignment::TopCenter,
             placement_overrides: PlacementOverrides::default(),
             placement_anchors: PlacementAnchors::default(),
+            source_cleanup_geometry: None,
             margins_mm: Some(MarginsMm::default()),
             margins_pixels: None,
             dewarp: None,
@@ -910,16 +969,36 @@ impl CleanupOptions {
         .into_iter()
         .filter_map(|(label, anchor)| anchor.map(|anchor| (label, anchor)))
         {
-            let value = anchor.y_normalized;
-            if !value.is_finite()
-                || !(-SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON
-                    ..=1.0 + SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON)
-                    .contains(&value)
-            {
-                return Err(format!(
-                    "{label} placement anchor must be finite and normalized (yNormalized={value})",
-                ));
+            let normalized = |value: f64| {
+                value.is_finite()
+                    && (-SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON
+                        ..=1.0 + SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON)
+                        .contains(&value)
+            };
+            if anchor.y_normalized.is_none() && anchor.x.is_none() {
+                return Err(format!("{label} placement anchor needs an x or y axis"));
             }
+            if let Some(value) = anchor.y_normalized {
+                if !normalized(value) {
+                    return Err(format!(
+                        "{label} placement anchor must be finite and normalized (yNormalized={value})",
+                    ));
+                }
+            }
+            if let Some(x) = anchor.x {
+                if !normalized(x.source.x_normalized)
+                    || !normalized(x.source.y_normalized)
+                    || !x.target_offset_points.is_finite()
+                    || x.target_offset_points.abs() > MAX_PLACEMENT_OFFSET_POINTS
+                {
+                    return Err(format!(
+                        "{label} horizontal placement anchor needs a normalized source point and a finite physical offset",
+                    ));
+                }
+            }
+        }
+        if let Some(geometry) = &self.source_cleanup_geometry {
+            geometry.validate(self.rotation, self.automatic_split.map(|split| split.x))?;
         }
         let zone_count = self.manual_zones.picture.len() + self.manual_zones.fill.len();
         let point_count = self
@@ -1099,6 +1178,46 @@ impl CleanupOptions {
 
     pub fn has_split_evidence(&self) -> bool {
         self.manual_split_x.is_some() || self.automatic_split.is_some()
+    }
+
+    /// The spread cut this request pins is the page plan's automatic
+    /// decision, not an operator's: Auto, or the force-two-page layout the
+    /// planner pins an Auto-detected spread with, carrying `automaticSplit`
+    /// and no manual split. It stays subject to cut certification.
+    pub fn pins_automatic_spread_split(&self) -> bool {
+        self.manual_split_x.is_none()
+            && self.automatic_split.is_some()
+            && !self.ocr_mode
+            && matches!(self.layout, LayoutMode::Auto | LayoutMode::TwoPage)
+    }
+
+    /// The sealed leaf boundaries of a pinned automatic spread cut, when the
+    /// page plan's source geometry carries them for this request.
+    pub(crate) fn sealed_leaf_boundaries(
+        &self,
+    ) -> Option<crate::domain::source_geometry::CertifiedLeafBoundaries> {
+        if !self.pins_automatic_spread_split() {
+            return None;
+        }
+        self.source_cleanup_geometry.as_ref()?.leaf_boundaries
+    }
+
+    /// Leaf content boxes are leaf-local, so they hold only on the leaves the
+    /// plan measured them on. A pinned automatic spread cut without its
+    /// sealed boundaries is re-certified from canonical pixels, which may
+    /// move the leaf edges; its automatic crops are re-measured on the
+    /// certified leaves instead of reused. Operator boxes keep their
+    /// authority.
+    pub(crate) fn without_unsealed_automatic_crops(&self) -> Option<Self> {
+        if !self.pins_automatic_spread_split()
+            || self.sealed_leaf_boundaries().is_some()
+            || self.automatic_content_boxes.is_empty()
+        {
+            return None;
+        }
+        let mut options = self.clone();
+        options.automatic_content_boxes = ManualContentBoxes::default();
+        Some(options)
     }
 
     pub fn resolved_manual_content_for(

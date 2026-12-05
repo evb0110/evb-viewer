@@ -38,6 +38,7 @@ pub(crate) fn metadata(
         first_pass_confidence: None,
         cohort_conflict: None,
         suggested_keep_half: None,
+        source_cleanup_geometry: None,
         rotated_width: 240,
         rotated_height: 200,
         candidate_cutter_ratio: Some(0.5),

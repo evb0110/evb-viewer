@@ -1831,7 +1831,6 @@ async function collectRenderedCleanupOutputs(
                     foregroundMaskPath = undefined;
                     foregroundAlphaPath = undefined;
                     backgroundIsColor = undefined;
-                    let fallbackDescription = 'the non-MRC composite path';
                     try {
                         compositePath = await requireProducedRasterFile(
                             requirePublishedRaster,
@@ -1843,19 +1842,20 @@ async function collectRenderedCleanupOutputs(
                         if (!(error instanceof ScanCleanupMissingOutputError)) {
                             throw error;
                         }
-                        validationFallbackSource =
-                            pageMetadata.layoutClassification === 'single-uncut-page' &&
-                            pageMetadata.outputCount === 1 &&
-                            metadata.half === 'full'
-                                ? resolveFullSourcePagePreservation(sourcePageNumber, pageGeometryByNumber.get(sourcePageNumber))
-                                : undefined;
+                        validationFallbackSource = resolveFullSourcePagePreservation(
+                            sourcePageNumber,
+                            pageGeometryByNumber.get(sourcePageNumber),
+                            pageMetadata,
+                            metadata.half,
+                            page.options.sourceCleanupGeometry,
+                        );
                         if (validationFallbackSource === undefined || paths.pdfPageOpsBinary === undefined) {
                             throw error;
                         }
                         compositePath = join(scratch, `mixed-layer-fallback-${String(sourcePageNumber)}-${String(outputIndex)}.ppm`);
                         await writeFile(compositePath, FALLBACK_MIXED_LAYER_PPM);
-                        fallbackDescription = 'the original source page';
                     }
+                    const fallbackDescription = validationFallbackSource ? 'the original source page' : 'the non-MRC composite path';
                     pageMixedLayerWarnings.push(
                         `Page ${sourcePageNumber} mixed layer dimensions do not match metadata ` +
                             `${layerMismatch}; using ${fallbackDescription}`,

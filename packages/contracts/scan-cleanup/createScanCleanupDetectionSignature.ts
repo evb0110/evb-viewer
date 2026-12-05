@@ -6,6 +6,20 @@ import {
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {requirePageNumber} from '@contracts/pageNumbers';
 
+/**
+ * The page-plan recipe detection evidence was measured with. Bumped when the
+ * engine starts publishing evidence that older plans lack, so stale automatic
+ * crops, cuts and source geometry are measured again: 2 adds source cleanup
+ * geometry, certified cuts and print landmarks.
+ */
+export const SCAN_CLEANUP_PAGE_PLAN_RECIPE_EPOCH = 2;
+
+/**
+ * The print-frame calibration recipe. Bumped when horizontal `ink` placement
+ * changes. Version 2 groups compatible paper and fits width and edges together.
+ */
+export const SCAN_CLEANUP_PRINT_FRAME_EPOCH = 2;
+
 function pageOverrideSignature(override: IScanCleanupPageOverride) {
     return {
         layoutOverride: override.layoutOverride,
@@ -53,6 +67,7 @@ export function createScanCleanupDetectionSignature(options: IScanCleanupOptions
     const lossless = options.preserveOriginalQuality === true;
     return scanCleanupSignatureToken(
         JSON.stringify({
+            pagePlanRecipeEpoch: SCAN_CLEANUP_PAGE_PLAN_RECIPE_EPOCH,
             document: {
                 layoutMode: options.layoutMode,
                 preserveOriginalQuality: lossless,
@@ -86,8 +101,11 @@ export function createScanCleanupPlacementAnchorCalibrationSignature(options: IS
         .sort(([left], [right]) => Number(left) - Number(right));
     return scanCleanupSignatureToken(
         JSON.stringify({
+            printFrameEpoch: SCAN_CLEANUP_PRINT_FRAME_EPOCH,
             matchPageSize: options.matchPageSize,
             pageAlignment: options.pageAlignment,
+            // Horizontal placement applies only to cropped outputs.
+            crop: options.crop,
             defaults: placementAnchorCalibrationOverrideSignature(defaults),
             pageOverrides,
         }),

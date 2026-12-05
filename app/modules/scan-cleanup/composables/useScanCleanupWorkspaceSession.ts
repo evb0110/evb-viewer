@@ -1,9 +1,7 @@
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TScanCleanupPageOutputMapping} from '@contracts/scan-cleanup/domain';
-import {
-    type TScanCleanupPlacementAnchorsByPage,
-    resolveScanCleanupDocumentInkAnchors,
-} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import type {TScanCleanupPlacementAnchorsByPage} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import {resolveScanCleanupDocumentPlacementAnchors} from '@evb/scan-cleanup/core/placementAnchors';
 import {isScanCleanupSourceSha256, toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
 import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {IScanCleanupMatchedSizeReview, IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
@@ -136,7 +134,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
     // than per request: the preview the user judges and the run they start
     // must place a page identically.
     const placementAnchorsByPage = computed<TScanCleanupPlacementAnchorsByPage>(() =>
-        resolveScanCleanupDocumentInkAnchors(resolvedOptions.value, detection.inkSheets.value),
+        resolveScanCleanupDocumentPlacementAnchors(resolvedOptions.value, detection.inkSheets.value),
     );
     previewResult = useScanCleanupPreviewSession({
         active: options.active,

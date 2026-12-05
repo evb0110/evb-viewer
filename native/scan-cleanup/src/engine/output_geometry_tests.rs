@@ -22,6 +22,7 @@ fn deferred_output(
         optical_content_bounds_x: None,
         fold_side_near_paper_run: 0,
         outer_near_paper_edge_runs: NearPaperEdgeRuns::default(),
+        ink_anchor_x: None,
     }
 }
 
@@ -450,6 +451,7 @@ fn provably_white_fold_tail_restores_shared_fit_without_changing_leaf_scale() {
             shared_overflow_fit: Some(shared_fit),
             fold_trim: left_trim,
             outer_near_paper_runs: Default::default(),
+            ink_anchor_x: None,
         },
         &canvas,
     );
@@ -466,6 +468,7 @@ fn provably_white_fold_tail_restores_shared_fit_without_changing_leaf_scale() {
             shared_overflow_fit: Some(shared_fit),
             fold_trim: Default::default(),
             outer_near_paper_runs: Default::default(),
+            ink_anchor_x: None,
         },
         &canvas,
     );
@@ -925,6 +928,7 @@ fn sparse_left_title_leaf_centers_visible_stencil_with_proven_outer_overhang() {
                 left: 300,
                 right: 0,
             },
+            ink_anchor_x: None,
         },
         &canvas,
     );
@@ -941,6 +945,7 @@ fn sparse_left_title_leaf_centers_visible_stencil_with_proven_outer_overhang() {
             shared_overflow_fit: Some(1.0),
             fold_trim: FoldSideTrim::default(),
             outer_near_paper_runs: NearPaperEdgeRuns::default(),
+            ink_anchor_x: None,
         },
         &canvas,
     );
@@ -989,6 +994,7 @@ fn a_measured_optical_box_is_published_without_moving_the_placement() {
         optical_content_bounds_x,
         fold_side_near_paper_run: 0,
         outer_near_paper_edge_runs: NearPaperEdgeRuns::default(),
+        ink_anchor_x: None,
     };
 
     let placed = plan_canvas_placement_with_shared_fit(&output, &canvas, None, None);
@@ -1053,6 +1059,7 @@ fn deferred_sparse_leaf_uses_carried_optical_bounds_and_outer_edge_proof() {
             left: 300,
             right: 0,
         },
+        ink_anchor_x: None,
     };
     let shared_plan = SharedSpreadOverflowPlan {
         shared_fit: 1.0,
@@ -1081,6 +1088,7 @@ fn deferred_sparse_leaf_uses_carried_optical_bounds_and_outer_edge_proof() {
             shared_overflow_fit: Some(shared_plan.shared_fit),
             fold_trim: shared_plan.trims[0],
             outer_near_paper_runs: output.outer_near_paper_edge_runs,
+            ink_anchor_x: None,
         },
         &canvas,
     );
@@ -1139,6 +1147,7 @@ fn outer_edge_glyph_blocks_optical_overhang() {
                 left: outer_run,
                 right: 0,
             },
+            ink_anchor_x: None,
         },
         &canvas,
     );
@@ -1462,7 +1471,11 @@ fn ink_anchored_placement(
 #[test]
 fn ink_anchor_places_the_leaf_vertically_where_its_source_ink_sat() {
     let anchored = |y_normalized| {
-        ink_anchored_placement(Some(crate::PlacementAnchor { y_normalized }), 400, None)
+        ink_anchored_placement(
+            Some(crate::PlacementAnchor::vertical(y_normalized)),
+            400,
+            None,
+        )
     };
 
     // Margins bound the inner box to 960 px; the anchor is a fraction of
@@ -1473,11 +1486,7 @@ fn ink_anchor_places_the_leaf_vertically_where_its_source_ink_sat() {
 
     // A page whose content is too tall to start where its ink sat keeps
     // the requested bottom margin instead of overhanging it.
-    let tall = ink_anchored_placement(
-        Some(crate::PlacementAnchor { y_normalized: 0.9 }),
-        800,
-        None,
-    );
+    let tall = ink_anchored_placement(Some(crate::PlacementAnchor::vertical(0.9)), 800, None);
     assert_eq!(tall.content_height, 800);
     assert_eq!(tall.top, 180);
     assert_eq!(tall.top + tall.content_height, 980);
@@ -1495,7 +1504,7 @@ fn ink_anchor_leaves_the_horizontal_placement_to_top_center() {
             true,
             &CleanupOptions {
                 page_alignment,
-                ..ink_anchor_options(Some(crate::PlacementAnchor { y_normalized: 0.3 }))
+                ..ink_anchor_options(Some(crate::PlacementAnchor::vertical(0.3)))
             },
             crate::engine::render::PageHalf::Full,
             &canvas,
@@ -1521,11 +1530,7 @@ fn ink_anchor_leaves_the_horizontal_placement_to_top_center() {
             "{optical:?}"
         );
     }
-    let anchored = ink_anchored_placement(
-        Some(crate::PlacementAnchor { y_normalized: 0.3 }),
-        400,
-        None,
-    );
+    let anchored = ink_anchored_placement(Some(crate::PlacementAnchor::vertical(0.3)), 400, None);
     assert_eq!(anchored.left + anchored.content_width / 2, 500);
     assert_eq!(anchored.top, 308);
 }
@@ -1571,7 +1576,7 @@ fn manual_placement_override_outranks_the_ink_anchor() {
             full: Some(crate::PageAlignment::BottomRight),
             ..crate::PlacementOverrides::default()
         },
-        ..ink_anchor_options(Some(crate::PlacementAnchor { y_normalized: 0.1 }))
+        ..ink_anchor_options(Some(crate::PlacementAnchor::vertical(0.1)))
     };
 
     let placement = plan_canvas_placement_for(
@@ -1593,7 +1598,11 @@ fn manual_placement_override_outranks_the_ink_anchor() {
 fn ink_anchored_spread_keeps_the_document_wide_vertical_answer() {
     let canvas = ink_anchor_canvas();
     let leaf = |y_normalized| {
-        ink_anchored_placement(Some(crate::PlacementAnchor { y_normalized }), 400, None)
+        ink_anchored_placement(
+            Some(crate::PlacementAnchor::vertical(y_normalized)),
+            400,
+            None,
+        )
     };
     let first = leaf(0.1);
     let second = leaf(0.3);
@@ -2081,4 +2090,113 @@ fn canvas_metadata_facts_keep_margin_and_overflow_math_plain() {
     assert!(facts.canvas_overflow);
     assert_eq!(placement.content_width, 900);
     assert_eq!(placement.top, 20);
+}
+
+fn frame_anchor(offset_points: f64) -> crate::PlacementAnchor {
+    crate::PlacementAnchor {
+        y_normalized: None,
+        x: Some(crate::PlacementAnchorX {
+            source: crate::SheetPoint {
+                x_normalized: 0.2,
+                y_normalized: 0.5,
+            },
+            target_offset_points: offset_points,
+            landmark: crate::PrintLandmarkKind::BodyLeft,
+        }),
+    }
+}
+
+fn frame_placement(
+    options: &CleanupOptions,
+    width: usize,
+    landmark: Option<f64>,
+    offset_points: f64,
+) -> CanvasPlacement {
+    plan_canvas_placement(
+        CanvasPlacementRequest {
+            width,
+            height: 400,
+            paper_width: 1_000.0,
+            paper_height: 1_000.0,
+            content_detected: true,
+            options,
+            half: crate::engine::render::PageHalf::Full,
+            optical_content_bounds_x: None,
+            shared_overflow_fit: None,
+            fold_trim: FoldSideTrim::default(),
+            outer_near_paper_runs: NearPaperEdgeRuns::default(),
+            ink_anchor_x: landmark.map(|intrinsic_x| IntrinsicInkAnchor {
+                intrinsic_x,
+                target_offset_points: offset_points,
+            }),
+        },
+        &ink_anchor_canvas(),
+    )
+}
+
+#[test]
+fn unequal_tight_crops_place_the_same_landmark_on_its_frame_target() {
+    let options = ink_anchor_options(Some(frame_anchor(-72.0)));
+    // 72 pt is 100 px on this canvas; the usable midpoint is 500.
+    let wide = frame_placement(&options, 600, Some(100.0), -72.0);
+    let narrow = frame_placement(&options, 300, Some(50.0), -72.0);
+    assert_eq!(wide.left as f64 + 100.0, 400.0);
+    assert_eq!(narrow.left as f64 + 50.0, 400.0);
+    assert_eq!(wide.top, narrow.top);
+    // A horizontal-only anchor leaves the deferred spread-top behaviour.
+    assert!(!wide.ink_aligned);
+}
+
+#[test]
+fn a_frame_anchor_clamps_inside_both_margins() {
+    let options = ink_anchor_options(Some(frame_anchor(300.0)));
+    let right = frame_placement(&options, 600, Some(100.0), 300.0);
+    assert_eq!(right.left, 1_000 - 20 - 600);
+    let left = frame_placement(&options, 600, Some(550.0), -300.0);
+    assert_eq!(left.left, 20);
+}
+
+#[test]
+fn an_infeasible_frame_anchor_keeps_the_fitted_placement_and_y() {
+    let with_y = crate::PlacementAnchor {
+        y_normalized: Some(0.25),
+        ..frame_anchor(0.0)
+    };
+    let options = ink_anchor_options(Some(with_y));
+    let plain = ink_anchor_options(Some(crate::PlacementAnchor::vertical(0.25)));
+    let anchored = frame_placement(&options, 960, Some(100.0), 0.0);
+    let ordinary = frame_placement(&plain, 960, None, 0.0);
+    assert_eq!(anchored.left, ordinary.left);
+    assert_eq!(anchored.top, ordinary.top);
+    assert!(anchored.ink_aligned);
+    // A feasible anchor moves X only; Y stays the vertical anchor's.
+    let moved = frame_placement(&options, 600, Some(250.0), 0.0);
+    let centred = frame_placement(&plain, 600, None, 0.0);
+    assert_eq!(moved.top, centred.top);
+    assert_eq!(moved.left as f64 + 250.0, 500.0);
+    assert_ne!(moved.left, centred.left);
+}
+
+#[test]
+fn a_frame_anchor_is_ignored_by_a_non_ink_alignment() {
+    let mut options = ink_anchor_options(Some(frame_anchor(-72.0)));
+    options.page_alignment = crate::PageAlignment::TopLeft;
+    let placement = frame_placement(&options, 600, Some(100.0), -72.0);
+    assert_eq!(placement.left, 20);
+}
+
+#[test]
+fn intrinsic_ink_anchor_needs_ink_a_horizontal_anchor_and_a_projection() {
+    let options = ink_anchor_options(Some(frame_anchor(10.0)));
+    let half = crate::engine::render::PageHalf::Full;
+    assert_eq!(
+        intrinsic_ink_anchor(&options, half, Some(42.0)),
+        Some(IntrinsicInkAnchor {
+            intrinsic_x: 42.0,
+            target_offset_points: 10.0
+        })
+    );
+    assert_eq!(intrinsic_ink_anchor(&options, half, None), None);
+    let vertical = ink_anchor_options(Some(crate::PlacementAnchor::vertical(0.2)));
+    assert_eq!(intrinsic_ink_anchor(&vertical, half, Some(42.0)), None);
 }

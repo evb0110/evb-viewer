@@ -10,6 +10,7 @@ import type {
     INativeScanCleanupOptionsV3,
     IScanCleanupManualZones,
     IScanCleanupOptions,
+    IScanCleanupSourceCleanupGeometry,
     TScanCleanupLayoutMode,
     TScanCleanupPageAlignment,
     TScanCleanupPageRotation,
@@ -70,6 +71,12 @@ export interface IScanCleanupStampEffectiveOptions {
      * already-stamped document keeps verifying byte-for-byte.
      */
     placementAnchors?: NonNullable<INativeScanCleanupOptionsV3['placementAnchors']>;
+    /**
+     * Recorded when the page uses source cleanup geometry:
+     * the certified cut's leaf boundaries and a digest of the owned marks.
+     * The ribbons themselves never enter the stamp.
+     */
+    sourceCleanupGeometry?: IScanCleanupStampSourceCleanupGeometry;
     manualZones: IScanCleanupManualZones;
     cropContent: boolean;
     matchPageSize: boolean;
@@ -85,6 +92,36 @@ export interface IScanCleanupStampEffectiveOptions {
     skipBlankPages: boolean;
     maxPixels: number;
     maxDimensionPx: number;
+}
+
+/** A stamp's compact record of resolved source geometry. */
+export interface IScanCleanupStampSourceCleanupGeometry {
+    schemaVersion: number;
+    rotationDegrees: TScanCleanupPageRotation;
+    gridWidthPx: number;
+    gridHeightPx: number;
+    leafBoundaries: NonNullable<IScanCleanupSourceCleanupGeometry['leafBoundaries']> | null;
+    ribbonCount: number;
+    /** `sha256` of the canonical ribbon list, versioned by `schemaVersion`. */
+    ownershipSha256: string;
+}
+
+/** The stamp's record of a page plan's source geometry, ribbons reduced to their digest. */
+export function digestScanCleanupSourceCleanupGeometry(
+    geometry: IScanCleanupSourceCleanupGeometry,
+): IScanCleanupStampSourceCleanupGeometry {
+    return {
+        schemaVersion: geometry.schemaVersion,
+        rotationDegrees: geometry.rotationDegrees,
+        gridWidthPx: geometry.gridWidthPx,
+        gridHeightPx: geometry.gridHeightPx,
+        leafBoundaries: geometry.leafBoundaries ?? null,
+        ribbonCount: geometry.verticalOwnership.length,
+        ownershipSha256: sha256ScanCleanupJson({
+            schemaVersion: geometry.schemaVersion,
+            verticalOwnership: geometry.verticalOwnership.map((ribbon) => ribbon.knots),
+        }),
+    };
 }
 
 const sha256Schema = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/u));
@@ -273,13 +310,16 @@ export function materializeScanCleanupStampOptions({
     nativeOptions,
     options,
     qualityPath,
+    resolvedSourceCleanupGeometry,
 }: {
     nativeOptions: Partial<IEffectiveNativeScanCleanupOptionsV3>;
     options: IScanCleanupOptions;
     qualityPath: TScanCleanupQualityPath;
+    resolvedSourceCleanupGeometry?: IScanCleanupSourceCleanupGeometry | undefined;
 }): IScanCleanupStampEffectiveOptions {
     const outputMode = nativeOptions.outputMode ?? 'auto';
     const despeckleLevel = nativeOptions.despeckleLevel ?? (nativeOptions.despeckle === false ? 'off' : 'normal');
+    const sourceCleanupGeometry = resolvedSourceCleanupGeometry ?? nativeOptions.sourceCleanupGeometry;
     return {
         qualityPath,
         preserveOriginalQuality: options.preserveOriginalQuality,
@@ -310,6 +350,7 @@ export function materializeScanCleanupStampOptions({
         ...(nativeOptions.placementAnchors === undefined || Object.keys(nativeOptions.placementAnchors).length === 0
             ? {}
             : {placementAnchors: nativeOptions.placementAnchors}),
+        ...(sourceCleanupGeometry == null ? {} : {sourceCleanupGeometry: digestScanCleanupSourceCleanupGeometry(sourceCleanupGeometry)}),
         manualZones: nativeOptions.manualZones ?? {
             picture: [],
             fill: [],

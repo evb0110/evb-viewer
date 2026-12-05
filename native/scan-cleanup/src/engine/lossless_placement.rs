@@ -173,11 +173,21 @@ fn fit_margin_axis(leading: f64, trailing: f64, total: f64) -> (f64, f64) {
     (fitted, available - fitted)
 }
 
+/// A horizontal Ink landmark on the displayed sheet: where it lies across
+/// the placed content's displayed width, and its print frame's offset from
+/// the usable midpoint in page units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DisplayedAnchorX {
+    fraction: f64,
+    offset: f64,
+}
+
 fn alignment_offset(
     available_width: f64,
     available_height: f64,
     alignment: PageAlignment,
     ink: Option<(f64, f64)>,
+    ink_x: Option<(DisplayedAnchorX, f64)>,
 ) -> (f64, f64) {
     use PageAlignment::*;
     if alignment == Ink {
@@ -186,7 +196,21 @@ fn alignment_offset(
                 .max(0.0)
                 .min(available_height.max(0.0))
         });
-        return (available_width / 2.0, y);
+        // The raster route's origin, without its pixel rounding.
+        let x = ink_x
+            .and_then(|(anchor, content_width)| {
+                let limits = (0.0, available_width + content_width);
+                crate::engine::ink_placement::HorizontalAnchor {
+                    target: crate::engine::ink_placement::frame_target(limits, anchor.offset),
+                    scale: 1.0,
+                    anchor: anchor.fraction * content_width,
+                    retained: (0.0, content_width),
+                    limits,
+                }
+                .origin()
+            })
+            .unwrap_or(available_width / 2.0);
+        return (x, y);
     }
     let x = match alignment {
         TopLeft | CenterLeft | BottomLeft => 0.0,
@@ -210,6 +234,7 @@ fn place_box(
     height: f64,
     alignment: PageAlignment,
     anchor: Option<f64>,
+    anchor_x: Option<DisplayedAnchorX>,
     display_degrees: f64,
 ) -> PdfRect {
     let turns = quarter_turns(display_degrees);
@@ -229,11 +254,17 @@ fn place_box(
     } else {
         content.height
     };
+    let content_width = if swaps_axes {
+        content.height
+    } else {
+        content.width
+    };
     let (x, y) = alignment_offset(
         available_width,
         available_height,
         alignment,
         anchor.map(|anchor| (anchor, content_height)),
+        anchor_x.map(|anchor| (anchor, content_width)),
     );
     let insets = orient_insets(
         Insets {
@@ -329,6 +360,32 @@ struct FittedMargins {
     inner_width: f64,
     inner_height: f64,
     reduced: bool,
+}
+
+/// The horizontal Ink landmark of one lossless output, on its displayed
+/// crop. The source point is normalized on the upright sheet, which is the
+/// displayed page under the cleanup rotation, so its share of the crop's
+/// width is also its share of the placed content's displayed width.
+fn displayed_anchor_x(
+    options: &CleanupOptions,
+    output: &AnalysisOutputMetadata,
+    cleanup_rotation: OrthogonalRotation,
+    unit: f64,
+) -> Option<DisplayedAnchorX> {
+    if options.placement_for(output.half) != PageAlignment::Ink {
+        return None;
+    }
+    let anchor = options.placement_anchor_for(output.half)?.x?;
+    let sheet_width = match cleanup_rotation {
+        OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270 => output.input_height,
+        OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => output.input_width,
+    } as f64;
+    let crop = output.crop_rect;
+    let fraction = (anchor.source.x_normalized * sheet_width - crop.x) / crop.width;
+    (crop.width > 0.0 && fraction.is_finite()).then_some(DisplayedAnchorX {
+        fraction,
+        offset: anchor.target_offset_points / unit,
+    })
 }
 
 /// Plans every analysis output of one page onto the document canvas, or keeps
@@ -526,7 +583,8 @@ pub(crate) fn plan_lossless_page(
         let alignment = options.placement_for(output.half);
         let anchor = options
             .placement_anchor_for(output.half)
-            .map(|anchor| anchor.y_normalized);
+            .and_then(|anchor| anchor.y_normalized);
+        let anchor_x = displayed_anchor_x(options, output, cleanup_rotation, unit);
         let content_scaled = (scale - 1.0).abs() > CONTENT_SCALE_EPSILON;
         let (crop_rect, content_transform, placed_content) = if content_scaled {
             let placed = place_box(
@@ -540,6 +598,7 @@ pub(crate) fn plan_lossless_page(
                 fitted.inner_height,
                 alignment,
                 anchor,
+                anchor_x,
                 display_degrees,
             );
             let transform = ContentTransform {
@@ -567,6 +626,7 @@ pub(crate) fn plan_lossless_page(
                 fitted.inner_height,
                 alignment,
                 anchor,
+                anchor_x,
                 display_degrees,
             );
             let crop_rect = PdfRect {
@@ -723,7 +783,8 @@ fn plan_source_preservation(
         options.placement_for(PageHalf::Full),
         options
             .placement_anchor_for(PageHalf::Full)
-            .map(|anchor| anchor.y_normalized),
+            .and_then(|anchor| anchor.y_normalized),
+        None,
         0.0,
     );
     Some(LosslessPlacement {
@@ -773,6 +834,7 @@ mod tests {
             input_width: input.0,
             input_height: input.1,
             pdf_placement: None,
+            print_landmarks: None,
         }
     }
 
@@ -1222,14 +1284,21 @@ mod tests {
 
     #[test]
     fn places_ink_at_its_anchor_within_the_free_space() {
-        let ink =
-            |anchor| alignment_offset(100.0, 200.0, PageAlignment::Ink, Some((anchor, 100.0)));
+        let ink = |anchor| {
+            alignment_offset(
+                100.0,
+                200.0,
+                PageAlignment::Ink,
+                Some((anchor, 100.0)),
+                None,
+            )
+        };
         assert_eq!(ink(0.25), (50.0, 75.0));
         assert_eq!(ink(1.0), (50.0, 200.0));
         assert_eq!(ink(0.0), (50.0, 0.0));
         assert_eq!(
-            alignment_offset(100.0, 200.0, PageAlignment::Ink, None),
-            alignment_offset(100.0, 200.0, PageAlignment::TopCenter, None)
+            alignment_offset(100.0, 200.0, PageAlignment::Ink, None, None),
+            alignment_offset(100.0, 200.0, PageAlignment::TopCenter, None, None)
         );
     }
 
@@ -1241,10 +1310,26 @@ mod tests {
             width: 200.0,
             height: 300.0,
         };
-        let upright = place_box(content, 400.0, 500.0, PageAlignment::TopLeft, None, 0.0);
+        let upright = place_box(
+            content,
+            400.0,
+            500.0,
+            PageAlignment::TopLeft,
+            None,
+            None,
+            0.0,
+        );
         assert_eq!((upright.x, upright.y), (100.0, -100.0));
         // Turned a quarter clockwise, the displayed top edge is the page's left.
-        let turned = place_box(content, 400.0, 500.0, PageAlignment::TopLeft, None, 90.0);
+        let turned = place_box(
+            content,
+            400.0,
+            500.0,
+            PageAlignment::TopLeft,
+            None,
+            None,
+            90.0,
+        );
         assert_eq!((turned.x, turned.y), (100.0, 100.0));
     }
 
@@ -1331,5 +1416,170 @@ mod tests {
             } if (*document_canvas_width - 306.0).abs() < 1e-6
                 && (*paper_width - 612.0).abs() < 1e-6
         )));
+    }
+
+    fn frame_anchor(x_normalized: f64, offset_points: f64) -> crate::PlacementAnchor {
+        crate::PlacementAnchor {
+            y_normalized: None,
+            x: Some(crate::PlacementAnchorX {
+                source: crate::SheetPoint {
+                    x_normalized,
+                    y_normalized: 0.5,
+                },
+                target_offset_points: offset_points,
+                landmark: crate::PrintLandmarkKind::BodyLeft,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_frame_anchor_moves_ink_horizontally_inside_the_free_space() {
+        let anchor = DisplayedAnchorX {
+            fraction: 0.25,
+            offset: -50.0,
+        };
+        // Usable 300 wide, content 200: target 100, landmark 50 in.
+        let placed = alignment_offset(
+            100.0,
+            200.0,
+            PageAlignment::Ink,
+            None,
+            Some((anchor, 200.0)),
+        );
+        assert_eq!(placed, (50.0, 0.0));
+        let clamped = alignment_offset(
+            100.0,
+            200.0,
+            PageAlignment::Ink,
+            None,
+            Some((
+                DisplayedAnchorX {
+                    offset: 200.0,
+                    ..anchor
+                },
+                200.0,
+            )),
+        );
+        assert_eq!(clamped.0, 100.0);
+        let ignored = alignment_offset(
+            100.0,
+            200.0,
+            PageAlignment::TopLeft,
+            None,
+            Some((anchor, 200.0)),
+        );
+        assert_eq!(ignored.0, 0.0);
+    }
+
+    #[test]
+    fn a_frame_anchor_on_a_quarter_turned_page_moves_the_displayed_x() {
+        let content = PdfRect {
+            x: 100.0,
+            y: 100.0,
+            width: 200.0,
+            height: 300.0,
+        };
+        let anchor = DisplayedAnchorX {
+            fraction: 0.5,
+            offset: 50.0,
+        };
+        let centred = place_box(content, 400.0, 500.0, PageAlignment::Ink, None, None, 90.0);
+        let anchored = place_box(
+            content,
+            400.0,
+            500.0,
+            PageAlignment::Ink,
+            None,
+            Some(anchor),
+            90.0,
+        );
+        // A quarter turn shows the page's bottom inset as the displayed left.
+        assert_eq!(centred.y, 0.0);
+        assert_eq!(anchored.y, -50.0);
+        assert_eq!(anchored.x, centred.x);
+    }
+
+    fn landmark_offsets(geometry: PdfPageGeometry) -> Vec<usize> {
+        let mut outputs = [
+            output(
+                PageHalf::Left,
+                Rect::new(100.0, 50.0, 300.0, 400.0),
+                (1000, 500),
+            ),
+            output(
+                PageHalf::Right,
+                Rect::new(600.0, 50.0, 200.0, 400.0),
+                (1000, 500),
+            ),
+        ];
+        let options = CleanupOptions {
+            dpi: 72.0,
+            source_dpi: Some(72.0),
+            crop_content: true,
+            match_page_size: true,
+            page_alignment: PageAlignment::Ink,
+            margins_mm: Some(crate::MarginsMm {
+                left_mm: 0.0,
+                top_mm: 0.0,
+                right_mm: 0.0,
+                bottom_mm: 0.0,
+            }),
+            placement_anchors: crate::PlacementAnchors {
+                left: Some(frame_anchor(0.15, -100.0)),
+                right: Some(frame_anchor(0.65, -100.0)),
+                ..crate::PlacementAnchors::default()
+            },
+            ..CleanupOptions::default()
+        };
+        plan_lossless_page(
+            &mut outputs,
+            &geometry,
+            OrthogonalRotation::None,
+            &options,
+            Some(DocumentCanvas {
+                width_points: 500.0,
+                height_points: 500.0,
+                width_px: 500,
+                height_px: 500,
+            }),
+            true,
+        );
+        outputs
+            .iter()
+            .map(|output| {
+                output
+                    .pdf_placement
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .unwrap()
+                    .offset_x_px
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unequal_lossless_crops_place_one_landmark_on_one_frame_target() {
+        let geometry = PdfPageGeometry {
+            source_dpi: 72.0,
+            ..page(1000.0, 500.0, 0)
+        };
+        // Each landmark lies 50 points into its crop; the frame target is
+        // 100 points left of the 250-point midpoint.
+        for offset in landmark_offsets(geometry) {
+            assert_eq!(offset + 50, 150);
+        }
+    }
+
+    #[test]
+    fn a_frame_offset_honours_user_unit_exactly_once() {
+        let geometry = PdfPageGeometry {
+            source_dpi: 72.0,
+            user_unit: Some(2.0),
+            ..page(500.0, 250.0, 0)
+        };
+        for offset in landmark_offsets(geometry) {
+            assert_eq!(offset + 50, 150);
+        }
     }
 }

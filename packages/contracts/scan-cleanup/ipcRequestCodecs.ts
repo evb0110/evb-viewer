@@ -41,6 +41,12 @@ import {assertSimpleScanCleanupPolygon} from '@contracts/scan-cleanup/assertSimp
 import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA} from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
 import {
+    SCAN_CLEANUP_PLACEMENT_ANCHOR_X_SCHEMA,
+    SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA,
+    SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA,
+    scanCleanupLeafBoundariesEncloseSplit,
+} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
+import {
     SCAN_CLEANUP_MANUAL_SPLIT_MAX,
     SCAN_CLEANUP_MANUAL_SPLIT_MIN,
     SCAN_CLEANUP_MARGIN_MAX_MM,
@@ -108,7 +114,17 @@ const normalizedPointSchema = v.object({
     xNormalized: normalizedNumberSchema,
     yNormalized: normalizedNumberSchema,
 });
-const placementAnchorSchema = v.strictObject({yNormalized: normalizedNumberSchema});
+// Either axis may be absent, never both. A v1 anchor is Y alone.
+const placementAnchorSchema = v.message(
+    v.pipe(
+        v.strictObject({
+            yNormalized: v.exactOptional(normalizedNumberSchema),
+            x: v.exactOptional(SCAN_CLEANUP_PLACEMENT_ANCHOR_X_SCHEMA),
+        }),
+        v.check((anchor) => anchor.yNormalized !== undefined || anchor.x !== undefined),
+    ),
+    'invalid scan-cleanup placement anchor',
+);
 export const SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA = v.pipe(
     v.strictObject({
         full: v.exactOptional(placementAnchorSchema),
@@ -157,9 +173,14 @@ const pageOutputSchema = v.pipe(
                 'invalid scan-cleanup text tone diagnostics',
             ),
         ),
+        printLandmarks: v.exactOptional(SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA),
     }),
     v.check(
-        (output) => output.contentBox !== undefined || output.detectedSkewDegrees !== undefined || output.textToneDiagnostics !== undefined,
+        (output) =>
+            output.contentBox !== undefined ||
+            output.detectedSkewDegrees !== undefined ||
+            output.textToneDiagnostics !== undefined ||
+            output.printLandmarks !== undefined,
     ),
 );
 const pageOutputMapSchema = v.pipe(
@@ -382,11 +403,19 @@ const pagePlanEvidenceSchema = v.pipe(
         rotationDegrees: v.message(rotationSchema, 'invalid scan-cleanup page-plan evidence rotation'),
         layoutClassification: layoutClassificationSchema,
         automaticSplit: v.optional(v.message(automaticSplitSchema, 'invalid scan-cleanup automatic split')),
+        sourceCleanupGeometry: v.exactOptional(SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA),
         outputs: pageOutputMapSchema,
     }),
     v.check(
         (evidence) => evidence.automaticSplit === undefined || evidence.automaticSplit.rotationDegrees === evidence.rotationDegrees,
         'invalid scan-cleanup automatic split rotation',
+    ),
+    v.check(
+        (evidence) =>
+            evidence.sourceCleanupGeometry === undefined ||
+            (evidence.sourceCleanupGeometry.rotationDegrees === evidence.rotationDegrees &&
+                scanCleanupLeafBoundariesEncloseSplit(evidence.sourceCleanupGeometry, evidence.automaticSplit?.xNormalized)),
+        'invalid scan-cleanup source cleanup geometry',
     ),
     v.check(
         (evidence) =>
@@ -403,6 +432,7 @@ const pagePlanEvidenceSchema = v.pipe(
         rotationDegrees: evidence.rotationDegrees,
         layoutClassification: evidence.layoutClassification,
         ...(evidence.automaticSplit === undefined ? {} : {automaticSplit: evidence.automaticSplit}),
+        ...(evidence.sourceCleanupGeometry === undefined ? {} : {sourceCleanupGeometry: evidence.sourceCleanupGeometry}),
         outputs: evidence.outputs,
     })),
 );

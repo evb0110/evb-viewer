@@ -10,9 +10,11 @@ import type {
     INativeScanCleanupOutputMetadataV3,
     INativeScanCleanupPageMetadataV3,
     INativeScanCleanupPdfPlacementV3,
+    IScanCleanupSourceCleanupGeometry,
     TScanCleanupOutputMode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import {decodeScanCleanupOwnershipRibbon} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {
     IDetectedPageRaster,
@@ -96,6 +98,37 @@ export function sourceMrcForegroundPdfMatrix<TPlane>(
     return pdfMatrix;
 }
 
+/**
+ * Whether the page plan owns an acquisition mark the retained source
+ * rectangle would still paint. Cleanup removes it from the raster, so keeping
+ * the source page would print it again; a mark outside the retained crop is
+ * clipped away and does not count. A ribbon that does not decode counts.
+ */
+function retainedSourceKeepsOwnedMark(
+    geometry: IScanCleanupSourceCleanupGeometry | undefined,
+    pageSize: IPdfPageSize,
+    retained: INativeScanCleanupPdfPlacementV3['cropRect'],
+) {
+    for (const ribbon of geometry?.verticalOwnership ?? []) {
+        const knots = decodeScanCleanupOwnershipRibbon(ribbon.knots);
+        if (knots === null) {
+            return true;
+        }
+        for (let index = 1; index < knots.length; index += 1) {
+            const [upper, lower] = [knots[index - 1]!, knots[index]!];
+            const left = pageSize.xPoints + Math.min(upper.leftNormalized, lower.leftNormalized) * pageSize.widthPoints;
+            const right = pageSize.xPoints + Math.max(upper.rightNormalized, lower.rightNormalized) * pageSize.widthPoints;
+            // Sheet rows run down from the top; PDF space runs up.
+            const top = pageSize.yPoints + (1 - upper.yNormalized) * pageSize.heightPoints;
+            const bottom = pageSize.yPoints + (1 - lower.yNormalized) * pageSize.heightPoints;
+            if (left < retained.x + retained.width && right > retained.x && bottom < retained.y + retained.height && top > retained.y) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 export function resolveCompactSourcePreservation<TPlane>(
     request: IRunScanCleanupPipelineRequest,
     sourcePageNumber: number,
@@ -140,7 +173,12 @@ export function resolveCompactSourcePreservation<TPlane>(
         pageOverride.manualSkewDegrees !== undefined ||
         (manualZones?.picture.length ?? 0) > 0 ||
         (manualZones?.fill.length ?? 0) > 0 ||
-        output.metadata.sourcePdfPlacement?.contentTransform === undefined
+        output.metadata.sourcePdfPlacement?.contentTransform === undefined ||
+        retainedSourceKeepsOwnedMark(
+            pageMetadata.sourceCleanupGeometry ?? request.pagePlanEvidenceByPage?.[String(sourcePageNumber)]?.sourceCleanupGeometry,
+            pageSize,
+            output.metadata.sourcePdfPlacement.sourceClipRect ?? output.metadata.sourcePdfPlacement.cropRect,
+        )
     ) {
         return undefined;
     }
@@ -157,8 +195,14 @@ export function resolveCompactSourcePreservation<TPlane>(
 export function resolveFullSourcePagePreservation(
     sourcePageNumber: number,
     pageSize: IPdfPageSize | undefined,
+    pageMetadata: INativeScanCleanupPageMetadataV3,
+    half: INativeScanCleanupOutputMetadataV3['half'],
+    plannedGeometry: IScanCleanupSourceCleanupGeometry | null | undefined,
 ): IScanCleanupPreservedSource | undefined {
     if (
+        pageMetadata.layoutClassification !== 'single-uncut-page' ||
+        pageMetadata.outputCount !== 1 ||
+        half !== 'full' ||
         pageSize === undefined ||
         !Number.isFinite(pageSize.xPoints) ||
         !Number.isFinite(pageSize.yPoints) ||
@@ -169,16 +213,15 @@ export function resolveFullSourcePagePreservation(
     ) {
         return undefined;
     }
+    const cropRect = {x: pageSize.xPoints, y: pageSize.yPoints, width: pageSize.widthPoints, height: pageSize.heightPoints};
+    if (retainedSourceKeepsOwnedMark(pageMetadata.sourceCleanupGeometry ?? plannedGeometry ?? undefined, pageSize, cropRect)) {
+        return undefined;
+    }
     return {
         reason: 'mixed-layer-validation-fallback',
         sourcePageIndex: sourcePageNumber - 1,
         rotationQuarterTurns: 0,
-        cropRect: {
-            x: pageSize.xPoints,
-            y: pageSize.yPoints,
-            width: pageSize.widthPoints,
-            height: pageSize.heightPoints,
-        },
+        cropRect,
         contentTransform: {
             scale: 1,
             translateX: 0,

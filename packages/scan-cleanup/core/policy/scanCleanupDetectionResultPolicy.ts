@@ -10,6 +10,12 @@ import type {
     TNativeScanCleanupProgressV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import * as v from 'valibot';
+import {
+    SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA,
+    SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA,
+    scanCleanupLeafBoundariesEncloseSplit,
+} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
 import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
 
@@ -108,21 +114,60 @@ function createDetectionPagePlanEvidence(
     const outputs: IScanCleanupPagePlanEvidence['outputs'] = {};
     for (const output of metadata.outputs ?? []) {
         const contentBox = includeContentBoxes ? normalizeDetectionContentBox(output, rotationDegrees) : undefined;
-        if (contentBox === undefined && output.textToneDiagnostics === undefined) {
+        // Landmarks are sheet-normalized and travel even where Auto Dewarp
+        // withholds the crop: horizontal placement projects them at render.
+        const printLandmarks = projectPrintLandmarks(output.printLandmarks);
+        if (contentBox === undefined && output.textToneDiagnostics === undefined && printLandmarks === undefined) {
             continue;
         }
         outputs[output.half] = {
             ...(contentBox === undefined ? {} : {contentBox}),
             ...(output.textToneDiagnostics === undefined ? {} : {textToneDiagnostics: output.textToneDiagnostics}),
+            ...(printLandmarks === undefined ? {} : {printLandmarks}),
         };
     }
+    const sourceCleanupGeometry = projectSourceCleanupGeometry(metadata.sourceCleanupGeometry, rotationDegrees, automaticSplit);
     return {
         pageNumber: result.pageNumber,
         rotationDegrees,
         layoutClassification: result.classification,
         ...(automaticSplit === undefined ? {} : {automaticSplit}),
+        ...(sourceCleanupGeometry === undefined ? {} : {sourceCleanupGeometry}),
         outputs,
     };
+}
+
+function projectPrintLandmarks(landmarks: INativeScanCleanupAnalysisOutputV3['printLandmarks']) {
+    if (landmarks === undefined) {
+        return undefined;
+    }
+    const parsed = v.safeParse(SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA, landmarks);
+    return parsed.success ? parsed.output : undefined;
+}
+
+/**
+ * The page plan's source geometry, as the evidence codec admits it. A record
+ * measured under another rotation, or whose certified boundaries do not
+ * enclose the cut the evidence pins, is dropped rather than published: a
+ * render without it measures the same geometry from canonical pixels.
+ */
+function projectSourceCleanupGeometry(
+    geometry: INativeScanCleanupPageMetadataV3['sourceCleanupGeometry'],
+    rotationDegrees: IScanCleanupPagePlanEvidence['rotationDegrees'],
+    automaticSplit: IScanCleanupPagePlanEvidence['automaticSplit'],
+) {
+    if (geometry === undefined) {
+        return undefined;
+    }
+    const parsed = v.safeParse(SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA, geometry);
+    if (
+        !parsed.success ||
+        parsed.output.rotationDegrees !== rotationDegrees ||
+        !scanCleanupLeafBoundariesEncloseSplit(parsed.output, automaticSplit?.xNormalized)
+    ) {
+        return undefined;
+    }
+    return parsed.output;
 }
 
 /**

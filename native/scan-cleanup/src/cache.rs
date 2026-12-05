@@ -155,7 +155,9 @@ impl StageCacheKey {
     }
 
     /// Split detection consumes the analysis artifact plus layout policy, OCR
-    /// single-page routing, manual cutter, and the optional document prior.
+    /// single-page routing, manual cutter, the optional document prior, and
+    /// the page plan's sealed source geometry, which replays the certified
+    /// leaf boundaries and owned acquisition marks the artifact is read from.
     /// It does not consume margins, placement, crop, thickness, or despeckling.
     pub(crate) fn split(
         options: &CleanupOptions,
@@ -174,6 +176,7 @@ impl StageCacheKey {
                     options.manual_split_x,
                     options.automatic_split,
                     document_prior,
+                    &options.source_cleanup_geometry,
                 ),
             ),
         }
@@ -510,6 +513,34 @@ mod tests {
         let mut moved = options.clone();
         moved.manual_zones.fill[127].points[63].x += 0.001;
         assert_ne!(content, content_key(&moved).1);
+    }
+
+    #[test]
+    fn split_key_tracks_the_sealed_source_geometry() {
+        use crate::domain::source_geometry::{
+            SourceCleanupGeometry, SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+        };
+        let source = source(0);
+        let mut options = CleanupOptions::default();
+        let analysis = StageCacheKey::analysis(
+            &source,
+            &options,
+            true,
+            true,
+            true,
+            true,
+            CalibrationConfig::default(),
+        );
+        let unsealed = StageCacheKey::split(&options, &analysis, None);
+        options.source_cleanup_geometry = Some(SourceCleanupGeometry {
+            schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+            rotation_degrees: crate::OrthogonalRotation::None,
+            grid_width_px: 100,
+            grid_height_px: 80,
+            leaf_boundaries: None,
+            vertical_ownership: Vec::new(),
+        });
+        assert_ne!(unsealed, StageCacheKey::split(&options, &analysis, None));
     }
 
     #[test]

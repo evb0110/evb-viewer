@@ -98,6 +98,12 @@ pub(crate) struct PageResultMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub(crate) suggested_keep_half: Option<crate::split::KeepHalfSuggestion>,
+    /// The page plan's measured source-space cleanup geometry: owned vertical
+    /// acquisition marks and the certified cut's leaf boundaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub(crate) source_cleanup_geometry:
+        Option<crate::domain::source_geometry::SourceCleanupGeometry>,
     #[serde(skip)]
     pub(crate) rotated_width: usize,
     #[serde(skip)]
@@ -143,6 +149,7 @@ pub(crate) trait PageRasterSource {
     fn has(&self, raster: PageRaster) -> bool;
     /// The fixed analysis plane is the page input itself.
     fn analysis_is_input(&self) -> bool;
+    fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError>;
     fn read_image(
         &self,
         raster: PageRaster,
@@ -201,6 +208,12 @@ impl PageRasterSource for Page {
 
     fn analysis_is_input(&self) -> bool {
         self.analysis_input_path.as_ref() == Some(&self.input_path)
+    }
+
+    fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError> {
+        self.read_raster(PageRaster::Input, |path| {
+            raster::input_may_have_chroma(path, options.max_pixels, options.max_dimension)
+        })
     }
 
     fn read_image(
@@ -501,10 +514,12 @@ pub(crate) fn render_page(
     // source rasters are intentionally scoped to this invocation. Analyze's
     // classification path opts into decoded memoization below because its
     // document-prior reconciliation may replay a page.
+    // Unsealed source cleanup needs chroma to distinguish rules from rails.
     let decode_color = matches!(
         options.output_mode,
         OutputMode::Color | OutputMode::Mixed | OutputMode::Auto
-    );
+    ) || options.source_cleanup_geometry.is_none()
+        && source.input_may_have_chroma(&options)?;
     let (color_input, gray_input) =
         decode_page_inputs(source, &options, cache, false, decode_color)?;
     if is_canceled.load(Ordering::Acquire) {
@@ -744,6 +759,7 @@ pub(crate) fn render_page(
         first_pass_confidence: None,
         cohort_conflict: None,
         suggested_keep_half: None,
+        source_cleanup_geometry: result.source_cleanup_geometry,
         rotated_width: if matches!(
             options.rotation,
             OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270
@@ -1409,6 +1425,11 @@ impl FinishedOutput {
             optical_content_bounds_x,
             fold_side_near_paper_run,
             outer_near_paper_edge_runs,
+            ink_anchor_x: crate::engine::output_geometry::intrinsic_ink_anchor(
+                options,
+                output.metadata.half,
+                output.metadata.ink_landmark_intrinsic_x,
+            ),
         }
     }
 }
@@ -1734,6 +1755,7 @@ pub(crate) fn classify_page(
         first_pass_confidence: None,
         cohort_conflict: result.cohort_conflict,
         suggested_keep_half: result.suggested_keep_half,
+        source_cleanup_geometry: result.source_cleanup_geometry.clone(),
         rotated_width: result.rotated_width,
         rotated_height: result.rotated_height,
         candidate_cutter_ratio: result.candidate_cutter_ratio,
@@ -1863,6 +1885,121 @@ mod moved_tests {
             super::normalize_trusted_foreground_selection(&dense_white, &source),
             expected
         );
+    }
+
+    #[test]
+    fn final_render_publishes_measured_source_cleanup_geometry() {
+        let dir = std::env::temp_dir().join(format!(
+            "evb-scan-cleanup-final-geometry-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("page.png");
+        let mut image = GrayImage::new(400, 300, 255);
+        for y in 0..image.height() {
+            image.row_mut(y)[10..13].fill(0);
+        }
+        fs::write(&input, crate::io::png::encode_gray(&image).unwrap()).unwrap();
+        let page = Page {
+            input_path: input,
+            analysis_input_path: None,
+            analysis_dpi: None,
+            trusted_foreground_mask_path: None,
+            trusted_mrc_background_path: None,
+            source_page_index: 0,
+            page_metadata_path: dir.join("page.json"),
+            options: CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Color,
+                match_page_size: false,
+                ..CleanupOptions::default()
+            },
+            document_prior: None,
+            detail_render_plan: None,
+            pdf_page: None,
+            alternate_input_path: None,
+            alternate_view: None,
+            outputs: Vec::new(),
+        };
+        let output = dir.join("cleaned.png");
+        let output_metadata = dir.join("cleaned.json");
+        let cache = manifest_cache(PlanningOperation::Render, None);
+        let cache = page_cache_for(&planning_page(&page), &cache).unwrap();
+        let rendered = run_page(
+            &page,
+            CanvasScope::Page,
+            true,
+            None,
+            Some((&output, &output_metadata)),
+            None,
+            &cache,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        write_json_atomic(&rendered.page_metadata_path, &rendered.metadata).unwrap();
+        let metadata: PageResultMetadata =
+            serde_json::from_slice(&fs::read(&rendered.page_metadata_path).unwrap()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let geometry = metadata.source_cleanup_geometry.expect("measured geometry");
+        assert!(!geometry.vertical_ownership.is_empty());
+    }
+
+    #[test]
+    fn monochrome_render_keeps_a_blue_rule_and_removes_a_black_rail() {
+        let dir =
+            std::env::temp_dir().join(format!("evb-scan-cleanup-chroma-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("page.png");
+        let mut image = scan_primitives::RgbImage::new(1200, 800, [255; 3]);
+        for y in 20..image.height() - 20 {
+            for offset in 0..4 {
+                image.set(12 + offset, y, [0; 3]);
+                image.set(560 + offset, y, [0, 0, 192]);
+            }
+        }
+        fs::write(&input, crate::io::png::encode_rgb(&image).unwrap()).unwrap();
+        let mut page = Page {
+            input_path: input,
+            analysis_input_path: None,
+            analysis_dpi: None,
+            trusted_foreground_mask_path: None,
+            trusted_mrc_background_path: None,
+            source_page_index: 0,
+            page_metadata_path: dir.join("page.json"),
+            options: CleanupOptions {
+                dpi: 150.0,
+                layout: crate::LayoutMode::TwoPage,
+                crop_content: false,
+                match_page_size: false,
+                ..CleanupOptions::default()
+            },
+            document_prior: None,
+            detail_render_plan: None,
+            pdf_page: None,
+            alternate_input_path: None,
+            alternate_view: None,
+            outputs: Vec::new(),
+        };
+        for mode in [OutputMode::Grayscale, OutputMode::Bw] {
+            page.options.output_mode = mode;
+            let cache = manifest_cache(PlanningOperation::Render, None);
+            let cache = page_cache_for(&planning_page(&page), &cache).unwrap();
+            let rendered = render_page(
+                &page,
+                PageRenderRequest::for_page(&page, CanvasScope::Page, true, None),
+                &cache,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            let raster = &rendered.outputs[0].image;
+            let x = |source_x: usize| source_x * raster.width() / 600;
+            let y = raster.height() / 2;
+            assert!(raster.get(x(13), y) > 230, "{mode:?} kept the black rail");
+            assert!(raster.get(x(561), y) < 128, "{mode:?} erased the blue rule");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

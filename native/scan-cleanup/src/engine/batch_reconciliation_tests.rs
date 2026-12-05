@@ -471,3 +471,66 @@ fn an_abstaining_rerun_never_raises_a_weak_first_verdict() {
     assert!(recovered.reconciled);
     assert_eq!(recovered.layout_confidence, 0.93);
 }
+
+#[test]
+fn only_certified_spread_cuts_anchor_the_cohort_corridor() {
+    // Spread cuts reach the batch already certified, repaired ones included;
+    // a sheet whose automatic cut could not be certified arrives as a
+    // whole-sheet fallback and must neither vote nor anchor the corridor.
+    let mut withdrawn = candidate(LayoutClassification::SingleUncutPage, 0.5, None, Some(0.62));
+    withdrawn.tier1_basis = LayoutDecisionBasis::AbstentionFallback;
+    let candidates = [
+        candidate(
+            LayoutClassification::TwoPageSpread,
+            0.9,
+            Some(120.0),
+            Some(0.5),
+        ),
+        candidate(
+            LayoutClassification::TwoPageSpread,
+            0.9,
+            Some(118.0),
+            Some(0.49),
+        ),
+        // A locally repaired cut keeps its Tier 1 status and votes.
+        candidate(
+            LayoutClassification::TwoPageSpread,
+            0.85,
+            Some(112.0),
+            Some(0.47),
+        ),
+        candidate(
+            LayoutClassification::TwoPageSpread,
+            0.9,
+            Some(121.0),
+            Some(0.5),
+        ),
+        withdrawn,
+    ];
+    let actions = reconcile_classification_batch(
+        &candidates,
+        ReconciliationPolicy {
+            minimum_confidence: 0.6,
+            minimum_support: 2,
+        },
+    );
+    let rerun = actions
+        .iter()
+        .find(|action| action.index == 4)
+        .expect("the withdrawn sheet is rerun against the cohort");
+    let PageReconciliation::Rerun { prior, .. } = rerun.change else {
+        panic!("an uncertified sheet is rerun, never moved by the batch");
+    };
+    let corridor = prior
+        .cutter_corridor
+        .expect("a spread cohort has a corridor");
+    assert_eq!(corridor.anchor_count, 4);
+    let median = prior.cutter_ratio_median.unwrap();
+    assert!((median - 119.0 / 240.0).abs() < 1e-9, "median {median}");
+    // The batch never moves a certified cut by itself.
+    for action in actions.iter().filter(|action| action.index < 4) {
+        if let PageReconciliation::Update { cutter_x, .. } = action.change {
+            assert_eq!(cutter_x, candidates[action.index].cutter_x);
+        }
+    }
+}

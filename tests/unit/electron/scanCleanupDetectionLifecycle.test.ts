@@ -1685,6 +1685,27 @@ describe('scanCleanupDetectionLifecycleTest', () => {
         const ownerId = 'calibration-owner';
         const documentRevision = 'calibration-revision';
         const sourcePdfPath = '/document.pdf';
+        // Frozen signature for these settings from 9188fc657, before the
+        // acquisition ownership and clean-crop recipe became authoritative.
+        const legacyOwnerId = 'pre-clean-crop-owner';
+        const legacyId = registerScanCleanupDetectionResultStore({
+            detectionSignature: 'ad99f85b3658d790',
+            documentRevision,
+            ownerId: legacyOwnerId,
+            ownerKey: legacyOwnerId,
+            resultStore: {...store, close: async () => undefined},
+            sourcePdfPath,
+        });
+        expect(
+            claimScanCleanupDetectionResultStore(legacyId, {
+                detectionSignature: createScanCleanupDetectionSignature(options),
+                documentRevision,
+                ownerId: legacyOwnerId,
+                sourcePdfPath,
+            }),
+        ).toBeNull();
+        await releaseScanCleanupDetectionResultStoreOwner(legacyOwnerId);
+
         const storeId = registerScanCleanupDetectionResultStore({
             detectionSignature: createScanCleanupDetectionSignature(options),
             documentRevision,
@@ -1742,6 +1763,12 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             expect(firstCalibration).toEqual(secondCalibration);
             expect(firstCalibration.summary.topEdgeNormalized).toBe(0.1);
             expect(changedCalibration.summary.topEdgeNormalized).toBe(0.3);
+            expect(chunkReads).toBe(4);
+            const rtl = await owner.resolvePlacementAnchorCalibration(calibrationSender, {
+                ...changedRequest,
+                options: {...changedOptions, readingOrder: 'rtl'},
+            });
+            expect(rtl).toEqual(changedCalibration);
             expect(chunkReads).toBe(4);
             await owner.resolvePlacementAnchorCalibration(calibrationSender, changedRequest);
             expect(chunkReads).toBe(4);

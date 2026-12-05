@@ -1,3 +1,4 @@
+import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
 import {describe, expect, it} from 'vitest';
 import {SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA} from '@contracts/scan-cleanup/domain';
 import * as v from 'valibot';
@@ -698,7 +699,7 @@ describe('scan-cleanup IPC request codecs', () => {
             },
             {
                 ...placementAnchorSummary,
-                schemaVersion: 2,
+                schemaVersion: 3,
             },
             {
                 ...placementAnchorSummary,
@@ -731,6 +732,35 @@ describe('scan-cleanup IPC request codecs', () => {
                 ),
             ).toThrow('placement anchor summary');
         }
+    });
+
+    it('decodes certified geometry and an X-only anchor, and rejects broken ownership or cut boundaries', () => {
+        const leafBoundaries = {leftEndXNormalized: 0.475, rightStartXNormalized: 0.49, certification: 'repaired' as const};
+        const sourceCleanupGeometry = scanCleanupSourceGeometry({leafBoundaries});
+        const x = {source: {xNormalized: 0.21, yNormalized: 0.4}, targetOffsetPoints: -45, landmark: 'body-left'};
+        const decode = (geometry: unknown) =>
+            v.parse(SCAN_CLEANUP_START_ARGS_SCHEMA, [
+                {
+                    ...request,
+                    placementAnchorsByPage: {'12': {full: {x}}},
+                    pagePlanEvidenceByPage: {'12': {...request.pagePlanEvidenceByPage['12'], sourceCleanupGeometry: geometry}},
+                },
+            ])[0];
+        expect(decode(sourceCleanupGeometry).pagePlanEvidenceByPage?.['12']?.sourceCleanupGeometry).toEqual(sourceCleanupGeometry);
+        expect(decode(sourceCleanupGeometry).placementAnchorsByPage?.['12']).toEqual({full: {x}});
+        expect(() => decode({...sourceCleanupGeometry, verticalOwnership: [{knots: 'AAAA'}]})).toThrow(/source cleanup geometry/u);
+        expect(() =>
+            decode({
+                ...sourceCleanupGeometry,
+                leafBoundaries: {...leafBoundaries, leftEndXNormalized: 0.51},
+            }),
+        ).toThrow(/source cleanup geometry/u);
+        expect(() =>
+            decode({
+                ...sourceCleanupGeometry,
+                leafBoundaries: {...leafBoundaries, rightStartXNormalized: 0.478},
+            }),
+        ).toThrow();
     });
 
     it('rejects placement anchors that are unbounded, mistyped, or carry extra keys', () => {

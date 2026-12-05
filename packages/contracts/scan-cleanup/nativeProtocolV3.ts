@@ -14,11 +14,16 @@ import type {
     PageResultMetadata,
     PageStageTimings,
     PlacementAnchor,
+    PlacementAnchorX,
+    PrintLandmarkKind,
+    PrintLandmarks,
     Progress,
     ProgressStage,
     RenderMode,
     ResolvedDocumentInkPrior,
     ResultPayload,
+    SheetPoint,
+    SourceCleanupGeometry,
     SplitDiagnostics,
     SubPageStage,
 } from '@contracts/scan-cleanup/nativeWire.generated';
@@ -49,7 +54,16 @@ export type TScanCleanupSubPageStage = SubPageStage;
 export type TNativeScanCleanupOperation = Operation;
 export type TNativeScanCleanupRenderMode = RenderMode;
 
+/**
+ * Where `ink` places one leaf: a vertical ink-top fraction, a horizontal print
+ * frame landmark, or both. The wire codecs require at least one axis.
+ */
 export type IScanCleanupPlacementAnchor = PlacementAnchor;
+export type IScanCleanupPlacementAnchorX = PlacementAnchorX;
+export type TScanCleanupPrintLandmarkKind = PrintLandmarkKind;
+export type IScanCleanupPrintLandmarks = PrintLandmarks;
+export type IScanCleanupSheetPoint = SheetPoint;
+export type IScanCleanupSourceCleanupGeometry = SourceCleanupGeometry;
 
 export type INativeScanCleanupOptionsV3 = CleanupOptions;
 export type INativeScanCleanupOutputV3 = PageOutput;

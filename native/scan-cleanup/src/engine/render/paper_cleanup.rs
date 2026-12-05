@@ -13,6 +13,82 @@ const SOLID_MARK_CONTRAST: u8 = 64;
 /// Dark pages have no light paper to clean.
 const MIN_PAPER: u8 = 160;
 
+/// Replaces owned acquisition taps with the paper beside them: each masked
+/// run of a row is filled by interpolating the brightest of the few unmasked
+/// samples on either side, so a binding rail on a shaded gutter leaves the
+/// gutter's own tone rather than a white stripe.
+pub(crate) fn paint_owned_as_paper(
+    gray: &mut GrayImage,
+    mut color: Option<&mut RgbImage>,
+    owned: &BinaryImage,
+) {
+    const SAMPLES: usize = 3;
+    let (width, height) = (
+        gray.width().min(owned.width()),
+        gray.height().min(owned.height()),
+    );
+    let color_matches = color
+        .as_deref()
+        .is_some_and(|color| color.width() == gray.width() && color.height() == gray.height());
+    for y in 0..height {
+        let mut x = 0;
+        while x < width {
+            if !owned.get(x, y) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < width && owned.get(x, y) {
+                x += 1;
+            }
+            let end = x;
+            let brightest = |range: std::ops::Range<usize>| {
+                range
+                    .filter(|&column| !owned.get(column, y))
+                    .max_by_key(|&column| gray.get(column, y))
+            };
+            let left = brightest(start.saturating_sub(SAMPLES)..start);
+            let right = brightest(end..(end + SAMPLES).min(width));
+            let (left, right) = match (left, right) {
+                (Some(left), Some(right)) => (left, right),
+                (Some(only), None) | (None, Some(only)) => (only, only),
+                (None, None) => continue,
+            };
+            let span = (end - start + 1) as f64;
+            let left_value = f64::from(gray.get(left, y));
+            let right_value = f64::from(gray.get(right, y));
+            for column in start..end {
+                let fraction = (column - start + 1) as f64 / span;
+                let value = left_value + (right_value - left_value) * fraction;
+                gray.set(column, y, value.round().clamp(0.0, 255.0) as u8);
+            }
+            if color_matches {
+                if let Some(color) = color.as_deref_mut() {
+                    let left_rgb = color.get(left, y);
+                    let right_rgb = color.get(right, y);
+                    for column in start..end {
+                        let fraction = (column - start + 1) as f64 / span;
+                        let blend = |a: u8, b: u8| {
+                            (f64::from(a) + (f64::from(b) - f64::from(a)) * fraction)
+                                .round()
+                                .clamp(0.0, 255.0) as u8
+                        };
+                        color.set(
+                            column,
+                            y,
+                            [
+                                blend(left_rgb[0], right_rgb[0]),
+                                blend(left_rgb[1], right_rgb[1]),
+                                blend(left_rgb[2], right_rgb[2]),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn whiten_unmarked_paper(
     gray: &mut GrayImage,
     picture: Option<&BinaryImage>,
