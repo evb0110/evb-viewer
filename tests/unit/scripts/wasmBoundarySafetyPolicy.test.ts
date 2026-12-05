@@ -1,5 +1,4 @@
-import {execFileSync} from 'node:child_process';
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createNativeWasmThreadImports} from '@contracts/nativeWasmThreadHost';
@@ -16,13 +15,51 @@ const {
     WASM_DEADLINE_LOADER_OWNERS: ReadonlySet<string>;
 } = await import(new URL('../../../oxlint-plugin-invariants.mjs', import.meta.url).href);
 
-interface ICargoMetadata {
-    workspace_members: string[];
-    packages: {
-        id: string;
-        name: string;
-        targets: {kind: string[]}[];
-    }[];
+function stripTomlComments(source: string): string {
+    return source
+        .split('\n')
+        .map((line) => line.replace(/#.*$/u, ''))
+        .join('\n');
+}
+
+function readTomlSection(source: string, sectionName: string): string {
+    const clean = stripTomlComments(source);
+    const headerPattern = new RegExp(`^\\[${sectionName}\\]\\s*$`, 'mu');
+    const match = headerPattern.exec(clean);
+    if (!match) {
+        return '';
+    }
+    const rest = clean.slice(match.index + match[0].length);
+    const nextHeader = /^\[/mu.exec(rest);
+    return nextHeader ? rest.slice(0, nextHeader.index) : rest;
+}
+
+function readTomlStringArray(section: string, key: string): string[] {
+    const match = new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, 'mu').exec(section);
+    if (!match) {
+        return [];
+    }
+    return [...match[1]!.matchAll(/"([^"]+)"/gu)].map((entry) => entry[1]!);
+}
+
+function readWorkspaceCdylibPackages(): string[] {
+    const workspaceToml = readFileSync(join(repoRoot, 'native/Cargo.toml'), 'utf8');
+    const members = readTomlStringArray(readTomlSection(workspaceToml, 'workspace'), 'members');
+    expect(members.length, 'Expected workspace members in native/Cargo.toml').toBeGreaterThan(0);
+
+    const cdylibPackages: string[] = [];
+    for (const member of members) {
+        const manifest = readFileSync(join(repoRoot, 'native', member, 'Cargo.toml'), 'utf8');
+        const crateTypes = readTomlStringArray(readTomlSection(manifest, 'lib'), 'crate-type');
+        if (!crateTypes.includes('cdylib')) {
+            continue;
+        }
+        const packageSection = readTomlSection(manifest, 'package');
+        const nameMatch = /^\s*name\s*=\s*"([^"]+)"/mu.exec(packageSection);
+        expect(nameMatch, `Missing [package] name in native/${member}/Cargo.toml`).not.toBeNull();
+        cdylibPackages.push(nameMatch![1]!);
+    }
+    return cdylibPackages;
 }
 
 function declaredImportKeys(fileName: string) {
@@ -33,18 +70,10 @@ function declaredImportKeys(fileName: string) {
 
 describe('WASM boundary safety policy', () => {
     it('registers every workspace cdylib and deploys every registered artifact', () => {
-        const metadata: ICargoMetadata = JSON.parse(
-            execFileSync('cargo', ['metadata', '--manifest-path', 'native/Cargo.toml', '--no-deps', '--format-version', '1'], {
-                cwd: repoRoot,
-                encoding: 'utf8',
-            }),
-        );
-        const workspaceMembers = new Set(metadata.workspace_members);
         const registeredPackages = new Set(WASM_ARTIFACTS.map(({packageName}) => packageName));
-        const unregistered = metadata.packages
-            .filter(({id, targets}) => workspaceMembers.has(id) && targets.some(({kind}) => kind.includes('cdylib')))
-            .map(({name}) => name)
-            .filter((name) => !registeredPackages.has(name));
+        const cdylibPackages = readWorkspaceCdylibPackages();
+        expect(cdylibPackages.length, 'Expected at least one workspace cdylib crate').toBeGreaterThan(0);
+        const unregistered = cdylibPackages.filter((name) => !registeredPackages.has(name));
         expect(unregistered, 'Workspace cdylibs missing from WASM_ARTIFACTS').toEqual([]);
 
         const deployedPaths = new Set(REQUIRED_WEB_WASM_ASSETS.map(({relativePath}) => `public/${relativePath}`));

@@ -54,6 +54,8 @@ export function createWasmToolBuildPlan({artifact, env = process.env, outputDir 
     };
 }
 
+let partialSequence = 0;
+
 /**
  * Publishes exactly the bytes that passed ABI validation.
  * @param {string} destinationPath
@@ -63,7 +65,7 @@ export function createWasmToolBuildPlan({artifact, env = process.env, outputDir 
 async function writeWasmArtifact(destinationPath, bytes, artifact) {
     assertWasmBinaryAbi(bytes, artifact.abi, `${artifact.label} (${path.relative(projectRoot, destinationPath)})`);
     await mkdir(path.dirname(destinationPath), {recursive: true});
-    const partialPath = `${destinationPath}.${process.pid}.partial`;
+    const partialPath = `${destinationPath}.${process.pid}.${++partialSequence}.partial`;
     try {
         await writeFile(partialPath, bytes);
         await rename(partialPath, destinationPath);

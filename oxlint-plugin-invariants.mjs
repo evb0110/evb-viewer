@@ -308,8 +308,37 @@ function getBinding(sourceCode, identifier) {
     return null;
 }
 
+const WASM_LOADER_NAMESPACE_MARKER = '@loadWasmWithDeadline';
+const WASM_LOADER_PATHS = new Set([...WASM_DEADLINE_LOADERS].map((name) => `${WASM_LOADER_NAMESPACE_MARKER}.${name}`));
+
+function isWasmDeadlineLoaderSource(source) {
+    return typeof source === 'string' && /(?:^|\/)loadWasmWithDeadline(?:\.[cm]?[jt]s)?$/u.test(source);
+}
+
 function appendWasmMember(paths, name) {
     return paths.map((receiver) => (name === 'WebAssembly' && WASM_GLOBAL_OBJECTS.has(receiver) ? 'WebAssembly' : `${receiver}.${name}`));
+}
+
+function getDestructuredKeys(identifier) {
+    const keys = [];
+    let current = identifier;
+    while (current.parent) {
+        if (current.parent.type === 'AssignmentPattern' && current.parent.left === current) {
+            current = current.parent;
+            continue;
+        }
+        if (current.parent.type === 'Property' && current.parent.value === current && current.parent.parent?.type === 'ObjectPattern') {
+            const name = current.parent.computed ? getLiteralValue(current.parent.key) : getStaticPropertyName(current.parent);
+            if (!name) {
+                return null;
+            }
+            keys.push(name);
+            current = current.parent.parent;
+            continue;
+        }
+        break;
+    }
+    return keys.reverse();
 }
 
 function getWasmPaths(sourceCode, expression, seen = new Set()) {
@@ -318,6 +347,9 @@ function getWasmPaths(sourceCode, expression, seen = new Set()) {
     }
     if (TRANSPARENT_EXPRESSIONS.has(expression.type)) {
         return getWasmPaths(sourceCode, expression.expression, seen);
+    }
+    if (expression.type === 'ConditionalExpression') {
+        return [...getWasmPaths(sourceCode, expression.consequent, seen), ...getWasmPaths(sourceCode, expression.alternate, seen)];
     }
     if (expression.type === 'MemberExpression') {
         const member = getMemberName(expression);
@@ -332,21 +364,39 @@ function getWasmPaths(sourceCode, expression, seen = new Set()) {
         return expression.name === 'WebAssembly' || WASM_GLOBAL_OBJECTS.has(expression.name) ? [expression.name] : [];
     }
 
+    const importPaths = variable.defs.flatMap((def) => {
+        if (def.type !== 'ImportBinding') {
+            return [];
+        }
+        const source = getLiteralValue(def.parent?.source);
+        if (!isWasmDeadlineLoaderSource(source)) {
+            return [];
+        }
+        if (def.node.type === 'ImportNamespaceSpecifier') {
+            return [WASM_LOADER_NAMESPACE_MARKER];
+        }
+        if (def.node.type === 'ImportSpecifier') {
+            const imported = getReferenceName(def.node.imported) ?? getLiteralValue(def.node.imported);
+            return imported ? [`${WASM_LOADER_NAMESPACE_MARKER}.${imported}`] : [];
+        }
+        return [];
+    });
+
     // Consider possible writes in any source order, including assignments from
     // a different branch or a function defined after the call site.
     const aliasChain = new Set(seen).add(expression);
-    return variable.references.flatMap(({identifier, writeExpr}) => {
+    const writePaths = variable.references.flatMap(({identifier, writeExpr}) => {
         if (!writeExpr) {
             return [];
         }
         const paths = getWasmPaths(sourceCode, writeExpr, aliasChain);
-        const property = identifier.parent;
-        if (property.type === 'Property' && property.parent.type === 'ObjectPattern') {
-            const name = property.computed ? getLiteralValue(property.key) : getStaticPropertyName(property);
-            return name ? appendWasmMember(paths, name) : [];
+        const keys = getDestructuredKeys(identifier);
+        if (keys === null) {
+            return [];
         }
-        return paths;
+        return keys.reduce((acc, key) => appendWasmMember(acc, key), paths);
     });
+    return [...importPaths, ...writePaths];
 }
 
 const noRawWasmInstantiationRule = makeArchitectureRule('Keep WASM compilation and instantiation in the gateway owners', (context) => {
@@ -361,6 +411,7 @@ const noRawWasmInstantiationRule = makeArchitectureRule('Keep WASM compilation a
     // A backslash could be part of an escaped identifier or property name.
     const checkRaw = !RAW_WASM_INSTANTIATION_OWNERS.has(fileName) && /WebAssembly|\\/u.test(sourceCode.text);
     const checkLoader = !WASM_DEADLINE_LOADER_OWNERS.has(fileName);
+    const checkLoaderAlias = checkLoader && /loadWasmWithDeadline|compileWasmWithDeadline|\\/u.test(sourceCode.text);
 
     function reportLoader(node) {
         context.report({node, message: 'Use createNativeWasmToolLoader instead of calling a generic WASM deadline loader.'});
@@ -380,7 +431,11 @@ const noRawWasmInstantiationRule = makeArchitectureRule('Keep WASM compilation a
             }
         },
         CallExpression(node) {
-            if (checkLoader && WASM_DEADLINE_LOADERS.has(getReferenceName(node.callee))) {
+            if (
+                checkLoader &&
+                (WASM_DEADLINE_LOADERS.has(getReferenceName(node.callee)) ||
+                    (checkLoaderAlias && getWasmPaths(sourceCode, node.callee).some((member) => WASM_LOADER_PATHS.has(member))))
+            ) {
                 reportLoader(node);
             }
             checkRawCall(node);

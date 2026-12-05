@@ -68,6 +68,10 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
             filename: 'app/fixture.ts',
         },
         {
+            code: 'const loader = useA ? loadA : loadB; loader(bytes);',
+            filename: 'app/fixture.ts',
+        },
+        {
             code: 'new WebAssembly.Instance(module);',
             filename: 'packages/node-runtime/pdfPageOpsWasmRunner.ts',
         },
@@ -108,6 +112,8 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
                 'let W; W = WebAssembly; const Alias = W; new Alias.Instance(module);',
                 'let instantiate; ({instantiate} = WebAssembly); instantiate(bytes);',
                 'function load() { W.instantiate(bytes); } const W = WebAssembly;',
+                'const instantiate = useStream ? WebAssembly.instantiateStreaming : WebAssembly.instantiate; instantiate(source);',
+                'const {WebAssembly: {compile}} = globalThis; compile(bytes);',
             ].map((code) => ({code, filename: 'app/fixture.ts'})),
         ].map((fixture) => ({...fixture, errors: [{message: RAW_WASM_MESSAGE}]})),
         ...[
@@ -116,6 +122,8 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
             'loadWasmWithDeadline(arbitraryUrl);',
             'compileWasmWithDeadline(arbitraryUrl);',
             'import * as loaders from "../browser/loadWasmWithDeadline"; loaders["compileWasmWithDeadline"](arbitraryUrl);',
+            'import * as loaders from "../browser/loadWasmWithDeadline"; const compile = loaders.compileWasmWithDeadline; compile(arbitraryUrl);',
+            'import * as loaders from "@app/platform/browser/loadWasmWithDeadline"; const {loadWasmWithDeadline: load} = loaders; load(arbitraryUrl);',
         ].map((code) => ({
             code,
             filename: 'app/platform/browser-api/fixture.ts',
