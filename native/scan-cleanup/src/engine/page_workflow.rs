@@ -80,6 +80,24 @@ pub(crate) struct PageResultMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     pub(crate) alternate_view: bool,
+    /// What the layout rests on. Absent from results written before it was
+    /// recorded, which reads as unknown, never as proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub(crate) layout_decision_basis: Option<crate::split::LayoutDecisionBasis>,
+    /// The page's own first-pass confidence, kept beside the reconciled one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub(crate) first_pass_confidence: Option<f64>,
+    /// Present only while the page stays unresolved against a strong cohort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub(crate) cohort_conflict: Option<crate::split::CohortConflict>,
+    /// On a whole-sheet fallback only: the one leaf a verified clean cut
+    /// leaves holding content, the other being empty paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub(crate) suggested_keep_half: Option<crate::split::KeepHalfSuggestion>,
     #[serde(skip)]
     pub(crate) rotated_width: usize,
     #[serde(skip)]
@@ -722,6 +740,10 @@ pub(crate) fn render_page(
             .output_mode_recommendation
             .map(|recommendation| recommendation.diagnostics),
         alternate_view: false,
+        layout_decision_basis: None,
+        first_pass_confidence: None,
+        cohort_conflict: None,
+        suggested_keep_half: None,
         rotated_width: if matches!(
             options.rotation,
             OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270
@@ -1708,6 +1730,10 @@ pub(crate) fn classify_page(
             .output_mode_recommendation
             .map(|recommendation| recommendation.diagnostics),
         alternate_view: false,
+        layout_decision_basis: Some(result.decision_basis),
+        first_pass_confidence: None,
+        cohort_conflict: result.cohort_conflict,
+        suggested_keep_half: result.suggested_keep_half,
         rotated_width: result.rotated_width,
         rotated_height: result.rotated_height,
         candidate_cutter_ratio: result.candidate_cutter_ratio,

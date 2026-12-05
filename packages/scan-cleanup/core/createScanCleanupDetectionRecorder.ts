@@ -12,15 +12,17 @@ import {
 } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 import {
     createScanCleanupDetectionSignature,
+    createScanCleanupMatchedSizeSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import type {IScanCleanupMatchedSizeReview} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import type {IPdfPageSize, IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
 import {
     addScanCleanupDocumentCanvasObservedPage,
     addScanCleanupDocumentCanvasPage,
-    cloneScanCleanupCanvasSummaryBucket,
     createScanCleanupDocumentCanvasAccumulator,
     resolveScanCleanupDocumentCanvasFromAccumulator,
+    resolveScanCleanupMatchedSizeReviewFromAccumulator,
     scanCleanupDocumentCanvasSignature,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {
@@ -34,6 +36,7 @@ import {createScanCleanupFacingPairGeometry} from '@evb/scan-cleanup/core/policy
 import {
     completedPageProgress,
     projectScanCleanupDetectionResult,
+    scanCleanupDetectionReportsContentBoxes,
     type TScanCleanupAnalysisVerdict,
 } from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
 
@@ -58,6 +61,8 @@ export type TScanCleanupDetectionPublish = (
 export interface IScanCleanupDetectionOutcome {
     blankPageCount: number;
     reviewEvidence: IScanCleanupPageReviewEvidence[];
+    /** Which outputs cause the settled matched page size; absent when no size is matched. */
+    matchedSizeReview?: IScanCleanupMatchedSizeReview;
     resultStore: IScanCleanupDetectionResultStore;
     results: IScanCleanupDetectionResult[];
     placementAnchorSummary?: Awaited<ReturnType<typeof buildScanCleanupPlacementAnchorSummary>>;
@@ -120,8 +125,10 @@ export function createScanCleanupDetectionRecorder({
     // document-canvas question without retaining a layout map.
     const resolvedCanvasAccumulator = createScanCleanupDocumentCanvasAccumulator();
     let layoutEvidenceComplete = false;
+    // Every page, a forced one included, enters it from its analyzed plan,
+    // so its paper votes are the outputs the preview and conversion produce.
     const addResolvedPage = (sourcePage: IPdfPageSize, result: IScanCleanupDetectionResult) => {
-        addScanCleanupDocumentCanvasObservedPage(
+        addScanCleanupDocumentCanvasPage(
             resolvedCanvasAccumulator,
             sourcePage,
             request.options,
@@ -252,7 +259,7 @@ export function createScanCleanupDetectionRecorder({
         readOnlyProgressDirty = true;
         publishReadOnlyProgress();
     };
-    const includeContentBoxes = request.options.autoDewarp !== true;
+    const includeContentBoxes = scanCleanupDetectionReportsContentBoxes(request.options);
 
     return {
         /** Adds one CropBox page view to the document geometry, in page order. */
@@ -279,8 +286,6 @@ export function createScanCleanupDetectionRecorder({
                       )
                     : null,
             );
-            resolvedCanvasAccumulator.producedPageCount = canvasAccumulator.producedPageCount;
-            resolvedCanvasAccumulator.forced = cloneScanCleanupCanvasSummaryBucket(canvasAccumulator.forced);
             readOnlyProgressDirty = false;
             publish(
                 [],
@@ -497,9 +502,25 @@ export function createScanCleanupDetectionRecorder({
                 }
             });
             reviewEvidence.sort((left, right) => left.pageNumber - right.pageNumber);
+            // The same settled summary that sized the last frame's canvas
+            // explains it, so the review can never name another canvas.
+            const matchedSizeReview = resolveScanCleanupMatchedSizeReviewFromAccumulator({
+                accumulator: resolvedCanvasAccumulator,
+                renderDpi: Number.isFinite(matchedPreviewDpi) ? matchedPreviewDpi : PREVIEW_DPI,
+                options: request.options,
+                layoutEvidenceComplete: true,
+                provisional: false,
+                identity: {
+                    ownerId: request.ownerId,
+                    documentRevision: request.documentRevision,
+                    matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
+                },
+                ...(rasterMaxPixels === undefined ? {} : {rasterMaxPixels}),
+            });
             return {
                 blankPageCount,
                 reviewEvidence,
+                ...(matchedSizeReview === null ? {} : {matchedSizeReview}),
                 resultStore,
                 results: publishedResults(),
                 ...(placementAnchorSummary === undefined ? {} : {placementAnchorSummary}),

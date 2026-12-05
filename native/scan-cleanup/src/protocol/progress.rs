@@ -525,6 +525,7 @@ mod tests {
                 agreement_strength: 0.885,
                 stroke_width_median_px: None,
                 x_height_median_px: None,
+                cutter_corridor: None,
             }),
             text_axis: Some(TextAxisHint {
                 sideways: true,

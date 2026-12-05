@@ -7,7 +7,7 @@ use crate::{
 use scan_primitives::{
     morphology::{open, reconstruct_binary},
     threshold::{otsu_threshold, threshold_global},
-    Affine, BinaryImage, ComponentMap, GrayImage, Point, Polygon,
+    Affine, BinaryImage, Component, ComponentMap, GrayImage, Point, Polygon,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -104,6 +104,110 @@ pub struct DocumentPrior {
     #[cfg_attr(test, ts(optional = nullable))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_height_median_px: Option<f64>,
+    /// Present only on a spread prior whose cohort passed the gate that lets
+    /// it back a cut on a page whose own evidence abstained: enough accepted
+    /// spread anchors, a dominant share of the informative votes and a stable
+    /// band of cutters. The page still has to show a clean cut inside it.
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutter_corridor: Option<CutterCorridor>,
+}
+
+/// Where a spread cohort's accepted cutters fall, as ratios of the oriented
+/// analysis width, and where this page's nearest anchors put it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CutterCorridor {
+    pub low_ratio: f64,
+    pub high_ratio: f64,
+    pub expected_ratio: f64,
+    pub anchor_count: usize,
+    pub considered_count: usize,
+}
+
+impl CutterCorridor {
+    fn validate(self) -> Result<(), String> {
+        let ratios = [self.low_ratio, self.expected_ratio, self.high_ratio];
+        if ratios
+            .iter()
+            .any(|ratio| !ratio.is_finite() || !(0.20..=0.80).contains(ratio))
+            || self.low_ratio > self.expected_ratio
+            || self.expected_ratio > self.high_ratio
+        {
+            return Err("A cutter corridor needs ordered ratios within 0.20..=0.80".into());
+        }
+        if self.anchor_count == 0 || self.anchor_count > self.considered_count {
+            return Err("A cutter corridor needs anchors within its considered votes".into());
+        }
+        Ok(())
+    }
+}
+
+/// What a page's layout rests on. A fallback is not proof: the detector
+/// looked for a spread, could not verify one, and kept the whole sheet.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutDecisionBasis {
+    #[default]
+    LocalEvidence,
+    ExplicitOverride,
+    CohortReconciled,
+    AbstentionFallback,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum CohortExpectedLayout {
+    Single,
+    Spread,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum CohortConflictReason {
+    NoSafeCutter,
+    ContentCrossesGutter,
+    AmbiguousLayout,
+}
+
+/// One leaf of a sheet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum LeafSide {
+    Left,
+    Right,
+}
+
+/// On a whole-sheet fallback only: the one leaf a verified clean cut leaves
+/// holding content, the other being empty paper, and that cut as a fraction of
+/// the sheet's width. Keeping the half anywhere else, such as the middle of an
+/// off-center sheet, could slice the content the cut was verified to clear.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeepHalfSuggestion {
+    pub side: LeafSide,
+    pub cutter_ratio: f64,
+}
+
+/// A sheet that stayed whole although a strong cohort of same-geometry sheets
+/// says it is a spread, because no cut could be verified on its own pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CohortConflict {
+    pub expected_classification: CohortExpectedLayout,
+    pub support_count: usize,
+    pub considered_count: usize,
+    pub reason: CohortConflictReason,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_safe_cutter_ratio: Option<f64>,
 }
 
 impl DocumentPrior {
@@ -138,6 +242,12 @@ impl DocumentPrior {
             && self.cutter_ratio_median.is_none()
         {
             return Err("A spread document prior requires a cutter ratio".into());
+        }
+        if let Some(corridor) = self.cutter_corridor {
+            if self.dominant_layout != LayoutClassification::TwoPageSpread {
+                return Err("Only a spread document prior carries a cutter corridor".into());
+            }
+            corridor.validate()?;
         }
         Ok(())
     }
@@ -359,6 +469,11 @@ pub struct SplitResult {
     pub split_seam: Option<SplitSeamPolyline>,
     pub diagnostics: SplitDiagnostics,
     pub reconciliation: ReconciliationMetadata,
+    pub decision_basis: LayoutDecisionBasis,
+    pub cohort_conflict: Option<CohortConflict>,
+    /// On a whole-sheet fallback only: the one leaf that holds content when a
+    /// clean cut was verified and the other leaf is empty paper.
+    pub suggested_keep_half: Option<KeepHalfSuggestion>,
 }
 
 impl SplitResult {
@@ -395,14 +510,15 @@ impl SplitResult {
         height: usize,
         prior: DocumentPrior,
     ) {
-        let candidate_ratio = (self.diagnostics.decision_x > 0.0)
-            .then_some(self.diagnostics.decision_x / width.max(1) as f64);
+        // A spread this pass admitted only through the prior's corridor was
+        // a whole-sheet fallback on its own evidence; record it that way.
+        let cohort_cut = self.decision_basis == LayoutDecisionBasis::CohortReconciled
+            && self.classification == LayoutClassification::TwoPageSpread;
         let decision = reconcile_layout_decision(
             self.classification,
             self.confidence,
             self.cutter_x,
-            candidate_ratio,
-            self.diagnostics.whitespace_score,
+            self.decision_basis != LayoutDecisionBasis::AbstentionFallback,
             width,
             height,
             prior,
@@ -413,6 +529,14 @@ impl SplitResult {
         self.confidence = decision.confidence;
         self.cutter_x = decision.cutter_x;
         self.reconciliation = decision.reconciliation;
+        self.decision_basis = reconciled_decision_basis(self.decision_basis, &decision, prior);
+        if self.decision_basis != LayoutDecisionBasis::AbstentionFallback {
+            self.suggested_keep_half = None;
+        }
+        if cohort_cut {
+            self.reconciliation.tier1_verdict = LayoutClassification::SingleUncutPage;
+            self.reconciliation.reconciled = true;
+        }
         self.diagnostics.evidence_product = decision.confidence;
         // A shadow measured for one cutter says nothing about a different one,
         // and a prior-forced split never observed a fold shadow at all. Carry
@@ -519,6 +643,9 @@ struct SoftGutterCandidate {
 struct AnalysisImage<'a> {
     gray: Cow<'a, GrayImage>,
     binary: BinaryImage,
+    /// The analysis level before deskew, kept only when deskew rotated it.
+    /// Every emitted cutter is a straight column on this raster.
+    unrotated_binary: Option<BinaryImage>,
     cleaned: BinaryImage,
     dpi: f64,
     deskew_angle_degrees: f64,
@@ -532,6 +659,16 @@ struct AnalysisImage<'a> {
 impl AnalysisImage<'_> {
     fn fold_votes(&self) -> &FoldVotes {
         self.fold_votes.get_or_init(|| build_fold_votes(&self.gray))
+    }
+
+    /// Protected content on the raster a cutter actually cuts. A cut found
+    /// on the deskewed plane is a slanted line there once it is emitted as a
+    /// source column, so cuts are verified on the unrotated level.
+    fn source_gutter(&self) -> GutterProfile {
+        GutterProfile::measure(
+            self.unrotated_binary.as_ref().unwrap_or(&self.binary),
+            self.dpi,
+        )
     }
 }
 
@@ -654,7 +791,7 @@ fn detect_split_impl(
         } else {
             FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable)
         };
-        return split_at(
+        let mut result = split_at(
             gray.width(),
             gray.height(),
             cutter,
@@ -663,9 +800,11 @@ fn detect_split_impl(
             1.0,
             SplitDiagnostics::default(),
         );
+        result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        return result;
     }
     if !matches!(mode, LayoutMode::Auto) {
-        return if matches!(mode, LayoutMode::Single) {
+        let mut result = if matches!(mode, LayoutMode::Single) {
             single(
                 gray.width(),
                 gray.height(),
@@ -683,6 +822,8 @@ fn detect_split_impl(
                 SplitDiagnostics::default(),
             )
         };
+        result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        return result;
     }
 
     let analysis = prepare_analysis(gray, dpi, already_bounded, threshold);
@@ -762,6 +903,41 @@ fn detect_split_impl(
     diagnostics.abstained = whitespace.is_some() || offcut_whitespace.is_some() || fold.is_some();
     let confidence = single_confidence(&diagnostics);
     diagnostics.alternative_product = diagnostics.evidence_product;
+    // Portrait geometry is itself single-page evidence. A landscape sheet is
+    // proven single only by content across its middle: an unobserved spread
+    // cue, after an early exit or a prior-restricted search, is unknown.
+    if aspect_ratio >= 1.0 {
+        let gutter = analysis.source_gutter();
+        if let Some(prior) = document_prior.filter(|prior| {
+            prior.validate().is_ok() && prior.dominant_layout == LayoutClassification::TwoPageSpread
+        }) {
+            return resolve_against_spread_prior(
+                gray,
+                &analysis,
+                &gutter,
+                prior,
+                confidence,
+                diagnostics,
+            );
+        }
+        let width = gutter.width() as f64;
+        match gutter.probe(
+            OPEN_GUTTER_BAND.0 * width,
+            OPEN_GUTTER_BAND.1 * width,
+            0.5 * width,
+        ) {
+            GutterProbe::Cut { keep_half, .. } => {
+                let mut result = abstaining_single(gray, confidence, diagnostics);
+                result.suggested_keep_half = keep_half;
+                return result;
+            }
+            // Content in the way of every cut that does not fill the
+            // corridor proves nothing either way: the sheet stays whole,
+            // unresolved.
+            GutterProbe::Blocked { .. } => return abstaining_single(gray, confidence, diagnostics),
+            GutterProbe::Crossing => {}
+        }
+    }
     diagnostics.evidence_product = confidence;
     single(gray.width(), gray.height(), confidence, diagnostics)
 }
@@ -783,13 +959,11 @@ fn prepare_analysis(
     // comparatively expensive global deskew pass for spread-shaped geometry.
     let should_deskew = working.width() as f64 / working.height().max(1) as f64 >= 1.15;
     let deskew = should_deskew.then(|| detect_skew(&working, analysis_dpi));
-    let deskewed = if deskew.is_some_and(|result| result.accepted) {
-        Cow::Owned(rotate_gray(
-            &working,
-            -deskew.map_or(0.0, |result| result.angle_degrees),
-        ))
+    let (deskewed, unrotated) = if deskew.is_some_and(|result| result.accepted) {
+        let rotated = rotate_gray(&working, -deskew.map_or(0.0, |result| result.angle_degrees));
+        (Cow::Owned(rotated), Some(working))
     } else {
-        working
+        (working, None)
     };
     let threshold = if deskew.is_some_and(|result| result.accepted) {
         otsu_threshold(&deskewed)
@@ -797,10 +971,12 @@ fn prepare_analysis(
         threshold.unwrap_or_else(|| otsu_threshold(&deskewed))
     };
     let binary = threshold_global(&deskewed, threshold);
+    let unrotated_binary = unrotated.map(|source| threshold_global(&source, threshold));
     let cleaned = shadow_cleaned_binary(&binary, analysis_dpi);
     AnalysisImage {
         gray: deskewed,
         binary,
+        unrotated_binary,
         cleaned,
         dpi: analysis_dpi,
         deskew_angle_degrees: deskew.map_or(0.0, |result| result.angle_degrees),
@@ -1519,6 +1695,345 @@ fn candidate_prior_ratio(prior: Option<DocumentPrior>) -> Option<(f64, f64)> {
                 .cutter_ratio_median
                 .map(|ratio| (ratio, prior.agreement_strength))
         })
+}
+
+/// The band a landscape sheet without a cohort is searched for an open
+/// gutter: a clean, cuttable corridor near its middle that the local spread
+/// gates could not confirm or rule out.
+const OPEN_GUTTER_BAND: (f64, f64) = (0.40, 0.60);
+/// A whole-sheet fallback reports this at most. It looked for a spread and
+/// could not decide, which is not evidence for a single page.
+pub(crate) const ABSTENTION_MAX_CONFIDENCE: f64 = 0.50;
+/// The local confidence of a cut admitted through the cohort corridor, before
+/// the cohort's agreement is folded in by [`SplitResult::apply_document_prior`].
+const COHORT_CUT_CONFIDENCE: f64 = 0.60;
+/// Content filling at least this share of the corridor's columns crosses the
+/// gutter decisively: the sheet is one page, whatever its cohort says.
+const CROSSING_COLUMN_SHARE: f64 = 0.50;
+const CROSSING_SINGLE_CONFIDENCE: f64 = 0.75;
+/// A cut keeps this share of the sheet width clear of protected content on
+/// both sides.
+const SAFE_CUT_CLEARANCE_FRACTION: f64 = 0.01;
+/// Leaf occupancy ignores the outer acquisition strip and the seam zone, where
+/// scanner edges and binding marks live.
+const LEAF_OUTER_STRIP_FRACTION: f64 = 0.05;
+const LEAF_SEAM_ZONE_FRACTION: f64 = 0.04;
+
+/// Protected material per column of a sheet, for deciding where, if anywhere,
+/// a cut can run without touching it. Unlike the shadow-cleaned plane this
+/// keeps solid pictures, which must never be cut, and drops only what cannot
+/// be a page's content: specks, tall narrow seam or fold lines, and bars
+/// along the top or bottom acquisition edge.
+struct GutterProfile {
+    content: BinaryImage,
+    columns: Vec<usize>,
+    /// Columns any protected content other than an acquisition mark spans.
+    marked_columns: Vec<bool>,
+    clean_limit: usize,
+    quiet_limit: usize,
+    clearance: usize,
+    dpi: f64,
+}
+
+enum GutterProbe {
+    /// A cut in a clean run, as far from protected content as the corridor
+    /// allows, with each leaf's occupancy outside the seam zone and the leaf
+    /// to keep when the other half is empty paper.
+    Cut {
+        x: f64,
+        left_occupied: bool,
+        right_occupied: bool,
+        keep_half: Option<KeepHalfSuggestion>,
+    },
+    /// Protected content fills the corridor: one page.
+    Crossing,
+    /// No cut could be verified, and the content in the way is not decisive.
+    Blocked { sparse_content: bool },
+}
+
+impl GutterProfile {
+    fn measure(binary: &BinaryImage, dpi: f64) -> Self {
+        let width = binary.width() as f64;
+        let height = binary.height() as f64;
+        let min_area = ((dpi / SPLIT_ANALYSIS_DPI).powi(2) * 6.0).round().max(3.0) as usize;
+        let extent = |component: &Component| {
+            (
+                (component.right - component.left + 1) as f64,
+                (component.bottom - component.top + 1) as f64,
+            )
+        };
+        let protected = |component: &Component| {
+            let (component_width, component_height) = extent(component);
+            let seam_line = component_height >= height * 0.35 && component_width <= width * 0.04;
+            let edge_bar = (component.top == 0 || component.bottom + 1 >= binary.height())
+                && component_height <= height * 0.08;
+            component.area >= min_area && !seam_line && !edge_bar
+        };
+        let map = ComponentMap::from_binary(binary);
+        let content = map.retain(protected);
+        let columns = column_counts(&content);
+        // A tall, slender stroke is a scanner's acquisition mark; a folio or
+        // a marginal note is never that tall.
+        let mut marked_columns = vec![false; binary.width()];
+        for component in map.components().iter().filter(|component| {
+            let (component_width, component_height) = extent(component);
+            protected(component)
+                && !(component_height >= height * 0.08 && component_width * 4.0 <= component_height)
+        }) {
+            marked_columns[component.left..=component.right].fill(true);
+        }
+        Self {
+            marked_columns,
+            clean_limit: (height * 0.002).round().max(1.0) as usize,
+            quiet_limit: (height * 0.012).ceil() as usize,
+            clearance: (width * SAFE_CUT_CLEARANCE_FRACTION).round().max(4.0) as usize,
+            content,
+            columns,
+            dpi,
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.content.width()
+    }
+
+    /// The cut nearest `expected` inside `[low, high]` that keeps the
+    /// clearance from every protected column. Each clean run is a maximal run
+    /// of columns at most `clean_limit` deep; `end` is exclusive, so content
+    /// sits at `start - 1` and at `end`.
+    fn safe_cut(&self, low: f64, high: f64, expected: f64) -> Option<f64> {
+        let clearance = self.clearance as f64;
+        let mut best: Option<f64> = None;
+        let mut start = None;
+        for x in 0..=self.columns.len() {
+            let clean = x < self.columns.len() && self.columns[x] <= self.clean_limit;
+            match (clean, start) {
+                (true, None) => start = Some(x),
+                (false, Some(run_start)) => {
+                    start = None;
+                    // A run touching the raster edge has no content on that
+                    // side to keep clear of.
+                    let first = if run_start == 0 {
+                        0.0
+                    } else {
+                        run_start as f64 + clearance
+                    };
+                    let last = if x == self.columns.len() {
+                        x as f64
+                    } else {
+                        x as f64 - clearance
+                    };
+                    let (from, to) = (first.max(low), last.min(high));
+                    if from <= to {
+                        let cut = expected.clamp(from, to);
+                        if best.is_none_or(|current| {
+                            (cut - expected).abs() < (current - expected).abs()
+                        }) {
+                            best = Some(cut);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        best
+    }
+
+    /// No protected column between `left` and `right`.
+    fn clean(&self, left: f64, right: f64) -> bool {
+        let left = left.max(0.0).floor() as usize;
+        let right = (right.ceil() as usize).min(self.width());
+        self.columns[left.min(right)..right]
+            .iter()
+            .all(|&count| count <= self.clean_limit)
+    }
+
+    fn occupied(&self, left: f64, right: f64) -> bool {
+        let left = left.max(0.0).round() as usize;
+        let right = (right.round() as usize).min(self.width());
+        if left >= right {
+            return false;
+        }
+        let ink = self.columns[left..right].iter().sum::<usize>();
+        let area = (right - left) * self.content.height();
+        let speck_budget = (16.0 * (self.dpi / SPLIT_ANALYSIS_DPI).powi(2)).round() as usize;
+        ink > speck_budget.max((area as f64 * 0.0002).round() as usize)
+    }
+
+    fn probe(&self, low: f64, high: f64, expected: f64) -> GutterProbe {
+        let width = self.width() as f64;
+        if let Some(x) = self.safe_cut(low, high, expected) {
+            let outer = width * LEAF_OUTER_STRIP_FRACTION;
+            let seam = width * LEAF_SEAM_ZONE_FRACTION;
+            let left_occupied = self.occupied(outer, x - seam);
+            let right_occupied = self.occupied(x + seam, width - outer);
+            // The inset occupancy finds page bodies; the half a suggestion
+            // discards goes whole, outer margin included, so a folio or a
+            // marginal note anywhere in it withholds the suggestion. Sparse
+            // ink never makes one either.
+            let unmarked = |from: f64, to: f64| {
+                let from = (from.max(0.0).floor() as usize).min(self.marked_columns.len());
+                let to = (to.ceil() as usize).clamp(from, self.marked_columns.len());
+                !self.marked_columns[from..to].contains(&true)
+            };
+            let side = match (left_occupied, right_occupied) {
+                (true, false) if unmarked(x, width) => Some(LeafSide::Left),
+                (false, true) if unmarked(0.0, x) => Some(LeafSide::Right),
+                _ => None,
+            };
+            return GutterProbe::Cut {
+                x,
+                left_occupied,
+                right_occupied,
+                keep_half: side.map(|side| KeepHalfSuggestion {
+                    side,
+                    cutter_ratio: x / width.max(1.0),
+                }),
+            };
+        }
+        let from = low.max(0.0).floor() as usize;
+        let to = (high.ceil() as usize).min(self.width());
+        let corridor = &self.columns[from.min(to)..to];
+        let inked = corridor
+            .iter()
+            .filter(|&&count| count > self.quiet_limit)
+            .count();
+        if !corridor.is_empty() && inked as f64 >= corridor.len() as f64 * CROSSING_COLUMN_SHARE {
+            GutterProbe::Crossing
+        } else {
+            GutterProbe::Blocked {
+                sparse_content: corridor.iter().any(|&count| count > self.clean_limit),
+            }
+        }
+    }
+}
+
+/// How a page abstaining on its own spread evidence resolves against a spread
+/// prior: a verified cut through the prior's corridor, a positive single page
+/// when protected content fills that corridor, or an honest fallback that
+/// names the conflict when the prior's cohort was strong enough to expect a
+/// spread.
+fn resolve_against_spread_prior(
+    original: &GrayImage,
+    analysis: &AnalysisImage<'_>,
+    gutter: &GutterProfile,
+    prior: DocumentPrior,
+    fallback_confidence: f64,
+    mut diagnostics: SplitDiagnostics,
+) -> SplitResult {
+    let width = gutter.width() as f64;
+    let median = prior
+        .cutter_ratio_median
+        .expect("a validated spread prior has a cutter");
+    // A prior without a corridor never passed the cohort gate. It may still
+    // back a cut between two page bodies close to its median, the observed
+    // valley an older reconciliation accepted, but not a one-sided sheet.
+    let (low, high, expected) = prior.cutter_corridor.map_or_else(
+        || {
+            let tolerance = match prior.agreement_strength {
+                strength if strength >= 0.80 => 0.10,
+                strength if strength >= 0.45 => 0.06,
+                _ => 0.035,
+            };
+            (median - tolerance, median + tolerance, median)
+        },
+        |corridor| {
+            (
+                corridor.low_ratio,
+                corridor.high_ratio,
+                corridor.expected_ratio,
+            )
+        },
+    );
+    let (low, high) = (low.max(0.28) * width, high.min(0.72) * width);
+    let conflict = |reason, safe_cut: Option<f64>| {
+        prior.cutter_corridor.map(|corridor| CohortConflict {
+            expected_classification: CohortExpectedLayout::Spread,
+            support_count: corridor.anchor_count,
+            considered_count: corridor.considered_count,
+            reason,
+            verified_safe_cutter_ratio: safe_cut.map(|x| x / width.max(1.0)),
+        })
+    };
+    // A prior band wholly outside the cuttable middle leaves nowhere to cut.
+    if low > high {
+        let mut result = abstaining_single(original, fallback_confidence, diagnostics);
+        result.cohort_conflict = conflict(CohortConflictReason::NoSafeCutter, None);
+        return result;
+    }
+    let expected = (expected * width).clamp(low, high);
+    let mut suggested_keep_half = None;
+    let (reason, safe_cut) = match gutter.probe(low, high, expected) {
+        GutterProbe::Cut {
+            x,
+            left_occupied,
+            right_occupied,
+            keep_half,
+        } => {
+            let two_bodies = left_occupied && right_occupied;
+            let one_sided = left_occupied != right_occupied;
+            suggested_keep_half = keep_half;
+            if two_bodies || (one_sided && prior.cutter_corridor.is_some()) {
+                diagnostics.decision_x = x;
+                diagnostics.abstained = false;
+                diagnostics.evidence_product = COHORT_CUT_CONFIDENCE;
+                let mut result =
+                    spread_at(original, analysis, x, COHORT_CUT_CONFIDENCE, &diagnostics);
+                // The shadow band was read on the deskewed plane. Whatever
+                // it drops must be paper on the source raster as well, or
+                // the leaves meet at the verified column alone.
+                let (left_edge, right_edge) = result
+                    .diagnostics
+                    .fold_band
+                    .edges(result.cutter_x.unwrap_or_default(), original.width());
+                let to_gutter = |edge| scale_x(edge, original.width(), gutter.width());
+                if !gutter.clean(to_gutter(left_edge), to_gutter(right_edge)) {
+                    result = split_at(
+                        original.width(),
+                        original.height(),
+                        scale_x(x, gutter.width(), original.width()),
+                        fold_band_without_measurement(&diagnostics),
+                        LayoutClassification::TwoPageSpread,
+                        COHORT_CUT_CONFIDENCE,
+                        diagnostics,
+                    );
+                }
+                result.decision_basis = LayoutDecisionBasis::CohortReconciled;
+                return result;
+            }
+            (CohortConflictReason::AmbiguousLayout, Some(x))
+        }
+        GutterProbe::Crossing => {
+            let confidence = fallback_confidence.max(CROSSING_SINGLE_CONFIDENCE);
+            diagnostics.evidence_product = confidence;
+            return single(original.width(), original.height(), confidence, diagnostics);
+        }
+        GutterProbe::Blocked { sparse_content } => (
+            if sparse_content {
+                CohortConflictReason::ContentCrossesGutter
+            } else {
+                CohortConflictReason::NoSafeCutter
+            },
+            None,
+        ),
+    };
+    let mut result = abstaining_single(original, fallback_confidence, diagnostics);
+    result.cohort_conflict = conflict(reason, safe_cut);
+    result.suggested_keep_half = suggested_keep_half;
+    result
+}
+
+fn abstaining_single(
+    original: &GrayImage,
+    fallback_confidence: f64,
+    mut diagnostics: SplitDiagnostics,
+) -> SplitResult {
+    let confidence = fallback_confidence.min(ABSTENTION_MAX_CONFIDENCE);
+    diagnostics.abstained = true;
+    diagnostics.evidence_product = confidence;
+    let mut result = single(original.width(), original.height(), confidence, diagnostics);
+    result.decision_basis = LayoutDecisionBasis::AbstentionFallback;
+    result
 }
 
 fn whitespace_candidate(
@@ -3088,13 +3603,20 @@ fn strongest_three_product<const N: usize>(mut scores: [f64; N]) -> f64 {
     scores[N.saturating_sub(3)..].iter().product()
 }
 
+/// Reconciles one page's layout with its cohort's. `authoritative` is false
+/// for a whole-sheet fallback: it can never claim the confident-minority
+/// protection a positively proven local layout keeps, whatever its score.
+///
+/// A spread prior never switches a page to a spread here. That needs a cut
+/// verified on the page's own pixels, which only detection can measure (see
+/// [`detect_split_at_analysis_level_with_raw`]), so a cohort can never graft
+/// its median onto a sheet whose content sits there.
 #[allow(clippy::too_many_arguments)]
 pub fn reconcile_layout_decision(
     tier1_classification: LayoutClassification,
     tier1_confidence: f64,
     tier1_cutter_x: Option<f64>,
-    candidate_cutter_ratio: Option<f64>,
-    whitespace_score: f64,
+    authoritative: bool,
     width: usize,
     height: usize,
     prior: DocumentPrior,
@@ -3124,48 +3646,13 @@ pub fn reconcile_layout_decision(
         return decision;
     }
 
-    if tier1_confidence >= minimum_confidence {
+    if authoritative && tier1_confidence >= minimum_confidence {
         return decision;
     }
 
-    let reconciled_cutter = match prior.dominant_layout {
-        LayoutClassification::TwoPageSpread => {
-            let median = prior
-                .cutter_ratio_median
-                .expect("validated spread prior has a cutter");
-            candidate_cutter_ratio.and_then(|ratio| {
-                let has_plausible_valley =
-                    whitespace_score >= 0.15 && (0.28..=0.72).contains(&ratio);
-                if !has_plausible_valley {
-                    return None;
-                }
-                if (ratio - median).abs() <= 0.035 {
-                    return Some(ratio * width as f64);
-                }
-                if whitespace_score >= 0.65 && agreement >= 0.45 && (ratio - median).abs() <= 0.06 {
-                    return Some(ratio * width as f64);
-                }
-                // A strong cluster prior already incorporates both dominant
-                // layout support and cutter consistency. On sparse pages the
-                // broadest quiet run can sit away from a faint physical seam;
-                // accept any still-nearby observed valley, but use the stable
-                // document median rather than the ambiguous local midpoint.
-                (agreement >= 0.80 && (ratio - median).abs() <= 0.10)
-                    .then_some(median * width as f64)
-            })
-        }
-        LayoutClassification::SingleUncutPage => None,
-        LayoutClassification::PageWithOffcut => {
-            decision.confidence *= 1.0 - agreement * 0.5;
-            decision.reconciliation.cluster_agreement = -agreement;
-            return decision;
-        }
-    };
-    let can_reconcile = prior.dominant_layout == LayoutClassification::SingleUncutPage
-        || reconciled_cutter.is_some();
-    if can_reconcile {
+    if prior.dominant_layout == LayoutClassification::SingleUncutPage {
         decision.classification = prior.dominant_layout;
-        decision.cutter_x = reconciled_cutter;
+        decision.cutter_x = None;
         decision.confidence = confidence_with_document_agreement(decision.confidence, agreement);
         decision.reconciliation.reconciled = true;
         decision.reconciliation.cluster_agreement = agreement;
@@ -3175,6 +3662,27 @@ pub fn reconcile_layout_decision(
     }
     decision
 }
+
+/// The cohort backs a page's layout when it changed that layout, or when it
+/// strongly agrees with a whole-sheet fallback that could not prove its own.
+pub(crate) fn reconciled_decision_basis(
+    local: LayoutDecisionBasis,
+    decision: &LayoutDecision,
+    prior: DocumentPrior,
+) -> LayoutDecisionBasis {
+    let backs_fallback = local == LayoutDecisionBasis::AbstentionFallback
+        && decision.classification == prior.dominant_layout
+        && decision.reconciliation.cluster_agreement >= COHORT_BACKED_FALLBACK_AGREEMENT;
+    if decision.reconciliation.reconciled || backs_fallback {
+        LayoutDecisionBasis::CohortReconciled
+    } else {
+        local
+    }
+}
+
+/// How strongly a cohort must agree before it vouches for a fallback page
+/// that already holds the cohort's layout.
+const COHORT_BACKED_FALLBACK_AGREEMENT: f64 = 0.60;
 
 fn confidence_with_document_agreement(page_confidence: f64, agreement: f64) -> f64 {
     1.0 - (1.0 - page_confidence.clamp(0.0, 1.0)) * (1.0 - agreement.clamp(0.0, 1.0))
@@ -3494,7 +4002,7 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
         (gray.width() as f64 * height as f64 * FOLD_SUPPORT_MAX_COMPONENT_AREA_FRACTION)
             .ceil()
             .max(8.0) as usize;
-    let eligible_glyphs: Vec<&scan_primitives::Component> = components
+    let eligible_glyphs: Vec<&Component> = components
         .components()
         .iter()
         .filter(|component| {
@@ -3506,7 +4014,7 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
         })
         .collect();
     let glyph_like_components = eligible_glyphs.len();
-    let substantial_glyphs: Vec<&scan_primitives::Component> = eligible_glyphs
+    let substantial_glyphs: Vec<&Component> = eligible_glyphs
         .iter()
         .copied()
         .filter(|component| component.area >= 4)
@@ -3730,7 +4238,9 @@ fn scale_x(x: f64, from_width: usize, to_width: usize) -> f64 {
 /// The result detection returns for an already-resolved single-region layout,
 /// without inspecting pixels.
 pub(crate) fn single_page(width: usize, height: usize) -> SplitResult {
-    single(width, height, 1.0, SplitDiagnostics::default())
+    let mut result = single(width, height, 1.0, SplitDiagnostics::default());
+    result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+    result
 }
 
 fn single(
@@ -3753,6 +4263,9 @@ fn single(
         split_seam: None,
         diagnostics,
         reconciliation,
+        decision_basis: LayoutDecisionBasis::LocalEvidence,
+        cohort_conflict: None,
+        suggested_keep_half: None,
     }
 }
 
@@ -3779,6 +4292,9 @@ fn split_at(
         split_seam: None,
         diagnostics,
         reconciliation,
+        decision_basis: LayoutDecisionBasis::LocalEvidence,
+        cohort_conflict: None,
+        suggested_keep_half: None,
     }
 }
 
@@ -3812,1427 +4328,5 @@ fn mode_classification(mode: LayoutMode) -> LayoutClassification {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn measured_fold_edges(split: &SplitResult) -> (f64, f64) {
-        match split.diagnostics.fold_band {
-            FoldBand::Measured {
-                left_x_px,
-                right_x_px,
-            } => (left_x_px, right_x_px),
-            other => panic!("expected a measured fold band, got {other:?}"),
-        }
-    }
-
-    fn add_text_lines(gray: &mut GrayImage, x1: usize, x2: usize) {
-        for y in (28..gray.height().saturating_sub(28)).step_by(18) {
-            for x in x1..x2 {
-                gray.set(x, y, 20);
-                gray.set(x, y + 1, 20);
-            }
-        }
-    }
-
-    fn add_vertical_fold(gray: &mut GrayImage, x: usize) {
-        for y in 4..gray.height().saturating_sub(4) {
-            gray.set(x, y, 95);
-            if x + 1 < gray.width() {
-                gray.set(x + 1, y, 175);
-            }
-        }
-    }
-
-    fn ruled_index_fixture(rule_x: usize) -> GrayImage {
-        let mut gray = GrayImage::new(900, 760, 245);
-        add_text_lines(&mut gray, 80, 145);
-        add_text_lines(&mut gray, 215, 850);
-        for y in 4..gray.height().saturating_sub(4) {
-            gray.set(rule_x, y, 72);
-            gray.set(rule_x + 1, y, 165);
-        }
-        gray
-    }
-
-    fn scanner_shadow_fixture(shadow_x: usize) -> GrayImage {
-        let mut gray = GrayImage::new(900, 760, 245);
-        add_text_lines(&mut gray, 42, 858);
-        for y in 4..gray.height().saturating_sub(4) {
-            for x in shadow_x.saturating_sub(5)..=(shadow_x + 5).min(gray.width() - 1) {
-                let distance = x.abs_diff(shadow_x) as u8;
-                gray.set(x, y, 112 + distance * 15);
-            }
-        }
-        gray
-    }
-
-    fn add_sparse_title(gray: &mut GrayImage, left: usize, right: usize) {
-        let center = (left + right) / 2;
-        let half_width = (right - left) / 9;
-        for y in (gray.height() * 2 / 5..gray.height() * 3 / 5).step_by(14) {
-            for x in center.saturating_sub(half_width)..(center + half_width).min(gray.width()) {
-                gray.set(x, y, 35);
-                if y + 1 < gray.height() {
-                    gray.set(x, y + 1, 35);
-                }
-            }
-        }
-    }
-
-    fn add_faint_surface_valley(gray: &mut GrayImage, x: usize) {
-        for y in 5..gray.height().saturating_sub(5) {
-            for sample_x in x.saturating_sub(8)..=(x + 8).min(gray.width() - 1) {
-                gray.set(sample_x, y, gray.get(sample_x, y).saturating_sub(3));
-            }
-        }
-    }
-
-    #[test]
-    fn locates_known_two_page_gutter() {
-        let mut gray = GrayImage::new(360, 240, 245);
-        add_text_lines(&mut gray, 20, 160);
-        add_text_lines(&mut gray, 202, 340);
-        add_vertical_fold(&mut gray, 180);
-        let result = detect_split(&gray, 300.0, LayoutMode::Auto, None);
-        assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
-        assert!(
-            (result.cutter_x.unwrap() - 181.0).abs() <= 5.0,
-            "{result:?}"
-        );
-        assert!(result.confidence > 0.0);
-        let seam = result.split_seam.as_ref().unwrap();
-        assert!(seam.points.len() >= gray.height() / 3);
-        assert!(seam.points.last().unwrap().y >= gray.height() as f64 - 3.0);
-    }
-
-    #[test]
-    fn one_contaminated_outer_edge_recovers_an_observed_spread() {
-        let mut gray = GrayImage::new(660, 420, 245);
-        add_text_lines(&mut gray, 0, 300);
-        for y in 0..gray.height() {
-            for x in 29..39 {
-                gray.set(x, y, 245);
-            }
-        }
-        add_text_lines(&mut gray, 360, 625);
-        add_vertical_fold(&mut gray, 330);
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:#?}"
-        );
-        assert!(
-            result.diagnostics.outer_margin_recovery,
-            "left={} right={} bilateral={} page={}..{} surface={}..{} gutter={} fold={} agreement={} aspect={} whitespace={} central={} evidence={}",
-            result.diagnostics.left_outer_margin_score,
-            result.diagnostics.right_outer_margin_score,
-            result.diagnostics.bilateral_score,
-            result.diagnostics.left_page_score,
-            result.diagnostics.right_page_score,
-            result.diagnostics.left_surface_score,
-            result.diagnostics.right_surface_score,
-            result.diagnostics.gutter_score,
-            result.diagnostics.fold_score,
-            result.diagnostics.agreement_score,
-            result.diagnostics.aspect_spread_score,
-            result.diagnostics.whitespace_score,
-            result.diagnostics.central_position_gate_passed,
-            result.diagnostics.evidence_agreement_gate_passed,
-        );
-        assert_eq!(
-            result.diagnostics.outer_margin_weak_edge,
-            Some(OuterMarginSide::Left),
-            "{result:#?}"
-        );
-        let (_, expected_independent_spread_cues) = spread_confidence(
-            result.diagnostics.whitespace_score,
-            result.diagnostics.bilateral_score,
-            result.diagnostics.right_outer_margin_score,
-            result.diagnostics.fold_score,
-            result.diagnostics.soft_gutter_score,
-            result.diagnostics.aspect_spread_score,
-        );
-        assert_eq!(
-            result.diagnostics.independent_spread_cues,
-            expected_independent_spread_cues,
-        );
-        assert_eq!(result.confidence, result.diagnostics.evidence_product);
-    }
-
-    #[test]
-    fn manual_cutter_in_auto_mode_remains_a_two_page_spread() {
-        let gray = GrayImage::new(300, 180, 245);
-        let result = detect_split(&gray, 300.0, LayoutMode::Auto, Some(151.0));
-        assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
-        assert_eq!(result.cutter_x, Some(151.0));
-        assert_eq!(result.pages.len(), 2);
-        assert!(result.split_seam.is_none());
-    }
-
-    #[test]
-    fn curved_seam_dynamic_program_tracks_a_non_vertical_gutter_with_crossing_text() {
-        let mut gray = GrayImage::new(320, 220, 238);
-        let mut binary = BinaryImage::new(320, 220);
-        let expected = (0..gray.height())
-            .map(|y| 160.0 + 4.0 * (std::f64::consts::TAU * y as f64 / gray.height() as f64).sin())
-            .collect::<Vec<_>>();
-        for (y, &x) in expected.iter().enumerate() {
-            let x = x.round() as usize;
-            gray.set(x, y, 45);
-            binary.set(x, y, true);
-        }
-        for y in (24..gray.height().saturating_sub(24)).step_by(18) {
-            let center = expected[y].round() as usize;
-            for x in center.saturating_sub(14)..=center.saturating_sub(9) {
-                gray.set(x, y, 35);
-                if y + 1 < gray.height() {
-                    gray.set(x, y + 1, 35);
-                }
-            }
-            for x in center.saturating_add(9)..=(center + 14).min(gray.width() - 1) {
-                gray.set(x, y, 35);
-                if y + 1 < gray.height() {
-                    gray.set(x, y + 1, 35);
-                }
-            }
-        }
-        let seam = refine_curved_seam(&gray, &binary, 160.0, 0.0).unwrap();
-        let seam_error = seam
-            .points
-            .iter()
-            .zip(&expected)
-            .map(|(point, expected_x)| (point.x - expected_x).abs())
-            .sum::<f64>()
-            / expected.len() as f64;
-        let straight_error = expected
-            .iter()
-            .map(|expected_x| (160.0 - expected_x).abs())
-            .sum::<f64>()
-            / expected.len() as f64;
-        assert!(seam_error < 1.0, "seam error {seam_error}");
-        assert!(seam_error < straight_error * 0.5);
-    }
-
-    #[test]
-    fn manual_override_is_authoritative() {
-        let gray = GrayImage::new(200, 100, 255);
-        let result = detect_split(&gray, 300.0, LayoutMode::TwoPage, Some(84.0));
-        assert_eq!(result.cutter_x, Some(84.0));
-        assert_eq!(result.confidence, 1.0);
-    }
-
-    #[test]
-    fn a_fold_without_two_page_bodies_abstains() {
-        let mut gray = GrayImage::new(360, 240, 235);
-        add_vertical_fold(&mut gray, 180);
-        let result = detect_split(&gray, 300.0, LayoutMode::Auto, None);
-        assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
-        assert!(result.diagnostics.abstained);
-    }
-
-    #[test]
-    fn portrait_two_column_page_is_not_a_spread() {
-        let mut gray = GrayImage::new(300, 460, 245);
-        add_text_lines(&mut gray, 24, 136);
-        add_text_lines(&mut gray, 164, 276);
-        add_vertical_fold(&mut gray, 150);
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
-        assert!(result.diagnostics.bilateral_score < 0.32, "{result:?}");
-    }
-
-    /// Marginal notes, a wide gap at 27% of the width, then two text columns
-    /// with a narrow gap between them at 50%.
-    fn margin_gap_and_central_gap_fixture() -> GrayImage {
-        let mut gray = GrayImage::new(1000, 600, 245);
-        add_text_lines(&mut gray, 50, 250);
-        add_text_lines(&mut gray, 290, 497);
-        add_text_lines(&mut gray, 503, 950);
-        gray
-    }
-
-    #[test]
-    fn a_gap_inside_the_decision_gate_outranks_a_wider_one_outside_it() {
-        let ink = |gray: &GrayImage| {
-            BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| gray.get(x, y) < 128)
-        };
-        let both = whitespace_candidate(&ink(&margin_gap_and_central_gap_fixture()), true, None)
-            .expect("both gaps qualify");
-        assert_eq!((both.start, both.end), (497, 503), "{both:?}");
-
-        // Without a gap the gate accepts, the wide one is still returned.
-        let mut margin_only = margin_gap_and_central_gap_fixture();
-        add_text_lines(&mut margin_only, 490, 510);
-        let fallback =
-            whitespace_candidate(&ink(&margin_only), true, None).expect("the wide gap qualifies");
-        assert_eq!((fallback.start, fallback.end), (250, 290), "{fallback:?}");
-    }
-
-    #[test]
-    fn a_column_gap_preferred_over_a_margin_gap_is_still_not_a_spread() {
-        let result = detect_split(
-            &margin_gap_and_central_gap_fixture(),
-            150.0,
-            LayoutMode::Auto,
-            None,
-        );
-        // The column gap is the candidate now and passes the position gate.
-        // No fold or gutter stands behind it, so the page is not cut.
-        assert_eq!(result.diagnostics.whitespace_x, 500.0, "{result:?}");
-        assert!(result.diagnostics.central_position_gate_passed);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::SingleUncutPage,
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn whitespace_without_gutter_evidence_is_not_a_spread() {
-        let mut gray = GrayImage::new(660, 420, 245);
-        add_text_lines(&mut gray, 35, 300);
-        add_text_lines(&mut gray, 360, 625);
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::SingleUncutPage,
-            "{result:?}"
-        );
-        assert!(result.diagnostics.abstained, "{result:?}");
-        assert_eq!(result.diagnostics.soft_gutter_score, 0.0, "{result:?}");
-        assert!(result.diagnostics.aspect_spread_score > 0.0, "{result:?}");
-    }
-
-    fn facing_pair_split(gray: &GrayImage) -> SplitResult {
-        let threshold = otsu_threshold(gray);
-        detect_split_at_analysis_level_with_threshold(
-            gray,
-            150.0,
-            LayoutMode::Auto,
-            None,
-            threshold,
-            None,
-            true,
-        )
-    }
-
-    #[test]
-    fn a_declared_facing_pair_is_cut_at_its_middle_without_a_fold() {
-        // A born-digital spread: flat paper, no fold, and one blank page.
-        let mut gray = GrayImage::new(660, 420, 255);
-        add_text_lines(&mut gray, 380, 610);
-        let undeclared = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            undeclared.classification,
-            LayoutClassification::SingleUncutPage
-        );
-
-        let result = facing_pair_split(&gray);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:#?}"
-        );
-        assert_eq!(result.cutter_x, Some(330.0));
-
-        // Two text bodies with a gap that is not at the middle still split
-        // where the PDF says the pages meet.
-        let mut offset = GrayImage::new(660, 420, 255);
-        add_text_lines(&mut offset, 40, 300);
-        add_text_lines(&mut offset, 345, 620);
-        assert_eq!(facing_pair_split(&offset).cutter_x, Some(330.0));
-    }
-
-    /// Justified lines of glyph stems: every line starts on the same column,
-    /// so the block's left edge is a full-height vertical edge.
-    fn add_justified_glyph_lines(gray: &mut GrayImage, x1: usize, x2: usize) {
-        for top in (40..gray.height().saturating_sub(40)).step_by(22) {
-            for y in top..top + 12 {
-                for x in (x1..x2).filter(|x| (x - x1) % 7 < 2 || x - x1 < 3) {
-                    gray.set(x, y, 15);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_justified_column_edge_does_not_place_the_cut() {
-        // A born-digital spread: flat paper between two justified pages.
-        let mut gray = GrayImage::new(1300, 950, 255);
-        add_justified_glyph_lines(&mut gray, 100, 560);
-        add_justified_glyph_lines(&mut gray, 740, 1200);
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:#?}"
-        );
-        let cutter = result.cutter_x.expect("a spread has a cutter");
-        assert!(
-            (cutter - 650.0).abs() <= 13.0,
-            "cut at {cutter}, not in the middle of the 560..740 gutter: {result:#?}"
-        );
-    }
-
-    #[test]
-    fn ink_across_the_middle_overrides_a_declared_facing_pair() {
-        let mut gray = GrayImage::new(660, 420, 255);
-        add_text_lines(&mut gray, 40, 620);
-        let result = facing_pair_split(&gray);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::SingleUncutPage,
-            "{result:#?}"
-        );
-    }
-
-    #[test]
-    fn soft_shadow_gutter_counts_without_a_crisp_fold_line() {
-        let mut gray = GrayImage::new(660, 420, 245);
-        add_text_lines(&mut gray, 35, 300);
-        add_text_lines(&mut gray, 360, 625);
-        for y in 8..gray.height().saturating_sub(8) {
-            for x in 316usize..=344 {
-                let distance = x.abs_diff(330) as f64;
-                let darkness = ((1.0_f64 - distance / 15.0).max(0.0) * 25.0).round() as u8;
-                gray.set(x, y, 245 - darkness);
-            }
-        }
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:?}"
-        );
-        assert!(result.diagnostics.soft_gutter_score >= 0.25, "{result:?}");
-        assert!(
-            result.diagnostics.soft_gutter_coverage >= 0.75,
-            "{result:?}"
-        );
-        // The cut runs along the shadow's right edge, so the fold sits between
-        // Measuring the shadow leaves the cut itself where it was; only the
-        // left leaf pulls back into the fold.
-        let cutter = result.cutter_x.unwrap();
-        assert!((cutter - 330.0).abs() <= 8.0);
-        let (gutter_left, gutter_right) = measured_fold_edges(&result);
-        assert!(gutter_left < cutter, "{gutter_left}..{cutter}");
-        assert!(
-            cutter - gutter_left <= 660.0 * MAX_GUTTER_BAND_FRACTION,
-            "{gutter_left}..{cutter}"
-        );
-        assert!(gutter_right > cutter, "{cutter}..{gutter_right}");
-        assert!(
-            gutter_right - cutter <= 660.0 * MAX_GUTTER_BAND_FRACTION,
-            "{cutter}..{gutter_right}"
-        );
-    }
-
-    #[test]
-    fn coherent_faint_valley_recovers_a_sparse_title_spread() {
-        let mut gray = GrayImage::new(660, 420, 245);
-        add_sparse_title(&mut gray, 24, 310);
-        add_sparse_title(&mut gray, 350, 636);
-        add_faint_surface_valley(&mut gray, 330);
-
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:#?}"
-        );
-        assert!(result.diagnostics.sparse_spread_recovered, "{result:#?}");
-        assert!(!result.diagnostics.gutter_gate_passed, "{result:#?}");
-        assert!(
-            !result.diagnostics.independent_gutter_gate_passed,
-            "{result:#?}"
-        );
-        assert_eq!(result.diagnostics.gutter_darkness_score, 0.0, "{result:#?}");
-        assert_eq!(result.diagnostics.soft_gutter_score, 0.0, "{result:#?}");
-        assert!(
-            result.diagnostics.sparse_gutter_score >= 0.35,
-            "{result:#?}"
-        );
-        assert!(
-            result.diagnostics.sparse_gutter_mean_depression >= 0.80,
-            "{result:#?}"
-        );
-        assert!((result.cutter_x.unwrap() - 330.0).abs() <= 12.0);
-    }
-
-    #[test]
-    fn landscape_single_without_a_central_valley_is_not_sparse_recovered() {
-        let mut gray = GrayImage::new(660, 420, 245);
-        for y in (30..390).step_by(16) {
-            for x in 28..632 {
-                gray.set(x, y, 35);
-                gray.set(x, y + 1, 35);
-            }
-        }
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::SingleUncutPage,
-            "{result:#?}"
-        );
-        assert!(!result.diagnostics.sparse_spread_recovered);
-    }
-
-    #[test]
-    fn disagreeing_fold_and_whitespace_abstain() {
-        let mut gray = GrayImage::new(660, 420, 245);
-        add_text_lines(&mut gray, 35, 300);
-        add_text_lines(&mut gray, 360, 625);
-        add_vertical_fold(&mut gray, 240);
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::SingleUncutPage,
-            "{result:?}"
-        );
-        assert!(result.diagnostics.abstained, "{result:?}");
-        assert!(result.diagnostics.agreement_score < 1.0, "{result:?}");
-    }
-
-    #[test]
-    fn split_analysis_deskews_before_collecting_cues() {
-        let mut level = GrayImage::new(660, 420, 245);
-        add_text_lines(&mut level, 35, 300);
-        add_text_lines(&mut level, 360, 625);
-        add_vertical_fold(&mut level, 330);
-        let tilted = rotate_gray(&level, 3.0);
-        let result = detect_split(&tilted, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:?}"
-        );
-        assert!(
-            result.diagnostics.deskew_angle_degrees.abs() >= 2.0,
-            "{result:?}"
-        );
-        assert!((result.cutter_x.unwrap() - 330.0).abs() <= 12.0);
-    }
-
-    #[test]
-    fn aligned_rows_prevent_discarding_a_narrow_side() {
-        let mut gray = GrayImage::new(660, 936, 245);
-        add_text_lines(&mut gray, 45, 530);
-        add_vertical_fold(&mut gray, 570);
-        for y in (28..gray.height().saturating_sub(28)).step_by(18).take(10) {
-            gray.set(610, y, 20);
-        }
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::SingleUncutPage,
-            "{result:?}"
-        );
-        assert!(result.diagnostics.offcut_empty_score >= 0.95, "{result:?}");
-        assert!(
-            result.diagnostics.offcut_no_text_rows_score < 0.90,
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn auto_layout_distinguishes_real_margin_spread_and_empty_offcut() {
-        let mut margin = GrayImage::new(660, 936, 245);
-        add_text_lines(&mut margin, 45, 530);
-        add_text_lines(&mut margin, 600, 635);
-        let margin = detect_split(&margin, 150.0, LayoutMode::Auto, None);
-        assert_eq!(margin.classification, LayoutClassification::SingleUncutPage);
-
-        let mut spread = GrayImage::new(660, 420, 245);
-        add_text_lines(&mut spread, 35, 300);
-        add_text_lines(&mut spread, 360, 625);
-        add_vertical_fold(&mut spread, 330);
-        let spread = detect_split(&spread, 150.0, LayoutMode::Auto, None);
-        assert_eq!(spread.classification, LayoutClassification::TwoPageSpread);
-
-        let mut offcut = GrayImage::new(660, 936, 245);
-        add_text_lines(&mut offcut, 45, 530);
-        add_vertical_fold(&mut offcut, 570);
-        let offcut = detect_split(&offcut, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            offcut.classification,
-            LayoutClassification::PageWithOffcut,
-            "{offcut:?}"
-        );
-        assert!(offcut.confidence > 0.0 && offcut.confidence < 1.0);
-        assert_eq!(offcut.confidence, offcut.diagnostics.evidence_product);
-    }
-
-    #[test]
-    fn populated_offcut_uses_its_dark_boundary_and_sparse_secondary_strip() {
-        fn add_glyph(
-            image: &mut GrayImage,
-            left: usize,
-            top: usize,
-            width: usize,
-            height: usize,
-            value: u8,
-        ) {
-            for y in top..top + height {
-                for x in left..left + 3.min(width) {
-                    image.set(x, y, value);
-                }
-            }
-            for y in top..top + 3.min(height) {
-                for x in left..left + width {
-                    image.set(x, y, value);
-                }
-            }
-            for y in top + height / 2..top + height / 2 + 2 {
-                for x in left..left + width.saturating_sub(2) {
-                    image.set(x, y, value);
-                }
-            }
-        }
-
-        let mut image = GrayImage::new(900, 760, 245);
-        for line in 0..7 {
-            for column in 0..20 {
-                if (line * 17 + column * 11) % 13 != 0 {
-                    add_glyph(
-                        &mut image,
-                        90 + column * 28,
-                        125 + line * (510 / 7),
-                        10,
-                        15,
-                        65,
-                    );
-                }
-            }
-        }
-        for y in 0..image.height() {
-            for x in 678..693 {
-                image.set(x, y, 96);
-            }
-        }
-        for line in 0..5 {
-            for column in 0..4 {
-                add_glyph(&mut image, 735 + column * 25, 220 + line * 55, 9, 14, 90);
-            }
-        }
-
-        let result = detect_split(&image, 300.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::PageWithOffcut,
-            "{result:#?}"
-        );
-        assert!(
-            (result.cutter_x.unwrap() - 686.0).abs() <= 3.0,
-            "{result:#?}"
-        );
-        assert!(
-            result.diagnostics.offcut_boundary_score >= 0.55,
-            "{result:#?}"
-        );
-        assert!(result.diagnostics.offcut_empty_score < 0.95, "{result:#?}");
-        assert!(
-            result.diagnostics.offcut_populated_score >= 0.80,
-            "{result:#?}"
-        );
-        assert!(
-            result.diagnostics.offcut_no_text_rows_score >= 0.90,
-            "{result:#?}"
-        );
-    }
-
-    #[test]
-    fn ruled_index_and_scanner_shadow_strips_stay_single_pages() {
-        let fixtures = [
-            ("ruled-index-20.8pct", ruled_index_fixture(187)),
-            ("scanner-shadow-17.8pct", scanner_shadow_fixture(160)),
-            ("scanner-shadow-26.7pct", scanner_shadow_fixture(240)),
-        ];
-
-        for (name, image) in fixtures {
-            let result = detect_split(&image, 300.0, LayoutMode::Auto, None);
-            assert_eq!(
-                result.classification,
-                LayoutClassification::SingleUncutPage,
-                "{name}: {result:#?}"
-            );
-        }
-    }
-
-    #[test]
-    fn explicit_document_prior_keeps_confident_local_layouts_and_cutters() {
-        for (layout, cutter, dominant) in [
-            (
-                LayoutClassification::TwoPageSpread,
-                Some(300.0),
-                LayoutClassification::SingleUncutPage,
-            ),
-            (
-                LayoutClassification::SingleUncutPage,
-                None,
-                LayoutClassification::TwoPageSpread,
-            ),
-            (
-                LayoutClassification::PageWithOffcut,
-                Some(50.0),
-                LayoutClassification::SingleUncutPage,
-            ),
-        ] {
-            let mut local = detect_split(
-                &GrayImage::new(600, 400, 255),
-                150.0,
-                LayoutMode::Single,
-                None,
-            );
-            local.classification = layout;
-            local.confidence = 0.60;
-            local.cutter_x = cutter;
-            local.diagnostics.decision_x = 300.0;
-            local.diagnostics.whitespace_score = 0.9;
-            local.apply_document_prior(
-                600,
-                400,
-                DocumentPrior {
-                    dominant_layout: dominant,
-                    cutter_ratio_median: (dominant == LayoutClassification::TwoPageSpread)
-                        .then_some(0.5),
-                    cluster_dims: ClusterDimensions {
-                        width: 600.0,
-                        height: 400.0,
-                    },
-                    agreement_strength: 0.9,
-                    stroke_width_median_px: None,
-                    x_height_median_px: None,
-                },
-            );
-            assert_eq!(local.classification, layout);
-            assert_eq!(local.cutter_x, cutter);
-            assert_eq!(local.confidence, 0.60);
-            assert!(!local.reconciliation.reconciled);
-            assert_eq!(local.pages.len(), usize::from(cutter.is_some()) + 1);
-        }
-    }
-
-    fn add_fold_crossing_text_with_value(gray: &mut GrayImage, center: usize, value: u8) {
-        for y in (48..gray.height().saturating_sub(48)).step_by(18) {
-            for x in center.saturating_sub(8)..=center.saturating_sub(2) {
-                gray.set(x, y, value);
-                if y + 1 < gray.height() {
-                    gray.set(x, y + 1, value);
-                }
-            }
-            for x in center.saturating_add(2)..=(center + 8).min(gray.width() - 1) {
-                gray.set(x, y, value);
-                if y + 1 < gray.height() {
-                    gray.set(x, y + 1, value);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn spread_leaves_exclude_the_fold_shadow_and_a_shadowless_cut_stays_adjacent() {
-        let mut gray = GrayImage::new(1200, 800, 245);
-        add_text_lines(&mut gray, 60, 560);
-        add_text_lines(&mut gray, 640, 1140);
-        for y in 0..800 {
-            for x in 590..=610 {
-                gray.set(x, y, 150);
-            }
-        }
-        let banded = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(banded.classification, LayoutClassification::TwoPageSpread);
-        let (gutter_left, gutter_right) = measured_fold_edges(&banded);
-        let cutter = banded.cutter_x.expect("a spread cuts somewhere");
-        // The cut still lands in the fold, and the left leaf pulls back to the
-        // near edge of it.
-        assert!((590.0..=610.0).contains(&cutter), "{cutter}");
-        assert!(gutter_left <= 592.0, "{gutter_left}");
-        assert!(gutter_right >= 608.0, "{gutter_right}");
-        assert_eq!(banded.pages[0].points[1].x, gutter_left);
-        assert_eq!(banded.pages[1].points[0].x, gutter_right);
-
-        let plain = split_at(
-            1200,
-            800,
-            600.0,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
-            LayoutClassification::TwoPageSpread,
-            0.9,
-            SplitDiagnostics::default(),
-        );
-        assert_eq!(plain.pages[0].points[1].x, 600.0);
-        assert_eq!(plain.pages[1].points[0].x, 600.0);
-    }
-
-    #[test]
-    fn a_carried_cutter_trims_the_same_shadow_without_moving_the_leaf_it_anchors() {
-        let mut gray = GrayImage::new(1200, 800, 245);
-        add_text_lines(&mut gray, 60, 560);
-        add_text_lines(&mut gray, 640, 1140);
-        for y in 0..800 {
-            for x in 590..=610 {
-                gray.set(x, y, 150);
-            }
-        }
-        let shadow_only = gray.clone();
-        add_fold_crossing_text_with_value(&mut gray, 600, 120);
-        let shadow_only_result = detect_split(&shadow_only, 150.0, LayoutMode::Auto, None);
-        let measured = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        let cutter = measured.cutter_x.expect("a spread cuts somewhere");
-        let (clean_left, clean_right) = measured_fold_edges(&shadow_only_result);
-        let (text_left, text_right) = measured_fold_edges(&measured);
-        assert!(
-            text_left >= clean_left,
-            "left endpoint expanded: {clean_left}..{text_left}"
-        );
-        assert!(
-            text_right <= clean_right,
-            "right endpoint expanded: {text_right}..{clean_right}"
-        );
-        assert!(
-            text_left > clean_left || text_right < clean_right,
-            "crossing text did not shrink either measured endpoint: {clean_left}..{clean_right} -> {text_left}..{text_right}"
-        );
-        // The clean pass inherits nothing but the cutter, so it has to find the
-        // same shadow again and leave the right leaf exactly where the analyze
-        // pass left it.
-        let carried = detect_split(&gray, 150.0, LayoutMode::Auto, Some(cutter));
-        assert_eq!(carried.cutter_x, Some(cutter));
-        assert_eq!(
-            carried.diagnostics.fold_band,
-            measured.diagnostics.fold_band
-        );
-        assert_eq!(carried.pages[1].points[0].x, measured.pages[1].points[0].x);
-
-        let shadowless = GrayImage::new(1200, 800, 245);
-        let unavailable = detect_split(&shadowless, 150.0, LayoutMode::Auto, Some(600.0));
-        assert_eq!(unavailable.pages[0].points[1].x, 600.0);
-        assert_eq!(unavailable.pages[1].points[0].x, 600.0);
-        assert_eq!(
-            unavailable.diagnostics.fold_band,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::MeasurementUnavailable),
-        );
-    }
-
-    #[test]
-    fn manual_cutter_stays_authoritative_when_fold_text_adjusts_endpoints() {
-        let cutter = 600.0;
-        let mut shadow_only = GrayImage::new(1200, 800, 245);
-        add_text_lines(&mut shadow_only, 60, 560);
-        add_text_lines(&mut shadow_only, 640, 1140);
-        for y in 0..shadow_only.height() {
-            for x in 590..=610 {
-                shadow_only.set(x, y, 150);
-            }
-        }
-        let mut supported = shadow_only.clone();
-        add_fold_crossing_text_with_value(&mut supported, cutter as usize, 120);
-
-        let clean = detect_split(&shadow_only, 150.0, LayoutMode::Auto, Some(cutter));
-        let adjusted = detect_split(&supported, 150.0, LayoutMode::Auto, Some(cutter));
-        assert_eq!(clean.cutter_x, Some(cutter));
-        assert_eq!(adjusted.cutter_x, Some(cutter));
-        let (clean_left, clean_right) = measured_fold_edges(&clean);
-        let (adjusted_left, adjusted_right) = measured_fold_edges(&adjusted);
-        assert!(adjusted_left >= clean_left);
-        assert!(adjusted_right <= clean_right);
-        assert!(
-            adjusted_left > clean_left || adjusted_right < clean_right,
-            "supported text did not adjust either endpoint: {clean_left}..{clean_right} -> {adjusted_left}..{adjusted_right}"
-        );
-        assert_eq!(adjusted.pages[0].points[1].x, adjusted_left);
-        assert_eq!(adjusted.pages[1].points[0].x, adjusted_right);
-    }
-
-    #[test]
-    fn only_a_deep_full_height_fold_makes_an_unbalanced_sheet_a_spread() {
-        // A pale photographic plate facing a text page: the two leaves can
-        // never balance their ink, so only the fold can carry the decision.
-        let sheet = |fold_value: u8, fold_rows: std::ops::Range<usize>| {
-            let mut gray = GrayImage::new(1200, 800, 245);
-            for y in 40..760 {
-                for x in 40..560 {
-                    gray.set(x, y, 238 - u8::try_from((x + y) % 3).unwrap());
-                }
-            }
-            for y in 60..64 {
-                for x in 40..150 {
-                    gray.set(x, y, 150);
-                }
-            }
-            add_text_lines(&mut gray, 640, 1140);
-            for y in fold_rows {
-                for x in 592..=608 {
-                    gray.set(x, y, fold_value);
-                }
-            }
-            gray
-        };
-        for (name, gray, expected) in [
-            (
-                "deep full-height fold",
-                sheet(120, 0..800),
-                LayoutClassification::TwoPageSpread,
-            ),
-            (
-                "fold over half the height",
-                sheet(120, 200..600),
-                LayoutClassification::SingleUncutPage,
-            ),
-            (
-                "shallow fold",
-                sheet(232, 0..800),
-                LayoutClassification::SingleUncutPage,
-            ),
-        ] {
-            let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-            assert_eq!(result.classification, expected, "{name}: {result:?}");
-        }
-    }
-
-    #[test]
-    fn a_document_prior_never_reuses_a_shadow_measured_for_another_cutter() {
-        let prior = DocumentPrior {
-            dominant_layout: LayoutClassification::TwoPageSpread,
-            cutter_ratio_median: Some(0.50),
-            cluster_dims: ClusterDimensions {
-                width: 1200.0,
-                height: 800.0,
-            },
-            agreement_strength: 0.90,
-            stroke_width_median_px: None,
-            x_height_median_px: None,
-        };
-        let mut moved = split_at(
-            1200,
-            800,
-            700.0,
-            FoldBand::measured(690.0, 710.0),
-            LayoutClassification::TwoPageSpread,
-            0.4,
-            SplitDiagnostics {
-                decision_x: 700.0,
-                whitespace_score: 0.6,
-                ..SplitDiagnostics::default()
-            },
-        );
-        moved.classification = LayoutClassification::SingleUncutPage;
-        moved.apply_document_prior(1200, 800, prior);
-        assert_eq!(moved.cutter_x, Some(600.0));
-        assert_eq!(
-            moved.diagnostics.fold_band,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated)
-        );
-        assert_eq!(moved.pages[0].points[1].x, 600.0);
-        assert_eq!(moved.pages[1].points[0].x, 600.0);
-
-        let mut kept = split_at(
-            1200,
-            800,
-            600.0,
-            FoldBand::measured(590.0, 610.0),
-            LayoutClassification::TwoPageSpread,
-            0.8,
-            SplitDiagnostics {
-                decision_x: 600.0,
-                whitespace_score: 0.6,
-                ..SplitDiagnostics::default()
-            },
-        );
-        kept.apply_document_prior(1200, 800, prior);
-        assert_eq!(measured_fold_edges(&kept), (590.0, 610.0));
-        assert_eq!(kept.pages[0].points[1].x, 590.0);
-        assert_eq!(kept.pages[1].points[0].x, 610.0);
-    }
-
-    #[test]
-    fn typed_fold_band_serializes_cutter_invalidation_reason() {
-        let prior = DocumentPrior {
-            dominant_layout: LayoutClassification::TwoPageSpread,
-            cutter_ratio_median: Some(0.50),
-            cluster_dims: ClusterDimensions {
-                width: 1200.0,
-                height: 800.0,
-            },
-            agreement_strength: 0.90,
-            stroke_width_median_px: None,
-            x_height_median_px: None,
-        };
-        let mut moved = split_at(
-            1200,
-            800,
-            700.0,
-            FoldBand::measured(690.0, 710.0),
-            LayoutClassification::TwoPageSpread,
-            0.4,
-            SplitDiagnostics {
-                decision_x: 700.0,
-                whitespace_score: 0.6,
-                ..SplitDiagnostics::default()
-            },
-        );
-        moved.classification = LayoutClassification::SingleUncutPage;
-        moved.apply_document_prior(1200, 800, prior);
-
-        let diagnostics = serde_json::to_value(moved.diagnostics).unwrap();
-        assert_eq!(diagnostics["foldBand"]["reason"], "cutter-invalidated");
-    }
-
-    #[test]
-    fn outer_margin_recovery_diagnostics_serialize_scores_and_weak_edge() {
-        let diagnostics = serde_json::to_value(SplitDiagnostics {
-            left_outer_margin_score: 0.0,
-            right_outer_margin_score: 0.64,
-            outer_margin_recovery: true,
-            outer_margin_weak_edge: Some(OuterMarginSide::Left),
-            ..SplitDiagnostics::default()
-        })
-        .unwrap();
-        assert_eq!(diagnostics["leftOuterMarginScore"], 0.0);
-        assert_eq!(diagnostics["rightOuterMarginScore"], 0.64);
-        assert_eq!(diagnostics["outerMarginRecovery"], true);
-        assert_eq!(diagnostics["outerMarginWeakEdge"], "left");
-    }
-
-    fn add_slanted_binary_lines(
-        binary: &mut BinaryImage,
-        left: usize,
-        right: usize,
-        angle_degrees: f64,
-    ) {
-        let slope = angle_degrees.to_radians().tan();
-        let center_x = (left + right) as f64 * 0.5;
-        for base_y in (24..binary.height().saturating_sub(24)).step_by(18) {
-            for x in left..right {
-                let y = (base_y as f64 + slope * (x as f64 - center_x)).round() as isize;
-                for offset in 0..3 {
-                    let sample_y = y + offset;
-                    if sample_y >= 0 && sample_y < binary.height() as isize {
-                        binary.set(x, sample_y as usize, true);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn per_leaf_deskew_scores_opposing_leaf_angles() {
-        let mut binary = BinaryImage::new(420, 300);
-        add_slanted_binary_lines(&mut binary, 18, 190, 3.0);
-        add_slanted_binary_lines(&mut binary, 230, 402, -3.0);
-        let candidate = score_candidate_leaf_deskew(
-            &binary,
-            FoldCandidate {
-                x: 210.0,
-                score: 1.0,
-                ..FoldCandidate::default()
-            },
-        );
-        assert!(candidate.joint_deskew_score >= 0.5, "{candidate:?}");
-        assert!(
-            candidate.left_deskew_angle_degrees * candidate.right_deskew_angle_degrees < 0.0,
-            "{candidate:?}"
-        );
-    }
-
-    #[test]
-    fn resolution_limited_offcut_abstains_without_changing_spread_results() {
-        let diagnostics = SplitDiagnostics {
-            evidence_product: 0.7,
-            offcut_boundary_score: 1.0,
-            offcut_empty_score: 1.0,
-            offcut_width_score: 1.0,
-            offcut_no_text_rows_score: 0.7,
-            ..SplitDiagnostics::default()
-        };
-        let mut offcut = split_at(
-            660,
-            936,
-            570.0,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable),
-            LayoutClassification::PageWithOffcut,
-            0.7,
-            diagnostics,
-        );
-        offcut.abstain_from_resolution_limited_offcut();
-        assert_eq!(offcut.classification, LayoutClassification::SingleUncutPage);
-        assert_eq!(offcut.cutter_x, None);
-        assert_eq!(offcut.pages, vec![page_polygon(0.0, 660.0, 936)]);
-        assert!(offcut.diagnostics.abstained);
-
-        let mut spread = split_at(
-            660,
-            420,
-            330.0,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
-            LayoutClassification::TwoPageSpread,
-            0.8,
-            SplitDiagnostics::default(),
-        );
-        let expected = spread.clone();
-        spread.abstain_from_resolution_limited_offcut();
-        assert_eq!(spread.classification, expected.classification);
-        assert_eq!(spread.cutter_x, expected.cutter_x);
-        assert_eq!(spread.pages, expected.pages);
-    }
-
-    /// Nearest-neighbour enlargement: the same printed page scanned at an
-    /// integer multiple of the resolution.
-    fn enlarged(gray: &GrayImage, factor: usize) -> GrayImage {
-        let mut out = GrayImage::new(gray.width() * factor, gray.height() * factor, 0);
-        for y in 0..out.height() {
-            for x in 0..out.width() {
-                out.set(x, y, gray.get(x / factor, y / factor));
-            }
-        }
-        out
-    }
-
-    fn leaf_x_extents(result: &SplitResult) -> Vec<(f64, f64)> {
-        result
-            .pages
-            .iter()
-            .map(|page| {
-                let xs = page.points.iter().map(|point| point.x);
-                (
-                    xs.clone().fold(f64::INFINITY, f64::min),
-                    xs.fold(f64::NEG_INFINITY, f64::max),
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn layout_decisions_and_leaf_geometry_are_the_same_at_150_300_and_600_dpi() {
-        let page = |width, height, columns: &[(usize, usize)], fold: Option<usize>| {
-            let mut gray = GrayImage::new(width, height, 245);
-            for &(left, right) in columns {
-                add_text_lines(&mut gray, left, right);
-            }
-            if let Some(x) = fold {
-                add_vertical_fold(&mut gray, x);
-            }
-            gray
-        };
-        let cases = [
-            (
-                "spread",
-                page(660, 420, &[(35, 300), (360, 625)], Some(330)),
-                LayoutClassification::TwoPageSpread,
-            ),
-            (
-                "single with a wide margin note",
-                page(660, 936, &[(45, 530), (600, 635)], None),
-                LayoutClassification::SingleUncutPage,
-            ),
-            (
-                "page with an empty offcut",
-                page(660, 936, &[(45, 530)], Some(570)),
-                LayoutClassification::PageWithOffcut,
-            ),
-            (
-                "portrait two-column page",
-                page(300, 460, &[(24, 136), (164, 276)], Some(150)),
-                LayoutClassification::SingleUncutPage,
-            ),
-            (
-                "two columns without a gutter",
-                page(660, 420, &[(35, 300), (360, 625)], None),
-                LayoutClassification::SingleUncutPage,
-            ),
-        ];
-        for (name, base, expected) in cases {
-            let reference = detect_split(&base, 150.0, LayoutMode::Auto, None);
-            assert_eq!(reference.classification, expected, "{name}: {reference:?}");
-            let reference_leaves = leaf_x_extents(&reference);
-            for factor in [2, 4] {
-                let scan = enlarged(&base, factor);
-                let result = detect_split(&scan, 150.0 * factor as f64, LayoutMode::Auto, None);
-                assert_eq!(
-                    result.classification, expected,
-                    "{name} x{factor}: {result:?}"
-                );
-                let tolerance = 0.01 * scan.width() as f64;
-                let scale = factor as f64;
-                match (reference.cutter_x, result.cutter_x) {
-                    (None, None) => {}
-                    (Some(base_cut), Some(cut)) => assert!(
-                        (cut - base_cut * scale).abs() <= tolerance,
-                        "{name} x{factor}: cutter {cut} vs {}",
-                        base_cut * scale
-                    ),
-                    other => panic!("{name} x{factor}: cutter changed {other:?}"),
-                }
-                let leaves = leaf_x_extents(&result);
-                assert_eq!(leaves.len(), reference_leaves.len(), "{name} x{factor}");
-                for (&(left, right), &(base_left, base_right)) in
-                    leaves.iter().zip(&reference_leaves)
-                {
-                    assert!(
-                        (left - base_left * scale).abs() <= tolerance
-                            && (right - base_right * scale).abs() <= tolerance,
-                        "{name} x{factor}: leaf {left}..{right} vs {}..{}",
-                        base_left * scale,
-                        base_right * scale
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn spread_leaves_never_leave_ink_in_the_fold_they_exclude() {
-        let spread = || {
-            let mut gray = GrayImage::new(1200, 800, 245);
-            add_text_lines(&mut gray, 60, 560);
-            add_text_lines(&mut gray, 640, 1140);
-            for y in 0..800 {
-                for x in 590..=610 {
-                    gray.set(x, y, 150);
-                }
-            }
-            gray
-        };
-        let mut crossing_dark = spread();
-        add_fold_crossing_text_with_value(&mut crossing_dark, 600, 35);
-        let mut crossing_pale = spread();
-        add_fold_crossing_text_with_value(&mut crossing_pale, 600, 120);
-        let mut dotted_column = spread();
-        for y in (30..770).step_by(6) {
-            dotted_column.set(593, y, 25);
-            dotted_column.set(594, y, 25);
-        }
-        let mut margin_glyphs = spread();
-        for y in (48..752).step_by(18) {
-            for x in 603..610 {
-                margin_glyphs.set(x, y, 35);
-                margin_glyphs.set(x, y + 1, 35);
-            }
-        }
-        let cases = [
-            ("shadow only", spread()),
-            ("dark text across the fold", crossing_dark),
-            ("pale text across the fold", crossing_pale),
-            ("an inked column inside the shadow", dotted_column),
-            ("margin glyphs under the shadow", margin_glyphs),
-        ];
-        for (name, gray) in cases {
-            let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-            assert_eq!(
-                result.classification,
-                LayoutClassification::TwoPageSpread,
-                "{name}: {result:?}"
-            );
-            let cutter = result.cutter_x.expect("a spread has a cutter");
-            assert!((585.0..=615.0).contains(&cutter), "{name}: cutter {cutter}");
-            let leaves = leaf_x_extents(&result);
-            let (gap_left, gap_right) = (leaves[0].1, leaves[1].0);
-            assert!(
-                gap_left <= cutter && cutter <= gap_right,
-                "{name}: {leaves:?}"
-            );
-            for x in gap_left.ceil() as usize..gap_right.floor() as usize {
-                for y in 0..gray.height() {
-                    assert!(
-                        gray.get(x, y) >= 140,
-                        "{name}: ink at ({x}, {y}) falls between the leaves {leaves:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn thick_dark_spine_with_left_table_rule_splits_as_spread_not_offcut() {
-        let mut gray = GrayImage::new(1200, 800, 244);
-        add_text_lines(&mut gray, 110, 540);
-        add_text_lines(&mut gray, 650, 1120);
-        // Vertical left table border on the left leaf.
-        for y in 50..740 {
-            for x in 90..93 {
-                gray.set(x, y, 25);
-            }
-        }
-        // Thick dark physical spine (~3.2% width, wider than the 2.5% quiet-run cap).
-        for y in 0..800 {
-            for x in 581..620 {
-                let d = (x as f64 - 600.0).abs();
-                let v = if d <= 8.0 {
-                    20
-                } else {
-                    (20.0 + (d - 8.0) * 14.0).min(244.0) as u8
-                };
-                gray.set(x, y, v);
-            }
-        }
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "thick spine spread must not be downgraded to offcut or single: {result:#?}"
-        );
-        let cutter = result.cutter_x.expect("spread has a cutter");
-        assert!(
-            (580.0..=620.0).contains(&cutter),
-            "cutter {cutter} must sit in the physical spine"
-        );
-    }
-
-    #[test]
-    fn saturated_vertical_table_border_does_not_steal_cutter_from_grayscale_spine() {
-        let mut gray = GrayImage::new(1200, 800, 242);
-        add_text_lines(&mut gray, 70, 535);
-        add_text_lines(&mut gray, 665, 1130);
-        // Crisp 2 px vertical table border near the inner margin of the right leaf
-        // with bright paper on both sides (zero darkness beside the rule).
-        for y in 60..740 {
-            gray.set(660, y, 18);
-            gray.set(661, y, 18);
-        }
-        // Broad continuous-tone spine shadow centered at x=600.
-        for y in 12..788 {
-            for x in 580..=620 {
-                let d = (x as f64 - 600.0).abs();
-                let drop = ((1.0 - d / 21.0).max(0.0) * 65.0).round() as u8;
-                gray.set(x, y, 242u8.saturating_sub(drop));
-            }
-        }
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:#?}"
-        );
-        let cutter = result.cutter_x.expect("spread has a cutter");
-        assert!(
-            (582.0..=618.0).contains(&cutter),
-            "cutter {cutter} was pulled off the spine valley toward the table rule: {result:#?}"
-        );
-    }
-
-    #[test]
-    fn tall_shadow_streak_inside_gutter_band_does_not_disable_glyph_protection() {
-        let mut gray = GrayImage::new(1200, 800, 245);
-        add_text_lines(&mut gray, 60, 560);
-        add_text_lines(&mut gray, 640, 1140);
-        // Wide gutter shadow covering x=540..=660 so both leaves' inner print falls in the band.
-        for y in 0..800 {
-            for x in 540..=660 {
-                let d = (x as f64 - 600.0).abs();
-                let shade = (165.0 + (d / 60.0) * 55.0).min(230.0) as u8;
-                gray.set(x, y, shade);
-            }
-            // Tall vertical shadow streaks (< 60% column occupancy, > 40 rows tall,
-            // disconnected from glyphs) inside the band so raw row_has_support merges
-            // into a long run and only the glyph-only path protects the endpoints.
-            for x in [586usize, 587, 612, 613] {
-                if (120..520).contains(&y) {
-                    gray.set(x, y, 95);
-                }
-            }
-        }
-        // Distinct inner margin glyph columns under the gutter shadow at x=562..580 and x=618..636.
-        for y in (60..740).step_by(24) {
-            for x in (562..582).step_by(5) {
-                for dy in 0..8 {
-                    for dx in 0..3 {
-                        gray.set(x + dx, y + dy, 30);
-                    }
-                }
-            }
-            for x in (618..638).step_by(5) {
-                for dy in 0..8 {
-                    for dx in 0..3 {
-                        gray.set(x + dx, y + dy, 30);
-                    }
-                }
-            }
-        }
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        assert_eq!(
-            result.classification,
-            LayoutClassification::TwoPageSpread,
-            "{result:#?}"
-        );
-        let leaves = leaf_x_extents(&result);
-        assert!(
-            leaves[0].1 >= 580.0,
-            "left leaf excluded inner glyph column: leaves={leaves:?}"
-        );
-        assert!(
-            leaves[1].0 <= 618.0,
-            "right leaf excluded inner glyph column: leaves={leaves:?}"
-        );
-    }
-
-    #[test]
-    fn two_column_leaf_facing_blank_leaf_does_not_split_between_columns() {
-        let mut gray = GrayImage::new(1200, 800, 245);
-        // Strong physical binding fold at x=600 separating blank left leaf from right leaf.
-        for y in 0..800 {
-            for x in 592..=608 {
-                let d = (x as f64 - 600.0).abs();
-                let v = (40.0 + d * 20.0).min(245.0) as u8;
-                gray.set(x, y, v);
-            }
-        }
-        // Two-column abbreviations list on the right leaf with a flat gap around x=810 (67.5%).
-        add_justified_glyph_lines(&mut gray, 650, 770);
-        add_justified_glyph_lines(&mut gray, 850, 1130);
-        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
-        if let Some(cutter) = result.cutter_x {
-            assert!(
-                (cutter - 810.0).abs() > 50.0,
-                "cutter {cutter} split between the two columns on one printed leaf: {result:#?}"
-            );
-        }
-        for &(left, right) in &leaf_x_extents(&result) {
-            let overlaps_col1 = left < 770.0 && right > 650.0;
-            let overlaps_col2 = left < 1130.0 && right > 850.0;
-            if overlaps_col1 || overlaps_col2 {
-                assert!(
-                    overlaps_col1 && overlaps_col2,
-                    "both columns of the right leaf must stay together: leaves={:?}",
-                    leaf_x_extents(&result)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn reconcile_layout_decision_accepts_corroborated_central_valley_within_six_percent() {
-        let prior = DocumentPrior {
-            dominant_layout: LayoutClassification::TwoPageSpread,
-            cutter_ratio_median: Some(0.50),
-            cluster_dims: ClusterDimensions {
-                width: 1200.0,
-                height: 800.0,
-            },
-            agreement_strength: 0.60,
-            stroke_width_median_px: None,
-            x_height_median_px: None,
-        };
-        let reconciled = reconcile_layout_decision(
-            LayoutClassification::SingleUncutPage,
-            0.35,
-            None,
-            Some(0.545), // 0.045 from 0.50 median -> inside 0.06 wide tolerance
-            0.72,        // strong whitespace valley (>= 0.65)
-            1200,
-            800,
-            prior,
-            0.60,
-        );
-        assert_eq!(
-            reconciled.classification,
-            LayoutClassification::TwoPageSpread,
-            "corroborated central valley within 6% of cohort median must reconcile to spread: {reconciled:#?}"
-        );
-        let cutter = reconciled.cutter_x.expect("reconciled spread has a cutter");
-        assert!(
-            (cutter - 654.0).abs() <= 1.0,
-            "reconciled cutter {cutter} should use the valley at 654.0"
-        );
-    }
-}
+#[path = "split_tests.rs"]
+mod tests;

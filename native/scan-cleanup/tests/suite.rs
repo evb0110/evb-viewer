@@ -21,3 +21,6 @@ mod split_real_fixtures;
 
 #[path = "suite/strict_cli_flags.rs"]
 mod strict_cli_flags;
+
+#[path = "support/cohort_sheets.rs"]
+mod cohort_sheets;

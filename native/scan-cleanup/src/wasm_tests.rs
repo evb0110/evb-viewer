@@ -936,6 +936,110 @@ fn document_reconciliation_matches_a_multi_page_analyze_manifest() {
     }
 }
 
+#[path = "../tests/support/cohort_sheets.rs"]
+mod cohort_sheets;
+
+/// Drives a preview document plan through the browser entry the way the
+/// browser host does, and returns every finished page's metadata JSON.
+fn plan_document_through_wasm(pages: &[Vec<u8>], options: &serde_json::Value) -> Vec<String> {
+    let mut plan_request = serde_json::json!({
+        "renderMode": "preview",
+        "pages": (0..pages.len())
+            .map(|index| serde_json::json!({"options": options, "sourcePageIndex": index}))
+            .collect::<Vec<_>>(),
+        "analyses": [],
+    });
+    loop {
+        let plan = run(&frame(OP_PLAN_ANALYSIS, PLANES_RAW, &plan_request, &[]));
+        let plan: serde_json::Value = serde_json::from_slice(&plan.details).unwrap();
+        if plan["kind"] == "finished" {
+            return plan["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|page| page.as_str().unwrap().to_owned())
+                .collect();
+        }
+        for job in plan["jobs"].as_array().unwrap() {
+            let index = job["index"].as_u64().unwrap() as usize;
+            let mut request = serde_json::json!({"options": options, "sourcePageIndex": index,
+                "canvasScope": "page"});
+            if let Some(prior) = job.get("documentPrior") {
+                request["documentPrior"] = prior.clone();
+            }
+            let analysis = run(&frame(
+                OP_ANALYZE_PAGE,
+                PLANES_RAW,
+                &request,
+                &[(ATTACHMENT_INPUT, &pages[index])],
+            ));
+            let details: serde_json::Value = serde_json::from_slice(&analysis.details).unwrap();
+            plan_request["analyses"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "job": job,
+                    "pageMetadataJson": String::from_utf8(analysis.page).unwrap(),
+                    "reconciliation": details["reconciliation"],
+                }));
+        }
+    }
+}
+
+#[test]
+fn cohort_backed_cuts_and_honest_fallbacks_match_the_analyze_manifest() {
+    let scratch = Scratch::new("cohort");
+    let options = options(serde_json::json!({"dpi": cohort_sheets::DPI}));
+    let pages = cohort_sheets::cohort()
+        .into_iter()
+        .map(|(_, sheet)| encode_gray(&cohort_sheets::render(sheet)).unwrap())
+        .collect::<Vec<_>>();
+    let manifest_pages = pages
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            serde_json::json!({
+                "inputPath": scratch.write(&format!("input-{index}.png"), input),
+                "sourcePageIndex": index,
+                "pageMetadataPath": scratch.path(&format!("page-{index}.json")),
+                "options": options, "outputs": [],
+            })
+        })
+        .collect::<Vec<_>>();
+    run_manifest(
+        &scratch,
+        serde_json::json!({"version": 3, "operation": "analyze", "renderMode": "preview",
+            "canvasScope": "page", "pages": manifest_pages}),
+    );
+    let finished = plan_document_through_wasm(&pages, &options);
+    let mut bases = Vec::new();
+    for (index, page) in finished.iter().enumerate() {
+        assert_eq!(
+            page,
+            &String::from_utf8(fs::read(scratch.path(&format!("page-{index}.json"))).unwrap())
+                .unwrap(),
+            "page {index}"
+        );
+        let metadata: serde_json::Value = serde_json::from_str(page).unwrap();
+        bases.push(metadata["layoutDecisionBasis"].as_str().unwrap().to_owned());
+        assert!(metadata["firstPassConfidence"].is_f64(), "page {index}");
+    }
+    // Both hosts recover the abstaining sheets through the cohort and keep the
+    // blank sheet's honest fallback with its conflict.
+    assert!(
+        bases
+            .iter()
+            .filter(|basis| *basis == "cohort-reconciled")
+            .count()
+            >= 4,
+        "{bases:?}"
+    );
+    let blank: serde_json::Value = serde_json::from_str(&finished[13]).unwrap();
+    assert_eq!(blank["layoutDecisionBasis"], "abstention-fallback");
+    assert_eq!(blank["cohortConflict"]["reason"], "ambiguous-layout");
+    assert!(blank["documentPrior"]["cutterCorridor"]["expectedRatio"].is_f64());
+}
+
 #[test]
 fn a_plan_refuses_an_analysis_whose_reconciliation_inputs_belong_to_another_page() {
     let input = fixture(GLYPH_FIXTURE);

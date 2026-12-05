@@ -169,8 +169,17 @@ const ALLOWED_MANIFEST_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
         'sampledRegion',
     ]),
     rect: new Set(['xPx', 'yPx', 'widthPx', 'heightPx']),
-    prior: new Set(['dominantLayout', 'cutterRatioMedian', 'clusterDims', 'agreementStrength', 'strokeWidthMedianPx', 'xHeightMedianPx']),
+    prior: new Set([
+        'dominantLayout',
+        'cutterRatioMedian',
+        'clusterDims',
+        'agreementStrength',
+        'strokeWidthMedianPx',
+        'xHeightMedianPx',
+        'cutterCorridor',
+    ]),
     cluster: new Set(['widthPx', 'heightPx']),
+    corridor: new Set(['lowRatio', 'highRatio', 'expectedRatio', 'anchorCount', 'consideredCount']),
     options: new Set([
         'dpi',
         'sourceDpi',
@@ -264,6 +273,7 @@ const CHILD_MANIFEST_KINDS: Record<string, Record<string, string>> = {
     },
     prior: {
         clusterDims: 'cluster',
+        cutterCorridor: 'corridor',
     },
     options: {
         renderCrop: 'normalizedRect',
@@ -774,6 +784,7 @@ function buildPageProgressMetadataFields(pageMetadataJson: string): Partial<TNat
                 ? {}
                 : {strokeWidthMedianPx: metadata.documentPrior.strokeWidthMedianPx}),
             ...(metadata.documentPrior.xHeightMedianPx == null ? {} : {xHeightMedianPx: metadata.documentPrior.xHeightMedianPx}),
+            ...(metadata.documentPrior.cutterCorridor == null ? {} : {cutterCorridor: metadata.documentPrior.cutterCorridor}),
         };
     }
     if (metadata.textAxis !== undefined && metadata.textAxis !== null) {

@@ -1,6 +1,7 @@
 import {workspaceCommandSinkKey} from '@app/types/workspaceCommand';
 import type {useScanCleanupDocumentSettings} from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
 import type {
+    IScanCleanupKeepHalfSuggestion,
     IScanCleanupManualZones,
     IScanCleanupNormalizedRect,
     IScanCleanupNormalizedSplit,
@@ -13,6 +14,8 @@ import type {
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {Ref} from 'vue';
 import {isEqual} from 'es-toolkit/predicate';
+import {clamp} from 'es-toolkit/math';
+import {SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN} from '@contracts/scan-cleanup/geometry';
 import {omit, omitBy} from 'es-toolkit/object';
 import {tryOnScopeDispose} from '@vueuse/core';
 import {cloneScanCleanupPreferenceValue} from '@contracts/scan-cleanup/scanCleanupSettings';
@@ -440,6 +443,21 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
         updateOverrides(pages, () => currentPageOverride.value);
     }
 
+    // A suggested half is kept at the clean cut detection verified for it, in
+    // one undoable edit. Keeping it at the middle of an off-center sheet would
+    // slice the content that cut was verified to clear. The cut is the
+    // leader's own measurement, so it answers only the leader page.
+    function keepSuggestedHalf(suggestion: IScanCleanupKeepHalfSuggestion) {
+        updateOverrides([leader.value], (current) => ({
+            ...current,
+            layoutOverride: suggestion.side === 'left' ? 'keep-left' : 'keep-right',
+            manualSplit: {
+                xNormalized: clamp(suggestion.cutterRatio, SCAN_CLEANUP_MANUAL_SPLIT_MIN, SCAN_CLEANUP_MANUAL_SPLIT_MAX),
+                rotationDegrees: current.rotationDegrees,
+            },
+        }));
+    }
+
     function updateCurrentManualSplit(value: IScanCleanupNormalizedSplit | null) {
         updatePageOverride(leader.value, {
             ...currentPageOverride.value,
@@ -596,6 +614,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
         applyLeaderOverrides,
         currentPageOverride,
         inspectPage,
+        keepSuggestedHalf,
         leader,
         pageTabPageNumbers,
         reconcileDocumentReplacement,

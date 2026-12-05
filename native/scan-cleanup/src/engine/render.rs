@@ -1138,6 +1138,9 @@ pub struct PageAnalysisResult {
     pub rotation: OrthogonalRotation,
     pub reconciliation: ReconciliationMetadata,
     pub split_diagnostics: SplitDiagnostics,
+    pub decision_basis: crate::split::LayoutDecisionBasis,
+    pub cohort_conflict: Option<crate::split::CohortConflict>,
+    pub suggested_keep_half: Option<crate::split::KeepHalfSuggestion>,
     pub rotated_width: usize,
     pub rotated_height: usize,
     /// Page-local calibration evidence carried into the batch document plan.
@@ -2535,8 +2538,11 @@ fn split_result_bytes(split: &SplitResult) -> usize {
         .saturating_add(seam)
 }
 
+/// A cohort-reconciled cut keeps the leaf edges classification verified
+/// against protected content: a raw shadow band was never checked for ink.
 fn gutter_band_needs_raw_remeasurement(split: &SplitResult) -> bool {
     split.classification == LayoutClassification::TwoPageSpread
+        && split.decision_basis != crate::split::LayoutDecisionBasis::CohortReconciled
         && split
             .cutter_x
             .is_some_and(|cutter| split.diagnostics.fold_band.needs_raw_remeasurement(cutter))

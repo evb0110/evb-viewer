@@ -3,7 +3,11 @@ use crate::protocol::manifest_v3::CanvasScope;
 use crate::split::SplitDiagnostics;
 use crate::OrthogonalRotation;
 
-fn metadata(index: usize, layout: LayoutClassification, confidence: f64) -> PageResultMetadata {
+pub(crate) fn metadata(
+    index: usize,
+    layout: LayoutClassification,
+    confidence: f64,
+) -> PageResultMetadata {
     let spread = layout == LayoutClassification::TwoPageSpread;
     PageResultMetadata {
         version: crate::protocol::manifest_v3::VERSION,
@@ -30,6 +34,10 @@ fn metadata(index: usize, layout: LayoutClassification, confidence: f64) -> Page
         soft_alpha_foreground_recommendation: None,
         output_mode_diagnostics: None,
         alternate_view: false,
+        layout_decision_basis: Some(crate::split::LayoutDecisionBasis::LocalEvidence),
+        first_pass_confidence: None,
+        cohort_conflict: None,
+        suggested_keep_half: None,
         rotated_width: 240,
         rotated_height: 200,
         candidate_cutter_ratio: Some(0.5),

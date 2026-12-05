@@ -586,3 +586,81 @@ fn scale_analysis_region_matches_rounded_endpoints_without_overhang() {
     );
     assert_eq!(prepared.analysis_working.get(498, 300), 120);
 }
+
+#[test]
+fn a_cohort_cut_keeps_its_verified_leaf_edges_through_page_planning() {
+    // The fold strip at x 520..541 sits beside a printed rule at x 503..560.
+    // The cohort cut clears the rule, so the planned right leaf must still
+    // begin before it rather than at the far edge of a remeasured fold band.
+    let (width, height) = (980usize, 684usize);
+    let mut gray = GrayImage::new(width, height, 245);
+    let mut paint = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, ink: u8| {
+        for row in y {
+            for column in x.clone() {
+                gray.set(column, row, ink);
+            }
+        }
+    };
+    paint(520..541, 0..height, 140);
+    for (row, y) in (54..height - 60).step_by(19).enumerate() {
+        let (mut x, mut word) = (589, row % 5);
+        while x < 925 {
+            let end = (x + 15 + word * 7 % 27).min(925);
+            paint(x..end, y..y + 4, 20);
+            x = end + 6;
+            word += 1;
+        }
+    }
+    paint(503..560, 333..337, 15);
+    let prior = DocumentPrior {
+        dominant_layout: LayoutClassification::TwoPageSpread,
+        cutter_ratio_median: Some(0.5),
+        cluster_dims: crate::split::ClusterDimensions {
+            width: width as f64,
+            height: height as f64,
+        },
+        agreement_strength: 0.91,
+        stroke_width_median_px: None,
+        x_height_median_px: None,
+        cutter_corridor: Some(crate::split::CutterCorridor {
+            low_ratio: 0.45,
+            high_ratio: 0.55,
+            expected_ratio: 0.5,
+            anchor_count: 10,
+            considered_count: 11,
+        }),
+    };
+    let options = CleanupOptions {
+        dpi: 150.0,
+        crop_content: true,
+        ..CleanupOptions::default()
+    };
+    let prepared = run(Input {
+        source: &gray,
+        color_source: None,
+        options: &options,
+        prepare_quality_raster: true,
+        render_policy: PageRenderPolicy::COMPLETE,
+        document_prior: Some(prior),
+        calibration_config: CalibrationConfig::default(),
+        cache: None,
+        trusted_mrc_background: None,
+        timings: &mut PageStageTimings::default(),
+    })
+    .expect("synthetic cohort analysis should succeed");
+    let split = &prepared.split;
+    assert_eq!(split.classification, LayoutClassification::TwoPageSpread);
+    assert_eq!(
+        split.decision_basis,
+        crate::split::LayoutDecisionBasis::CohortReconciled
+    );
+    let right_leaf_left = split.pages[1]
+        .points
+        .iter()
+        .map(|point| point.x)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        right_leaf_left <= 503.0,
+        "the right leaf keeps the printed rule: {right_leaf_left} {split:?}"
+    );
+}

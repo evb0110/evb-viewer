@@ -14,10 +14,14 @@ import {requireEpochMs} from '@contracts/timestamps';
 import * as platform from '@app/utils/platform';
 import {createDefaultScanCleanupSettingsFile} from '@contracts/scan-cleanup/scanCleanupSettings';
 import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import {updateScanCleanupPageOverrideRotation} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 import {
     createScanCleanupDetectionSignature,
+    createScanCleanupMatchedSizeSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
+import type {IScanCleanupMatchedSizeReview} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {
     IScanCleanupCapability,
@@ -31,6 +35,7 @@ import type {
     TScanCleanupDetectionJobState,
     TScanCleanupJobState,
     TScanCleanupPageOutputMapping,
+    TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type * as scanCleanupPageOverridesModule from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {useScanCleanupWorkspaceSession} from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
@@ -358,6 +363,46 @@ function mountSession(
             app.unmount();
             host.remove();
         },
+    };
+}
+
+type TMountedSession = ReturnType<typeof mountSession>;
+
+// A matched-size review exactly as the host names it for this session's
+// current settings, unless a test overrides part of its identity.
+function matchedSizeReviewFor(
+    mounted: TMountedSession,
+    documentRevision: string,
+    entries: IScanCleanupMatchedSizeReview['entries'],
+    overrides: Partial<Pick<IScanCleanupMatchedSizeReview, 'settled'>> & Partial<IScanCleanupMatchedSizeReview['identity']> = {},
+): IScanCleanupMatchedSizeReview {
+    return {
+        identity: {
+            ownerId: overrides.ownerId ?? mounted.session.run.ownerId,
+            documentRevision: overrides.documentRevision ?? documentRevision,
+            matchedSizeSignature:
+                overrides.matchedSizeSignature ??
+                createScanCleanupMatchedSizeSignature(toPlainScanCleanupOptions(mounted.session.settings.values)),
+        },
+        appliedPolicy: 'cropped-matched',
+        settled: overrides.settled ?? true,
+        targetWidthPoints: 890,
+        targetHeightPoints: 686,
+        referenceWidthPoints: 470,
+        referenceHeightPoints: 686,
+        entries,
+        totalCount: entries.length,
+    };
+}
+
+function wideDriver(pageNumber: number, widthPoints = 890): IScanCleanupMatchedSizeReview['entries'][number] {
+    return {
+        pageNumber: requirePageNumber(pageNumber),
+        half: 'whole',
+        axes: 'width',
+        role: 'sets-size',
+        widthPoints,
+        heightPoints: 686,
     };
 }
 
@@ -2511,6 +2556,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             'settings',
             'detection',
             'preview',
+            'review',
             'run',
             'activity',
             'activityTimeline',
@@ -5228,5 +5274,260 @@ describe('scan cleanup workspace session detection guidance', () => {
         // presentation, so the redrawn page must arrive as a new one.
         expect(mounted.session.preview.resultPresentationKey.value).not.toBe(presentationBeforeExclusion);
         mounted.unmount();
+    });
+    describe('matched-size review', () => {
+        it('accepts a completed detection review only for its owner, revision and settled settings', async () => {
+            const harness = capabilityHarness();
+            capability.value = harness.value;
+            const documentKey = `size-review-identity-${Date.now()}`;
+            const mounted = mountSession(documentKey);
+            onTestFinished(() => mounted.unmount());
+            await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+            const sizeReviewByPage = () => mounted.session.review.sizeReviewByPage.value;
+
+            for (const stale of [
+                {ownerId: 'another-owner'},
+                {documentRevision: 'older-revision'},
+                {matchedSizeSignature: 'other-settings'},
+                {settled: false},
+            ]) {
+                const state = detectionState('detect-1', 'completed');
+                state.matchedSizeReview = matchedSizeReviewFor(mounted, documentKey, [wideDriver(3)], stale);
+                harness.emitDetection(state);
+                await nextTick();
+                expect(sizeReviewByPage().size).toBe(0);
+            }
+
+            const state = detectionState('detect-1', 'completed');
+            state.matchedSizeReview = matchedSizeReviewFor(mounted, documentKey, [wideDriver(3)]);
+            harness.emitDetection(state);
+            await vi.waitFor(() => expect(sizeReviewByPage().get(3)?.role).toBe('sets-size'));
+        });
+
+        it('keeps an accepted review when the path identity is promoted to its content hash', async () => {
+            const harness = capabilityHarness();
+            capability.value = harness.value;
+            const sourcePath = requireDocumentRef('/docs/size-review-promotion.pdf');
+            const sourceSha256 = ref<string | null>(null);
+            const mounted = mountSession('size-review-promotion', {
+                documentKey: () => sourcePath,
+                documentRevision: () => 'stable-revision',
+                sourcePath: () => sourcePath,
+                sourceSha256: () => sourceSha256.value,
+            });
+            onTestFinished(() => mounted.unmount());
+            await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+            const state = detectionState('detect-1', 'completed');
+            state.matchedSizeReview = matchedSizeReviewFor(mounted, 'stable-revision', [wideDriver(3)]);
+            harness.emitDetection(state);
+            const sizeReviewByPage = () => mounted.session.review.sizeReviewByPage.value;
+            await vi.waitFor(() => expect(sizeReviewByPage().has(3)).toBe(true));
+
+            sourceSha256.value = 'd'.repeat(64);
+            await nextTick();
+
+            expect(sizeReviewByPage().get(3)?.role).toBe('sets-size');
+        });
+
+        it('hides size findings while matching is off or the page is excluded, and brings them back on undo', async () => {
+            const harness = capabilityHarness();
+            capability.value = harness.value;
+            const documentKey = `size-review-toggle-${Date.now()}`;
+            const mounted = mountSession(documentKey);
+            onTestFinished(() => mounted.unmount());
+            await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+            const state = detectionState('detect-1', 'completed');
+            state.matchedSizeReview = matchedSizeReviewFor(mounted, documentKey, [wideDriver(3)]);
+            harness.emitDetection(state);
+            const sizeReviewByPage = () => mounted.session.review.sizeReviewByPage.value;
+            await vi.waitFor(() => expect(sizeReviewByPage().has(3)).toBe(true));
+
+            mounted.session.settings.values.matchPageSize = false;
+            await nextTick();
+            expect(sizeReviewByPage().size).toBe(0);
+            mounted.session.settings.values.matchPageSize = true;
+            await nextTick();
+            expect(sizeReviewByPage().has(3)).toBe(true);
+
+            mounted.session.selection.updatePagesExcluded([3], true);
+            await nextTick();
+            expect(sizeReviewByPage().size).toBe(0);
+            mounted.session.selection.updatePagesExcluded([3], false);
+            await nextTick();
+            expect(sizeReviewByPage().has(3)).toBe(true);
+        });
+
+        it("accepts the current base preview's settled review, and a settled empty review clears the drivers", async () => {
+            const harness = capabilityHarness();
+            capability.value = harness.value;
+            const documentKey = `size-review-preview-${Date.now()}`;
+            let previewReview: IScanCleanupMatchedSizeReview | undefined;
+            vi.mocked(harness.value.preview).mockImplementation(async (request) => ({
+                ...previewResult(request.pageNumber, 'single-uncut-page'),
+                ...(previewReview === undefined ? {} : {matchedSizeReview: previewReview}),
+            }));
+            const mounted = mountSession(documentKey);
+            onTestFinished(() => mounted.unmount());
+            await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+            const state = detectionState('detect-1', 'completed');
+            state.matchedSizeReview = matchedSizeReviewFor(mounted, documentKey, [wideDriver(3)]);
+            harness.emitDetection(state);
+            const sizeReviewByPage = () => mounted.session.review.sizeReviewByPage.value;
+            await vi.waitFor(() => expect(sizeReviewByPage().has(3)).toBe(true));
+
+            // A provisional replan never replaces the settled explanation.
+            previewReview = matchedSizeReviewFor(mounted, documentKey, [], {settled: false});
+            mounted.session.preview.schedule(true);
+            await vi.waitFor(() => expect(mounted.session.preview.result.value?.matchedSizeReview?.settled).toBe(false));
+            expect(sizeReviewByPage().has(3)).toBe(true);
+
+            previewReview = matchedSizeReviewFor(mounted, documentKey, []);
+            mounted.session.preview.cancel();
+            mounted.session.settings.values.thickness = 1;
+            await vi.waitFor(() => expect(mounted.session.preview.result.value?.matchedSizeReview?.settled).toBe(true));
+            expect(sizeReviewByPage().size).toBe(0);
+        });
+
+        it('keeps an acknowledged size until its measured effect changes', async () => {
+            const harness = capabilityHarness();
+            capability.value = harness.value;
+            const documentKey = `size-review-ack-${Date.now()}`;
+            const mounted = mountSession(documentKey);
+            onTestFinished(() => mounted.unmount());
+            await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+            const emit = (widthPoints: number) => {
+                const state = detectionState('detect-1', 'completed');
+                state.matchedSizeReview = matchedSizeReviewFor(mounted, documentKey, [wideDriver(2, 600), wideDriver(3, widthPoints)]);
+                harness.emitDetection(state);
+            };
+            emit(890);
+            const sizeReviewByPage = () => mounted.session.review.sizeReviewByPage.value;
+            await vi.waitFor(() => expect([...sizeReviewByPage().keys()]).toEqual([2, 3]));
+
+            mounted.session.review.acknowledgeSizeOutlier(3);
+            await nextTick();
+            expect([...sizeReviewByPage().keys()]).toEqual([2]);
+
+            emit(910);
+            await vi.waitFor(() => expect([...sizeReviewByPage().keys()]).toEqual([2, 3]));
+
+            mounted.session.review.acknowledgeSizeOutlier(3);
+            await nextTick();
+            expect([...sizeReviewByPage().keys()]).toEqual([2]);
+            mounted.session.settings.values.matchPageSize = false;
+            await nextTick();
+            mounted.session.settings.values.matchPageSize = true;
+            await nextTick();
+            expect([...sizeReviewByPage().keys()]).toEqual([2, 3]);
+        });
+    });
+
+    it('keeps the full layout evidence of a turned page through replacement detection and undo', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const mounted = mountSession(`rotated-layout-evidence-${Date.now()}`);
+        onTestFinished(() => mounted.unmount());
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+        const cohortConflict = {
+            expectedClassification: 'spread' as const,
+            supportCount: 2,
+            consideredCount: 3,
+            reason: 'no-safe-cutter' as const,
+        };
+        const withLayoutQuestion = (state: TScanCleanupDetectionJobState, textAxis: {sideways: boolean; confidence: number}) => {
+            state.results[0] = {
+                ...state.results[0]!,
+                confidence: 0.95,
+                textAxis,
+                layoutDecisionBasis: 'abstention-fallback',
+                cohortConflict,
+                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+            };
+            return state;
+        };
+        harness.emitDetection(withLayoutQuestion(detectionState('detect-1', 'completed'), {sideways: true, confidence: 0.98}));
+        await vi.waitFor(() =>
+            expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
+                classification: 'single-uncut-page',
+                decisionBasis: 'abstention-fallback',
+                cohortConflict,
+                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+                textAxis: {sideways: true},
+            }),
+        );
+
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 90}));
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
+        // The half and its cut were measured unturned: replacement detection
+        // must not offer them for the turned page.
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({cohortConflict});
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.suggestedKeepHalf).toBeUndefined();
+        expect(mounted.session.detection.layoutReviewByPage.value.has(1)).toBe(false);
+        harness.emitDetection(withLayoutQuestion(detectionState('detect-2', 'completed'), {sideways: false, confidence: 0.99}));
+        await vi.waitFor(() => expect(mounted.session.detection.pending.value).toBe(false));
+        // The turned page keeps every layout fact it was measured with, and
+        // the unturned text axis for an undo.
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
+            classification: 'single-uncut-page',
+            decisionBasis: 'abstention-fallback',
+            cohortConflict,
+            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+            textAxis: {sideways: true},
+        });
+        expect(mounted.session.detection.layoutReviewByPage.value.get(1)).toEqual({
+            decisionBasis: 'abstention-fallback',
+            cohortConflict,
+            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+        });
+
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 0}));
+        await nextTick();
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
+            decisionBasis: 'abstention-fallback',
+            cohortConflict,
+            textAxis: {sideways: true},
+        });
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.suggestedKeepHalf).toBeUndefined();
+    });
+
+    it('does not offer a half measured at a page turn the Document rotation has since replaced', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const mounted = mountSession(`document-turn-stale-half-${Date.now()}`);
+        onTestFinished(() => mounted.unmount());
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+        harness.emitDetection(detectionState('detect-1', 'completed'));
+        await vi.waitFor(() => expect(mounted.session.detection.pending.value).toBe(false));
+
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 90}));
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
+        const turned = detectionState('detect-2', 'completed');
+        turned.results[0] = {
+            ...turned.results[0]!,
+            confidence: 0.95,
+            layoutDecisionBasis: 'abstention-fallback',
+            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+        };
+        harness.emitDetection(turned);
+        await vi.waitFor(() =>
+            expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.suggestedKeepHalf).toEqual({
+                side: 'left',
+                cutterRatio: 0.55,
+            }),
+        );
+
+        // The Document rotation control turns every page, the individually
+        // turned one included.
+        const turnDocument = (rotation: TScanCleanupPageRotation) =>
+            mounted.session.selection.updateScopeOverrides((current) => updateScanCleanupPageOverrideRotation(current, rotation));
+        mounted.session.selection.setSettingsTab('document');
+        turnDocument(180);
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(3));
+        turnDocument(0);
+        await nextTick();
+
+        expect(mounted.session.selection.currentPageOverride.value.rotationDegrees).toBe(0);
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({decisionBasis: 'abstention-fallback'});
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.suggestedKeepHalf).toBeUndefined();
     });
 });

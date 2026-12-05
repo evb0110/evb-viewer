@@ -117,6 +117,26 @@ describe('scan cleanup page overrides', () => {
         expect(Object.keys(pageOverrides)).toHaveLength(0);
     });
 
+    it('counts a half kept at its own cut as one output', () => {
+        const manualSplit = {xNormalized: 0.42, rotationDegrees: 0} as const;
+        expect(
+            estimateScanCleanupOutputPages(
+                3,
+                {
+                    layoutMode: 'auto',
+                    pageOverrides: {
+                        '1': createScanCleanupPageOverride({layoutOverride: 'keep-right', manualSplit}),
+                        '2': createScanCleanupPageOverride({manualSplit}),
+                    },
+                },
+                new Map([[3, 'single-uncut-page']]),
+            ),
+        ).toEqual({
+            exact: true,
+            outputPages: 4,
+        });
+    });
+
     it('merges sparse page values over stable defaults and removes reset entries', () => {
         const overrides = {};
         expect(getScanCleanupPageOverride(overrides, requirePageNumber(3), undefined)).toEqual({

@@ -14,8 +14,13 @@ import {
     resolveScanCleanupMatchedCanvasPlacement,
     resolveScanCleanupOutputPageRect,
     resolveScanCleanupProvisionalDocumentCanvas,
+    resolveScanCleanupMatchedSizeReviewFromAccumulator,
     SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
+import type {IScanCleanupPagePlanEvidence} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {INativeScanCleanupPageMetadataV3} from '@contracts/scan-cleanup/nativeProtocolV3';
+import {createScanCleanupDetectionRecorder} from '@evb/scan-cleanup/core/createScanCleanupDetectionRecorder';
+import {createMemoryScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
 import type {IPdfPageSizeStore, IPdfPageSize} from '@electron/pdf/pdfPageSizes';
 
 const options: IScanCleanupOptions = {
@@ -1369,6 +1374,544 @@ describe('scan cleanup document canvas', () => {
             expect(canvas).not.toBeNull();
             expect(canvas!.widthPoints).toBeCloseTo(1_700 * 0.1 + scanMarginPt, 4);
             expect(canvas!.heightPoints).toBeCloseTo(2_400 * 0.05 + scanMarginPt, 4);
+        });
+    });
+
+    describe('dominant-cohort cropped matching and its size attribution', () => {
+        // CPA Vol. 3: 941.76 x 657.6 pt sheets, 5 mm margins on every side.
+        const sheet = {widthPoints: 941.76, heightPoints: 657.6};
+        const marginPt = (10 * 72) / 25.4;
+        const identity = {ownerId: 'owner', documentRevision: 'revision', matchedSizeSignature: 'signature'};
+        const box = (widthNormalized: number, heightNormalized = 0.92) => ({
+            contentBox: {
+                xNormalized: 0.05,
+                yNormalized: 0.04,
+                widthNormalized,
+                heightNormalized,
+                rotationDegrees: 0 as const,
+            },
+        });
+        const spreadEvidence = (pageNumber: number, left: number, right: number): IScanCleanupPagePlanEvidence => ({
+            pageNumber: requirePageNumber(pageNumber),
+            layoutClassification: 'two-page-spread',
+            rotationDegrees: 0,
+            outputs: {left: box(left), right: box(right)},
+        });
+        const singleEvidence = (pageNumber: number, width: number): IScanCleanupPagePlanEvidence => ({
+            pageNumber: requirePageNumber(pageNumber),
+            layoutClassification: 'single-uncut-page',
+            rotationDegrees: 0,
+            outputs: {full: box(width)},
+        });
+
+        interface IBook {
+            pages: IPdfPageSize[];
+            layoutByPage: TScanCleanupLayoutByPage;
+            evidenceByPage: Record<string, IScanCleanupPagePlanEvidence>;
+        }
+
+        /** Spreads with ordinary leaves, except the listed whole sheets and their crop widths. */
+        function book(sheets: number, singles: Readonly<Record<number, number>>, widestLeaf = 0.463): IBook {
+            const result: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            for (let pageNumber = 1; pageNumber <= sheets; pageNumber += 1) {
+                result.pages.push(page({pageNumber, ...sheet}));
+                const single = singles[pageNumber];
+                if (single === undefined) {
+                    result.layoutByPage[String(pageNumber)] = 'two-page-spread';
+                    const left = pageNumber === 56 ? widestLeaf : 0.37 + (pageNumber % 7) * 0.01;
+                    result.evidenceByPage[String(pageNumber)] = spreadEvidence(pageNumber, left, 0.38 + (pageNumber % 5) * 0.01);
+                } else {
+                    result.layoutByPage[String(pageNumber)] = 'single-uncut-page';
+                    result.evidenceByPage[String(pageNumber)] = singleEvidence(pageNumber, single);
+                }
+            }
+            return result;
+        }
+
+        function plan(value: IBook, planOptions: IScanCleanupOptions = options) {
+            const accumulator = createScanCleanupDocumentCanvasAccumulator();
+            for (const pageSize of value.pages) {
+                const key = String(pageSize.pageNumber);
+                addScanCleanupDocumentCanvasPage(accumulator, pageSize, planOptions, value.layoutByPage[key], value.evidenceByPage[key]);
+            }
+            return {
+                canvas: resolveScanCleanupDocumentCanvas(
+                    value.pages,
+                    600,
+                    planOptions,
+                    value.layoutByPage,
+                    undefined,
+                    value.evidenceByPage,
+                ),
+                review: resolveScanCleanupMatchedSizeReviewFromAccumulator({
+                    accumulator,
+                    renderDpi: 600,
+                    options: planOptions,
+                    layoutEvidenceComplete: true,
+                    provisional: false,
+                    identity,
+                }),
+            };
+        }
+
+        // The shipped CPA outcome: 67 spreads and five unsplit sheets, four
+        // of them carrying both leaves' text across the full sheet width.
+        const cpaSingles = {30: 0.88, 48: 0.877, 50: 0.885, 54: 0.072, 72: 0.915};
+
+        it('sizes a book from its dominant leaf cohort and fits every wide unresolved sheet onto it', () => {
+            const {canvas, review} = plan(book(72, cpaSingles));
+            expect(canvas!.widthPoints).toBeCloseTo(0.463 * sheet.widthPoints + marginPt, 4);
+            expect(canvas!.heightPoints).toBeCloseTo(0.92 * sheet.heightPoints + marginPt, 4);
+            expect(review).toMatchObject({
+                identity,
+                appliedPolicy: 'cropped-matched',
+                settled: true,
+                targetWidthPoints: canvas!.widthPoints,
+                targetHeightPoints: canvas!.heightPoints,
+                totalCount: 4,
+            });
+            // All four wide sheets are named, not just the widest, and the
+            // sparse divider whose crop is ordinary is not.
+            expect(review!.entries.map((entry) => [entry.pageNumber, entry.half, entry.axes, entry.role])).toEqual([
+                [30, 'whole', 'width', 'fitted-to-canvas'],
+                [48, 'whole', 'width', 'fitted-to-canvas'],
+                [50, 'whole', 'width', 'fitted-to-canvas'],
+                [72, 'whole', 'width', 'fitted-to-canvas'],
+            ]);
+            expect(review!.entries[3]!.widthPoints).toBeCloseTo(0.915 * sheet.widthPoints + marginPt, 4);
+        });
+
+        it('reports nothing once every sheet is a spread, its widest ordinary leaf included', () => {
+            const {canvas, review} = plan(book(72, {}));
+            expect(canvas!.widthPoints).toBeCloseTo(0.463 * sheet.widthPoints + marginPt, 4);
+            expect(review).toMatchObject({appliedPolicy: 'cropped-matched', entries: [], totalCount: 0});
+            expect(review!.referenceWidthPoints).toBeLessThan(canvas!.widthPoints);
+        });
+
+        it('names a leaf that drags the whole book wider, and its co-outlier beside it', () => {
+            const value = book(40, {});
+            value.evidenceByPage['7'] = spreadEvidence(7, 0.62, 0.4);
+            value.evidenceByPage['21'] = spreadEvidence(21, 0.4, 0.58);
+            const {canvas, review} = plan(value);
+            expect(canvas!.widthPoints).toBeCloseTo(0.62 * sheet.widthPoints + marginPt, 4);
+            expect(review!.entries.map((entry) => [entry.pageNumber, entry.half, entry.role])).toEqual([
+                [7, 'left', 'sets-size'],
+                [21, 'right', 'oversized-peer'],
+            ]);
+        });
+
+        it('keeps every crop when no output cohort dominates, without comparative claims', () => {
+            // Half Letter, half A3-landscape-ish sheets: a genuinely mixed document.
+            const pages = Array.from({length: 20}, (_, index) =>
+                page(index % 2 === 0 ? {pageNumber: index + 1} : {pageNumber: index + 1, widthPoints: 1_190, heightPoints: 842}),
+            );
+            const layoutByPage = Object.fromEntries(pages.map((pageSize) => [String(pageSize.pageNumber), 'single-uncut-page' as const]));
+            const evidenceByPage = Object.fromEntries(
+                pages.map((pageSize) => [String(pageSize.pageNumber), singleEvidence(pageSize.pageNumber, 0.8)]),
+            );
+            const {canvas, review} = plan({pages, layoutByPage, evidenceByPage});
+            expect(canvas!.widthPoints).toBeCloseTo(0.8 * 1_190 + marginPt, 4);
+            expect(review).toMatchObject({entries: [], totalCount: 0});
+        });
+
+        it('lets an exclusion or a manual crop take a page out of the size decision', () => {
+            const excludedAndCropped: IScanCleanupOptions = {
+                ...options,
+                pageOverrides: {
+                    '30': override({excluded: true}),
+                    '72': override({
+                        manualContentBoxes: {
+                            full: {xNormalized: 0.05, yNormalized: 0.04, widthNormalized: 0.4, heightNormalized: 0.92, rotationDegrees: 0},
+                        },
+                    }),
+                },
+            };
+            const {review} = plan(book(72, cpaSingles), excludedAndCropped);
+            expect(review!.entries.map((entry) => entry.pageNumber)).toEqual([48, 50]);
+            expect(review!.totalCount).toBe(2);
+        });
+
+        it('names a bounded set of outputs and counts every one of them', () => {
+            const singles = Object.fromEntries(Array.from({length: 80}, (_, index) => [index * 5 + 3, 0.9]));
+            const {canvas, review} = plan(book(400, singles));
+            expect(canvas!.widthPoints).toBeCloseTo(0.463 * sheet.widthPoints + marginPt, 4);
+            expect(review!.totalCount).toBe(80);
+            expect(review!.entries).toHaveLength(64);
+            expect(review!.entries[0]!.pageNumber).toBe(3);
+        });
+
+        it('reports a paper-matched size without claims, and nothing when no size is matched', () => {
+            const value = book(10, {4: 0.9});
+            expect(plan(value, {...options, crop: false}).review).toMatchObject({
+                appliedPolicy: 'paper-matched',
+                entries: [],
+                totalCount: 0,
+            });
+            expect(plan(value, {...options, matchPageSize: false}).review).toBeNull();
+        });
+
+        it('names a minority crop the canvas admitted when it sets the matched size', () => {
+            // A dominant cohort of 100 pt crops, its widest 115 pt, and one
+            // 130 pt crop on other paper, close enough to widen the canvas.
+            const noMargins: IScanCleanupOptions = {...options, marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0}};
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            for (let pageNumber = 1; pageNumber <= 20; pageNumber += 1) {
+                const minority = pageNumber === 20;
+                value.pages.push(page({pageNumber, widthPoints: minority ? 260 : 200, heightPoints: 300}));
+                value.layoutByPage[String(pageNumber)] = 'single-uncut-page';
+                value.evidenceByPage[String(pageNumber)] = singleEvidence(pageNumber, minority ? 0.5 : pageNumber === 1 ? 0.575 : 0.5);
+            }
+            const {canvas, review} = plan(value, noMargins);
+            expect(canvas!.widthPoints).toBeCloseTo(130, 4);
+            expect(review!.entries.map((entry) => [entry.pageNumber, entry.half, entry.axes, entry.role])).toEqual([
+                [20, 'whole', 'width', 'sets-size'],
+            ]);
+            expect(review!.totalCount).toBe(1);
+        });
+
+        it('keeps the page that sets the size among the named outputs and counts source pages', () => {
+            // 120 fitted wide sheets fill the cap in page order before the
+            // last page, whose leaf sets the matched width. The count stays
+            // exact while a cohort retains every material output (128).
+            const singles = Object.fromEntries(Array.from({length: 120}, (_, index) => [index * 2 + 3, 0.9]));
+            const value = book(400, singles);
+            value.evidenceByPage['399'] = spreadEvidence(399, 0.58, 0.58);
+            value.evidenceByPage['400'] = spreadEvidence(400, 0.62, 0.4);
+            const {canvas, review} = plan(value);
+            expect(canvas!.widthPoints).toBeCloseTo(0.62 * sheet.widthPoints + marginPt, 4);
+            expect(review!.entries).toHaveLength(64);
+            expect(review!.entries.at(-1)).toMatchObject({pageNumber: 400, half: 'left', role: 'sets-size'});
+            expect(review!.entries.slice(0, -1).every((entry) => entry.role === 'fitted-to-canvas')).toBe(true);
+            // Both leaves of page 399 are one page to review.
+            expect(review!.totalCount).toBe(122);
+        });
+
+        it('leaves the blank leaves Skip blank pages drops out of the paper vote', () => {
+            // Six spreads with one blank leaf each and four whole landscape
+            // sheets: 12 of 16 leaves are spread halves, but only 6 of the 10
+            // outputs a skipping export produces.
+            const landscape = {widthPoints: 400, heightPoints: 300};
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            for (let pageNumber = 1; pageNumber <= 10; pageNumber += 1) {
+                value.pages.push(page({pageNumber, ...landscape}));
+                const halfBlank = pageNumber <= 6;
+                value.layoutByPage[String(pageNumber)] = halfBlank ? 'two-page-spread' : 'single-uncut-page';
+                value.evidenceByPage[String(pageNumber)] = halfBlank
+                    ? {
+                          pageNumber: requirePageNumber(pageNumber),
+                          layoutClassification: 'two-page-spread',
+                          rotationDegrees: 0,
+                          outputs: {left: box(0.4)},
+                      }
+                    : singleEvidence(pageNumber, 0.9);
+            }
+            const kept = plan(value);
+            expect(kept.canvas!.widthPoints).toBeCloseTo(0.4 * landscape.widthPoints + marginPt, 4);
+            expect(kept.review!.totalCount).toBe(4);
+            const skipped = plan(value, {...options, skipBlankPages: true});
+            expect(skipped.canvas!.widthPoints).toBeCloseTo(0.9 * landscape.widthPoints + marginPt, 4);
+            expect(skipped.review).toMatchObject({entries: [], totalCount: 0});
+        });
+
+        it('leaves a sheet analysis found blank out of the paper vote when Skip blank pages drops it', () => {
+            // Two content sheets and ten blank ones on 400 pt paper, two
+            // content sheets on 500 pt paper. Exported, the blank sheets are
+            // gone and neither paper holds three quarters of the outputs.
+            const noMargins: IScanCleanupOptions = {...options, marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0}};
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            for (let pageNumber = 1; pageNumber <= 14; pageNumber += 1) {
+                const wide = pageNumber > 12;
+                value.pages.push(page({pageNumber, widthPoints: wide ? 500 : 400, heightPoints: 300}));
+                value.layoutByPage[String(pageNumber)] = 'single-uncut-page';
+                value.evidenceByPage[String(pageNumber)] =
+                    wide || pageNumber <= 2
+                        ? singleEvidence(pageNumber, wide ? 0.72 : 0.4)
+                        : {
+                              pageNumber: requirePageNumber(pageNumber),
+                              layoutClassification: 'single-uncut-page',
+                              rotationDegrees: 0,
+                              outputs: {},
+                          };
+            }
+            expect(plan(value, noMargins).canvas!.widthPoints).toBeCloseTo(160, 4);
+            expect(plan(value, {...noMargins, skipBlankPages: true}).canvas!.widthPoints).toBeCloseTo(360, 4);
+        });
+
+        it('keeps the paper vote of a leaf beside a hand-cropped one when Skip blank pages is on', () => {
+            // Six unanalyzed spreads on 400 pt paper, cropped by hand on the
+            // left leaf only, and three sheets on 500 pt paper cropped to
+            // 360 pt. The right leaves were never measured, so they are no
+            // blank leaves: the half sheets hold 12 of 15 votes and their
+            // 160 pt crops set the size.
+            const noMargins: IScanCleanupOptions = {...options, marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0}};
+            const manualCrop = (half: 'left' | 'full', widthNormalized: number) =>
+                override({
+                    manualContentBoxes: {
+                        [half]: {xNormalized: 0.05, yNormalized: 0.04, widthNormalized, heightNormalized: 0.92, rotationDegrees: 0},
+                    },
+                });
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            const pageOverrides: Record<string, IScanCleanupPageOverride> = {};
+            for (let pageNumber = 1; pageNumber <= 9; pageNumber += 1) {
+                const wide = pageNumber > 6;
+                value.pages.push(page({pageNumber, widthPoints: wide ? 500 : 400, heightPoints: 300}));
+                value.layoutByPage[String(pageNumber)] = wide ? 'single-uncut-page' : 'two-page-spread';
+                pageOverrides[String(pageNumber)] = wide ? manualCrop('full', 0.72) : manualCrop('left', 0.4);
+            }
+            for (const skipBlankPages of [false, true]) {
+                expect(plan(value, {...noMargins, pageOverrides, skipBlankPages}).canvas!.widthPoints).toBeCloseTo(160, 4);
+            }
+        });
+
+        it('casts no paper vote for a sheet whose every leaf Skip blank pages drops', () => {
+            const accumulator = createScanCleanupDocumentCanvasAccumulator();
+            addScanCleanupDocumentCanvasPage(
+                accumulator,
+                page({pageNumber: 1, widthPoints: 400, heightPoints: 300}),
+                {...options, skipBlankPages: true},
+                'single-uncut-page',
+                {pageNumber: requirePageNumber(1), layoutClassification: 'single-uncut-page', rotationDegrees: 0, outputs: {}},
+            );
+            expect(accumulator.automaticSingle.croppedPaperCohorts.cohorts.size).toBe(0);
+            expect(accumulator.automaticSingle.croppedPaperCohorts.total).toBe(0);
+        });
+
+        it('settles forced half-blank spreads on the canvas the preview plans from their analysis', async () => {
+            // Six sheets forced to spreads, each with a blank right leaf, and
+            // four sheets forced whole: skipping exports six half sheets and
+            // four whole ones, so no paper dominates and the whole crop sets
+            // the size.
+            const landscape = {widthPoints: 400, heightPoints: 300};
+            const pageOverrides = Object.fromEntries(
+                Array.from({length: 10}, (_, index) => [String(index + 1), override({layoutOverride: index < 6 ? 'spread' : 'single'})]),
+            );
+            const forcedOptions: IScanCleanupOptions = {
+                ...options,
+                marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
+                skipBlankPages: true,
+                pageOverrides,
+            };
+            const pages = Array.from({length: 10}, (_, index) => page({pageNumber: index + 1, ...landscape}));
+            const output = (half: 'left' | 'right' | 'full', contentWidthPx: number | null) => ({
+                half,
+                sourceRegion: {xPx: half === 'right' ? 200 : 0, yPx: 0, widthPx: half === 'full' ? 400 : 200, heightPx: 300},
+                contentBox: contentWidthPx === null ? null : {xPx: 10, yPx: 12, widthPx: contentWidthPx, heightPx: 276},
+                cropRect: {xPx: 0, yPx: 0, widthPx: 400, heightPx: 300},
+                appliedMargins: {leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0},
+                inputWidthPx: 400,
+                inputHeightPx: 300,
+            });
+            const metadata = (pageNumber: number) =>
+                ({
+                    layoutClassification: pageNumber <= 6 ? 'two-page-spread' : 'single-uncut-page',
+                    layoutConfidence: 0.9,
+                    cutterXPx: pageNumber <= 6 ? 200 : null,
+                    rotationDegrees: 0,
+                    canvasScope: 'page',
+                    excluded: false,
+                    outputs: pageNumber <= 6 ? [output('left', 160), output('right', null)] : [output('full', 360)],
+                }) as INativeScanCleanupPageMetadataV3;
+            const recorder = createScanCleanupDetectionRecorder({
+                request: {ownerId: 'owner', sourcePdfPath: '/tmp/input.pdf', documentRevision: 'revision', options: forcedOptions},
+                totalPages: pages.length,
+                resultStore: createMemoryScanCleanupDetectionResultStore(pages.length),
+                signal: new AbortController().signal,
+                publish: () => undefined,
+            });
+            for (const sourcePage of pages) {
+                recorder.addGeometryPage(sourcePage, 72);
+            }
+            recorder.sealGeometry();
+            const batch = recorder.beginBatch({startOffset: 0, endOffsetExclusive: pages.length});
+            for (const sourcePage of pages) {
+                await batch.recordComplete({
+                    sourcePageNumber: sourcePage.pageNumber,
+                    verdict: {classification: metadata(sourcePage.pageNumber).layoutClassification, confidence: 0.9},
+                    completedPages: sourcePage.pageNumber,
+                    read: async () => ({sourcePage, sourceDpi: 72, metadata: metadata(sourcePage.pageNumber)}),
+                });
+            }
+            batch.end();
+            const outcome = await recorder.finish();
+            recorder.dispose();
+            const results = await outcome.resultStore.readRange(1, pages.length + 1);
+            const preview = resolveScanCleanupDocumentCanvas(
+                pages,
+                600,
+                forcedOptions,
+                undefined,
+                undefined,
+                Object.fromEntries(results.map((result) => [String(result.pageNumber), result.pagePlanEvidence!])),
+            );
+            expect(preview!.widthPoints).toBeCloseTo(360, 4);
+            expect(outcome.matchedSizeReview!.targetWidthPoints).toBeCloseTo(preview!.widthPoints, 4);
+            expect(outcome.matchedSizeReview!.targetHeightPoints).toBeCloseTo(preview!.heightPoints, 4);
+        });
+
+        it('keeps the paper vote of pages whose crops Auto Dewarp withholds when Skip blank pages is on', async () => {
+            // Nine content sheets on 400 pt paper, two of them cropped by hand
+            // to 160 pt, and two sheets on 500 pt paper cropped to 360 pt.
+            // Auto Dewarp withholds the seven automatic crops, which leaves
+            // those sheets unmeasured, not blank: the 400 pt paper keeps its
+            // nine votes and its 160 pt crops set the size either way.
+            const manualCrop = (widthNormalized: number) =>
+                override({
+                    manualContentBoxes: {
+                        full: {xNormalized: 0.05, yNormalized: 0.04, widthNormalized, heightNormalized: 0.92, rotationDegrees: 0},
+                    },
+                });
+            const dewarped: IScanCleanupOptions = {
+                ...options,
+                autoDewarp: true,
+                marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
+                pageOverrides: {'1': manualCrop(0.4), '2': manualCrop(0.4), '10': manualCrop(0.72), '11': manualCrop(0.72)},
+            };
+            const pages = Array.from({length: 11}, (_, index) =>
+                page({pageNumber: index + 1, widthPoints: index < 9 ? 400 : 500, heightPoints: 300}),
+            );
+            const metadata = (sourcePage: IPdfPageSize) =>
+                ({
+                    layoutClassification: 'single-uncut-page',
+                    layoutConfidence: 0.9,
+                    cutterXPx: null,
+                    rotationDegrees: 0,
+                    canvasScope: 'page',
+                    excluded: false,
+                    outputs: [
+                        {
+                            half: 'full',
+                            sourceRegion: {xPx: 0, yPx: 0, widthPx: sourcePage.widthPoints, heightPx: 300},
+                            contentBox: {xPx: 10, yPx: 12, widthPx: 0.9 * sourcePage.widthPoints, heightPx: 276},
+                            cropRect: {xPx: 0, yPx: 0, widthPx: sourcePage.widthPoints, heightPx: 300},
+                            appliedMargins: {leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0},
+                            inputWidthPx: sourcePage.widthPoints,
+                            inputHeightPx: 300,
+                        },
+                    ],
+                }) as INativeScanCleanupPageMetadataV3;
+            const matchedWidth = async (skipBlankPages: boolean) => {
+                const recorder = createScanCleanupDetectionRecorder({
+                    request: {
+                        ownerId: 'owner',
+                        sourcePdfPath: '/tmp/input.pdf',
+                        documentRevision: 'revision',
+                        options: {...dewarped, skipBlankPages},
+                    },
+                    totalPages: pages.length,
+                    resultStore: createMemoryScanCleanupDetectionResultStore(pages.length),
+                    signal: new AbortController().signal,
+                    publish: () => undefined,
+                });
+                for (const sourcePage of pages) {
+                    recorder.addGeometryPage(sourcePage, 72);
+                }
+                recorder.sealGeometry();
+                const batch = recorder.beginBatch({startOffset: 0, endOffsetExclusive: pages.length});
+                for (const sourcePage of pages) {
+                    await batch.recordComplete({
+                        sourcePageNumber: sourcePage.pageNumber,
+                        verdict: {classification: 'single-uncut-page', confidence: 0.9},
+                        completedPages: sourcePage.pageNumber,
+                        read: async () => ({sourcePage, sourceDpi: 72, metadata: metadata(sourcePage)}),
+                    });
+                }
+                batch.end();
+                const outcome = await recorder.finish();
+                recorder.dispose();
+                const results = await outcome.resultStore.readRange(1, pages.length + 1);
+                expect(results.every((result) => Object.keys(result.pagePlanEvidence!.outputs).length === 0)).toBe(true);
+                return outcome.matchedSizeReview!.targetWidthPoints;
+            };
+            expect(await matchedWidth(false)).toBeCloseTo(160, 4);
+            expect(await matchedWidth(true)).toBeCloseTo(160, 4);
+        });
+
+        it('credits a crop with setting only the axes it reaches the canvas on', () => {
+            // A dominant cohort sets the 135 pt height on page 1; a 130 x
+            // 125 pt minority crop is admitted and sets only the width.
+            const noMargins: IScanCleanupOptions = {...options, marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0}};
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            for (let pageNumber = 1; pageNumber <= 20; pageNumber += 1) {
+                const minority = pageNumber === 20;
+                value.pages.push(page({pageNumber, widthPoints: minority ? 260 : 200, heightPoints: 300}));
+                value.layoutByPage[String(pageNumber)] = 'single-uncut-page';
+                value.evidenceByPage[String(pageNumber)] = {
+                    pageNumber: requirePageNumber(pageNumber),
+                    layoutClassification: 'single-uncut-page',
+                    rotationDegrees: 0,
+                    outputs: {
+                        full: minority ? box(0.5, 125 / 300) : pageNumber === 1 ? box(0.575, 0.45) : box(0.5, 0.33),
+                    },
+                };
+            }
+            const {canvas, review} = plan(value, noMargins);
+            expect(canvas!.widthPoints).toBeCloseTo(130, 4);
+            expect(canvas!.heightPoints).toBeCloseTo(135, 4);
+            expect(review!.entries.map((entry) => [entry.pageNumber, entry.half, entry.axes, entry.role])).toEqual([
+                [1, 'whole', 'height', 'sets-size'],
+                [20, 'whole', 'width', 'sets-size'],
+            ]);
+        });
+
+        it('keeps the page that sets each matched axis when width drivers alone fill the cap', () => {
+            // 70 crops tie for the matched width before one later page sets
+            // the matched height.
+            const noMargins: IScanCleanupOptions = {...options, marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0}};
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            for (let pageNumber = 1; pageNumber <= 801; pageNumber += 1) {
+                value.pages.push(page({pageNumber, widthPoints: 200, heightPoints: 300}));
+                value.layoutByPage[String(pageNumber)] = 'single-uncut-page';
+                value.evidenceByPage[String(pageNumber)] = {
+                    pageNumber: requirePageNumber(pageNumber),
+                    layoutClassification: 'single-uncut-page',
+                    rotationDegrees: 0,
+                    outputs: {full: pageNumber <= 70 ? box(0.65, 0.6) : pageNumber === 801 ? box(0.5, 0.8) : box(0.5, 0.6)},
+                };
+            }
+            const {canvas, review} = plan(value, noMargins);
+            expect(canvas!.widthPoints).toBeCloseTo(130, 4);
+            expect(canvas!.heightPoints).toBeCloseTo(240, 4);
+            expect(review!.entries).toHaveLength(64);
+            expect(review!.entries.at(-1)).toMatchObject({pageNumber: 801, axes: 'height', role: 'sets-size'});
+            expect(review!.entries.slice(0, -1).every((entry) => entry.axes === 'width' && entry.role === 'sets-size')).toBe(true);
+            expect(review!.totalCount).toBe(71);
+        });
+
+        it('votes a quarter-turned page on the turned paper its crop is measured on', () => {
+            const value: IBook = {pages: [], layoutByPage: {}, evidenceByPage: {}};
+            for (let pageNumber = 1; pageNumber <= 5; pageNumber += 1) {
+                const turned = pageNumber === 5;
+                value.pages.push(page({pageNumber, widthPoints: 300, heightPoints: 500}));
+                value.layoutByPage[String(pageNumber)] = 'single-uncut-page';
+                value.evidenceByPage[String(pageNumber)] = {
+                    pageNumber: requirePageNumber(pageNumber),
+                    layoutClassification: 'single-uncut-page',
+                    rotationDegrees: turned ? 90 : 0,
+                    outputs: {
+                        full: {
+                            contentBox: {
+                                xNormalized: 0.1,
+                                yNormalized: 0.1,
+                                widthNormalized: 0.8,
+                                heightNormalized: 0.8,
+                                rotationDegrees: turned ? 90 : 0,
+                            },
+                        },
+                    },
+                };
+            }
+            const {canvas, review} = plan(value, {...options, pageOverrides: {'5': override({rotationDegrees: 90})}});
+            // Four upright 240 x 400 crops set the size; the turned 400 x 240
+            // crop is fitted onto it rather than widening it to 400 pt.
+            expect(canvas!.widthPoints).toBeCloseTo(240 + marginPt, 4);
+            expect(canvas!.heightPoints).toBeCloseTo(400 + marginPt, 4);
+            expect(review!.entries.map((entry) => [entry.pageNumber, entry.axes, entry.role])).toEqual([[5, 'width', 'fitted-to-canvas']]);
+        });
+
+        it('answers the same canvas and review whatever order the pages arrive in', () => {
+            const forward = book(72, cpaSingles);
+            const reversed = {...forward, pages: [...forward.pages].reverse()};
+            expect(plan(reversed)).toEqual(plan(forward));
         });
     });
 });

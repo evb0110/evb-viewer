@@ -353,4 +353,4 @@ pub(crate) fn next_analysis_step(
 
 #[cfg(test)]
 #[path = "document_analysis_tests.rs"]
-mod tests;
+pub(crate) mod tests;

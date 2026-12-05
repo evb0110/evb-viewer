@@ -348,6 +348,30 @@ describe('scan-cleanup IPC request codecs', () => {
         }
     });
 
+    it('carries a spread cohort corridor and rejects one that is unordered, empty or on another layout', () => {
+        const corridor = {lowRatio: 0.44, highRatio: 0.58, expectedRatio: 0.53, anchorCount: 51, consideredCount: 52};
+        const spreadPrior = {
+            dominantLayout: 'two-page-spread' as const,
+            cutterRatioMedian: 0.526,
+            clusterDims: {widthPx: 1_962, heightPx: 1_370},
+            agreementStrength: 0.87,
+            cutterCorridor: corridor,
+        };
+        expect(v.parse(SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA, spreadPrior).cutterCorridor).toEqual(corridor);
+        for (const invalid of [
+            {...spreadPrior, cutterCorridor: {...corridor, expectedRatio: 0.6}},
+            {...spreadPrior, cutterCorridor: {...corridor, anchorCount: 0}},
+            {...spreadPrior, cutterCorridor: {...corridor, anchorCount: 53}},
+            {...spreadPrior, cutterCorridor: {...corridor, highRatio: 0.9}},
+            {...spreadPrior, cutterCorridor: {...corridor, extra: true}},
+            {...spreadPrior, dominantLayout: 'single-uncut-page' as const, cutterRatioMedian: null},
+        ]) {
+            expect(() => v.parse(SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA, invalid, {abortEarly: true})).toThrow(
+                'invalid scan-cleanup document prior',
+            );
+        }
+    });
+
     it('rejects non-numeric rotations in page plans, overrides, and nested geometry', () => {
         for (const rotationDegrees of ['0', null]) {
             expect(() =>

@@ -92,6 +92,7 @@ export function completeScanCleanupDetectionJobState(
         resultCount,
         blankPageCount: result.blankPageCount,
         reviewEvidence: result.reviewEvidence,
+        ...(result.matchedSizeReview === undefined ? {} : {matchedSizeReview: result.matchedSizeReview}),
         ...(result.resultStoreId === undefined ? {} : {detectionResultStoreId: result.resultStoreId}),
         ...(result.placementAnchorSummary === undefined ? {} : {placementAnchorSummary: result.placementAnchorSummary}),
         results,
@@ -115,6 +116,10 @@ const deliveredSignature = (result: IScanCleanupDetectionResult) =>
         result.recommendedOutputModeReason,
         result.softAlphaForegroundRecommendation,
         result.pagePlanEvidence,
+        result.layoutDecisionBasis,
+        result.firstPassConfidence,
+        result.cohortConflict,
+        result.suggestedKeepHalf,
     ]);
 
 /**

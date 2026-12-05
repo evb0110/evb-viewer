@@ -47,6 +47,7 @@ import {
     type IScanCleanupDetectionSessionCacheEntry as IDetectionSessionCacheEntry,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
 import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
+import type {IScanCleanupPageLayoutReview} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import {resolveScanCleanupSupport} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {toBridgeSafeScanCleanupPayload} from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import {
@@ -88,7 +89,12 @@ interface IScanCleanupDetectionPageRecord {
 
 type TScanCleanupDetectionRecords = ReadonlyMap<number, IScanCleanupDetectionPageRecord>;
 
-type TScanCleanupReviewPages = ReadonlyMap<number, IScanCleanupPageReviewEvidence>;
+/** Review evidence as indexed: a suggested half keeps the page turn its cut was measured at. */
+interface IScanCleanupIndexedReviewEvidence extends IScanCleanupPageReviewEvidence {
+    readonly suggestionRotation?: number;
+}
+
+type TScanCleanupReviewPages = ReadonlyMap<number, IScanCleanupIndexedReviewEvidence>;
 
 /** The review evidence of every page detection left a question about, and the settings it was measured under. */
 interface IScanCleanupReviewIndex {
@@ -261,6 +267,24 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     const detectedLayoutByPage = select((record) => record.result?.classification ?? record.keptLayout);
     const confidenceByPage = select((record) => record.result?.confidence);
     const textAxisByPage = select((record) => record.result?.textAxis);
+    // Only pages whose current result leaves a layout question carry an entry,
+    // so the map stays as sparse as the questions are.
+    const layoutReviewByPage = select<IScanCleanupPageLayoutReview>((record) => {
+        const result = record.result;
+        if (
+            result === undefined ||
+            (result.layoutDecisionBasis !== 'abstention-fallback' &&
+                result.cohortConflict === undefined &&
+                result.suggestedKeepHalf === undefined)
+        ) {
+            return undefined;
+        }
+        return {
+            ...(result.layoutDecisionBasis === undefined ? {} : {decisionBasis: result.layoutDecisionBasis}),
+            ...(result.cohortConflict === undefined ? {} : {cohortConflict: result.cohortConflict}),
+            ...(result.suggestedKeepHalf === undefined ? {} : {suggestedKeepHalf: result.suggestedKeepHalf}),
+        };
+    });
     const recommendedOutputModeByPage = select((record) => record.result?.recommendedOutputMode);
     const recommendedOutputModeConfidenceByPage = select((record) => record.result?.recommendedOutputModeConfidence);
     const recommendedOutputModeReasonByPage = select((record) => record.result?.recommendedOutputModeReason);
@@ -580,7 +604,21 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             ? (reviewIndex.value.pagesByRotation.get(documentRotation(measuredSignature)) ?? EMPTY_REVIEW_PAGES)
             : EMPTY_REVIEW_PAGES;
     }
-    const reviewEvidenceByPage = computed(() => readReviewIndex(documentSignature.value));
+    function pageRotation(pageNumber: number) {
+        return signatureRotation(pageOverrideSignature(pageNumber));
+    }
+    // A suggested half and its cut were measured on the page as it was turned
+    // then. Any turn, the page's own or the document's, which a Document edit
+    // also writes into turned pages, hides it until the page is back at that
+    // turn or detection measures it again.
+    const reviewEvidenceByPage = computed<ReadonlyMap<number, IScanCleanupPageReviewEvidence>>(() => {
+        const pages = new Map<number, IScanCleanupPageReviewEvidence>();
+        for (const [pageNumber, {suggestionRotation, ...entry}] of readReviewIndex(documentSignature.value)) {
+            const {suggestedKeepHalf: _otherTurn, ...unsuggested} = entry;
+            pages.set(pageNumber, suggestionRotation === pageRotation(pageNumber) ? entry : unsuggested);
+        }
+        return pages;
+    });
 
     // Any other settings change starts the index over.
     function writeReviewIndex(measuredSignature: string, pages: TScanCleanupReviewPages) {
@@ -597,18 +635,29 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     // keeps the text axis last read with the page unturned: the rotation
     // answers its question, and undoing the rotation asks it again before
     // detection reads the page anew.
+    // Only the text axis is swapped: the layout verdict, what it rests on, a
+    // cohort conflict and a suggested half were all measured on the page as
+    // it is turned now, so they stay exactly as detection reported them.
     function reviewEntry(
-        measured: IScanCleanupPageReviewEvidence,
+        measured: Parameters<typeof selectScanCleanupPageReviewEvidence>[0],
         kept: IScanCleanupPageReviewEvidence | undefined,
-    ): IScanCleanupPageReviewEvidence | null {
-        if (signatureRotation(pageOverrideSignature(measured.pageNumber)) === 0) {
-            return selectScanCleanupPageReviewEvidence(measured);
-        }
-        return selectScanCleanupPageReviewEvidence({
-            pageNumber: measured.pageNumber,
-            confidence: measured.confidence,
-            ...(kept?.textAxis === undefined ? {} : {textAxis: kept.textAxis}),
-        });
+    ): IScanCleanupIndexedReviewEvidence | null {
+        const rotation = pageRotation(measured.pageNumber);
+        const {textAxis: _turnedTextAxis, ...layoutEvidence} = measured;
+        const entry = selectScanCleanupPageReviewEvidence(
+            rotation === 0
+                ? measured
+                : {
+                      ...layoutEvidence,
+                      ...(kept?.textAxis === undefined ? {} : {textAxis: kept.textAxis}),
+                  },
+        );
+        return entry?.suggestedKeepHalf === undefined
+            ? entry
+            : {
+                  ...entry,
+                  suggestionRotation: rotation,
+              };
     }
 
     // A completed job's list covers every page it measured; a page edited
@@ -627,9 +676,9 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 return reviewEntry(measuredEntry, keptEntry);
             }
             // Absent from the list, the page was measured without a question.
-            return signatureRotation(pageOverrideSignature(pageNumber)) !== 0 && keptEntry?.textAxis ? keptEntry : null;
+            return pageRotation(pageNumber) !== 0 && keptEntry?.textAxis ? keptEntry : null;
         };
-        const pages = new Map<number, IScanCleanupPageReviewEvidence>();
+        const pages = new Map<number, IScanCleanupIndexedReviewEvidence>();
         for (const pageNumber of new Set([...measured.keys(), ...kept.keys()])) {
             const entry = adopt(pageNumber);
             if (entry) {
@@ -787,7 +836,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         documentPageCount: number,
     ) {
         const indexed = readReviewIndex(detectionDocumentSignature);
-        const reviewUpdates = new Map<number, IScanCleanupPageReviewEvidence | null>();
+        const reviewUpdates = new Map<number, IScanCleanupIndexedReviewEvidence | null>();
         replaceRecords((next) => {
             const touch = (pageNumber: number, record: IScanCleanupDetectionPageRecord) => {
                 next.delete(pageNumber);
@@ -1744,6 +1793,9 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         recommendedOutputModeConfidenceByPage,
         recommendedOutputModeReasonByPage,
         reviewEvidenceByPage,
+        layoutReviewByPage,
+        /** What causes the matched page size, as the completed job that settled it reported it. */
+        matchedSizeReview: computed(() => (jobState.value?.status === 'completed' ? (jobState.value.matchedSizeReview ?? null) : null)),
         settledPages,
         textAxisByPage,
         terminalStatus,

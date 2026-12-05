@@ -14,6 +14,9 @@ import {
     SCAN_CLEANUP_SPREAD_BINARIZATION_DECISIONS,
     SCAN_CLEANUP_TEXT_TONE_RULES,
     SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA,
+    SCAN_CLEANUP_COHORT_CONFLICT_SCHEMA,
+    SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA,
+    SCAN_CLEANUP_LAYOUT_DECISION_BASES,
 } from '@contracts/scan-cleanup/domain';
 import type {IScanCleanupPreviewMetadata, IScanCleanupPreviewPageMetadata} from '@contracts/scan-cleanup/ipc';
 import type {IScanCleanupAppliedMargins} from '@contracts/scan-cleanup/geometry';
@@ -291,6 +294,10 @@ const pageMetadataShapeSchema = v.looseObject({
     recommendedOutputModeReason: v.optional(v.nullable(v.picklist(SCAN_CLEANUP_OUTPUT_MODE_RECOMMENDATION_REASONS))),
     softAlphaForegroundRecommendation: v.optional(v.nullable(v.boolean())),
     outputModeDiagnostics: v.optional(v.nullable(NATIVE_SCAN_CLEANUP_OUTPUT_MODE_DIAGNOSTICS_SCHEMA)),
+    layoutDecisionBasis: v.optional(v.picklist(SCAN_CLEANUP_LAYOUT_DECISION_BASES)),
+    firstPassConfidence: v.optional(unit),
+    cohortConflict: v.optional(SCAN_CLEANUP_COHORT_CONFLICT_SCHEMA),
+    suggestedKeepHalf: v.optional(SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA),
 });
 const pageMetadataTypedSchema = v.pipe(
     pageMetadataShapeSchema,

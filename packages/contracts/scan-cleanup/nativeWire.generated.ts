@@ -184,6 +184,17 @@ export type CleanupWarningEvent = { "code": "matched-canvas-content-fitted", uni
 
 export type ClusterDimensions = { widthPx: number, heightPx: number, };
 
+/**
+ * A sheet that stayed whole although a strong cohort of same-geometry sheets
+ * says it is a spread, because no cut could be verified on its own pixels.
+ */
+
+export type CohortConflict = { expectedClassification: CohortExpectedLayout, supportCount: number, consideredCount: number, reason: CohortConflictReason, verifiedSafeCutterRatio?: number, };
+
+export type CohortConflictReason = "no-safe-cutter" | "content-crosses-gutter" | "ambiguous-layout";
+
+export type CohortExpectedLayout = "single" | "spread";
+
 export type ContentAcceptedTrim = { side: ContentTrimSide, iteration: number, score: number, threshold: number, contentDistanceSum: number, garbageDistanceSum: number, removedBlocks: Array<ContentBlockEvidence>, };
 
 export type ContentBlockEvidence = { bounds: ContentDiagnosticRect, pictureMaskOverlapPixels: number, headingEvidence: boolean, grayscaleEvidence: boolean, textEvidence: boolean, };
@@ -205,6 +216,13 @@ export type ContentTextMaskSummary = { analysisWidthPx: number, analysisHeightPx
 export type ContentTransform = { scale: number, translateX: number, translateY: number, };
 
 export type ContentTrimSide = "left" | "top" | "right" | "bottom";
+
+/**
+ * Where a spread cohort's accepted cutters fall, as ratios of the oriented
+ * analysis width, and where this page's nearest anchors put it.
+ */
+
+export type CutterCorridor = { lowRatio: number, highRatio: number, expectedRatio: number, anchorCount: number, consideredCount: number, };
 
 export type DespeckleLevel = "off" | "cautious" | "normal" | "aggressive";
 
@@ -252,7 +270,14 @@ export type DocumentPrior = { dominantLayout: LayoutClassification, cutterRatioM
  * threshold scale without making a noisy leaf's local estimate the
  * document policy.
  */
-strokeWidthMedianPx?: number | null, xHeightMedianPx?: number | null, };
+strokeWidthMedianPx?: number | null, xHeightMedianPx?: number | null, 
+/**
+ * Present only on a spread prior whose cohort passed the gate that lets
+ * it back a cut on a page whose own evidence abstained: enough accepted
+ * spread anchors, a dominant share of the informative votes and a stable
+ * band of cutters. The page still has to show a clean cut inside it.
+ */
+cutterCorridor?: CutterCorridor | null, };
 
 export type ExperimentalOptions = { autoDewarp: boolean, autoDewarpDepth?: number | null, };
 
@@ -270,11 +295,33 @@ export type InkCalibrationPage = { sourcePageIndex: number, trustedForegroundMas
 
 export type InkConsistencyDiagnostics = { priorSampleCount: number, priorSurvivalMedian: number, survivalBefore: number, survivalAfter: number, addedInkPixels: number, applied: boolean, };
 
+/**
+ * On a whole-sheet fallback only: the one leaf a verified clean cut leaves
+ * holding content, the other being empty paper, and that cut as a fraction of
+ * the sheet's width. Keeping the half anywhere else, such as the middle of an
+ * off-center sheet, could slice the content the cut was verified to clear.
+ */
+
+export type KeepHalfSuggestion = { side: LeafSide, cutterRatio: number, };
+
 export type LayeredForegroundKind = "stencil" | "soft-alpha" | "source-mrc";
 
 export type LayoutClassification = "single-uncut-page" | "page-with-offcut" | "two-page-spread";
 
+/**
+ * What a page's layout rests on. A fallback is not proof: the detector
+ * looked for a spread, could not verify one, and kept the whole sheet.
+ */
+
+export type LayoutDecisionBasis = "local-evidence" | "explicit-override" | "cohort-reconciled" | "abstention-fallback";
+
 export type LayoutMode = "auto" | "force-single" | "page-with-offcut" | "keep-left" | "keep-right" | "force-two-page";
+
+/**
+ * One leaf of a sheet.
+ */
+
+export type LeafSide = "left" | "right";
 
 /**
  * The window `split-pages` cuts from the source page and the transform it
@@ -445,7 +492,25 @@ export type PageResultMetadata = { version: number, sourcePageIndex: number, lay
  * The analysis is of the page's alternate view, which proved a spread
  * its primary view hid.
  */
-alternateView?: boolean, };
+alternateView?: boolean, 
+/**
+ * What the layout rests on. Absent from results written before it was
+ * recorded, which reads as unknown, never as proof.
+ */
+layoutDecisionBasis?: LayoutDecisionBasis, 
+/**
+ * The page's own first-pass confidence, kept beside the reconciled one.
+ */
+firstPassConfidence?: number, 
+/**
+ * Present only while the page stays unresolved against a strong cohort.
+ */
+cohortConflict?: CohortConflict, 
+/**
+ * On a whole-sheet fallback only: the one leaf a verified clean cut
+ * leaves holding content, the other being empty paper.
+ */
+suggestedKeepHalf?: KeepHalfSuggestion, };
 
 export type PageStageTimings = { decodeMs?: number, analysisLevelMs?: number, normalizationMs?: number, illuminationPreparationMs?: number, layoutNormalizationMs?: number, calibrationMs?: number, pictureMaskMs?: number, modeRecommendationMs?: number, qualityNormalizationMs?: number, textAxisMs?: number, splitMs?: number, deskewMs?: number, contentMs?: number, rasterizationMs?: number, maskRasterizationMs?: number, binarizationMs?: number, thresholdPreparationMs?: number, thresholdingMs?: number, binaryPostprocessMs?: number, mixedCompositionMs?: number, outputProcessingMs?: number, renderMs?: number, writeMs?: number, };
 
@@ -514,7 +579,11 @@ export type ProgressStage = "started" | "page-started" | "page-stage" | "page-an
  * engine returns it beside the page's metadata, which does not carry it.
  */
 
-export type ReconciliationCandidate = { cutterX: number | null, tier1Verdict: LayoutClassification, tier1Confidence: number, candidateCutterRatio: number | null, whitespaceScore: number, rotatedWidth: number, rotatedHeight: number, calibrationStrokeWidthPx: number | null, calibrationXHeightPx: number | null, reconciliationEligible: boolean, excluded: boolean, documentPrior: DocumentPrior | null, };
+export type ReconciliationCandidate = { cutterX: number | null, tier1Verdict: LayoutClassification, tier1Confidence: number, candidateCutterRatio: number | null, whitespaceScore: number, rotatedWidth: number, rotatedHeight: number, calibrationStrokeWidthPx: number | null, calibrationXHeightPx: number | null, reconciliationEligible: boolean, excluded: boolean, documentPrior: DocumentPrior | null, 
+/**
+ * What the first pass rests on. A whole-sheet fallback casts no vote.
+ */
+tier1Basis: LayoutDecisionBasis, };
 
 export type RenderMode = "preview" | "final";
 

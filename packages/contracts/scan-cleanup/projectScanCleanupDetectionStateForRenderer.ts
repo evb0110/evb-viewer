@@ -38,6 +38,10 @@ export function projectScanCleanupDetectionStateForRenderer(state: TScanCleanupD
         clusterAgreement: result.clusterAgreement,
         documentPrior: result.documentPrior,
         ...(result.textAxis === undefined ? {} : {textAxis: result.textAxis}),
+        ...(result.layoutDecisionBasis === undefined ? {} : {layoutDecisionBasis: result.layoutDecisionBasis}),
+        ...(result.firstPassConfidence === undefined ? {} : {firstPassConfidence: result.firstPassConfidence}),
+        ...(result.cohortConflict === undefined ? {} : {cohortConflict: result.cohortConflict}),
+        ...(result.suggestedKeepHalf === undefined ? {} : {suggestedKeepHalf: result.suggestedKeepHalf}),
         ...(result.pagePlanEvidence === undefined ? {} : {pagePlanEvidence: result.pagePlanEvidence}),
         ...(result.recommendedOutputMode === undefined ? {} : {recommendedOutputMode: result.recommendedOutputMode}),
         ...(result.recommendedOutputModeConfidence === undefined

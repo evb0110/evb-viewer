@@ -161,5 +161,6 @@ export function serializeScanCleanupManifestDocumentPrior(prior: IScanCleanupDoc
         agreementStrength: prior.agreementStrength,
         ...(prior.strokeWidthMedianPx === undefined ? {} : {strokeWidthMedianPx: prior.strokeWidthMedianPx}),
         ...(prior.xHeightMedianPx === undefined ? {} : {xHeightMedianPx: prior.xHeightMedianPx}),
+        ...(prior.cutterCorridor === undefined ? {} : {cutterCorridor: prior.cutterCorridor}),
     };
 }

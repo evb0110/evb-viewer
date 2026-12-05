@@ -4,8 +4,17 @@ import {
     type IScanCleanupPaperCohortTally,
     isLargerScanCleanupPaperRect,
     mergeScanCleanupPaperCohortTallies,
+    resolveScanCleanupDominantPaperCohort,
     resolveScanCleanupDominantPaperRect,
+    resolveScanCleanupPaperCohortKey,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPaperCohort';
+import {
+    type IScanCleanupMatchedSizeReview,
+    type IScanCleanupMatchedSizeReviewEntry,
+    type IScanCleanupMatchedSizeReviewIdentity,
+    SCAN_CLEANUP_MATCHED_SIZE_MATERIAL_RATIO,
+    SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES,
+} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import type {
     IScanCleanupDocumentCanvasPlan,
     IScanCleanupOptions,
@@ -25,6 +34,7 @@ import {detectPageRasterFromPageSize, type IScanCleanupPageRasterSource, type IP
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {resolveScanCleanupMatchedCanvasMaxPixels, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {resolveScanCleanupPhysicalPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {scanCleanupDetectionReportsContentBoxes} from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
 
 /**
  * Resolves the intrinsic raster's scale and origin in the logical matched
@@ -178,10 +188,17 @@ function resolvePlaceholderPlacementScale(pageSize: IPdfPageSize, orientedSheet:
     return scanDpi / sourceDpi;
 }
 
+/**
+ * Records a sheet's cropped outputs and, when `vote` is set, its votes for the
+ * produced paper they are matched on: once per page, where its whole-paper
+ * vote is cast as well.
+ */
 function recordScanCleanupCroppedOutputs(
     bucket: IScanCleanupCanvasSummaryBucket,
     pageSize: IPdfPageSize,
     options: IScanCleanupOptions,
+    shares: number,
+    vote: boolean,
     observedLayout?: TScanCleanupLayoutClassification,
     pagePlanEvidence?: IScanCleanupPagePlanEvidence,
 ) {
@@ -206,14 +223,32 @@ function recordScanCleanupCroppedOutputs(
         pagePlanEvidence !== undefined &&
         pagePlanEvidence.pageNumber === pageSize.pageNumber &&
         pagePlanEvidence.rotationDegrees === pageOverride.rotationDegrees;
+    // The paper a crop is measured on is the turned sheet, so the crop and its
+    // cohort vote share one orientation: a quarter-turned page votes beside
+    // the pages its crop actually looks like.
+    const paper = resolveScanCleanupOutputPageRect({...pageSize, rotation: pageSize.rotation + pageOverride.rotationDegrees}, shares);
     const halves = resolveScanCleanupProducedHalves(options, pageOverride, {
         layoutClassification: observedLayout ?? (evidenceCompatible ? pagePlanEvidence.layoutClassification : undefined),
         evidence: evidenceCompatible ? pagePlanEvidence : undefined,
     });
-    for (const half of halves) {
+    const boxFor = (half: TScanCleanupCanvasHalf) => {
         const manualBox = pageOverride.manualContentBoxes?.[half];
         const detectedBox = evidenceCompatible ? pagePlanEvidence.outputs[half]?.contentBox : undefined;
-        const box = manualBox !== undefined && manualBox.rotationDegrees === pageOverride.rotationDegrees ? manualBox : detectedBox;
+        return manualBox !== undefined && manualBox.rotationDegrees === pageOverride.rotationDegrees ? manualBox : detectedBox;
+    };
+    // Skip blank pages drops a leaf this page's analyzed plan found no content
+    // on, so it casts no vote for the matched paper. A hand-drawn box measures
+    // no other leaf, and detection that withholds its boxes under Auto Dewarp
+    // measured none, so neither makes a leaf known blank.
+    const measured = options.skipBlankPages && evidenceCompatible && scanCleanupDetectionReportsContentBoxes(options);
+    const skippedBlank = measured ? halves.filter((half) => boxFor(half) === undefined).length : 0;
+    const voteWeight = Math.max(0, resolveProducedOutputCount(options, pageSize.pageNumber, shares) - skippedBlank);
+    // A sheet with every leaf dropped has no paper to vote for.
+    if (vote && voteWeight > 0) {
+        addScanCleanupPaperCohortRect(bucket.croppedPaperCohorts, paper, voteWeight);
+    }
+    for (const half of halves) {
+        const box = boxFor(half);
         if (
             box === undefined ||
             !Number.isFinite(box.widthNormalized) ||
@@ -228,14 +263,290 @@ function recordScanCleanupCroppedOutputs(
         if (!Number.isFinite(widthPoints) || !Number.isFinite(heightPoints) || widthPoints <= 0 || heightPoints <= 0) {
             continue;
         }
-        bucket.croppedCount += 1;
-        if (widthPoints > bucket.largestCroppedWidthPoints) {
-            bucket.largestCroppedWidthPoints = widthPoints;
-        }
-        if (heightPoints > bucket.largestCroppedHeightPoints) {
-            bucket.largestCroppedHeightPoints = heightPoints;
+        addScanCleanupCroppedOutput(bucket.croppedCohorts, resolveScanCleanupPaperCohortKey(paper), {
+            pageNumber: pageSize.pageNumber,
+            half,
+            widthPoints,
+            heightPoints,
+        });
+    }
+}
+
+type TScanCleanupCanvasHalf = 'full' | 'left' | 'right';
+
+interface IScanCleanupCroppedOutput {
+    pageNumber: number;
+    half: TScanCleanupCanvasHalf;
+    widthPoints: number;
+    heightPoints: number;
+}
+
+/** A 1% logarithmic histogram of one axis: per grid cell, its count and largest value. */
+type TScanCleanupExtentHistogram = Map<number, {count: number; max: number}>;
+
+/**
+ * The cropped outputs of one produced-paper cohort: their largest extents, a
+ * bounded histogram of each axis, and the widest and tallest outputs by page,
+ * the only ones a matched-size review can name.
+ */
+interface IScanCleanupCroppedCohort {
+    count: number;
+    widthPoints: number;
+    heightPoints: number;
+    widths: TScanCleanupExtentHistogram;
+    heights: TScanCleanupExtentHistogram;
+    widest: IScanCleanupCroppedOutput[];
+    tallest: IScanCleanupCroppedOutput[];
+}
+
+type TScanCleanupCroppedCohorts = Map<string, IScanCleanupCroppedCohort>;
+
+const EXTENT_GRID_STEP = Math.log(1.01);
+/** Paper cohorts beyond this share one overflow cohort that is never dominant. */
+const MAX_CROPPED_COHORTS = 64;
+const OVERFLOW_CROPPED_COHORT = '*';
+/**
+ * Named outputs kept per cohort and axis. Counts stay exact while no cohort
+ * holds more material outputs than this on one axis; the histogram still sizes
+ * the canvas exactly either way.
+ */
+const RETAINED_CROPPED_OUTPUTS = 128;
+const MATCHED_SIZE_REFERENCE_QUANTILE = 0.9;
+const HALF_ORDER: Readonly<Record<TScanCleanupCanvasHalf, number>> = {full: 0, left: 1, right: 2};
+
+function compareCroppedOutputs(axis: 'widthPoints' | 'heightPoints') {
+    return (left: IScanCleanupCroppedOutput, right: IScanCleanupCroppedOutput) =>
+        right[axis] - left[axis] || left.pageNumber - right.pageNumber || HALF_ORDER[left.half] - HALF_ORDER[right.half];
+}
+
+function retainCroppedOutput(list: IScanCleanupCroppedOutput[], output: IScanCleanupCroppedOutput, axis: 'widthPoints' | 'heightPoints') {
+    const compare = compareCroppedOutputs(axis);
+    if (list.length >= RETAINED_CROPPED_OUTPUTS && compare(output, list[list.length - 1]!) >= 0) {
+        return;
+    }
+    let index = list.findIndex((existing) => compare(output, existing) < 0);
+    if (index < 0) {
+        index = list.length;
+    }
+    list.splice(index, 0, output);
+    if (list.length > RETAINED_CROPPED_OUTPUTS) {
+        list.pop();
+    }
+}
+
+function addToExtentHistogram(histogram: TScanCleanupExtentHistogram, value: number, count = 1, max = value) {
+    const cell = Math.round(Math.log(value) / EXTENT_GRID_STEP);
+    const existing = histogram.get(cell);
+    if (existing === undefined) {
+        histogram.set(cell, {count, max});
+    } else {
+        existing.count += count;
+        existing.max = Math.max(existing.max, max);
+    }
+}
+
+function createCroppedCohort(): IScanCleanupCroppedCohort {
+    return {
+        count: 0,
+        widthPoints: 0,
+        heightPoints: 0,
+        widths: new Map(),
+        heights: new Map(),
+        widest: [],
+        tallest: [],
+    };
+}
+
+function resolveCroppedCohort(cohorts: TScanCleanupCroppedCohorts, key: string) {
+    const existing = cohorts.get(key);
+    if (existing !== undefined) {
+        return existing;
+    }
+    const cohortKey = cohorts.size >= MAX_CROPPED_COHORTS ? OVERFLOW_CROPPED_COHORT : key;
+    const cohort = cohorts.get(cohortKey) ?? createCroppedCohort();
+    cohorts.set(cohortKey, cohort);
+    return cohort;
+}
+
+function addScanCleanupCroppedOutput(cohorts: TScanCleanupCroppedCohorts, key: string, output: IScanCleanupCroppedOutput) {
+    const cohort = resolveCroppedCohort(cohorts, key);
+    cohort.count += 1;
+    cohort.widthPoints = Math.max(cohort.widthPoints, output.widthPoints);
+    cohort.heightPoints = Math.max(cohort.heightPoints, output.heightPoints);
+    addToExtentHistogram(cohort.widths, output.widthPoints);
+    addToExtentHistogram(cohort.heights, output.heightPoints);
+    retainCroppedOutput(cohort.widest, output, 'widthPoints');
+    retainCroppedOutput(cohort.tallest, output, 'heightPoints');
+}
+
+function mergeCroppedCohorts(sources: readonly TScanCleanupCroppedCohorts[]): TScanCleanupCroppedCohorts {
+    const merged: TScanCleanupCroppedCohorts = new Map();
+    for (const source of sources) {
+        for (const [key, cohort] of source) {
+            const target = resolveCroppedCohort(merged, key);
+            target.count += cohort.count;
+            target.widthPoints = Math.max(target.widthPoints, cohort.widthPoints);
+            target.heightPoints = Math.max(target.heightPoints, cohort.heightPoints);
+            for (const [cell, bin] of cohort.widths) {
+                addToExtentHistogram(target.widths, Math.exp(cell * EXTENT_GRID_STEP), bin.count, bin.max);
+            }
+            for (const [cell, bin] of cohort.heights) {
+                addToExtentHistogram(target.heights, Math.exp(cell * EXTENT_GRID_STEP), bin.count, bin.max);
+            }
+            for (const output of cohort.widest) {
+                retainCroppedOutput(target.widest, output, 'widthPoints');
+            }
+            for (const output of cohort.tallest) {
+                retainCroppedOutput(target.tallest, output, 'heightPoints');
+            }
         }
     }
+    return merged;
+}
+
+/** The largest value at or below which `quantile` of the histogram lies. */
+function extentQuantile(histograms: readonly TScanCleanupExtentHistogram[], quantile: number) {
+    const bins = new Map<number, {count: number; max: number}>();
+    let total = 0;
+    for (const histogram of histograms) {
+        for (const [cell, bin] of histogram) {
+            const existing = bins.get(cell);
+            bins.set(cell, existing === undefined ? {...bin} : {count: existing.count + bin.count, max: Math.max(existing.max, bin.max)});
+            total += bin.count;
+        }
+    }
+    let seen = 0;
+    for (const cell of [...bins.keys()].sort((left, right) => left - right)) {
+        const bin = bins.get(cell)!;
+        seen += bin.count;
+        if (seen >= total * quantile) {
+            return bin.max;
+        }
+    }
+    return 0;
+}
+
+function retainedCroppedOutputs(cohort: IScanCleanupCroppedCohort) {
+    const outputs = new Map<string, IScanCleanupCroppedOutput>();
+    for (const output of [...cohort.widest, ...cohort.tallest]) {
+        outputs.set(`${String(output.pageNumber)}:${output.half}`, output);
+    }
+    return [...outputs.values()];
+}
+
+function materialAxes(output: IScanCleanupOrientedRect, reference: IScanCleanupOrientedRect) {
+    const width = output.widthPoints >= reference.widthPoints * SCAN_CLEANUP_MATCHED_SIZE_MATERIAL_RATIO;
+    const height = output.heightPoints >= reference.heightPoints * SCAN_CLEANUP_MATCHED_SIZE_MATERIAL_RATIO;
+    return width && height ? 'both' : width ? 'width' : height ? 'height' : null;
+}
+
+interface IScanCleanupCroppedMatchedSize {
+    canvas: IScanCleanupOrientedRect;
+    reference: IScanCleanupOrientedRect;
+    entries: IScanCleanupMatchedSizeReviewEntry[];
+}
+
+function reviewEntry(
+    output: IScanCleanupCroppedOutput,
+    axes: NonNullable<ReturnType<typeof materialAxes>>,
+    role: IScanCleanupMatchedSizeReviewEntry['role'],
+): IScanCleanupMatchedSizeReviewEntry {
+    return {
+        pageNumber: requirePageNumber(output.pageNumber),
+        half: output.half === 'full' ? 'whole' : output.half,
+        axes,
+        role,
+        widthPoints: output.widthPoints,
+        heightPoints: output.heightPoints,
+    };
+}
+
+/**
+ * The one cropped matched-size decision preview, conversion and review share.
+ *
+ * With a dominant produced-paper cohort, its own largest crops set the target,
+ * so its leaves keep their native scale. An output outside that cohort grows
+ * the target only while it stays within the material ratio of it; a larger one
+ * is fitted down onto the canvas with all of its content instead of enlarging
+ * every page. Without a dominant cohort every crop counts, as before.
+ *
+ * Review entries compare each output with the typical (p90) extent of the
+ * cohort that sizes the canvas, so an ordinary widest leaf is no finding while
+ * a crop that drags every page wider is.
+ */
+function resolveCroppedMatchedSize(
+    buckets: readonly IScanCleanupCanvasSummaryBucket[],
+    voteOnPaper: boolean,
+): IScanCleanupCroppedMatchedSize | null {
+    const cohorts = mergeCroppedCohorts(buckets.map((bucket) => bucket.croppedCohorts));
+    if (cohorts.size === 0) {
+        return null;
+    }
+    const dominantKeys = voteOnPaper
+        ? resolveScanCleanupDominantPaperCohort(mergeScanCleanupPaperCohortTallies(buckets.map((bucket) => bucket.croppedPaperCohorts)))
+              ?.keys
+        : undefined;
+    const dominant = [...cohorts].filter(([key]) => dominantKeys?.has(key) === true).map(([, cohort]) => cohort);
+    const sizing = dominant.length > 0 ? dominant : [...cohorts.values()];
+    const reference = {
+        widthPoints: extentQuantile(
+            sizing.map((cohort) => cohort.widths),
+            MATCHED_SIZE_REFERENCE_QUANTILE,
+        ),
+        heightPoints: extentQuantile(
+            sizing.map((cohort) => cohort.heights),
+            MATCHED_SIZE_REFERENCE_QUANTILE,
+        ),
+    };
+    const canvas = {
+        widthPoints: Math.max(...sizing.map((cohort) => cohort.widthPoints)),
+        heightPoints: Math.max(...sizing.map((cohort) => cohort.heightPoints)),
+    };
+    const fitted: IScanCleanupMatchedSizeReviewEntry[] = [];
+    // Every crop the canvas was sized over, a minority one admitted beside
+    // the dominant cohort included, is a candidate for what sets the size.
+    const admitted = sizing.flatMap(retainedCroppedOutputs);
+    if (dominant.length > 0) {
+        const dominantTarget = {...canvas};
+        for (const [key, cohort] of cohorts) {
+            if (dominantKeys?.has(key) === true) {
+                continue;
+            }
+            if (materialAxes(cohort, dominantTarget) === null) {
+                canvas.widthPoints = Math.max(canvas.widthPoints, cohort.widthPoints);
+                canvas.heightPoints = Math.max(canvas.heightPoints, cohort.heightPoints);
+                admitted.push(...retainedCroppedOutputs(cohort));
+                continue;
+            }
+            for (const output of retainedCroppedOutputs(cohort)) {
+                const axes = materialAxes(output, dominantTarget);
+                if (axes === null) {
+                    canvas.widthPoints = Math.max(canvas.widthPoints, output.widthPoints);
+                    canvas.heightPoints = Math.max(canvas.heightPoints, output.heightPoints);
+                    admitted.push(output);
+                } else {
+                    fitted.push(reviewEntry(output, axes, 'fitted-to-canvas'));
+                }
+            }
+        }
+    }
+    // An output sets the size only on the material axes it reaches the
+    // canvas on; another page may set the other one.
+    const drivers = admitted.flatMap((output) => {
+        const axes = materialAxes(output, reference);
+        if (axes === null) {
+            return [];
+        }
+        const width = axes !== 'height' && output.widthPoints >= canvas.widthPoints;
+        const height = axes !== 'width' && output.heightPoints >= canvas.heightPoints;
+        const setAxes = width && height ? 'both' : width ? 'width' : height ? 'height' : null;
+        return [setAxes === null ? reviewEntry(output, axes, 'oversized-peer') : reviewEntry(output, setAxes, 'sets-size')];
+    });
+    return {
+        canvas,
+        reference,
+        entries: [...drivers, ...fitted],
+    };
 }
 
 export interface IScanCleanupCanvasSummaryBucket {
@@ -243,9 +554,14 @@ export interface IScanCleanupCanvasSummaryBucket {
     hasContinuousTone: boolean;
     largestOutputRect: IScanCleanupOrientedRect | null;
     paperCohorts: IScanCleanupPaperCohortTally;
-    croppedCount: number;
-    largestCroppedWidthPoints: number;
-    largestCroppedHeightPoints: number;
+    /**
+     * The produced-paper votes cropped matching weighs: each output on the
+     * turned sheet its crop is measured on, without the blank leaves Skip
+     * blank pages drops.
+     */
+    croppedPaperCohorts: IScanCleanupPaperCohortTally;
+    /** Cropped outputs by the produced-paper cohort of the sheet they come from. */
+    croppedCohorts: TScanCleanupCroppedCohorts;
 }
 
 /**
@@ -269,21 +585,8 @@ function createScanCleanupCanvasSummaryBucket(): IScanCleanupCanvasSummaryBucket
         hasContinuousTone: false,
         largestOutputRect: null,
         paperCohorts: createScanCleanupPaperCohortTally(),
-        croppedCount: 0,
-        largestCroppedWidthPoints: 0,
-        largestCroppedHeightPoints: 0,
-    };
-}
-
-export function cloneScanCleanupCanvasSummaryBucket(bucket: IScanCleanupCanvasSummaryBucket): IScanCleanupCanvasSummaryBucket {
-    return {
-        count: bucket.count,
-        hasContinuousTone: bucket.hasContinuousTone,
-        largestOutputRect: bucket.largestOutputRect === null ? null : {...bucket.largestOutputRect},
-        paperCohorts: mergeScanCleanupPaperCohortTallies([bucket.paperCohorts]),
-        croppedCount: bucket.croppedCount,
-        largestCroppedWidthPoints: bucket.largestCroppedWidthPoints,
-        largestCroppedHeightPoints: bucket.largestCroppedHeightPoints,
+        croppedPaperCohorts: createScanCleanupPaperCohortTally(),
+        croppedCohorts: new Map(),
     };
 }
 
@@ -321,7 +624,7 @@ function addScanCleanupCanvasSummaryPage(
     if (isLargerScanCleanupPaperRect(outputRect, bucket.largestOutputRect)) {
         bucket.largestOutputRect = outputRect;
     }
-    recordScanCleanupCroppedOutputs(bucket, pageSize, options, observedLayout, pagePlanEvidence);
+    recordScanCleanupCroppedOutputs(bucket, pageSize, options, shares, true, observedLayout, pagePlanEvidence);
 }
 
 /** Add one page's geometry to the constant-size canvas summary. */
@@ -385,7 +688,15 @@ export function addScanCleanupDocumentCanvasObservedPage(
         return;
     }
     if (!isAutomaticLayout(options, pageSize.pageNumber)) {
-        recordScanCleanupCroppedOutputs(accumulator.forced, pageSize, options, observedLayout, pagePlanEvidence);
+        recordScanCleanupCroppedOutputs(
+            accumulator.forced,
+            pageSize,
+            options,
+            resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout}),
+            false,
+            observedLayout,
+            pagePlanEvidence,
+        );
         return;
     }
     const shares = resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout});
@@ -407,29 +718,18 @@ function resolveScanCleanupCanvasSummaryRect(
 ) {
     let largest: IScanCleanupOrientedRect | null = null;
     let hasContinuousTone = false;
-    let croppedCount = 0;
-    let largestCroppedWidthPoints = 0;
-    let largestCroppedHeightPoints = 0;
     for (const bucket of buckets) {
         hasContinuousTone ||= bucket.hasContinuousTone;
         if (bucket.largestOutputRect !== null && isLargerScanCleanupPaperRect(bucket.largestOutputRect, largest)) {
             largest = bucket.largestOutputRect;
         }
-        croppedCount += bucket.croppedCount;
-        if (bucket.largestCroppedWidthPoints > largestCroppedWidthPoints) {
-            largestCroppedWidthPoints = bucket.largestCroppedWidthPoints;
-        }
-        if (bucket.largestCroppedHeightPoints > largestCroppedHeightPoints) {
-            largestCroppedHeightPoints = bucket.largestCroppedHeightPoints;
-        }
     }
     if (preferCroppedExtent) {
-        if (croppedCount > 0 && largestCroppedWidthPoints > 0 && largestCroppedHeightPoints > 0) {
+        const cropped = resolveCroppedMatchedSize(buckets, voteOnPaper);
+        if (cropped !== null) {
             return {
-                canvas: {
-                    widthPoints: largestCroppedWidthPoints,
-                    heightPoints: largestCroppedHeightPoints,
-                },
+                canvas: cropped.canvas,
+                cropped,
                 hasContinuousTone,
             };
         }
@@ -453,6 +753,65 @@ function resolveCanvasMaxPixels(configuredMaxPixels: number, rasterMaxPixels: nu
     return rasterMaxPixels === undefined ? configuredMaxPixels : Math.max(1, Math.min(configuredMaxPixels, Math.floor(rasterMaxPixels)));
 }
 
+/**
+ * The canvas decision for the buckets a caller's evidence allows: every
+ * bucket once layouts are complete; otherwise forced pages plus either every
+ * unknown sheet measured whole (`provisional` false, the fail-safe) or only
+ * the dominant observed layout cohort (`provisional` true, preview).
+ */
+function resolveScanCleanupCanvasDecisionFromAccumulator(
+    accumulator: IScanCleanupDocumentCanvasAccumulator,
+    renderDpi: number,
+    options: IScanCleanupOptions,
+    layoutEvidenceComplete: boolean,
+    provisional: boolean,
+    rasterMaxPixels?: number,
+) {
+    if (accumulator.producedPageCount === 0 || !Number.isFinite(renderDpi) || renderDpi <= 0) {
+        return null;
+    }
+    const dominantCandidates =
+        accumulator.firstObservedAutomaticShare === 2
+            ? [accumulator.automaticSpread, accumulator.automaticSingle]
+            : [accumulator.automaticSingle, accumulator.automaticSpread];
+    if (layoutEvidenceComplete) {
+        return resolveScanCleanupCanvasDecisionFromBuckets(
+            [accumulator.forced, accumulator.automaticSingle, accumulator.automaticSpread, accumulator.automaticUnclassified],
+            renderDpi,
+            true,
+            options.crop,
+            true,
+            [],
+            rasterMaxPixels,
+        );
+    }
+    if (provisional) {
+        return resolveScanCleanupCanvasDecisionFromBuckets(
+            [accumulator.forced],
+            renderDpi,
+            true,
+            options.crop,
+            true,
+            dominantCandidates,
+            rasterMaxPixels,
+        );
+    }
+    // Unknown automatic pages must still contribute their whole sheet.
+    // A partial observation cannot safely halve the document canvas: an
+    // unclassified page may be a single sheet even when the first verdict
+    // was a spread. This is the same conservative answer as the legacy
+    // page-array planner and keeps an all-unknown document measurable.
+    return resolveScanCleanupCanvasDecisionFromBuckets(
+        [accumulator.forced, accumulator.automaticUnclassified],
+        renderDpi,
+        false,
+        options.crop,
+        true,
+        dominantCandidates,
+        rasterMaxPixels,
+    );
+}
+
 /** Resolve the canvas from bounded summary state rather than page arrays. */
 export function resolveScanCleanupDocumentCanvasFromAccumulator(
     accumulator: IScanCleanupDocumentCanvasAccumulator,
@@ -461,33 +820,9 @@ export function resolveScanCleanupDocumentCanvasFromAccumulator(
     layoutEvidenceComplete = false,
     rasterMaxPixels?: number,
 ): IScanCleanupDocumentCanvasPlan | null {
-    if (accumulator.producedPageCount === 0 || !Number.isFinite(renderDpi) || renderDpi <= 0) {
-        return null;
-    }
-    let buckets: IScanCleanupCanvasSummaryBucket[] = [accumulator.forced];
-    let dominantCandidates: readonly IScanCleanupCanvasSummaryBucket[] = [];
-    if (layoutEvidenceComplete) {
-        buckets = [...buckets, accumulator.automaticSingle, accumulator.automaticSpread, accumulator.automaticUnclassified];
-    } else {
-        // Unknown automatic pages must still contribute their whole sheet.
-        // A partial observation cannot safely halve the document canvas: an
-        // unclassified page may be a single sheet even when the first verdict
-        // was a spread. This is the same conservative answer as the legacy
-        // page-array planner and keeps an all-unknown document measurable.
-        buckets = [...buckets, accumulator.automaticUnclassified];
-        dominantCandidates =
-            accumulator.firstObservedAutomaticShare === 2
-                ? [accumulator.automaticSpread, accumulator.automaticSingle]
-                : [accumulator.automaticSingle, accumulator.automaticSpread];
-    }
-    return resolveScanCleanupDocumentCanvasPlanFromBuckets(
-        buckets,
-        renderDpi,
-        layoutEvidenceComplete,
-        options.crop,
-        true,
-        dominantCandidates,
-        rasterMaxPixels,
+    return (
+        resolveScanCleanupCanvasDecisionFromAccumulator(accumulator, renderDpi, options, layoutEvidenceComplete, false, rasterMaxPixels)
+            ?.plan ?? null
     );
 }
 
@@ -504,29 +839,76 @@ export function resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
     layoutEvidenceComplete = false,
     rasterMaxPixels?: number,
 ): IScanCleanupDocumentCanvasPlan | null {
-    if (layoutEvidenceComplete) {
-        return resolveScanCleanupDocumentCanvasFromAccumulator(accumulator, renderDpi, options, true, rasterMaxPixels);
-    }
-    if (accumulator.producedPageCount === 0 || !Number.isFinite(renderDpi) || renderDpi <= 0) {
-        return null;
-    }
-    const buckets: IScanCleanupCanvasSummaryBucket[] = [accumulator.forced];
-    const dominantCandidates =
-        accumulator.firstObservedAutomaticShare === 2
-            ? [accumulator.automaticSpread, accumulator.automaticSingle]
-            : [accumulator.automaticSingle, accumulator.automaticSpread];
-    return resolveScanCleanupDocumentCanvasPlanFromBuckets(
-        buckets,
-        renderDpi,
-        true,
-        options.crop,
-        true,
-        dominantCandidates,
-        rasterMaxPixels,
+    return (
+        resolveScanCleanupCanvasDecisionFromAccumulator(accumulator, renderDpi, options, layoutEvidenceComplete, true, rasterMaxPixels)
+            ?.plan ?? null
     );
 }
 
-function resolveScanCleanupDocumentCanvasPlanFromBuckets(
+/**
+ * Which outputs cause the matched page size, from the very decision that
+ * sized the canvas for the same accumulator, options and evidence state, so a
+ * review can never disagree with the preview or the output it explains. Null
+ * when the run matches no page size. `provisional` selects the preview's
+ * provisional canvas while layouts are open, as
+ * {@link resolveScanCleanupProvisionalDocumentCanvasFromAccumulator} does.
+ */
+export function resolveScanCleanupMatchedSizeReviewFromAccumulator(input: {
+    accumulator: IScanCleanupDocumentCanvasAccumulator;
+    renderDpi: number;
+    options: IScanCleanupOptions;
+    layoutEvidenceComplete: boolean;
+    provisional: boolean;
+    identity: IScanCleanupMatchedSizeReviewIdentity;
+    rasterMaxPixels?: number;
+}): IScanCleanupMatchedSizeReview | null {
+    if (!input.options.matchPageSize) {
+        return null;
+    }
+    const decision = resolveScanCleanupCanvasDecisionFromAccumulator(
+        input.accumulator,
+        input.renderDpi,
+        input.options,
+        input.layoutEvidenceComplete,
+        input.provisional,
+        input.rasterMaxPixels,
+    );
+    if (decision === null) {
+        return null;
+    }
+    const byPage = (left: IScanCleanupMatchedSizeReviewEntry, right: IScanCleanupMatchedSizeReviewEntry) =>
+        left.pageNumber - right.pageNumber ||
+        HALF_ORDER[left.half === 'whole' ? 'full' : left.half] - HALF_ORDER[right.half === 'whole' ? 'full' : right.half];
+    const entries = decision.cropped?.entries ?? [];
+    // The outputs that set the size are named before any peer or fitted
+    // output, and the first to set each axis before the rest of them, so a
+    // cap never drops the page either matched extent comes from.
+    const setters = entries.filter((entry) => entry.role === 'sets-size').sort(byPage);
+    const firstSetter = (axis: 'width' | 'height') => setters.find((entry) => entry.axes === axis || entry.axes === 'both');
+    const reserved = new Set([firstSetter('width'), firstSetter('height')].filter((entry) => entry !== undefined));
+    const named = [
+        ...reserved,
+        ...setters.filter((entry) => !reserved.has(entry)),
+        ...entries.filter((entry) => entry.role !== 'sets-size').sort(byPage),
+    ]
+        .slice(0, SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES)
+        .sort(byPage);
+    const reference = decision.cropped?.reference;
+    return {
+        identity: input.identity,
+        appliedPolicy: decision.cropped === undefined ? 'paper-matched' : 'cropped-matched',
+        settled: input.layoutEvidenceComplete,
+        targetWidthPoints: decision.plan.widthPoints,
+        targetHeightPoints: decision.plan.heightPoints,
+        ...(reference === undefined || !(reference.widthPoints > 0 && reference.heightPoints > 0)
+            ? {}
+            : {referenceWidthPoints: reference.widthPoints, referenceHeightPoints: reference.heightPoints}),
+        entries: named,
+        totalCount: new Set(entries.map((entry) => entry.pageNumber)).size,
+    };
+}
+
+function resolveScanCleanupCanvasDecisionFromBuckets(
     buckets: readonly IScanCleanupCanvasSummaryBucket[],
     renderDpi: number,
     voteOnPaper: boolean,
@@ -534,7 +916,7 @@ function resolveScanCleanupDocumentCanvasPlanFromBuckets(
     allowUncroppedFallback: boolean,
     dominantCandidates: readonly IScanCleanupCanvasSummaryBucket[] = [],
     rasterMaxPixels?: number,
-): IScanCleanupDocumentCanvasPlan | null {
+): {plan: IScanCleanupDocumentCanvasPlan; cropped: IScanCleanupCroppedMatchedSize | undefined} | null {
     const dominant = dominantCandidates.reduce<IScanCleanupCanvasSummaryBucket | null>((best, candidate) => {
         if (candidate.count === 0) {
             return best;
@@ -545,12 +927,8 @@ function resolveScanCleanupDocumentCanvasPlanFromBuckets(
         return best;
     }, null);
     const selectedBuckets = dominant === null ? buckets : [...buckets, dominant];
-    const {canvas, hasContinuousTone} = resolveScanCleanupCanvasSummaryRect(
-        selectedBuckets,
-        voteOnPaper,
-        preferCroppedExtent,
-        allowUncroppedFallback,
-    );
+    const summary = resolveScanCleanupCanvasSummaryRect(selectedBuckets, voteOnPaper, preferCroppedExtent, allowUncroppedFallback);
+    const {canvas, hasContinuousTone} = summary;
     if (canvas === null) {
         return null;
     }
@@ -564,7 +942,9 @@ function resolveScanCleanupDocumentCanvasPlanFromBuckets(
         heightPoints: canvas.heightPoints,
         ...resolveCanvasGrid(canvas, dpi, maxPixels),
     };
-    return Object.values(plan).every((value) => Number.isFinite(value) && value > 0) ? plan : null;
+    return Object.values(plan).every((value) => Number.isFinite(value) && value > 0)
+        ? {plan, cropped: 'cropped' in summary ? summary.cropped : undefined}
+        : null;
 }
 
 export function resolveScanCleanupDroppedMatchWarningEventFromAccumulator(

@@ -12,6 +12,11 @@ import {
 } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {createDefaultScanCleanupSettingsFile} from '@contracts/scan-cleanup/scanCleanupSettings';
 import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
+import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/ipc';
+import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
+import {SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import {createEpochMs} from '@contracts/timestamps';
+import * as v from 'valibot';
 
 const SCAN_CLEANUP_CHANNELS = SCAN_CLEANUP_PLATFORM_FEATURE.invokeChannels;
 
@@ -292,5 +297,70 @@ describe('scan-cleanup IPC structured-clone contract', () => {
             expect(() => structuredClone(response)).not.toThrow();
         }
         expect(forwardedResponses[0]).toEqual(responses[SCAN_CLEANUP_CHANNELS.preview]);
+    });
+});
+
+describe('scan cleanup detection state crossing into the renderer', () => {
+    it('keeps the size review and every page review fact of a document past the result window, clone-safe', () => {
+        const cohortConflict = {
+            expectedClassification: 'spread' as const,
+            supportCount: 400,
+            consideredCount: 410,
+            reason: 'no-safe-cutter' as const,
+        };
+        const results = Array.from({length: 2_000}, (_, index) => ({
+            pageNumber: requirePageNumber(index + 1),
+            classification: 'single-uncut-page' as const,
+            confidence: 0.4,
+            cutterXPx: null,
+            tier1Verdict: 'single-uncut-page' as const,
+            reconciled: false,
+            clusterAgreement: -0.8,
+            documentPrior: null,
+            layoutDecisionBasis: 'abstention-fallback' as const,
+            firstPassConfidence: 0.1,
+            cohortConflict,
+            suggestedKeepHalf: {side: 'right' as const, cutterRatio: 0.45},
+        }));
+        const matchedSizeReview = v.parse(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA, {
+            identity: {ownerId: 'owner', documentRevision: 'revision', matchedSizeSignature: 'signature'},
+            appliedPolicy: 'cropped-matched',
+            settled: true,
+            targetWidthPoints: 471.6,
+            targetHeightPoints: 685.9,
+            referenceWidthPoints: 446.4,
+            referenceHeightPoints: 660.2,
+            entries: [{pageNumber: 3, half: 'whole', axes: 'width', role: 'fitted-to-canvas', widthPoints: 890.2, heightPoints: 660.2}],
+            totalCount: 70,
+        });
+        const state: TScanCleanupDetectionJobState = {
+            jobId: requireJobId('job'),
+            status: 'completed',
+            progress: {stage: 'detecting', completedUnits: 2_000, totalUnits: 2_000, percent: 100},
+            resultCount: 2_000,
+            reviewEvidence: [
+                {
+                    pageNumber: requirePageNumber(3),
+                    confidence: 0.4,
+                    classification: 'single-uncut-page',
+                    decisionBasis: 'abstention-fallback',
+                    cohortConflict,
+                },
+            ],
+            matchedSizeReview,
+            results,
+            updatedAtMs: createEpochMs(),
+        };
+        const projected = structuredClone(projectScanCleanupDetectionStateForRenderer(state));
+        expect(projected.results).toHaveLength(256);
+        expect(projected.matchedSizeReview).toEqual(matchedSizeReview);
+        expect(projected.reviewEvidence).toEqual(state.reviewEvidence);
+        expect(projected.results.at(-1)).toMatchObject({
+            pageNumber: 2_000,
+            layoutDecisionBasis: 'abstention-fallback',
+            firstPassConfidence: 0.1,
+            cohortConflict,
+            suggestedKeepHalf: {side: 'right', cutterRatio: 0.45},
+        });
     });
 });
