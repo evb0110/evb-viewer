@@ -6,7 +6,7 @@ pub(crate) const MAX_PLACED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 pub(crate) const MAX_PLACED_IMAGE_AGGREGATE_BYTES: u64 = 512 * 1024 * 1024;
 const PLACED_IMAGE_READ_CHUNK_BYTES: usize = 64 * 1024;
 
-fn digest_hex(digest: &[u8]) -> String {
+pub(crate) fn digest_hex(digest: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(digest.len() * 2);
     for byte in digest {

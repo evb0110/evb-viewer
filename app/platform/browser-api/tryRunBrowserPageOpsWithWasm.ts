@@ -77,7 +77,8 @@ type TFileReadType =
     | 'conformance'
     | 'ocrTextVisibility'
     | 'classifyPageImages'
-    | 'inspectPdfOptimize';
+    | 'inspectPdfOptimize'
+    | 'sha256SourceFile';
 /** Requests that carry their document in the request buffer. */
 type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree' | 'decrypt' | 'readPageCropStatuses'>;
 
@@ -383,6 +384,7 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
         type === 'ocrTextVisibility' ||
         type === 'classifyPageImages' ||
         type === 'inspectPdfOptimize' ||
+        type === 'sha256SourceFile' ||
         type === 'inspectScanCleanupPdf'
     ) {
         const parsed =
@@ -785,7 +787,8 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         type === 'conformance' ||
         type === 'ocrTextVisibility' ||
         type === 'classifyPageImages' ||
-        type === 'inspectPdfOptimize'
+        type === 'inspectPdfOptimize' ||
+        type === 'sha256SourceFile'
     ) {
         return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure

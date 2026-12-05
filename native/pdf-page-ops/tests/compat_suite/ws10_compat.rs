@@ -586,3 +586,81 @@ fn l51_encrypt_comment_is_not_encrypted_and_real_encrypted_controls_stay_authori
     let direct_facts = conformance_json(&user_pw_direct, &[]);
     assert_eq!(direct_facts["isEncrypted"], true);
 }
+
+#[test]
+fn p3_01_catalog_needs_rendering_reads_by_range_across_xref_forms_and_empty_password_encryption() {
+    let path = temp_path("needs-rendering", "pdf");
+    let encrypted_path = temp_path("needs-rendering-empty-pw", "pdf");
+    let _cleanup = Cleanup(vec![path.clone(), encrypted_path.clone()]);
+    let xfa = "/AcroForm << /Fields [] /XFA (<xdp/>) >>";
+    let needs_rendering = |pdf: Vec<u8>| {
+        fs::write(&path, pdf).unwrap();
+        let facts = conformance_json(&path, &[]);
+        assert_eq!(facts["hasXfa"], true, "{facts}");
+        facts["needsRendering"].clone()
+    };
+
+    let classic = |catalog_extra: &str, extra_objects: &[(u32, &[u8])]| {
+        let mut objects = base_objects(&format!("{xfa} {catalog_extra}"));
+        objects.extend(extra_objects.iter().map(|(id, body)| (*id, body.to_vec())));
+        build_pdf(&objects, 1, "")
+    };
+    assert_eq!(needs_rendering(classic("", &[])), false);
+    assert_eq!(needs_rendering(classic("/NeedsRendering true", &[])), true);
+    assert_eq!(
+        needs_rendering(classic("/NeedsRendering false", &[])),
+        false
+    );
+    assert_eq!(
+        needs_rendering(classic("/NeedsRendering 5 0 R", &[(5, b"true")])),
+        true
+    );
+    assert_eq!(
+        needs_rendering(classic("/NeedsRendering 5 0 R", &[(5, b"false")])),
+        false
+    );
+    assert_eq!(
+        needs_rendering(classic("/NeedsRendering /Yes", &[])),
+        Value::Null
+    );
+    assert_eq!(
+        needs_rendering(classic("/NeedsRendering 9 0 R", &[])),
+        Value::Null
+    );
+
+    // The indirect boolean is a compressed object-stream member behind a
+    // cross-reference stream.
+    assert_eq!(
+        needs_rendering(build_objstm_conformance_pdf(
+            &[(5, b"true")],
+            &format!("{xfa} /NeedsRendering 5 0 R"),
+        )),
+        true
+    );
+
+    // Empty-password encryption with object streams reads the decrypted catalog.
+    fs::write(&path, classic("/NeedsRendering true", &[])).unwrap();
+    let qpdf = external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
+    let out = Command::new(&qpdf)
+        .args([
+            "--object-streams=generate",
+            "--encrypt",
+            "",
+            "owner-secret",
+            "256",
+            "--",
+        ])
+        .arg(&path)
+        .arg(&encrypted_path)
+        .output()
+        .unwrap();
+    assert!(
+        matches!(out.status.code(), Some(0 | 3)),
+        "qpdf failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let encrypted = conformance_json(&encrypted_path, &[]);
+    assert_eq!(encrypted["isEncrypted"], true);
+    assert_eq!(encrypted["hasXfa"], true);
+    assert_eq!(encrypted["needsRendering"], true);
+}

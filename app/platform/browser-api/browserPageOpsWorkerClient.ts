@@ -433,6 +433,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'ocrTextVisibility' ||
         type === 'classifyPageImages' ||
         type === 'inspectPdfOptimize' ||
+        type === 'sha256SourceFile' ||
         type === 'inspectScanCleanupPdf' ||
         type === 'splitPages' ||
         type === 'renderScanCleanupRaster' ||

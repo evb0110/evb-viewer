@@ -213,6 +213,8 @@ const workerRequestPayloadSchemas = {
     }),
     /** Optimize PDF's inspection, read from the document by range. */
     inspectPdfOptimize: blobSourceSchema,
+    /** The plain SHA-256 of the whole document, read by range in bounded chunks. */
+    sha256SourceFile: blobSourceSchema,
 };
 
 const workerRequestSchema = v.variant(
@@ -248,8 +250,13 @@ const conformanceFactsSchema = v.object({
     isTagged: v.boolean(),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    needsRendering: v.nullable(v.boolean()),
     pdfaLevel: v.nullable(v.string()),
     pdfaMetadataReason: pdfaMetadataReasonSchema,
+});
+const sha256SourceFileResultSchema = v.object({
+    sha256: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/u)),
+    byteLength: nonNegativeIntegerSchema,
 });
 const decryptFileResultSchema = v.union([
     v.object({
@@ -368,6 +375,7 @@ const workerResultSchemas = {
     replacePageImages: v.union([reportedPdfResultSchema(REPLACE_PAGE_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     classifyPageImages: v.union([CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     inspectPdfOptimize: v.union([INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    sha256SourceFile: v.union([sha256SourceFileResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
 };
 type IBrowserPageOpsWorkerRequestMap = {
     [K in keyof typeof workerRequestPayloadSchemas]: v.InferOutput<(typeof workerRequestPayloadSchemas)[K]>;

@@ -87,7 +87,12 @@ import {resolveBrowserPageLanes} from '@app/platform/browser-api/browserWorkerCl
 import {runBrowserPdfCombineWorkerRequest} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {createOrderedPdfMerge, overlayPdfTextLayers, splitPdfPages} from '@app/platform/browser-api/browserPageOpsCore';
+import {
+    createOrderedPdfMerge,
+    overlayPdfTextLayers,
+    sha256PdfSourceFile,
+    splitPdfPages,
+} from '@app/platform/browser-api/browserPageOpsCore';
 import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {
     renderPageRaster,
@@ -120,6 +125,22 @@ function asArrayBufferView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 async function sha256Hex(bytes: Uint8Array) {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', asArrayBufferView(bytes)));
     return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * The source revision's plain SHA-256 for its provenance stamp. The page-ops
+ * worker hashes the revision's Blob by range, so WebCrypto never copies the
+ * whole document; the bytes in hand are hashed only when no worker can.
+ */
+async function hashSourceRevision(context: IBrowserConversionContext, sourceBytes: Uint8Array) {
+    if (context.source.source !== undefined) {
+        try {
+            return (await sha256PdfSourceFile(context.source.source, {signal: context.signal})).sha256;
+        } catch {
+            context.signal.throwIfAborted();
+        }
+    }
+    return sha256Hex(sourceBytes);
 }
 
 type TEngineRole = 'scanCleanup' | 'pdfImageCombine' | 'pdfPageOps';
@@ -696,7 +717,7 @@ async function runRasterConversion(
     }
     let sourceBytes: Uint8Array | null = await context.readSource();
     const sourceByteLength = sourceBytes.byteLength;
-    const sourceSha256 = await sha256Hex(sourceBytes);
+    const sourceSha256 = await hashSourceRevision(context, sourceBytes);
     const outputMappings = buildScanCleanupOutputMappings(outputPages, emptyOutputMappings);
     const {stampHex} = buildScanCleanupConversionProvenanceStamp({
         options,
@@ -1110,7 +1131,7 @@ async function runLosslessConversion(
     });
     let sourceBytes: Uint8Array | null = await context.readSource();
     const sourceByteLength = sourceBytes.byteLength;
-    const sourceSha256 = await sha256Hex(sourceBytes);
+    const sourceSha256 = await hashSourceRevision(context, sourceBytes);
     const {stampHex} = buildScanCleanupConversionProvenanceStamp({
         options: request.options,
         pageNumbers,

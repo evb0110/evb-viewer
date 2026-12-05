@@ -969,7 +969,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         metadata_command("pdf-conformance", &input, None),
         serde_json::json!({
             "isSigned": false, "isEncrypted": false, "isTagged": false,
-            "hasAcroForm": false, "hasXfa": false,
+            "hasAcroForm": false, "hasXfa": false, "needsRendering": false,
             "pdfaLevel": null, "pdfaMetadataReason": "absent",
         })
     );
@@ -1214,7 +1214,7 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
             metadata_command("pdf-conformance", &input, None),
             serde_json::json!({
                 "isSigned": true, "isEncrypted": false, "isTagged": true,
-                "hasAcroForm": true, "hasXfa": true,
+                "hasAcroForm": true, "hasXfa": true, "needsRendering": false,
                 "pdfaLevel": null, "pdfaMetadataReason": "absent",
             })
         );

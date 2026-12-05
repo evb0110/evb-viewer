@@ -113,6 +113,26 @@ describe('feature IPC codec maps', () => {
         ).toThrow('options.orientation is invalid');
     });
 
+    it('keeps the conformance profile /NeedsRendering hint across IPC', () => {
+        const codec = DOCUMENT_PDF_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_PDF_PLATFORM_FEATURE.invokeChannels.analyzePdfConformance];
+        const profile = {
+            isSigned: false,
+            isEncrypted: false,
+            isTagged: false,
+            pdfaLevel: null,
+            hasAcroForm: true,
+            hasXfa: true,
+            canIncrementalSave: false,
+            saveRestrictions: ['xfa_forms_are_not_supported_for_rewrite', 'incremental_save_not_supported'],
+        };
+
+        expect(codec.decodeResult(profile)).toEqual(profile);
+        for (const needsRendering of [true, false, null]) {
+            expect(codec.decodeResult({...profile, needsRendering})).toEqual({...profile, needsRendering});
+        }
+        expect(() => codec.decodeResult({...profile, needsRendering: 'true'})).toThrow();
+    });
+
     it('preserves native data print handoff options when the filename is omitted', () => {
         const data = Uint8Array.of(1, 2, 3);
         const options = {requestId: 'print-data-request-1'};

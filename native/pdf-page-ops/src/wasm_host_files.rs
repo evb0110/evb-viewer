@@ -176,7 +176,8 @@ pub(crate) fn run_file_request(request: &[u8]) -> Result<Vec<u8>> {
         | OP_APPEND_ADMISSION
         | OP_INSPECT_SCAN_CLEANUP_PDF_FILE
         | OP_CLASSIFY_PAGE_IMAGES
-        | OP_INSPECT_PDF_OPTIMIZE => {
+        | OP_INSPECT_PDF_OPTIMIZE
+        | OP_SHA256_SOURCE_FILE => {
             return read_source(operation, after_page, &pages, tail, source_count)
         }
         _ if !tail.is_empty() => return Err("Invalid page-op WASM file request length".into()),
@@ -409,6 +410,16 @@ fn read_source(
             encode_bytes(
                 RESPONSE_JSON,
                 inspect_pdf_optimize_from_source(HostSource(0), len)?,
+            )
+        }
+        OP_SHA256_SOURCE_FILE => {
+            if after_page != 0 {
+                return Err("sha256-source-file takes no flags".into());
+            }
+            let sha256 = sha256_source_hex(&HostSource(0), len).map_err(io_domain_error)?;
+            encode_bytes(
+                RESPONSE_JSON,
+                serde_json::to_vec(&serde_json::json!({ "sha256": sha256, "byteLength": len }))?,
             )
         }
         _ => {

@@ -194,6 +194,22 @@ describe('PDF conformance contract helpers', () => {
         });
     });
 
+    it('carries the catalog /NeedsRendering hint without making it a save restriction', () => {
+        const structuralFacts = {
+            isSigned: false,
+            isEncrypted: false,
+            isTagged: false,
+            hasAcroForm: true,
+            hasXfa: true,
+            pdfaLevel: null,
+        };
+        const withoutHint = createPdfConformanceProfile(structuralFacts);
+        expect(withoutHint).not.toHaveProperty('needsRendering');
+        for (const needsRendering of [true, false, null]) {
+            expect(createPdfConformanceProfile({...structuralFacts, needsRendering})).toEqual({...withoutHint, needsRendering});
+        }
+    });
+
     it('reads an empty signature field as unsigned for Save and Optimize alike', () => {
         const profile = createPdfConformanceProfile({
             isSigned: false,

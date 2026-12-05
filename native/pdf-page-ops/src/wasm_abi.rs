@@ -241,6 +241,10 @@ abi! {
         // tail: range-backed optimization inspection (stream bytes by role,
         // image resolution and page classification). Answers RESPONSE_JSON.
         OP_INSPECT_PDF_OPTIMIZE = 50 => "inspectPdfOptimize";
+        // FILE_REQUEST_HEADER framing over source 0 with no pages, flags or
+        // tail: the plain SHA-256 of the whole source, read in bounded
+        // chunks. Answers RESPONSE_JSON `{"sha256": <lowercase hex>, "byteLength": n}`.
+        OP_SHA256_SOURCE_FILE = 51 => "sha256SourceFile";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {
@@ -357,6 +361,7 @@ fn generated_wire_schema() -> String {
         is_tagged: false,
         has_acro_form: false,
         has_xfa: false,
+        needs_rendering: None,
         pdfa_level: None,
         pdfa_metadata_reason: PdfaMetadataReason::Absent,
     })
@@ -369,11 +374,13 @@ fn generated_wire_schema() -> String {
             "isTagged",
             "hasAcroForm",
             "hasXfa",
+            "needsRendering",
             "pdfaLevel",
             "pdfaMetadataReason",
         ],
         "PdfConformanceFacts",
     );
+    assert!(conformance_json["needsRendering"].is_null());
     assert!(conformance_json["pdfaLevel"].is_null());
     assert_eq!(conformance_json["pdfaMetadataReason"], "absent");
     for (reason, wire) in [
@@ -569,6 +576,7 @@ fn generated_wire_schema() -> String {
          \x20   isTagged: boolean;\n\
          \x20   hasAcroForm: boolean;\n\
          \x20   hasXfa: boolean;\n\
+         \x20   needsRendering: boolean | null;\n\
          \x20   pdfaLevel: string | null;\n\
          \x20   pdfaMetadataReason: TPdfaMetadataReasonWire;\n\
          }}\n\n\

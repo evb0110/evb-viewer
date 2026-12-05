@@ -307,6 +307,7 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             isTagged: false,
             hasAcroForm: false,
             hasXfa: false,
+            needsRendering: false,
             pdfaLevel: null,
             pdfaMetadataReason: 'absent',
         });

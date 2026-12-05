@@ -172,7 +172,8 @@ type TWriterResult<
         | 'recompressImages'
         | 'replacePageImages'
         | 'classifyPageImages'
-        | 'inspectPdfOptimize',
+        | 'inspectPdfOptimize'
+        | 'sha256SourceFile',
 > = Exclude<IBrowserPageOpsWorkerResultMap[K], {status: 'failed'}>;
 
 type TPassOptions = Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'requireWorker'>;
@@ -288,6 +289,20 @@ export async function readPdfPageCount(source: Blob, options: Pick<TPassOptions,
 export function inspectPdfOptimize(source: Blob, options: Omit<TPassOptions, 'requireWorker'> = {}): Promise<IInspectPdfOptimizeReport> {
     return requireBrowserPageOpsWasmResult('optimize inspection', () =>
         runBrowserPageOpsWorkerRequest('inspectPdfOptimize', {source}, {...options, requireWorker: true}),
+    );
+}
+
+/**
+ * The plain SHA-256 of `source`, as desktop streams a file through
+ * `sha256ScanCleanupFile`. The engine reads `source` by range in a worker in
+ * bounded chunks, so no copy of the whole document is made.
+ */
+export function sha256PdfSourceFile(
+    source: Blob,
+    options: Omit<TPassOptions, 'requireWorker'> = {},
+): Promise<TWriterResult<'sha256SourceFile'>> {
+    return requireBrowserPageOpsWasmResult('source hashing', () =>
+        runBrowserPageOpsWorkerRequest('sha256SourceFile', {source}, {...options, requireWorker: true}),
     );
 }
 

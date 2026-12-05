@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     runBrowserQpdfCommand: vi.fn(),
     createOrderedPdfMerge: vi.fn(),
     overlayPdfTextLayers: vi.fn(),
+    sha256PdfSourceFile: vi.fn(),
     splitPdfPages: vi.fn(),
     resolveBrowserPageLanes: vi.fn(() => ({
         producerConcurrency: 2,
@@ -54,6 +55,7 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
 vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
     createOrderedPdfMerge: mocks.createOrderedPdfMerge,
     overlayPdfTextLayers: mocks.overlayPdfTextLayers,
+    sha256PdfSourceFile: mocks.sha256PdfSourceFile,
     splitPdfPages: mocks.splitPdfPages,
 }));
 
@@ -370,6 +372,11 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             events.push('readSource');
             return sourceBytes;
         });
+        mocks.sha256PdfSourceFile.mockImplementationOnce(async (blob: Blob) => {
+            events.push('hashSource');
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+            return {sha256: Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join(''), byteLength: blob.size};
+        });
         const assembledBytes = new Uint8Array([1, 2, 3, 4]);
         const overlaidBytes = new Uint8Array([5, 6, 7, 8, 9]);
 
@@ -538,11 +545,13 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             'combinePdfs',
             'merge',
             'readSource',
+            'hashSource',
             'overlay',
             'ocrTextVisibility',
             'qpdfCheck',
         ]);
         expect(inspectedBlobs).toEqual([sourceBlob]);
+        expect(mocks.sha256PdfSourceFile).toHaveBeenCalledExactlyOnceWith(sourceBlob, {signal: expect.any(AbortSignal)});
         expect(result.pdf).toBeInstanceOf(Blob);
         expect(new Uint8Array(await result.pdf.arrayBuffer())).toEqual(overlaidBytes);
     });
@@ -659,6 +668,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             return {exitCode: 0, stdout: '', stderr: '', output: null};
         });
 
+        mocks.sha256PdfSourceFile.mockRejectedValueOnce(new Error('The browser page operation sha256SourceFile requires a worker'));
         const result = await runBrowserScanCleanupConversion({
             request: {
                 sourcePdfPath: '/source/lossless.pdf',
@@ -696,6 +706,8 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
 
         expect(readSource).toHaveBeenCalledOnce();
         expect(events).toEqual(['renderRaster', 'analyzePage', 'readSource', 'splitPages', 'qpdfCheck']);
+        // The stamp hash falls back to WebCrypto over the bytes in hand when the worker cannot hash.
+        expect(mocks.sha256PdfSourceFile).toHaveBeenCalledOnce();
         expect(result.pdf).toBeInstanceOf(Blob);
         expect(new Uint8Array(await result.pdf.arrayBuffer())).toEqual(splitBytes);
     });

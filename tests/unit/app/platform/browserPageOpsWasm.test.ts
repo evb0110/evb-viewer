@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {
@@ -2007,8 +2008,18 @@ describe('browser page-ops WASM fast path', () => {
             isTagged: false,
             hasAcroForm: false,
             hasXfa: false,
+            needsRendering: false,
             pdfaLevel: null,
             pdfaMetadataReason: 'absent',
+        });
+
+        const xfaPdf = await PDFDocument.load(sourcePdf);
+        xfaPdf.catalog.set(PDFName.of('NeedsRendering'), xfaPdf.context.register(xfaPdf.context.obj(true)));
+        xfaPdf.catalog.set(PDFName.of('AcroForm'), xfaPdf.context.obj({Fields: [], XFA: PDFString.of('<xdp/>')}));
+        expect(await wasm.run('conformance', {source: new Blob([new Uint8Array(await xfaPdf.save())])})).toMatchObject({
+            hasAcroForm: true,
+            hasXfa: true,
+            needsRendering: true,
         });
 
         const mergedResult = await wasm.structure({kind: 'merge'}, [sourcePdf, secondPdf]);
@@ -3605,6 +3616,21 @@ describe('browser page-ops WASM fast path', () => {
             });
         } finally {
             randomSpy.mockRestore();
+        }
+    });
+
+    it('hashes a source by range with exact node:crypto SHA-256 parity', async () => {
+        const wasm = await loadWasmRunner();
+        const chunk = 1024 * 1024;
+        for (const bytes of [
+            new Uint8Array(0),
+            new TextEncoder().encode('abc'),
+            Uint8Array.from({length: 2 * chunk + 17}, (_, index) => (index * 31) % 251),
+        ]) {
+            expect(await wasm.run('sha256SourceFile', {source: new Blob([bytes])})).toEqual({
+                sha256: createHash('sha256').update(bytes).digest('hex'),
+                byteLength: bytes.byteLength,
+            });
         }
     });
 
