@@ -100,11 +100,12 @@ anyone maintaining a personal library of scans.
 ## Engineering
 
 EVB Viewer is written and maintained by one person. The shell is Electron and
-Nuxt, but the work that matters happens in native code and in the process
-boundaries around it.
+Nuxt, with Rust WebAssembly engines and operating-system integrations.
 
-- **Rust sidecars** for scan cleanup (the largest crate, with its own JBIG2
-  codec and raster IO), page operations, image combination, and PDF search.
+- **Rust WebAssembly engines** for scan cleanup (the largest crate, with its
+  own JBIG2 codec and raster IO), page operations, image combination, and PDF
+  search. Two small OS helpers provide cross-platform process supervision and
+  the macOS print dialog.
 - **PDF.js renders, Rust writes.** The renderer never produces PDF bytes; one
   writer owns serialization, incremental saves, and multi-gigabyte documents.
 - **A local MCP server** with a capability registry and three assistant drivers
