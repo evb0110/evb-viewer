@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+pub(crate) mod cutter_safety;
+use cutter_safety::{GutterProbe, GutterProfile};
+
 pub(crate) const SPLIT_ANALYSIS_DPI: f64 = 150.0;
 const MAX_EVIDENCE_DISAGREEMENT: f64 = 0.04;
 const MAX_OFFCUT_WIDTH_FRACTION: f64 = 0.30;
+const EMPTY_OFFCUT_SCORE: f64 = 0.95;
 const MAX_UNANCHORED_OFFCUT_WIDTH_FRACTION: f64 = 0.18;
 const MIN_CUTTER_ANGLE_DEGREES: f64 = -7.0;
 const MAX_CUTTER_ANGLE_DEGREES: f64 = 7.0;
@@ -256,6 +260,29 @@ impl DocumentPrior {
         self.validate().is_ok()
             && dimension_matches(width, self.cluster_dims.width)
             && dimension_matches(height, self.cluster_dims.height)
+    }
+
+    /// Where a cohort-backed cut may run, as width ratios `(low, high,
+    /// expected)`: the cohort's corridor, or a band about the legacy median
+    /// that narrows with weaker agreement.
+    pub(crate) fn repair_corridor(self, median: f64) -> (f64, f64, f64) {
+        self.cutter_corridor.map_or_else(
+            || {
+                let tolerance = match self.agreement_strength {
+                    strength if strength >= 0.80 => 0.10,
+                    strength if strength >= 0.45 => 0.06,
+                    _ => 0.035,
+                };
+                (median - tolerance, median + tolerance, median)
+            },
+            |corridor| {
+                (
+                    corridor.low_ratio,
+                    corridor.high_ratio,
+                    corridor.expected_ratio,
+                )
+            },
+        )
     }
 
     pub(crate) fn with_cluster_dimensions(mut self, width: usize, height: usize) -> Self {
@@ -555,6 +582,89 @@ impl SplitResult {
         }
     }
 
+    /// Replays a pinned certified split's sealed leaf boundaries instead of
+    /// remeasuring the raw band.
+    pub(crate) fn seal_leaf_boundaries(
+        &mut self,
+        left_end: f64,
+        right_start: f64,
+        width: usize,
+        height: usize,
+    ) {
+        let Some(cutter) = self.cutter_x else {
+            return;
+        };
+        self.diagnostics.fold_band = if left_end < cutter - 0.5 || right_start > cutter + 0.5 {
+            FoldBand::measured(left_end.min(cutter), right_start.max(cutter))
+        } else {
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated)
+        };
+        self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
+    }
+
+    /// Both leaves meet at the cut: the fold strip beside it is not clean.
+    pub(crate) fn collapse_fold_band(&mut self, width: usize, height: usize) {
+        let Some(cutter) = self.cutter_x else {
+            return;
+        };
+        self.diagnostics.fold_band =
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated);
+        self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
+    }
+
+    /// Moves an unsafe automatic cut to its certified column. The band and
+    /// the curved seam were measured about the old column, so neither
+    /// survives; the decision line moves with the cut.
+    pub(crate) fn move_to_certified_cut(
+        &mut self,
+        cutter: f64,
+        analysis_cutter: f64,
+        width: usize,
+        height: usize,
+    ) {
+        self.cutter_x = Some(cutter);
+        self.diagnostics.decision_x = analysis_cutter;
+        self.diagnostics.fold_band =
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated);
+        self.split_seam = None;
+        self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
+    }
+
+    /// No automatic cut certifies: the sheet stays whole and unresolved, and a
+    /// page in a spread cohort names the conflict.
+    pub(crate) fn withdraw_uncertified_cut(
+        &mut self,
+        width: usize,
+        height: usize,
+        prior: Option<DocumentPrior>,
+    ) {
+        let confidence = self.confidence.min(ABSTENTION_MAX_CONFIDENCE);
+        self.classification = LayoutClassification::SingleUncutPage;
+        self.confidence = confidence;
+        self.cutter_x = None;
+        self.split_seam = None;
+        self.diagnostics.abstained = true;
+        self.diagnostics.evidence_product = confidence;
+        self.diagnostics.fold_band = FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable);
+        self.reconciliation.tier1_verdict = LayoutClassification::SingleUncutPage;
+        self.decision_basis = LayoutDecisionBasis::AbstentionFallback;
+        self.suggested_keep_half = None;
+        self.cohort_conflict = prior
+            .and_then(|prior| prior.cutter_corridor)
+            .map(|corridor| CohortConflict {
+                expected_classification: CohortExpectedLayout::Spread,
+                support_count: corridor.anchor_count,
+                considered_count: corridor.considered_count,
+                reason: CohortConflictReason::NoSafeCutter,
+                verified_safe_cutter_ratio: None,
+            });
+        self.pages = vec![page_polygon(0.0, width as f64, height)];
+    }
+
+    pub(crate) fn has_empty_offcut_evidence(&self) -> bool {
+        self.diagnostics.offcut_empty_score >= EMPTY_OFFCUT_SCORE
+    }
+
     /// A lossy analysis level may still prove a spread from independent bilateral
     /// evidence, but it must not authorize destructive edge removal. Preserve
     /// the analysis diagnostics while converting that uncertain offcut to the
@@ -569,18 +679,24 @@ impl SplitResult {
         // was built to preserve; abstention remains mandatory for incomplete
         // or contradictory offcut evidence.
         if self.diagnostics.offcut_boundary_score >= 0.80
-            && self.diagnostics.offcut_empty_score >= 0.95
+            && self.has_empty_offcut_evidence()
             && self.diagnostics.offcut_width_score > 0.0
             && self.diagnostics.offcut_no_text_rows_score >= 0.90
         {
             return;
         }
+        self.withdraw_offcut();
+    }
+
+    /// Preserve both sides of a proposed offcut as one uncut sheet.
+    pub(crate) fn withdraw_offcut(&mut self) {
         self.diagnostics.abstained = true;
         self.diagnostics.alternative_product = self.diagnostics.evidence_product;
         self.confidence = single_confidence(&self.diagnostics);
         self.diagnostics.evidence_product = self.confidence;
         self.classification = LayoutClassification::SingleUncutPage;
         self.reconciliation.tier1_verdict = LayoutClassification::SingleUncutPage;
+        self.decision_basis = LayoutDecisionBasis::AbstentionFallback;
         self.cutter_x = None;
         self.diagnostics.fold_band = FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable);
         let width = self
@@ -1545,7 +1661,7 @@ fn offcut_decision(
 
     if retained_contains_internal_spread
         || boundary_score < 0.45
-        || (empty_score < 0.95 && populated_score < 0.80)
+        || (empty_score < EMPTY_OFFCUT_SCORE && populated_score < 0.80)
         || width_score <= 0.0
         || no_text_rows_score < 0.90
         || (discarded_fraction > MAX_UNANCHORED_OFFCUT_WIDTH_FRACTION && !whitespace_anchored_fold)
@@ -1711,203 +1827,6 @@ const COHORT_CUT_CONFIDENCE: f64 = 0.60;
 /// gutter decisively: the sheet is one page, whatever its cohort says.
 const CROSSING_COLUMN_SHARE: f64 = 0.50;
 const CROSSING_SINGLE_CONFIDENCE: f64 = 0.75;
-/// A cut keeps this share of the sheet width clear of protected content on
-/// both sides.
-const SAFE_CUT_CLEARANCE_FRACTION: f64 = 0.01;
-/// Leaf occupancy ignores the outer acquisition strip and the seam zone, where
-/// scanner edges and binding marks live.
-const LEAF_OUTER_STRIP_FRACTION: f64 = 0.05;
-const LEAF_SEAM_ZONE_FRACTION: f64 = 0.04;
-
-/// Protected material per column of a sheet, for deciding where, if anywhere,
-/// a cut can run without touching it. Unlike the shadow-cleaned plane this
-/// keeps solid pictures, which must never be cut, and drops only what cannot
-/// be a page's content: specks, tall narrow seam or fold lines, and bars
-/// along the top or bottom acquisition edge.
-struct GutterProfile {
-    content: BinaryImage,
-    columns: Vec<usize>,
-    /// Columns any protected content other than an acquisition mark spans.
-    marked_columns: Vec<bool>,
-    clean_limit: usize,
-    quiet_limit: usize,
-    clearance: usize,
-    dpi: f64,
-}
-
-enum GutterProbe {
-    /// A cut in a clean run, as far from protected content as the corridor
-    /// allows, with each leaf's occupancy outside the seam zone and the leaf
-    /// to keep when the other half is empty paper.
-    Cut {
-        x: f64,
-        left_occupied: bool,
-        right_occupied: bool,
-        keep_half: Option<KeepHalfSuggestion>,
-    },
-    /// Protected content fills the corridor: one page.
-    Crossing,
-    /// No cut could be verified, and the content in the way is not decisive.
-    Blocked { sparse_content: bool },
-}
-
-impl GutterProfile {
-    fn measure(binary: &BinaryImage, dpi: f64) -> Self {
-        let width = binary.width() as f64;
-        let height = binary.height() as f64;
-        let min_area = ((dpi / SPLIT_ANALYSIS_DPI).powi(2) * 6.0).round().max(3.0) as usize;
-        let extent = |component: &Component| {
-            (
-                (component.right - component.left + 1) as f64,
-                (component.bottom - component.top + 1) as f64,
-            )
-        };
-        let protected = |component: &Component| {
-            let (component_width, component_height) = extent(component);
-            let seam_line = component_height >= height * 0.35 && component_width <= width * 0.04;
-            let edge_bar = (component.top == 0 || component.bottom + 1 >= binary.height())
-                && component_height <= height * 0.08;
-            component.area >= min_area && !seam_line && !edge_bar
-        };
-        let map = ComponentMap::from_binary(binary);
-        let content = map.retain(protected);
-        let columns = column_counts(&content);
-        // A tall, slender stroke is a scanner's acquisition mark; a folio or
-        // a marginal note is never that tall.
-        let mut marked_columns = vec![false; binary.width()];
-        for component in map.components().iter().filter(|component| {
-            let (component_width, component_height) = extent(component);
-            protected(component)
-                && !(component_height >= height * 0.08 && component_width * 4.0 <= component_height)
-        }) {
-            marked_columns[component.left..=component.right].fill(true);
-        }
-        Self {
-            marked_columns,
-            clean_limit: (height * 0.002).round().max(1.0) as usize,
-            quiet_limit: (height * 0.012).ceil() as usize,
-            clearance: (width * SAFE_CUT_CLEARANCE_FRACTION).round().max(4.0) as usize,
-            content,
-            columns,
-            dpi,
-        }
-    }
-
-    fn width(&self) -> usize {
-        self.content.width()
-    }
-
-    /// The cut nearest `expected` inside `[low, high]` that keeps the
-    /// clearance from every protected column. Each clean run is a maximal run
-    /// of columns at most `clean_limit` deep; `end` is exclusive, so content
-    /// sits at `start - 1` and at `end`.
-    fn safe_cut(&self, low: f64, high: f64, expected: f64) -> Option<f64> {
-        let clearance = self.clearance as f64;
-        let mut best: Option<f64> = None;
-        let mut start = None;
-        for x in 0..=self.columns.len() {
-            let clean = x < self.columns.len() && self.columns[x] <= self.clean_limit;
-            match (clean, start) {
-                (true, None) => start = Some(x),
-                (false, Some(run_start)) => {
-                    start = None;
-                    // A run touching the raster edge has no content on that
-                    // side to keep clear of.
-                    let first = if run_start == 0 {
-                        0.0
-                    } else {
-                        run_start as f64 + clearance
-                    };
-                    let last = if x == self.columns.len() {
-                        x as f64
-                    } else {
-                        x as f64 - clearance
-                    };
-                    let (from, to) = (first.max(low), last.min(high));
-                    if from <= to {
-                        let cut = expected.clamp(from, to);
-                        if best.is_none_or(|current| {
-                            (cut - expected).abs() < (current - expected).abs()
-                        }) {
-                            best = Some(cut);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        best
-    }
-
-    /// No protected column between `left` and `right`.
-    fn clean(&self, left: f64, right: f64) -> bool {
-        let left = left.max(0.0).floor() as usize;
-        let right = (right.ceil() as usize).min(self.width());
-        self.columns[left.min(right)..right]
-            .iter()
-            .all(|&count| count <= self.clean_limit)
-    }
-
-    fn occupied(&self, left: f64, right: f64) -> bool {
-        let left = left.max(0.0).round() as usize;
-        let right = (right.round() as usize).min(self.width());
-        if left >= right {
-            return false;
-        }
-        let ink = self.columns[left..right].iter().sum::<usize>();
-        let area = (right - left) * self.content.height();
-        let speck_budget = (16.0 * (self.dpi / SPLIT_ANALYSIS_DPI).powi(2)).round() as usize;
-        ink > speck_budget.max((area as f64 * 0.0002).round() as usize)
-    }
-
-    fn probe(&self, low: f64, high: f64, expected: f64) -> GutterProbe {
-        let width = self.width() as f64;
-        if let Some(x) = self.safe_cut(low, high, expected) {
-            let outer = width * LEAF_OUTER_STRIP_FRACTION;
-            let seam = width * LEAF_SEAM_ZONE_FRACTION;
-            let left_occupied = self.occupied(outer, x - seam);
-            let right_occupied = self.occupied(x + seam, width - outer);
-            // The inset occupancy finds page bodies; the half a suggestion
-            // discards goes whole, outer margin included, so a folio or a
-            // marginal note anywhere in it withholds the suggestion. Sparse
-            // ink never makes one either.
-            let unmarked = |from: f64, to: f64| {
-                let from = (from.max(0.0).floor() as usize).min(self.marked_columns.len());
-                let to = (to.ceil() as usize).clamp(from, self.marked_columns.len());
-                !self.marked_columns[from..to].contains(&true)
-            };
-            let side = match (left_occupied, right_occupied) {
-                (true, false) if unmarked(x, width) => Some(LeafSide::Left),
-                (false, true) if unmarked(0.0, x) => Some(LeafSide::Right),
-                _ => None,
-            };
-            return GutterProbe::Cut {
-                x,
-                left_occupied,
-                right_occupied,
-                keep_half: side.map(|side| KeepHalfSuggestion {
-                    side,
-                    cutter_ratio: x / width.max(1.0),
-                }),
-            };
-        }
-        let from = low.max(0.0).floor() as usize;
-        let to = (high.ceil() as usize).min(self.width());
-        let corridor = &self.columns[from.min(to)..to];
-        let inked = corridor
-            .iter()
-            .filter(|&&count| count > self.quiet_limit)
-            .count();
-        if !corridor.is_empty() && inked as f64 >= corridor.len() as f64 * CROSSING_COLUMN_SHARE {
-            GutterProbe::Crossing
-        } else {
-            GutterProbe::Blocked {
-                sparse_content: corridor.iter().any(|&count| count > self.clean_limit),
-            }
-        }
-    }
-}
-
 /// How a page abstaining on its own spread evidence resolves against a spread
 /// prior: a verified cut through the prior's corridor, a positive single page
 /// when protected content fills that corridor, or an honest fallback that
@@ -1928,23 +1847,7 @@ fn resolve_against_spread_prior(
     // A prior without a corridor never passed the cohort gate. It may still
     // back a cut between two page bodies close to its median, the observed
     // valley an older reconciliation accepted, but not a one-sided sheet.
-    let (low, high, expected) = prior.cutter_corridor.map_or_else(
-        || {
-            let tolerance = match prior.agreement_strength {
-                strength if strength >= 0.80 => 0.10,
-                strength if strength >= 0.45 => 0.06,
-                _ => 0.035,
-            };
-            (median - tolerance, median + tolerance, median)
-        },
-        |corridor| {
-            (
-                corridor.low_ratio,
-                corridor.high_ratio,
-                corridor.expected_ratio,
-            )
-        },
-    );
+    let (low, high, expected) = prior.repair_corridor(median);
     let (low, high) = (low.max(0.28) * width, high.min(0.72) * width);
     let conflict = |reason, safe_cut: Option<f64>| {
         prior.cutter_corridor.map(|corridor| CohortConflict {
@@ -3421,8 +3324,8 @@ fn smaller_side_empty_score(cleaned: &BinaryImage, cutter_x: f64, dpi: f64) -> f
 /// Score a populated narrow side as an offcut only when it contains several
 /// real components but substantially less ink than the retained side. This is
 /// deliberately complementary to [`smaller_side_empty_score`]: a second page
-/// with peer ink mass remains ineligible, while a clipped fragment carrying a
-/// short column or marginal text can still be discarded at a strong boundary.
+/// with peer ink mass remains ineligible. This proposes a boundary; the
+/// source-support check decides whether the narrow side can be discarded.
 fn smaller_side_sparse_score(cleaned: &BinaryImage, cutter_x: f64) -> f64 {
     let cutter = clamp_cutter(cleaned.width(), cutter_x);
     let boundary_band = (cleaned.width() as f64 * 0.008).round().max(2.0) as usize;

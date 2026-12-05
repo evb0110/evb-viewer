@@ -15,8 +15,12 @@ import {
     createScanCleanupDetectionSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {buildScanCleanupPlacementAnchorSummary, toScanCleanupInkSheet} from '@evb/scan-cleanup/core/placementAnchors';
-import {resolveScanCleanupDocumentInkAnchors, usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import {
+    buildScanCleanupPlacementAnchorSummary,
+    resolveScanCleanupDocumentPlacementAnchors,
+    toScanCleanupInkSheet,
+} from '@evb/scan-cleanup/core/placementAnchors';
+import {usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
 import {ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
 import {extractPdfMrcLayers, extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
@@ -638,10 +642,13 @@ export function buildScanCleanupCliDetectionRequestFields(
     // Documents whose results are all at hand place `ink` the way the app's
     // renderer does, from every sheet, so the CLI prints what a run prints.
     const placementAnchorsByPage: NonNullable<IRunScanCleanupPipelineRequest['placementAnchorsByPage']> = Object.fromEntries(
-        [...resolveScanCleanupDocumentInkAnchors(options, detection.results.map(toScanCleanupInkSheet))].map(([pageNumber, anchors]) => [
-            String(pageNumber),
-            anchors,
-        ]),
+        [
+            ...resolveScanCleanupDocumentPlacementAnchors(
+                options,
+                detection.results.map(toScanCleanupInkSheet),
+                detection.placementAnchorSummary,
+            ),
+        ].map(([pageNumber, anchors]) => [String(pageNumber), anchors]),
     );
     for (const result of detection.results) {
         const key = String(result.pageNumber);

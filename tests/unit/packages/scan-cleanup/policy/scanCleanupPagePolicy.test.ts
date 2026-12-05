@@ -1,3 +1,4 @@
+import {resolveScanCleanupDocumentPlacementAnchors} from '@evb/scan-cleanup/core/placementAnchors';
 import * as v from 'valibot';
 import {describe, expect, it} from 'vitest';
 import type {
@@ -20,7 +21,6 @@ import {
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     estimateScanCleanupOutputPages,
-    resolveScanCleanupDocumentInkAnchors,
     resolveScanCleanupPageLayout,
     resolveScanCleanupMarginsMm,
     resolveScanCleanupOutputPlacement,
@@ -55,6 +55,35 @@ describe('scan cleanup page overrides', () => {
 
         expect(createScanCleanupDetectionSignature(serializedOptions)).toBe(createScanCleanupDetectionSignature(options));
         expect(options.pageOverrides).toEqual({});
+    });
+
+    it('reuses detection for physical Ink edits and reading order, and rebuilds calibration for a per-half edit', () => {
+        const options: IScanCleanupOptions = {
+            preserveOriginalQuality: false,
+            layoutMode: 'auto',
+            outputMode: 'bw',
+            readingOrder: 'ltr',
+            thickness: 0,
+            crop: true,
+            matchPageSize: true,
+            pageAlignment: 'ink',
+            marginsMm: {leftMm: 8, rightMm: 2, topMm: 5, bottomMm: 4},
+            skipBlankPages: false,
+            pageOverrides: {},
+        };
+        const rtl = {...options, readingOrder: 'rtl' as const};
+        const edited = {
+            ...rtl,
+            pageOverrides: {'1': createScanCleanupPageOverride({placementOverrides: {right: 'top-right'}})},
+        };
+        expect(createScanCleanupDetectionSignature(rtl)).toBe(createScanCleanupDetectionSignature(options));
+        expect(createScanCleanupDetectionSignature(edited)).toBe(createScanCleanupDetectionSignature(options));
+        expect(createScanCleanupPlacementAnchorCalibrationSignature(rtl)).toBe(
+            createScanCleanupPlacementAnchorCalibrationSignature(options),
+        );
+        expect(createScanCleanupPlacementAnchorCalibrationSignature(edited)).not.toBe(
+            createScanCleanupPlacementAnchorCalibrationSignature(options),
+        );
     });
 
     it('identifies all-pages defaults even when no page has a sparse entry', () => {
@@ -582,7 +611,7 @@ describe('scan cleanup ink sheets', () => {
     ];
 
     it("lets only a sheet's ink halves choose its correction", () => {
-        const anchors = resolveScanCleanupDocumentInkAnchors(
+        const anchors = resolveScanCleanupDocumentPlacementAnchors(
             inkOptions({'1': createScanCleanupPageOverride({placementOverrides: {left: 'top-center'}})}),
             [
                 sheet(1, 'two-page-spread', {
@@ -598,7 +627,7 @@ describe('scan cleanup ink sheets', () => {
     it('keeps the wider side of an offcut whose evidence names no output', () => {
         // A blank or dewarped output carries no box, so the detector reports
         // none; native keeps the side of the cutter that is wider.
-        const anchors = resolveScanCleanupDocumentInkAnchors(
+        const anchors = resolveScanCleanupDocumentPlacementAnchors(
             inkOptions({
                 '1': createScanCleanupPageOverride({
                     manualContentBoxes: {
@@ -625,7 +654,7 @@ describe('scan cleanup ink sheets', () => {
     });
 
     it('places a manual box on a sheet the detector left without evidence', () => {
-        const anchors = resolveScanCleanupDocumentInkAnchors(
+        const anchors = resolveScanCleanupDocumentPlacementAnchors(
             inkOptions({
                 '1': createScanCleanupPageOverride({
                     layoutOverride: 'single',
@@ -646,7 +675,7 @@ describe('scan cleanup ink sheets', () => {
     it('does not place a half the layout no longer produces', () => {
         // The left box was drawn while the sheet was a spread; keeping the
         // right half leaves it with the page, but not among the outputs.
-        const anchors = resolveScanCleanupDocumentInkAnchors(
+        const anchors = resolveScanCleanupDocumentPlacementAnchors(
             inkOptions({
                 '1': createScanCleanupPageOverride({
                     layoutOverride: 'keep-right',

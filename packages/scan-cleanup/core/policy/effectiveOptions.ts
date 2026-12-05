@@ -4,6 +4,7 @@ import type {
     IScanCleanupOptions,
     IScanCleanupPagePlanEvidence,
     IScanCleanupPageOverride,
+    IScanCleanupSourceCleanupGeometry,
     TScanCleanupDespeckleLevel,
     TScanCleanupLayoutClassification,
     TScanCleanupLayoutByPage,
@@ -12,6 +13,7 @@ import type {
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import {scanCleanupLeafBoundariesEncloseSplit} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
 import {resolveScanCleanupMarginsMm, resolveScanCleanupPageLayout} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {normalizeScanCleanupUserUnit, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
@@ -93,8 +95,11 @@ function reusablePlanFromEvidence(evidence: IScanCleanupPagePlanEvidence) {
             output.textToneDiagnostics === undefined ? [] : [[half, output.textToneDiagnostics]],
         ),
     );
+    // The certified cut and owned acquisition marks replay with the plan,
+    // whether or not the crop is on: a render removes what the plan owned.
     return {
         ...(evidence.automaticSplit === undefined ? {} : {automaticSplit: evidence.automaticSplit}),
+        ...(evidence.sourceCleanupGeometry === undefined ? {} : {sourceCleanupGeometry: evidence.sourceCleanupGeometry}),
         ...(Object.keys(automaticContentBoxes).length === 0 ? {} : {automaticContentBoxes}),
         ...(Object.keys(automaticSkewDegrees).length === 0 ? {} : {automaticSkewDegrees}),
         ...(Object.keys(resolvedTextToneDiagnostics).length === 0 ? {} : {resolvedTextToneDiagnostics}),
@@ -127,6 +132,7 @@ export interface IResolveEffectiveScanCleanupOptionsInput {
     automaticSplit?: INativeScanCleanupOptionsV3['automaticSplit'];
     automaticContentBoxes?: INativeScanCleanupOptionsV3['automaticContentBoxes'];
     automaticSkewDegrees?: INativeScanCleanupOptionsV3['automaticSkewDegrees'];
+    sourceCleanupGeometry?: IScanCleanupSourceCleanupGeometry;
     placementAnchors?: INativeScanCleanupOptionsV3['placementAnchors'];
     qualityPath: TScanCleanupQualityPath;
     experimental?: IScanCleanupExperimentalOptions;
@@ -326,6 +332,30 @@ export function resolveScanCleanupCanvasPageDpi(
     }).dpi;
 }
 
+/**
+ * The page plan's source geometry a render may replay. Native admits it only
+ * under the rotation it was measured with and around the cut it certified.
+ * The plan was measured without manual crops, which protect authored print
+ * from ownership, so a manually cropped page re-certifies from canonical
+ * pixels with that protection instead of replaying the plan's verdict.
+ */
+function resolveReplayedSourceCleanupGeometry(
+    geometry: IScanCleanupSourceCleanupGeometry | undefined,
+    pageOverride: IScanCleanupPageOverride,
+    automaticSplit: INativeScanCleanupOptionsV3['automaticSplit'],
+) {
+    if (
+        geometry === undefined ||
+        geometry.rotationDegrees !== pageOverride.rotationDegrees ||
+        Object.keys(pageOverride.manualContentBoxes ?? {}).length > 0 ||
+        (automaticSplit != null && automaticSplit.rotationDegrees !== pageOverride.rotationDegrees) ||
+        !scanCleanupLeafBoundariesEncloseSplit(geometry, automaticSplit?.xNormalized)
+    ) {
+        return undefined;
+    }
+    return geometry;
+}
+
 function resolveScanCleanupDespeckleLevel(options: IScanCleanupOptions): TScanCleanupDespeckleLevel {
     const legacyEnabled = options.despeckle ?? true;
     return options.despeckleLevel ?? (legacyEnabled ? 'normal' : 'off');
@@ -348,6 +378,7 @@ export function resolveEffectiveScanCleanupOptions({
     automaticSplit,
     automaticContentBoxes,
     automaticSkewDegrees,
+    sourceCleanupGeometry,
     placementAnchors,
     qualityPath,
     experimental = DEFAULT_SCAN_CLEANUP_EXPERIMENTAL_OPTIONS,
@@ -380,6 +411,7 @@ export function resolveEffectiveScanCleanupOptions({
                     // plan. Re-running only the label at another DPI can select a
                     // different gutter and delete real page content.
                     'auto';
+    const replayedSourceGeometry = resolveReplayedSourceCleanupGeometry(sourceCleanupGeometry, pageOverride, automaticSplit);
     return {
         dpi,
         sourceDpi,
@@ -412,6 +444,7 @@ export function resolveEffectiveScanCleanupOptions({
         manualContentBoxes: pageOverride.manualContentBoxes ?? {},
         ...(automaticContentBoxes === undefined ? {} : {automaticContentBoxes}),
         ...(automaticSkewDegrees === undefined ? {} : {automaticSkewDegrees}),
+        ...(replayedSourceGeometry === undefined ? {} : {sourceCleanupGeometry: replayedSourceGeometry}),
         manualZones: pageOverride.manualZones ?? {
             picture: [],
             fill: [],

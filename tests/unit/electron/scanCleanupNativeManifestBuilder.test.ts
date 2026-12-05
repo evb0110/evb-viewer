@@ -1,3 +1,4 @@
+import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
 import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -249,6 +250,44 @@ describe('native scan-cleanup manifest builder', () => {
                 page,
             }),
         ).toEqual(preview.pages[0]?.options);
+    });
+
+    it('carries the certified raster plan and the complete Ink anchor into the render manifest', () => {
+        const sourceCleanupGeometry = scanCleanupSourceGeometry({
+            leafBoundaries: {leftEndXNormalized: 0.485, rightStartXNormalized: 0.505, certification: 'kept'},
+        });
+        const placementAnchors = {
+            left: {
+                yNormalized: 0.02,
+                x: {
+                    source: {xNormalized: 0.12, yNormalized: 0.3},
+                    targetOffsetPoints: -85,
+                    landmark: 'body-left' as const,
+                },
+            },
+        };
+        const automaticSplit = {xNormalized: 0.5, rotationDegrees: 0 as const};
+        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
+            operation: 'render',
+            renderMode: 'preview',
+            canvasScope: 'document',
+            qualityPath: 'raster',
+            options: {...options, pageAlignment: 'ink'},
+            pages: [
+                {
+                    pageNumber: 1,
+                    dpi: 150,
+                    inputPath: '/fixtures/input/page-1.png',
+                    pageMetadataPath: '/fixtures/output/page-1.json',
+                    observedLayout: 'two-page-spread',
+                    sourceCleanupGeometry,
+                    placementAnchors,
+                    automaticSplit,
+                    outputs: [{outputPath: '/fixtures/output/page-1.png', metadataPath: '/fixtures/output/page-1-output.json'}],
+                },
+            ],
+        });
+        expect(manifest.pages[0]?.options).toMatchObject({sourceCleanupGeometry, placementAnchors, automaticSplit});
     });
 
     it('carries the admitted raster cap into automatic native page budgets', () => {

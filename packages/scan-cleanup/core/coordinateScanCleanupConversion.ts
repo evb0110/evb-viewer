@@ -495,6 +495,7 @@ export function buildScanCleanupConversionProvenanceStamp(input: {
                 nativeOptions,
                 options,
                 qualityPath,
+                resolvedSourceCleanupGeometry: pageMetadataBySource.get(sourcePage)?.sourceCleanupGeometry,
             }),
         };
     });

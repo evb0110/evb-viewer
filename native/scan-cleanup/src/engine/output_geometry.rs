@@ -110,6 +110,33 @@ pub(crate) struct GeometryOutput {
     pub(crate) optical_content_bounds_x: Option<(f64, f64)>,
     pub(crate) fold_side_near_paper_run: usize,
     pub(crate) outer_near_paper_edge_runs: NearPaperEdgeRuns,
+    /// A horizontal Ink anchor resolved onto this output's intrinsic raster.
+    pub(crate) ink_anchor_x: Option<IntrinsicInkAnchor>,
+}
+
+/// A print-frame landmark on an output's intrinsic raster and its physical
+/// offset from the usable canvas midpoint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IntrinsicInkAnchor {
+    pub(crate) intrinsic_x: f64,
+    pub(crate) target_offset_points: f64,
+}
+
+/// The horizontal anchor an Ink output places by, when its options carry one
+/// and the render projected its landmark.
+pub(crate) fn intrinsic_ink_anchor(
+    options: &CleanupOptions,
+    half: PageHalf,
+    landmark_intrinsic_x: Option<f64>,
+) -> Option<IntrinsicInkAnchor> {
+    if options.placement_for(half) != crate::PageAlignment::Ink {
+        return None;
+    }
+    let anchor = options.placement_anchor_for(half)?.x?;
+    Some(IntrinsicInkAnchor {
+        intrinsic_x: landmark_intrinsic_x?,
+        target_offset_points: anchor.target_offset_points,
+    })
 }
 
 struct GeometryOutputParts {
@@ -126,6 +153,7 @@ struct GeometryOutputParts {
     optical_content_bounds_x: Option<(f64, f64)>,
     fold_side_near_paper_run: usize,
     outer_near_paper_edge_runs: NearPaperEdgeRuns,
+    ink_anchor_x: Option<IntrinsicInkAnchor>,
 }
 
 impl GeometryOutput {
@@ -144,6 +172,7 @@ impl GeometryOutput {
             optical_content_bounds_x: parts.optical_content_bounds_x,
             fold_side_near_paper_run: parts.fold_side_near_paper_run,
             outer_near_paper_edge_runs: parts.outer_near_paper_edge_runs,
+            ink_anchor_x: parts.ink_anchor_x,
         }
     }
 }
@@ -1108,6 +1137,7 @@ pub(crate) fn plan_canvas_placement_with_shared_fit(
                 shared_overflow_fit: None,
                 fold_trim: FoldSideTrim::default(),
                 outer_near_paper_runs: NearPaperEdgeRuns::default(),
+                ink_anchor_x: output.ink_anchor_x,
             },
             canvas,
         );
@@ -1149,6 +1179,7 @@ pub(crate) fn plan_canvas_placement_with_shared_fit(
             shared_overflow_fit: shared_overflow_plan.map(|plan| plan.shared_fit),
             fold_trim: fold_trim.unwrap_or_default(),
             outer_near_paper_runs: placement_near_paper_edge_runs,
+            ink_anchor_x: output.ink_anchor_x,
         },
         canvas,
     );
@@ -1231,6 +1262,7 @@ pub(crate) fn plan_canvas_placement_for_with_optical_center_and_fit(
             shared_overflow_fit,
             fold_trim: FoldSideTrim::default(),
             outer_near_paper_runs: NearPaperEdgeRuns::default(),
+            ink_anchor_x: None,
         },
         canvas,
     )
@@ -1247,6 +1279,7 @@ pub(crate) struct CanvasPlacementRequest<'a> {
     pub(crate) shared_overflow_fit: Option<f64>,
     pub(crate) fold_trim: FoldSideTrim,
     pub(crate) outer_near_paper_runs: NearPaperEdgeRuns,
+    pub(crate) ink_anchor_x: Option<IntrinsicInkAnchor>,
 }
 
 pub(crate) fn plan_canvas_placement(
@@ -1265,6 +1298,7 @@ pub(crate) fn plan_canvas_placement(
         shared_overflow_fit,
         fold_trim,
         outer_near_paper_runs,
+        ink_anchor_x,
     } = request;
     let effective_width = fold_trim.effective_width(width);
     let CanvasFit {
@@ -1333,8 +1367,11 @@ pub(crate) fn plan_canvas_placement(
     let ink_anchor = matches!(alignment, crate::PageAlignment::Ink)
         .then(|| options.placement_anchor_for(half))
         .flatten();
-    if let Some(anchor) = ink_anchor {
-        aligned_y = ((anchor.y_normalized * inner_height as f64).round().max(0.0) as usize)
+    // Only a vertical anchor aligns this leaf's ink; a horizontal-only leaf
+    // keeps the deferred spread-top behaviour.
+    let ink_anchor = ink_anchor.and_then(|anchor| anchor.y_normalized);
+    if let Some(y_normalized) = ink_anchor {
+        aligned_y = ((y_normalized * inner_height as f64).round().max(0.0) as usize)
             .min(inner_height.saturating_sub(content_height));
     }
     let target_center = margin_left as f64 + inner_width as f64 / 2.0;
@@ -1360,26 +1397,53 @@ pub(crate) fn plan_canvas_placement(
                     | crate::PageAlignment::Ink
             )
     });
-    if let Some((optical_left, optical_right)) = centering_bounds {
-        let scale = content_width as f64 / width.max(1) as f64;
-        let optical_center_x = (optical_left + optical_right) * 0.5;
-        let scaled_optical_center = optical_center_x * scale;
+    let scale = content_width as f64 / width.max(1) as f64;
+    let usable = (
+        margin_left as f64,
+        canvas.width_px as f64 - margin_right as f64,
+    );
+    // A print-frame landmark owns the horizontal origin when it fits: its
+    // retained content, less proven paper, stays inside the margins. The
+    // optical centre is the fallback and never runs again after it.
+    let anchored_left = ink_anchor_x
+        .filter(|_| matches!(alignment, crate::PageAlignment::Ink))
+        .and_then(|anchor| {
+            let offset = anchor.target_offset_points * canvas.width_px as f64
+                / canvas.width_points.max(f64::EPSILON);
+            crate::engine::ink_placement::HorizontalAnchor {
+                target: crate::engine::ink_placement::frame_target(usable, offset),
+                scale,
+                anchor: anchor.intrinsic_x,
+                retained: (
+                    fold_trim.left.max(outer_near_paper_runs.left) as f64,
+                    width.saturating_sub(fold_trim.right.max(outer_near_paper_runs.right)) as f64,
+                ),
+                limits: usable,
+            }
+            .origin_on_grid()
+        });
+    if let Some(origin) = anchored_left {
+        effective_left = origin;
+    } else if let Some((optical_left, optical_right)) = centering_bounds {
         // Constrain the optical box to the requested margins. A retained
         // white raster tail may overhang the canvas, but the optical box may
         // not; an impossible box is reported and keeps the ordinary raster
         // alignment instead of inventing a placement that destroys a leaf.
-        let minimum_left = (margin_left as f64 - optical_left * scale).ceil();
-        let maximum_left =
-            (canvas.width_px as f64 - margin_right as f64 - optical_right * scale).floor();
-        let desired_left = (target_center - scaled_optical_center).round() as isize;
-        if maximum_left >= minimum_left && maximum_left >= 0.0 {
-            let minimum_left = minimum_left as isize;
-            let maximum_left = maximum_left as isize;
-            let candidate = desired_left.clamp(minimum_left, maximum_left);
-            optical_content_centered = candidate != effective_left;
-            effective_left = candidate;
-        } else {
-            optical_content_fit_failed = true;
+        let optical = crate::engine::ink_placement::HorizontalAnchor {
+            target: target_center,
+            scale,
+            anchor: (optical_left + optical_right) * 0.5,
+            retained: (optical_left, optical_right),
+            limits: usable,
+        }
+        .origin_on_grid()
+        .filter(|_| usable.1 - optical_right * scale >= 0.0);
+        match optical {
+            Some(candidate) => {
+                optical_content_centered = candidate != effective_left;
+                effective_left = candidate;
+            }
+            None => optical_content_fit_failed = true,
         }
     }
     // Preserve a signed optical origin only when every overhung column is
@@ -1991,6 +2055,11 @@ pub(crate) fn geometry_output_from_cleanup_result(
         optical_content_bounds_x: optical_content_bounds_x_for_output(output),
         fold_side_near_paper_run,
         outer_near_paper_edge_runs,
+        ink_anchor_x: intrinsic_ink_anchor(
+            options,
+            output.metadata.half,
+            output.metadata.ink_landmark_intrinsic_x,
+        ),
     })
 }
 

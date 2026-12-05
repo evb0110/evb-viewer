@@ -2,7 +2,8 @@ use super::{
     CleanupOptions, DerivedRasterError, DespeckleLevel, ManualContentBoxes, ManualZones, MarginsMm,
     NormalizedRect, NormalizedSplit, NormalizedZonePoint, NormalizedZonePolygon,
     OrthogonalRotation, OutputMode, PageAlignment, PictureZoneLayer, PlacementAnchor,
-    PlacementAnchors, PlacementOverrides, SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON,
+    PlacementAnchorX, PlacementAnchors, PlacementOverrides, PrintLandmarkKind, SheetPoint,
+    SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON,
 };
 use crate::domain::geometry::PageHalf;
 use scan_primitives::Rect;
@@ -253,7 +254,7 @@ fn ink_alignment_and_placement_anchors_round_trip_and_stay_additive() {
     assert_eq!(options.placement_for(PageHalf::Left), PageAlignment::Ink);
     assert_eq!(
         options.placement_anchor_for(PageHalf::Left),
-        Some(PlacementAnchor { y_normalized: 0.13 })
+        Some(PlacementAnchor::vertical(0.13))
     );
     assert_eq!(options.placement_anchor_for(PageHalf::Full), None);
 
@@ -275,7 +276,7 @@ fn placement_anchors_reject_unbounded_non_finite_and_unknown_geometry() {
         let error = CleanupOptions {
             page_alignment: PageAlignment::Ink,
             placement_anchors: PlacementAnchors {
-                right: Some(PlacementAnchor { y_normalized }),
+                right: Some(PlacementAnchor::vertical(y_normalized)),
                 ..PlacementAnchors::default()
             },
             ..CleanupOptions::default()
@@ -290,7 +291,7 @@ fn placement_anchors_reject_unbounded_non_finite_and_unknown_geometry() {
     for y_normalized in [1.0 + 1e-12, -1e-12] {
         CleanupOptions {
             placement_anchors: PlacementAnchors {
-                full: Some(PlacementAnchor { y_normalized }),
+                full: Some(PlacementAnchor::vertical(y_normalized)),
                 ..PlacementAnchors::default()
             },
             ..CleanupOptions::default()
@@ -300,9 +301,7 @@ fn placement_anchors_reject_unbounded_non_finite_and_unknown_geometry() {
     }
     let error = CleanupOptions {
         placement_anchors: PlacementAnchors {
-            full: Some(PlacementAnchor {
-                y_normalized: 1.0 + 1e-6,
-            }),
+            full: Some(PlacementAnchor::vertical(1.0 + 1e-6)),
             ..PlacementAnchors::default()
         },
         ..CleanupOptions::default()
@@ -311,7 +310,7 @@ fn placement_anchors_reject_unbounded_non_finite_and_unknown_geometry() {
     .unwrap_err();
     assert!(error.contains("full placement anchor"), "{error}");
 
-    // The horizontal axis is not part of the contract: ink is centred there.
+    // A horizontal anchor is a named landmark object, never a bare ratio.
     assert!(serde_json::from_str::<CleanupOptions>(
         r#"{"placementAnchors":{"full":{"xNormalized":0.5,"yNormalized":0.5}}}"#,
     )
@@ -679,4 +678,117 @@ fn manifest_shaping_fields_are_required_when_options_are_deserialized() {
             "missing {field} was accepted",
         );
     }
+}
+
+fn horizontal_anchor(x_normalized: f64, offset: f64) -> PlacementAnchor {
+    PlacementAnchor {
+        y_normalized: None,
+        x: Some(PlacementAnchorX {
+            source: SheetPoint {
+                x_normalized,
+                y_normalized: 0.4,
+            },
+            target_offset_points: offset,
+            landmark: PrintLandmarkKind::BodyRight,
+        }),
+    }
+}
+
+fn with_full_anchor(anchor: PlacementAnchor) -> CleanupOptions {
+    CleanupOptions {
+        page_alignment: PageAlignment::Ink,
+        placement_anchors: PlacementAnchors {
+            full: Some(anchor),
+            ..PlacementAnchors::default()
+        },
+        ..CleanupOptions::default()
+    }
+}
+
+#[test]
+fn horizontal_anchors_travel_alone_or_beside_a_vertical_one() {
+    with_full_anchor(horizontal_anchor(0.7, -36.5))
+        .validate()
+        .unwrap();
+    with_full_anchor(PlacementAnchor {
+        y_normalized: Some(0.06),
+        ..horizontal_anchor(0.7, 12.0)
+    })
+    .validate()
+    .unwrap();
+    for (x_normalized, offset) in [
+        (1.2, 0.0),
+        (f64::NAN, 0.0),
+        (0.5, f64::INFINITY),
+        (0.5, 20_000.0),
+    ] {
+        let error = with_full_anchor(horizontal_anchor(x_normalized, offset))
+            .validate()
+            .unwrap_err();
+        assert!(error.contains("horizontal placement anchor"), "{error}");
+    }
+    let error = with_full_anchor(PlacementAnchor {
+        y_normalized: None,
+        x: None,
+    })
+    .validate()
+    .unwrap_err();
+    assert!(error.contains("needs an x or y axis"), "{error}");
+}
+
+#[test]
+fn version_one_vertical_anchors_still_decode_and_encode_unchanged() {
+    let v1: PlacementAnchor = serde_json::from_str(r#"{"yNormalized":0.25}"#).unwrap();
+    assert_eq!(v1, PlacementAnchor::vertical(0.25));
+    assert_eq!(
+        serde_json::to_string(&v1).unwrap(),
+        r#"{"yNormalized":0.25}"#
+    );
+    let both: PlacementAnchor = serde_json::from_str(
+        r#"{"yNormalized":0.1,"x":{"source":{"xNormalized":0.2,"yNormalized":0.3},"targetOffsetPoints":-12.5,"landmark":"head-center"}}"#,
+    )
+    .unwrap();
+    assert_eq!(both.x.unwrap().landmark, PrintLandmarkKind::HeadCenter);
+    assert!(serde_json::from_str::<PlacementAnchor>(
+        r#"{"x":{"source":{"xNormalized":0.2,"yNormalized":0.3},"targetOffsetPoints":1,"landmark":"center"}}"#,
+    )
+    .is_err());
+}
+
+#[test]
+fn source_cleanup_geometry_is_validated_with_its_page_options() {
+    use crate::domain::source_geometry::{
+        CertifiedLeafBoundaries, CutterCertification, SourceCleanupGeometry,
+        SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+    };
+    let geometry = SourceCleanupGeometry {
+        schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+        rotation_degrees: OrthogonalRotation::None,
+        grid_width_px: 1759,
+        grid_height_px: 1246,
+        leaf_boundaries: Some(CertifiedLeafBoundaries {
+            left_end_x_normalized: 0.49,
+            right_start_x_normalized: 0.51,
+            certification: CutterCertification::Kept,
+        }),
+        vertical_ownership: Vec::new(),
+    };
+    let mut options = CleanupOptions {
+        source_cleanup_geometry: Some(geometry.clone()),
+        ..CleanupOptions::default()
+    };
+    let error = options.validate().unwrap_err();
+    assert!(error.contains("automatic split"), "{error}");
+    options.automatic_split = Some(NormalizedSplit {
+        x: 0.5,
+        rotation: OrthogonalRotation::None,
+    });
+    options.validate().unwrap();
+    options.rotation = OrthogonalRotation::Clockwise90;
+    options.automatic_split = Some(NormalizedSplit {
+        x: 0.5,
+        rotation: OrthogonalRotation::Clockwise90,
+    });
+    let error = options.validate().unwrap_err();
+    assert!(error.contains("another rotation"), "{error}");
 }

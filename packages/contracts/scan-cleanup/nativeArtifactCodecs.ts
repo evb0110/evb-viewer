@@ -31,6 +31,10 @@ import {
     type INativeScanCleanupPageMetadataV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {AnalysisJob, ReconciliationCandidate} from '@contracts/scan-cleanup/nativeWire.generated';
+import {
+    SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA,
+    SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA,
+} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
 
 const MAX_PAGE_OUTPUTS = 2;
 const MAX_WARNINGS = 256;
@@ -274,6 +278,7 @@ const analysisOutputSchema = v.looseObject({
     inputWidthPx: positiveInteger,
     inputHeightPx: positiveInteger,
     pdfPlacement: v.optional(losslessPlacementSchema),
+    printLandmarks: v.optional(SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA),
 });
 const splitDiagnosticsArtifactSchema = v.pipe(
     v.unknown(),
@@ -335,6 +340,7 @@ const pageMetadataShapeSchema = v.looseObject({
     firstPassConfidence: v.optional(unit),
     cohortConflict: v.optional(SCAN_CLEANUP_COHORT_CONFLICT_SCHEMA),
     suggestedKeepHalf: v.optional(SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA),
+    sourceCleanupGeometry: v.optional(SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA),
 });
 const pageMetadataTypedSchema = v.pipe(
     pageMetadataShapeSchema,
@@ -407,6 +413,7 @@ const outputMetadataShapeSchema = v.looseObject({
     matchedCanvasIntrinsicOverflowTopPx: v.optional(nonNegativeInteger),
     foldClipLeftPx: v.optional(v.message(nonNegativeInteger, 'foldClipLeftPx must be a safe integer >= 0')),
     foldClipRightPx: v.optional(v.message(nonNegativeInteger, 'foldClipRightPx must be a safe integer >= 0')),
+    inkLandmarkIntrinsicXPx: v.optional(finite),
     pdfImagePlacement: v.optional(pdfImagePlacementSchema),
     sourcePdfPlacement: v.optional(losslessPlacementSchema),
     outputMode: v.optional(v.picklist(SCAN_CLEANUP_OUTPUT_MODES)),
@@ -419,6 +426,7 @@ const outputMetadataShapeSchema = v.looseObject({
     trustedSelectionApplied: v.optional(v.boolean()),
     illuminationNormalized: v.optional(v.boolean()),
     textToneDiagnostics: v.optional(textToneSchema),
+    sourceCleanupGeometry: v.optional(SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA),
     binarizationMode: v.optional(v.nullable(v.picklist(SCAN_CLEANUP_BINARIZATION_METHODS))),
     binarizationDiagnostics: v.optional(v.nullable(binarizationDiagnosticsSchema)),
     inkConsistencyDiagnostics: v.optional(inkConsistencySchema),

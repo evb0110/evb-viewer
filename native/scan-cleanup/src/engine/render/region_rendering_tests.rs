@@ -83,6 +83,7 @@ fn blank_single_region_has_pinned_raster_and_blankness() {
         calibration: PageCalibration::estimate(&source, options.dpi, CalibrationConfig::default()),
         color_source: None,
         acquisition_edge_mask: None,
+        source_ownership_mask: None,
         analysis_picture_mask: None,
         faint_stroke_masks: [None, None],
         faint_core: None,
@@ -143,6 +144,7 @@ fn mixed_region_processes_an_explicit_empty_picture_mask() {
         calibration: PageCalibration::estimate(&source, options.dpi, CalibrationConfig::default()),
         color_source: None,
         acquisition_edge_mask: None,
+        source_ownership_mask: None,
         analysis_picture_mask: None,
         faint_stroke_masks: [None, None],
         faint_core: None,
@@ -340,6 +342,7 @@ fn ocr_polarity_only_bw_preserves_source_pixels_independent_of_normalized_plane(
         calibration: PageCalibration::estimate(&source, options.dpi, CalibrationConfig::default()),
         color_source: None,
         acquisition_edge_mask: None,
+        source_ownership_mask: None,
         analysis_picture_mask: None,
         faint_stroke_masks: [None, None],
         faint_core: None,
@@ -534,6 +537,7 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
         Rect::new(0.0, 0.0, 8.0, 8.0),
     );
     let output = process_mixed_output(MixedProcessingInput {
+        rendered_source_ownership: None,
         rendered_gray: source.clone(),
         rendered_source_gray: source.clone(),
         rendered_color: &None,
@@ -605,6 +609,7 @@ fn mixed_stage_accepts_absent_picture_mask_as_picture_free_output() {
         Rect::new(0.0, 0.0, 8.0, 8.0),
     );
     let output = process_mixed_output(MixedProcessingInput {
+        rendered_source_ownership: None,
         rendered_gray: source.clone(),
         rendered_source_gray: source.clone(),
         rendered_color: &None,

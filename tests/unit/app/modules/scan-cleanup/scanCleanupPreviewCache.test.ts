@@ -135,6 +135,35 @@ function result(raw: Uint8Array, outputs: Uint8Array[]): IScanCleanupPreviewResu
 }
 
 describe('scan cleanup renderer preview cache', () => {
+    it('keys the preview by X even when its Y, crops and matched canvas are unchanged', () => {
+        const key = (targetOffsetPoints: number) =>
+            createScanCleanupPreviewCacheKey(
+                1,
+                {...previewOptions, pageAlignment: 'ink'},
+                SOURCE_PATH,
+                'revision',
+                null,
+                'canvas',
+                '',
+                'bw',
+                null,
+                'two-page-spread',
+                null,
+                true,
+                {
+                    left: {
+                        yNormalized: 0.02,
+                        x: {
+                            source: {xNormalized: 0.17, yNormalized: 0.3},
+                            landmark: 'body-left',
+                            targetOffsetPoints,
+                        },
+                    },
+                },
+            );
+        expect(key(-70)).not.toBe(key(-65));
+    });
+
     it('keeps high-detail pans distinct and canonicalizes half-key insertion order', () => {
         const firstPan = {
             xNormalized: 0.1,
