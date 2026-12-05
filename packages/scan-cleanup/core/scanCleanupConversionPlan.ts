@@ -6,7 +6,6 @@
  */
 import type {
     IScanCleanupDetectionResult,
-    IScanCleanupPlacementAnchorSummary,
     IScanCleanupPreviewRequest,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -14,8 +13,8 @@ import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/ele
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
-import {collectScanCleanupSheetInkTops, usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {resolveScanCleanupSheetAnchorsFromSummary} from '@evb/scan-cleanup/core/placementAnchors';
+import {usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import {resolveScanCleanupSheetPlacementAnchors} from '@evb/scan-cleanup/core/placementAnchors';
 import {
     buildScanCleanupPdfPageGeometry,
     detectPageRasterFromPageSize,
@@ -143,31 +142,25 @@ function resolveBatchPlacementAnchors(
     baseRequest: IRunScanCleanupPipelineRequest,
     results: ReadonlyMap<number, IScanCleanupDetectionResult>,
     pageNumbers: readonly number[],
-    summary: IScanCleanupPlacementAnchorSummary | undefined,
 ) {
+    const summary = baseRequest.placementAnchorSummary;
     const anchorsByPage: NonNullable<IRunScanCleanupPipelineRequest['placementAnchorsByPage']> = {};
     for (const pageNumber of pageNumbers) {
         const key = String(pageNumber);
         const result = results.get(pageNumber);
         const evidence = result?.pagePlanEvidence ?? baseRequest.pagePlanEvidenceByPage?.[key];
-        // The sheet's correction is chosen from all of its `ink` halves, so an
-        // explicit anchor for one half still lets that half vote for the other.
+        // The whole sheet's X and Y are resolved before any batch boundary: its
+        // correction is chosen from all of its `ink` halves, so an explicit
+        // anchor for one half still lets that half vote for the other.
         const resolved = {
             ...(summary === undefined
                 ? {}
-                : resolveScanCleanupSheetAnchorsFromSummary(
-                      summary,
-                      collectScanCleanupSheetInkTops(
-                          baseRequest.options,
-                          {
-                              pageNumber,
-                              layoutClassification: result?.classification ?? evidence?.layoutClassification,
-                              evidence,
-                              metadata: result?.sourcePageMetadata ?? baseRequest.sourcePageMetadataByPage?.[key],
-                          },
-                          summary.referenceHeightPoints,
-                      ),
-                  )),
+                : resolveScanCleanupSheetPlacementAnchors(summary, baseRequest.options, {
+                      pageNumber,
+                      layoutClassification: result?.classification ?? evidence?.layoutClassification,
+                      evidence,
+                      metadata: result?.sourcePageMetadata ?? baseRequest.sourcePageMetadataByPage?.[key],
+                  })),
             ...baseRequest.placementAnchorsByPage?.[key],
         };
         if (Object.keys(resolved).length > 0) {
@@ -312,7 +305,7 @@ export function buildBoundedDetectionRequestFields(
         layoutByPage,
         outputModeRecommendations,
         pagePlanEvidenceByPage,
-        placementAnchorsByPage: resolveBatchPlacementAnchors(baseRequest, resultByPage, pageNumbers, baseRequest.placementAnchorSummary),
+        placementAnchorsByPage: resolveBatchPlacementAnchors(baseRequest, resultByPage, pageNumbers),
         softAlphaForegroundRecommendations,
         sourcePageMetadataByPage,
     };

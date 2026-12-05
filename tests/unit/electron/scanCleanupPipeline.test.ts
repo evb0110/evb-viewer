@@ -1,3 +1,4 @@
+import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
 import {mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile} from 'fs/promises';
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
@@ -4016,7 +4017,7 @@ describe('scan cleanup pipeline', () => {
         expect(combineManifest).not.toContain('layered-jpeg');
     });
 
-    it('falls back to the original source page when mixed-layer dimensions mismatch without a composite', async () => {
+    it.each([false, true])('admits the mixed-layer source fallback only without an owned mark (owned: %s)', async (owned) => {
         const fixture = await setup();
         let combineManifest = '';
         const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn(async (_binary, manifestPath) => {
@@ -4037,6 +4038,7 @@ describe('scan cleanup pipeline', () => {
                     excluded: false,
                     blankOutputsSkipped: 0,
                     outputCount: 1,
+                    ...(owned ? {sourceCleanupGeometry: scanCleanupSourceGeometry()} : {}),
                 }),
             );
             const output = page.outputs[0]!;
@@ -4078,7 +4080,7 @@ describe('scan cleanup pipeline', () => {
         });
         const log = vi.fn();
 
-        const summary = await runScanCleanupPipeline(
+        const run = runScanCleanupPipeline(
             {
                 sourcePdfPath: fixture.sourcePdfPath,
                 outputPdfPath: fixture.outputPdfPath,
@@ -4107,6 +4109,12 @@ describe('scan cleanup pipeline', () => {
             pipelineDependencies,
         );
 
+        if (owned) {
+            await expect(run).rejects.toThrow('non-MRC composite fallback after invalid mixed layers');
+            expect(retainedSourceInAssembly).toBe(false);
+            return;
+        }
+        const summary = await run;
         expect(summary.warnings).toEqual(expect.arrayContaining([expect.stringContaining('using the original source page')]));
         expect(combineManifest).toContain('mixed-layer-fallback-1-0.ppm');
         expect(retainedSourceInAssembly).toBe(true);

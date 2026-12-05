@@ -92,6 +92,7 @@ fn compose_mixed(
         picture_mask,
         chroma_picture_mask,
         removed_edge_bands,
+        source_ownership: None,
         text_mask,
         text_vicinity_mask,
         dpi,

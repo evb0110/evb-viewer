@@ -10,6 +10,7 @@ pub mod analyze;
 pub mod batch_reconciliation;
 pub mod document_analysis;
 pub mod edge_band;
+pub(crate) mod ink_placement;
 pub mod lossless_placement;
 pub mod output_geometry;
 pub mod page_statistics;

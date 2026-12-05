@@ -305,6 +305,7 @@ export type IScanCleanupPagePlanEvidence = v.InferOutput<typeof SCAN_CLEANUP_PAG
  */
 export type IScanCleanupPlacementAnchorSummary = v.InferOutput<typeof SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA>;
 export type IScanCleanupPlacementAnchorSummaryCluster = IScanCleanupPlacementAnchorSummary['clusters'][number];
+export type IScanCleanupPrintFrame = NonNullable<IScanCleanupPlacementAnchorSummary['printFrames']>[number];
 export type IScanCleanupPlacementAnchorSummaryIdentity = IScanCleanupPlacementAnchorSummary['identity'];
 export type IScanCleanupPlacementAnchorCalibrationRequest = v.InferOutput<typeof SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_REQUEST_SCHEMA>;
 

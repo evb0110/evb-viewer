@@ -102,6 +102,8 @@ mod paper_cleanup;
 mod region_preparation;
 #[path = "render/region_rendering.rs"]
 mod region_rendering;
+#[path = "render/source_cleanup.rs"]
+mod source_cleanup;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -362,6 +364,16 @@ pub struct CleanupMetadata {
     pub fold_clip_right: usize,
     /// Physical PDF rectangle for a source-grid continuous-tone raster. When
     /// absent, assemblers retain the legacy behavior of covering the MediaBox.
+    /// The horizontal Ink landmark projected through this output's render
+    /// plan, in intrinsic raster pixels. Present only with a horizontal
+    /// anchor whose source point lands on this output.
+    #[serde(
+        default,
+        rename = "inkLandmarkIntrinsicXPx",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(optional))]
+    pub ink_landmark_intrinsic_x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_image_placement: Option<PdfImagePlacement>,
     /// How the compact source page is placed when it is kept instead of this
@@ -463,6 +475,10 @@ pub struct CleanupMetadata {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub warning_events: Vec<CleanupWarningEvent>,
+    // Upright source ownership retained by the base render for detail tiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
 }
 
 fn is_zero_usize(value: &usize) -> bool {
@@ -589,6 +605,7 @@ pub struct PageCleanupResult {
     pub excluded: bool,
     pub rotation: OrthogonalRotation,
     pub output_mode_recommendation: Option<OutputModeRecommendation>,
+    pub source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
 }
 
 pub(crate) struct DetailRenderSources<'a> {
@@ -1045,6 +1062,11 @@ pub struct AnalysisOutputMetadata {
     /// lossless route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_placement: Option<crate::engine::lossless_placement::LosslessPlacement>,
+    /// Print-frame landmarks measured after acquisition ownership, on the
+    /// entire upright source sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub print_landmarks: Option<crate::print_landmarks::PrintLandmarks>,
 }
 
 mod pixel_rect_serde {
@@ -1152,6 +1174,9 @@ pub struct PageAnalysisResult {
     pub whitespace_score: f64,
     pub text_axis: Option<TextAxisHint>,
     pub output_mode_recommendation: Option<OutputModeRecommendation>,
+    /// Owned vertical acquisition marks and the certified cut's leaf
+    /// boundaries, measured once on the canonical analysis plane.
+    pub source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
 }
 
 #[derive(Debug)]
@@ -1208,6 +1233,7 @@ struct PreparedPage<'a> {
     calibration: PageCalibration,
     rotated_color: Option<RgbImage>,
     acquisition_edge_mask: Option<Arc<BinaryImage>>,
+    source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
     content_picture_mask: Option<Arc<BinaryImage>>,
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
     faint_core: Option<Arc<BinaryImage>>,
@@ -1243,6 +1269,7 @@ struct PreparedAnalysis {
     whitespace_score: f64,
     text_axis: Option<TextAxisHint>,
     acquisition_edge_mask: Option<Arc<BinaryImage>>,
+    source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
     content_picture_mask: Option<Arc<BinaryImage>>,
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
     faint_core: Option<Arc<BinaryImage>>,
@@ -1285,6 +1312,8 @@ struct AnalysisArtifact {
     text_mask: Option<Arc<BinaryImage>>,
     text_vicinity_mask: Option<Arc<BinaryImage>>,
     acquisition_edge_mask: Option<Arc<BinaryImage>>,
+    /// Compact source ownership for replay on the render and detail grids.
+    source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
     content_picture_mask: Option<Arc<BinaryImage>>,
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
     faint_core: Option<Arc<BinaryImage>>,
@@ -1680,7 +1709,7 @@ fn classify_page_with_document_prior_impl(
             create_mixed_composite: false,
             recommend_output_mode: true,
             analyze_layout: true,
-            encode_faint_stroke_masks: false,
+            retain_detail_evidence: false,
             enlarge_bilevel: false,
             cancellation: None,
         },
@@ -1828,11 +1857,9 @@ struct PageRenderPolicy<'a> {
     /// binarization without paying for them. Only legal when the layout is
     /// already resolved to a single region.
     analyze_layout: bool,
-    /// Whether to PNG-encode the faint-stroke masks into output metadata.
-    /// Preview renders keep them so detail zoom tiles can replay the same
-    /// classification; final renders omit them because no downstream consumer
-    /// reads them.
-    encode_faint_stroke_masks: bool,
+    /// Preview metadata carries the faint-stroke masks and vertical ownership
+    /// so the detail renderer can reuse both decisions.
+    retain_detail_evidence: bool,
     /// Whether a low-DPI continuous-tone B&W leaf may threshold on an
     /// enlarged grid. A detail tile replays its base page's lattice instead.
     enlarge_bilevel: bool,
@@ -1845,7 +1872,7 @@ impl PageRenderPolicy<'static> {
         create_mixed_composite: true,
         recommend_output_mode: true,
         analyze_layout: true,
-        encode_faint_stroke_masks: true,
+        retain_detail_evidence: true,
         enlarge_bilevel: true,
         cancellation: None,
     };
@@ -1855,7 +1882,7 @@ impl PageRenderPolicy<'static> {
         create_mixed_composite: true,
         recommend_output_mode: false,
         analyze_layout: false,
-        encode_faint_stroke_masks: false,
+        retain_detail_evidence: false,
         enlarge_bilevel: false,
         cancellation: None,
     };
@@ -1868,7 +1895,7 @@ impl<'a> PageRenderPolicy<'a> {
             create_mixed_composite: self.create_mixed_composite,
             recommend_output_mode: self.recommend_output_mode,
             analyze_layout: self.analyze_layout,
-            encode_faint_stroke_masks: self.encode_faint_stroke_masks,
+            retain_detail_evidence: self.retain_detail_evidence,
             enlarge_bilevel: self.enlarge_bilevel,
             cancellation: Some(cancellation),
         }
@@ -2024,7 +2051,7 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
     cache: &PageCache,
     create_mixed_layers: bool,
     recommend_output_mode: bool,
-    encode_faint_stroke_masks: bool,
+    retain_detail_evidence: bool,
     timings: &mut PageStageTimings,
     is_canceled: &AtomicBool,
 ) -> Result<PageCleanupResult, AnalysisError> {
@@ -2047,7 +2074,7 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
             create_mixed_composite: !create_mixed_layers,
             recommend_output_mode,
             analyze_layout: true,
-            encode_faint_stroke_masks,
+            retain_detail_evidence,
             enlarge_bilevel: true,
             cancellation: Some(is_canceled),
         },
@@ -2365,6 +2392,7 @@ fn prepare_page<'a>(
         calibration,
         canonical_routing_dpi,
         acquisition_edge_mask: analysis_acquisition_edge_mask,
+        source_cleanup_geometry,
         content_picture_mask: analysis_content_picture_mask,
         faint_stroke_masks,
         faint_core,
@@ -2450,6 +2478,7 @@ fn prepare_page<'a>(
         calibration,
         rotated_color,
         acquisition_edge_mask: analysis_acquisition_edge_mask,
+        source_cleanup_geometry,
         content_picture_mask: analysis_content_picture_mask,
         faint_stroke_masks,
         faint_core,

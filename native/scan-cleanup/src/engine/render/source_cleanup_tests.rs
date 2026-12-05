@@ -1,0 +1,457 @@
+use crate::domain::source_geometry::{
+    encode_ribbon, quantize_left, quantize_right, quantize_row, CertifiedLeafBoundaries,
+    CutterCertification, Knot, SourceCleanupGeometry, SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+};
+use crate::engine::render::{analyze_page, clean_page, CleanupRaster, PageHalf};
+use crate::split::LayoutClassification;
+use crate::{CleanupOptions, LayoutMode, NormalizedSplit, OrthogonalRotation, OutputMode};
+use scan_primitives::GrayImage;
+
+const WIDTH: usize = 1400;
+const HEIGHT: usize = 900;
+const RAIL_X: usize = 699;
+
+/// A 150-DPI spread: two text blocks, a full-height binding rail between
+/// them with a head flare.
+fn spread() -> GrayImage {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize| {
+        for y in y0..y0 + height {
+            for x in x0..x0 + width {
+                image.set(x, y, 0);
+            }
+        }
+    };
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(120 + glyph * 11, y, 6, 11);
+            fill(840 + glyph * 11, y, 6, 11);
+        }
+    }
+    fill(RAIL_X, 0, 3, HEIGHT);
+    for y in 0..10 {
+        let spread = (10 - y) / 2;
+        fill(RAIL_X - spread, y, 3 + spread * 2, 1);
+    }
+    image
+}
+
+fn options(automatic: Option<f64>, manual: Option<f64>) -> CleanupOptions {
+    CleanupOptions {
+        dpi: 150.0,
+        layout: LayoutMode::Auto,
+        output_mode: OutputMode::Bw,
+        crop_content: true,
+        match_page_size: false,
+        automatic_split: automatic.map(|x| NormalizedSplit {
+            x: x / WIDTH as f64,
+            rotation: OrthogonalRotation::None,
+        }),
+        manual_split_x: manual.map(|x| NormalizedSplit {
+            x: x / WIDTH as f64,
+            rotation: OrthogonalRotation::None,
+        }),
+        ..CleanupOptions::default()
+    }
+}
+
+#[test]
+fn a_pinned_cut_through_an_owned_rail_is_kept_and_the_crop_excludes_the_rail() {
+    let result = analyze_page(&spread(), &options(Some(700.0), None)).unwrap();
+    assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+    assert_eq!(result.cutter_x, Some(700.0));
+    let geometry = result.source_cleanup_geometry.expect("measured geometry");
+    assert!(!geometry.vertical_ownership.is_empty(), "the rail is owned");
+    assert_eq!(
+        geometry.leaf_boundaries.map(|bounds| bounds.certification),
+        Some(CutterCertification::Kept)
+    );
+    let left = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Left)
+        .unwrap();
+    let content = left.content_box.unwrap();
+    assert!(
+        content.right() < RAIL_X as f64 - 20.0,
+        "the rail gave the crop its right edge: {content:?}"
+    );
+    assert!(
+        content.y > 50.0,
+        "the head flare gave the crop its top: {content:?}"
+    );
+}
+
+#[test]
+fn a_pinned_cut_through_glyph_starts_moves_to_certified_paper() {
+    let result = analyze_page(&spread(), &options(Some(843.0), None)).unwrap();
+    let cutter = result.cutter_x.unwrap();
+    assert!(
+        cutter <= 840.0 - 6.0 && cutter >= RAIL_X as f64 + 3.0,
+        "cutter {cutter}"
+    );
+    let geometry = result.source_cleanup_geometry.unwrap();
+    assert_eq!(
+        geometry.leaf_boundaries.map(|bounds| bounds.certification),
+        Some(CutterCertification::Repaired)
+    );
+    // Every glyph of the right block stays on the right leaf.
+    let right = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!(right.source_region.x <= 840.0);
+}
+
+#[test]
+fn an_operator_cut_keeps_its_position_and_carries_no_certified_boundaries() {
+    let result = analyze_page(&spread(), &options(None, Some(843.0))).unwrap();
+    assert!((result.cutter_x.unwrap() - 843.0).abs() < 1e-6);
+    assert!(result
+        .source_cleanup_geometry
+        .unwrap()
+        .leaf_boundaries
+        .is_none());
+}
+
+#[test]
+fn sealed_boundaries_replay_without_remeasurement() {
+    let mut sealed = options(Some(700.0), None);
+    sealed.source_cleanup_geometry = Some(SourceCleanupGeometry {
+        schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+        rotation_degrees: OrthogonalRotation::None,
+        grid_width_px: WIDTH as u32,
+        grid_height_px: HEIGHT as u32,
+        leaf_boundaries: Some(CertifiedLeafBoundaries {
+            left_end_x_normalized: 686.0 / WIDTH as f64,
+            right_start_x_normalized: 714.0 / WIDTH as f64,
+            certification: CutterCertification::Kept,
+        }),
+        vertical_ownership: Vec::new(),
+    });
+    let image = spread();
+    let result = analyze_page(&image, &sealed).unwrap();
+    let regions: Vec<_> = result
+        .outputs
+        .iter()
+        .map(|output| output.source_region)
+        .collect();
+    assert_eq!(regions[0].width, 686.0);
+    assert_eq!(regions[1].x, 714.0);
+    // The record's empty ownership is a verdict: nothing is owned.
+    assert!(result
+        .source_cleanup_geometry
+        .as_ref()
+        .unwrap()
+        .vertical_ownership
+        .is_empty());
+    let auto = clean_page(&image, &sealed, 0).unwrap();
+    sealed.layout = LayoutMode::TwoPage;
+    let pinned = analyze_page(&image, &sealed).unwrap();
+    assert_eq!(
+        pinned.source_cleanup_geometry,
+        result.source_cleanup_geometry
+    );
+    assert_eq!(
+        pinned
+            .outputs
+            .iter()
+            .map(|leaf| leaf.source_region)
+            .collect::<Vec<_>>(),
+        regions
+    );
+    let pinned = clean_page(&image, &sealed, 0).unwrap();
+    for (auto, pinned) in auto.outputs.iter().zip(&pinned.outputs) {
+        assert_eq!(pinned.metadata.source_region, auto.metadata.source_region);
+        assert_eq!(pinned.image.to_gray(), auto.image.to_gray());
+    }
+    sealed.manual_split_x = options(None, Some(843.0)).manual_split_x;
+    let manual = analyze_page(&image, &sealed).unwrap();
+    assert!((manual.cutter_x.unwrap() - 843.0).abs() < 1e-6);
+    assert!(manual
+        .source_cleanup_geometry
+        .unwrap()
+        .leaf_boundaries
+        .is_none());
+}
+
+#[test]
+fn a_scalar_only_forced_spread_recertifies_the_cut_and_remeasures_the_crop() {
+    let image = spread();
+    let mut request = options(Some(843.0), None);
+    request.layout = LayoutMode::TwoPage;
+    let expected = analyze_page(&image, &request).unwrap();
+    assert!(expected.cutter_x.unwrap() < 840.0);
+    request.automatic_content_boxes.right = Some(crate::domain::options::NormalizedRect {
+        x: 0.2,
+        y: 0.2,
+        width: 0.2,
+        height: 0.2,
+        rotation: OrthogonalRotation::None,
+    });
+    let result = analyze_page(&image, &request).unwrap();
+    assert_eq!(result.cutter_x, expected.cutter_x);
+    assert_eq!(
+        result.outputs[1].content_box,
+        expected.outputs[1].content_box
+    );
+}
+
+#[test]
+fn a_pinned_empty_offcut_with_new_marginal_text_is_kept_whole() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+    for y in 100..800 {
+        for glyph in 0..50 {
+            if (y - 100) % 26 < 11 {
+                let x = 120 + glyph * 16;
+                image.row_mut(y)[x..x + 8].fill(0);
+            }
+        }
+    }
+    let mut request = options(Some(1190.0), None);
+    request.layout = LayoutMode::PageWithOffcut;
+    assert_eq!(
+        analyze_page(&image, &request).unwrap().classification,
+        LayoutClassification::PageWithOffcut
+    );
+    for y in 423..434 {
+        image.row_mut(y)[1250..1256].fill(0);
+        image.row_mut(y)[1260..1266].fill(0);
+    }
+    let result = analyze_page(&image, &request).unwrap();
+    assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
+    assert_eq!(result.outputs[0].source_region.width, WIDTH as f64);
+}
+
+#[test]
+fn a_fractional_analysis_crop_origin_does_not_move_the_body_landmark() {
+    let image = spread();
+    let mut request = options(None, Some(703.0));
+    request.layout = LayoutMode::TwoPage;
+    request.dpi = 300.0;
+    let result = analyze_page(&image, &request).unwrap();
+    let right = &result.outputs[1];
+    // At 150 analysis DPI, the first right-leaf sample is at column 352.
+    // The first body glyph begins at analysis column 420.
+    assert_eq!(right.source_region.x, 703.0);
+    let left = right.print_landmarks.unwrap().body_left.unwrap();
+    assert!(
+        (left.x_normalized * WIDTH as f64 - 840.0).abs() < 1e-9,
+        "{left:?}"
+    );
+}
+
+fn rail_columns_are_paper(raster: &CleanupRaster, from: usize, scale: f64) -> bool {
+    let from = (from as f64 * scale).floor() as usize;
+    let rows = (100.0 * scale) as usize..(800.0 * scale) as usize;
+    rows.into_iter()
+        .all(|y| (from..raster.width()).all(|x| raster.get(x, y) >= 200))
+}
+
+#[test]
+fn the_owned_rail_is_painted_by_neither_bilevel_nor_grayscale_output() {
+    for mode in [OutputMode::Bw, OutputMode::Grayscale] {
+        let mut request = options(Some(705.0), None);
+        request.crop_content = false;
+        request.output_mode = mode;
+        let page = clean_page(&spread(), &request, 0).unwrap();
+        let left = page
+            .outputs
+            .iter()
+            .find(|output| output.metadata.half == PageHalf::Left)
+            .unwrap();
+        // A bilevel leaf may be enlarged onto a finer lattice.
+        let scale = left.image.width() as f64 / left.metadata.source_region.width;
+        assert!(
+            rail_columns_are_paper(&left.image, RAIL_X - 2, scale),
+            "{mode:?} output kept the rail"
+        );
+        // The text beside it is untouched.
+        let (x, y) = ((123.0 * scale) as usize, (115.0 * scale) as usize);
+        assert!(left.image.get(x, y) < 128, "{mode:?} lost a glyph");
+    }
+}
+
+#[test]
+fn bw_detail_zoom_replays_the_base_leafs_owned_rail() {
+    use crate::engine::render::*;
+    use crate::protocol::manifest_v3::DetailPixelRect;
+
+    let image = spread();
+    let mut base_options = options(Some(711.0), None);
+    base_options.crop_content = false;
+    base_options.normalize_illumination = false;
+    base_options.manual_skew_degrees = Some(0.0);
+    let base = clean_page_with_color_and_calibration_config(
+        &image,
+        None,
+        None,
+        None,
+        None,
+        &base_options,
+        0,
+        CalibrationConfig::default(),
+        None,
+        None,
+        PageRenderPolicy {
+            enlarge_bilevel: false,
+            ..PageRenderPolicy::COMPLETE
+        },
+        &mut PageStageTimings::default(),
+    )
+    .unwrap()
+    .outputs
+    .remove(0);
+    assert_eq!(base.metadata.half, PageHalf::Left);
+    assert_eq!(base.image.get(RAIL_X, 140), 255);
+    assert_eq!(image.get(RAIL_X, 140), 0);
+    let rect = DetailPixelRect {
+        x_px: 1000.0,
+        y_px: 200.0,
+        width_px: 420.0,
+        height_px: 160.0,
+    };
+    let plan = DetailRenderGeometry {
+        source_crop: rect.clone(),
+        render_region: rect.clone(),
+        sampled_region: rect.clone(),
+        full_source_width_px: WIDTH * 2,
+        full_source_height_px: HEIGHT * 2,
+        scale: 2.0,
+    };
+    let mut detail_source = GrayImage::new(420, 160, 255);
+    for y in 0..160 {
+        for x in 0..420 {
+            detail_source.set(x, y, image.get(500 + x / 2, 100 + y / 2));
+        }
+    }
+    let detail = clean_detail_page_with_color(
+        DetailRenderSources {
+            source_crop: &detail_source,
+            color_source_crop: None,
+            base_source: &image,
+            base_color_source: None,
+            base_cleaned: None,
+        },
+        &CleanupOptions {
+            dpi: 300.0,
+            ..base_options
+        },
+        0,
+        &plan,
+        &base.metadata,
+        &mut PageStageTimings::default(),
+    )
+    .unwrap()
+    .outputs
+    .remove(0);
+    assert!(matches!(detail.image, CleanupRaster::Bilevel(_)));
+    let rail = 2 * (RAIL_X - 500);
+    for y in 20..140 {
+        assert!((rail..rail + 6).all(|x| detail.image.get(x, y) == 255));
+    }
+    assert_eq!(detail.image.get(99, 30), 0);
+}
+
+#[test]
+fn tonal_and_mixed_rendering_resample_owned_taps_as_local_paper() {
+    use crate::domain::options::{NormalizedZonePoint, NormalizedZonePolygon, PictureZone};
+    use crate::engine::render::clean_page_with_color;
+    use scan_primitives::{Point, RgbImage};
+
+    let (width, height) = (360, 460);
+    let (left, right) = (179, 182);
+    let mut gray = GrayImage::new(width, height, 245);
+    let mut color = RgbImage::new(width, height, [245; 3]);
+    for y in 60..390 {
+        for x in 110..245 {
+            gray.set(x, y, 176);
+            color.set(x, y, [153, 177, 212]);
+        }
+    }
+    // Preserve a real mark just beyond the ribbon's outward rounding.
+    for y in 190..240 {
+        gray.set(right + 1, y, 80);
+        color.set(right + 1, y, [45, 84, 131]);
+    }
+    let mut with_rail = gray.clone();
+    let mut color_with_rail = color.clone();
+    for y in 90..350 {
+        for x in left..right {
+            with_rail.set(x, y, 0);
+            color_with_rail.set(x, y, [0; 3]);
+        }
+    }
+    let geometry = SourceCleanupGeometry {
+        schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+        rotation_degrees: OrthogonalRotation::None,
+        grid_width_px: width as u32,
+        grid_height_px: height as u32,
+        leaf_boundaries: None,
+        vertical_ownership: vec![encode_ribbon(&[90, 349].map(|y| Knot {
+            y: quantize_row(y, height),
+            left: quantize_left(left, width),
+            right: quantize_right(right, width),
+        }))],
+    };
+    for mode in [OutputMode::Grayscale, OutputMode::Color, OutputMode::Mixed] {
+        let mut request = CleanupOptions {
+            output_mode: mode,
+            layout: LayoutMode::Single,
+            dpi: 150.0,
+            manual_skew_degrees: Some(1.2),
+            normalize_illumination: false,
+            crop_content: false,
+            match_page_size: false,
+            ..CleanupOptions::default()
+        };
+        request.manual_zones.picture.push(PictureZone {
+            polygon: NormalizedZonePolygon {
+                points: [(0.31, 0.15), (0.67, 0.15), (0.67, 0.83), (0.31, 0.83)]
+                    .into_iter()
+                    .map(|(x, y)| NormalizedZonePoint { x, y })
+                    .collect(),
+                rotation: OrthogonalRotation::None,
+            },
+            layer: Default::default(),
+        });
+        let expected = clean_page_with_color(&gray, Some(&color), &request, 0)
+            .unwrap()
+            .outputs
+            .remove(0);
+        request.source_cleanup_geometry = Some(geometry.clone());
+        let actual = clean_page_with_color(&with_rail, Some(&color_with_rail), &request, 0)
+            .unwrap()
+            .outputs
+            .remove(0);
+        assert_eq!(actual.metadata.output_mode, mode);
+        let forward = actual.metadata.forward_transform.unwrap();
+        // Compare around the skewed rail and the adjacent printed mark.
+        for y in 185..240 {
+            for x in left - 3..right + 4 {
+                let point = forward.apply(Point::new(x as f64, y as f64));
+                let (x, y) = (point.x.round() as usize, point.y.round() as usize);
+                assert_eq!(
+                    actual.image.get(x, y),
+                    expected.image.get(x, y),
+                    "{mode:?} at {x},{y}"
+                );
+                if let (Some(actual), Some(expected)) = (&actual.color_image, &expected.color_image)
+                {
+                    assert_eq!(actual.get(x, y), expected.get(x, y), "{mode:?} at {x},{y}");
+                }
+                if mode == OutputMode::Mixed {
+                    let actual = actual.mixed_layers.as_ref().unwrap();
+                    let expected = expected.mixed_layers.as_ref().unwrap();
+                    assert_eq!(actual.background.get(x, y), expected.background.get(x, y));
+                    assert_eq!(
+                        actual.foreground_mask.get(x, y),
+                        expected.foreground_mask.get(x, y)
+                    );
+                }
+            }
+        }
+    }
+}

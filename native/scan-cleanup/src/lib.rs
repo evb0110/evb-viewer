@@ -19,6 +19,7 @@ pub mod io;
 pub mod mode_select;
 mod mrc;
 pub mod picture;
+pub mod print_landmarks;
 pub mod protocol;
 pub mod split;
 pub mod sub_page_progress;

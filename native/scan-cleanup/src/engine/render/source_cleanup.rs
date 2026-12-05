@@ -1,0 +1,367 @@
+//! The page-level acquisition and cut decision, made once on the upright
+//! canonical analysis plane before any leaf is measured.
+//!
+//! Order matters and is fixed here: the raw fold band is measured for the
+//! provisional cut, vertical acquisition tracks are owned using the split's
+//! provisional geometry only as search hints, and then the actual cut and the
+//! fold strip it discards are certified against protected source support
+//! minus that ownership. Leaf regions, crops, blankness and landmarks all read
+//! the result. A pinned certified split replays its sealed boundaries and the
+//! page plan's ownership instead of measuring either again.
+
+use super::*;
+use crate::domain::source_geometry::{
+    CertifiedLeafBoundaries, CutterCertification, SourceCleanupGeometry,
+    SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+};
+use crate::edge_artifacts::vertical_tracks::{
+    detect_vertical_tracks, local_ink, TrackSearch, VerticalOwnership,
+};
+use crate::split::cutter_safety::{
+    own_tonal_fold, scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
+    LOCAL_REPAIR_REACH_FRACTION,
+};
+use crate::split::{LayoutDecisionBasis, SplitResult};
+use scan_primitives::threshold::threshold_global;
+
+pub(super) struct Input<'a> {
+    /// The raw upright analysis plane, before any tone change.
+    pub rotated: &'a GrayImage,
+    pub color: Option<&'a RgbImage>,
+    pub layout_plane: &'a GrayImage,
+    pub threshold: Option<u8>,
+    /// The full-resolution upright source, for the raw fold-band measurement.
+    pub raw_source: &'a GrayImage,
+    pub prepare_quality_raster: bool,
+    pub effective_dpi: f64,
+    pub calibration: PageCalibration,
+    pub scale_x: f64,
+    pub full_width: usize,
+    pub full_height: usize,
+    pub options: &'a CleanupOptions,
+    pub document_prior: Option<DocumentPrior>,
+    pub manual_protected: Option<&'a BinaryImage>,
+}
+
+pub(super) struct Output {
+    /// Owned vertical acquisition support on the analysis grid.
+    pub ownership_mask: Option<Arc<BinaryImage>>,
+    pub geometry: Option<SourceCleanupGeometry>,
+}
+
+pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
+    let Input {
+        rotated,
+        color,
+        layout_plane,
+        threshold,
+        raw_source,
+        prepare_quality_raster,
+        effective_dpi,
+        calibration,
+        scale_x,
+        full_width,
+        full_height,
+        options,
+        document_prior,
+        manual_protected,
+    } = input;
+    let sealed = options.sealed_leaf_boundaries();
+    match sealed {
+        Some(boundaries) => split.seal_leaf_boundaries(
+            boundaries.left_end_x_normalized * full_width as f64,
+            boundaries.right_start_x_normalized * full_width as f64,
+            full_width,
+            full_height,
+        ),
+        None => {
+            if prepare_quality_raster && gutter_band_needs_raw_remeasurement(split) {
+                split.remeasure_gutter_band_from_source(raw_source, full_width, full_height);
+            }
+        }
+    }
+    let (width, height) = (rotated.width(), rotated.height());
+    let Some(threshold) = threshold.filter(|_| !options.ocr_mode && width > 0 && height > 0) else {
+        return Output {
+            ownership_mask: None,
+            geometry: None,
+        };
+    };
+    let x_height = calibration.valid.then_some(calibration.x_height_px);
+    let ink = local_ink(rotated, effective_dpi);
+    let ownership = match options
+        .source_cleanup_geometry
+        .as_ref()
+        .filter(|geometry| geometry.rotation_degrees == options.rotation)
+    {
+        // The page plan already measured this page: every render removes
+        // exactly what it owned.
+        Some(geometry) => VerticalOwnership::from_ribbons(geometry.ribbons()),
+        None => {
+            let hints = binding_hints(split, scale_x, width, height, options);
+            detect_vertical_tracks(&TrackSearch {
+                raw: rotated,
+                color,
+                ink: &ink,
+                dpi: effective_dpi,
+                binding_hints: &hints,
+                seam_supported: split.classification == LayoutClassification::TwoPageSpread
+                    && split.decision_basis != LayoutDecisionBasis::AbstentionFallback,
+                outer_sides: [true, true],
+                manual_protected,
+                x_height_px: x_height,
+            })
+        }
+    };
+    let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
+    let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
+        && options.manual_split_x.is_none()
+        && (matches!(options.layout, crate::LayoutMode::Auto)
+            || matches!(options.layout, crate::LayoutMode::PageWithOffcut)
+                && options.automatic_split.is_some());
+    let leaf_boundaries = if sealed.is_some() {
+        sealed
+    } else if split.classification == LayoutClassification::TwoPageSpread || automatic_offcut {
+        let binary = threshold_global(layout_plane, threshold);
+        let mut cutter_owned = ownership.cutter_support_mask(width, height);
+        if let Some(cutter) = split
+            .cutter_x
+            .filter(|&cutter| split.diagnostics.fold_band.has_suppression(cutter))
+        {
+            let (left, right) = split.diagnostics.fold_band.edges(cutter, full_width);
+            own_tonal_fold(
+                &mut cutter_owned,
+                rotated,
+                (
+                    cut_columns(left * scale_x),
+                    (cut_columns((right * scale_x).ceil())).min(width),
+                ),
+                effective_dpi,
+            );
+        }
+        let measure_support = |owned: &BinaryImage| {
+            ProtectedSupport::measure(SupportInput {
+                binary: &binary,
+                faint: &ink.ink,
+                owned: Some(owned),
+                dpi: effective_dpi,
+                x_height_px: x_height,
+            })
+        };
+        let support = measure_support(&cutter_owned);
+        if automatic_offcut {
+            let cutter = split.cutter_x.expect("an offcut has a cutter").round() * scale_x;
+            // A populated offcut is a fragment of the adjacent leaf. Its own
+            // ink may be discarded, while the cut still has to clear print.
+            let safe = if !split.has_empty_offcut_evidence()
+                && split.diagnostics.offcut_populated_score > 0.0
+            {
+                support.cut_clear(cutter)
+            } else {
+                let [(kept, half)] =
+                    output_regions(full_width, full_height, split, options.layout)[..]
+                else {
+                    unreachable!("an offcut retains exactly one region");
+                };
+                if half == PageHalf::Left {
+                    support.clean(
+                        cut_columns(kept.right() * scale_x).saturating_sub(1),
+                        width - 1,
+                    )
+                } else {
+                    support.clean(0, cut_columns((kept.x * scale_x).ceil()) + 1)
+                }
+            };
+            if !safe {
+                split.withdraw_offcut();
+            }
+            None
+        } else {
+            certify_cut(
+                split,
+                &support,
+                || {
+                    let mut frame = scanner_frame_support(rotated, &binary);
+                    if let Some(protected) = manual_protected {
+                        frame = frame.subtract(protected);
+                    }
+                    if let Some(color) = color {
+                        for y in 0..height {
+                            for x in 0..width {
+                                if frame.get(x, y)
+                                    && crate::edge_artifacts::vertical_tracks::is_chromatic(
+                                        color.get(x, y),
+                                    )
+                                {
+                                    frame.set(x, y, false);
+                                }
+                            }
+                        }
+                    }
+                    (frame.count_black() != 0).then(|| measure_support(&cutter_owned.or(&frame)))
+                },
+                CertifyContext {
+                    options,
+                    document_prior,
+                    scale_x,
+                    analysis_width: width,
+                    full_width,
+                    full_height,
+                },
+            )
+        }
+    } else {
+        None
+    };
+    Output {
+        ownership_mask,
+        geometry: Some(SourceCleanupGeometry {
+            schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+            rotation_degrees: options.rotation,
+            grid_width_px: width as u32,
+            grid_height_px: height as u32,
+            leaf_boundaries,
+            vertical_ownership: ownership.encoded(),
+        }),
+    }
+}
+
+/// Independent binding axes for the track search: the provisional cut, the
+/// observed whitespace and decision lines, and the sheet's middle on a
+/// spread-shaped sheet. None of them alone is the track's axis.
+fn binding_hints(
+    split: &SplitResult,
+    scale_x: f64,
+    width: usize,
+    height: usize,
+    options: &CleanupOptions,
+) -> Vec<f64> {
+    let aspect = width as f64 / height.max(1) as f64;
+    if aspect < 1.0 && split.classification == LayoutClassification::SingleUncutPage {
+        return Vec::new();
+    }
+    let mut hints = Vec::new();
+    if let Some(cutter) = split.cutter_x {
+        hints.push(cutter * scale_x);
+    }
+    for line in [split.diagnostics.decision_x, split.diagnostics.whitespace_x] {
+        if line > 0.0 {
+            hints.push(line);
+        }
+    }
+    if aspect >= 1.15 || options.facing_pair_geometry {
+        hints.push(width as f64 * 0.5);
+    }
+    hints
+}
+
+#[derive(Clone, Copy)]
+struct CertifyContext<'a> {
+    options: &'a CleanupOptions,
+    document_prior: Option<DocumentPrior>,
+    scale_x: f64,
+    analysis_width: usize,
+    full_width: usize,
+    full_height: usize,
+}
+
+/// Certifies the page's cut before either leaf is measured. Operator cuts
+/// keep their position and only lose an unsafe automatic fold inset; every
+/// automatic cut is kept, collapsed, repaired inside its authorized corridor
+/// or withdrawn.
+fn certify_cut(
+    split: &mut SplitResult,
+    support: &ProtectedSupport,
+    scanner_support: impl FnOnce() -> Option<ProtectedSupport>,
+    context: CertifyContext<'_>,
+) -> Option<CertifiedLeafBoundaries> {
+    let CertifyContext {
+        options,
+        document_prior,
+        scale_x,
+        analysis_width,
+        full_width,
+        full_height,
+    } = context;
+    let cutter = split.cutter_x?;
+    let rounded = cutter
+        .round()
+        .clamp(1.0, full_width.saturating_sub(1) as f64);
+    let to_analysis = |x: f64| x * scale_x;
+    let (fold_left, fold_right) = split.diagnostics.fold_band.edges(rounded, full_width);
+    let fold = (
+        to_analysis(fold_left.round()),
+        to_analysis(fold_right.round()),
+    );
+    let cut = to_analysis(rounded);
+    // Auto and the planner's force-two-page pin of an Auto-detected spread
+    // are automatic cuts; only a manual split or a layout the operator chose
+    // without automatic evidence owns its position.
+    let automatic = options.pins_automatic_spread_split()
+        || matches!(options.layout, crate::LayoutMode::Auto)
+            && options.manual_split_x.is_none()
+            && !options.ocr_mode;
+    let operator_cut = !automatic;
+    if operator_cut {
+        // The operator owns the cut; the automatic fold inset may still not
+        // discard protected print.
+        if fold.1 - fold.0 > 0.5 && !support.clean(cut_columns(fold.0), cut_columns(fold.1) + 1) {
+            split.collapse_fold_band(full_width, full_height);
+        }
+        return None;
+    }
+    let width = analysis_width as f64;
+    let cohort = split.decision_basis == LayoutDecisionBasis::CohortReconciled;
+    let prior_corridor = document_prior.filter(|_| cohort).and_then(|prior| {
+        prior
+            .cutter_ratio_median
+            .map(|median| prior.repair_corridor(median))
+    });
+    let (corridor, expected) = match prior_corridor {
+        Some((low, high, expected)) => (
+            (
+                low.max(LOCAL_REPAIR_DOMAIN.0) * width,
+                high.min(LOCAL_REPAIR_DOMAIN.1) * width,
+            ),
+            expected * width,
+        ),
+        None => {
+            let reach = LOCAL_REPAIR_REACH_FRACTION * width;
+            (
+                (
+                    (cut - reach).max(LOCAL_REPAIR_DOMAIN.0 * width),
+                    (cut + reach).min(LOCAL_REPAIR_DOMAIN.1 * width),
+                ),
+                cut,
+            )
+        }
+    };
+    let certify = |support: &ProtectedSupport| support.certify(cut, fold, corridor, expected);
+    let Some(certified) = certify(support).or_else(|| scanner_support().as_ref().and_then(certify))
+    else {
+        split.withdraw_uncertified_cut(full_width, full_height, document_prior);
+        return None;
+    };
+    match certified.certification {
+        CutterCertification::Kept => {}
+        CutterCertification::FoldCollapsed => split.collapse_fold_band(full_width, full_height),
+        CutterCertification::Repaired => {
+            split.move_to_certified_cut(certified.x / scale_x, certified.x, full_width, full_height)
+        }
+    }
+    let cutter = split.cutter_x?;
+    let (left, right) = split.diagnostics.fold_band.edges(cutter, full_width);
+    Some(CertifiedLeafBoundaries {
+        left_end_x_normalized: left / full_width.max(1) as f64,
+        right_start_x_normalized: right / full_width.max(1) as f64,
+        certification: certified.certification,
+    })
+}
+
+fn cut_columns(value: f64) -> usize {
+    value.floor().max(0.0) as usize
+}
+
+#[cfg(test)]
+#[path = "source_cleanup_tests.rs"]
+mod tests;

@@ -33,6 +33,8 @@ pub(crate) fn analyze_page(
         cancellation,
     } = input;
     options.validate()?;
+    let recertified_options = options.without_unsealed_automatic_crops();
+    let options = recertified_options.as_ref().unwrap_or(options);
     if options.excluded {
         return Ok(PageAnalysisResult {
             outputs: Vec::new(),
@@ -59,6 +61,7 @@ pub(crate) fn analyze_page(
             whitespace_score: 0.0,
             text_axis: None,
             output_mode_recommendation: None,
+            source_cleanup_geometry: None,
         });
     }
     let prepared = document_analysis::run(document_analysis::Input {
@@ -71,7 +74,7 @@ pub(crate) fn analyze_page(
             create_mixed_composite: false,
             recommend_output_mode,
             analyze_layout: true,
-            encode_faint_stroke_masks: false,
+            retain_detail_evidence: false,
             enlarge_bilevel: false,
             cancellation,
         },
@@ -110,6 +113,7 @@ pub(crate) fn analyze_page(
             whitespace_score: prepared.whitespace_score,
             text_axis: prepared.text_axis,
             output_mode_recommendation: prepared.output_mode_recommendation,
+            source_cleanup_geometry: prepared.source_cleanup_geometry.clone(),
         });
     }
     let support_source = match options.rotation {
@@ -214,6 +218,23 @@ pub(crate) fn analyze_page(
             });
             (content, detected.diagnostics)
         };
+        let print_landmarks = Some(crate::print_landmarks::measure_print_landmarks(
+            crate::print_landmarks::LeafLandmarkInput {
+                working: &working,
+                acquisition: acquisition_edge_mask.as_ref(),
+                pictures: [
+                    content_picture_mask.as_ref(),
+                    manual_picture_crop_authority.as_ref(),
+                ],
+                dpi: prepared.calibration.effective_dpi,
+                x_height_px: prepared
+                    .calibration
+                    .valid
+                    .then_some(prepared.calibration.x_height_px),
+                analysis_origin: (analysis_region.x as usize, analysis_region.y as usize),
+                analysis_sheet: (prepared.normalized.width(), prepared.normalized.height()),
+            },
+        ));
         if options.match_page_size {
             // Matched margins are composed on the final document grid, but
             // their untrusted request geometry still has to pass the same
@@ -274,6 +295,7 @@ pub(crate) fn analyze_page(
             input_width: source.width(),
             input_height: source.height(),
             pdf_placement: None,
+            print_landmarks,
         })
     })
     .collect::<Result<Vec<_>, AnalysisError>>()?;
@@ -305,6 +327,7 @@ pub(crate) fn analyze_page(
         whitespace_score: prepared.whitespace_score,
         text_axis: prepared.text_axis,
         output_mode_recommendation: prepared.output_mode_recommendation,
+        source_cleanup_geometry: prepared.source_cleanup_geometry.clone(),
     })
 }
 
@@ -400,6 +423,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         whitespace_score,
         text_axis: analysis.text_axis,
         acquisition_edge_mask: analysis.acquisition_edge_mask.clone(),
+        source_cleanup_geometry: analysis.source_cleanup_geometry.clone(),
         content_picture_mask: analysis.content_picture_mask.clone(),
         faint_stroke_masks: analysis.faint_stroke_masks.clone(),
         faint_core: analysis.faint_core.clone(),
@@ -1624,6 +1648,41 @@ fn domain_plane<'a, P: Clone>(
     })
 }
 
+/// Operator protection on the analysis grid: manual picture authority and
+/// each leaf's manual content box.
+fn manual_protected_mask(
+    options: &CleanupOptions,
+    leaf_regions: &[(Rect, PageHalf)],
+    size: (usize, usize),
+    (scale_x, scale_y): (f64, f64),
+    (full_width, full_height): (usize, usize),
+) -> Option<BinaryImage> {
+    let mut protected = manual_picture_crop_authority(options, size.0, size.1);
+    for &(region, half) in leaf_regions {
+        if let Some(manual) = options.resolved_manual_content_for(half, full_width, full_height) {
+            let mask = protected.get_or_insert_with(|| BinaryImage::new(size.0, size.1));
+            let left = ((region.x + manual.x.clamp(0.0, region.width)) * scale_x)
+                .floor()
+                .clamp(0.0, size.0.saturating_sub(1) as f64) as usize;
+            let top = ((region.y + manual.y.clamp(0.0, region.height)) * scale_y)
+                .floor()
+                .clamp(0.0, size.1.saturating_sub(1) as f64) as usize;
+            let right = ((region.x + manual.right().clamp(0.0, region.width)) * scale_x)
+                .ceil()
+                .clamp(0.0, size.0 as f64) as usize;
+            let bottom = ((region.y + manual.bottom().clamp(0.0, region.height)) * scale_y)
+                .ceil()
+                .clamp(0.0, size.1 as f64) as usize;
+            for y in top..bottom {
+                for x in left..right {
+                    mask.set(x, y, true);
+                }
+            }
+        }
+    }
+    protected
+}
+
 fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact> {
     let ArtifactInput {
         cache_key,
@@ -1731,7 +1790,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         if auto_unpinned && (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI) {
             let resolution_limited_populated_offcut = split.classification
                 == LayoutClassification::PageWithOffcut
-                && split.diagnostics.offcut_empty_score < 0.95
+                && !split.has_empty_offcut_evidence()
                 && split.diagnostics.offcut_populated_score >= 0.80;
             split.abstain_from_resolution_limited_offcut();
             // A populated strip cannot use the empty-strip bypass above, so one
@@ -1776,16 +1835,43 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let canonical_routing_source = ((rotated.width(), rotated.height())
         != (full_width, full_height))
         .then(|| Arc::new(rotate_orthogonal(source, options.rotation)));
-    if prepare_quality_raster && gutter_band_needs_raw_remeasurement(&split) {
-        let raw = canonical_routing_source.as_deref().unwrap_or(&rotated);
-        split.remeasure_gutter_band_from_source(raw, full_width, full_height);
-    }
+    let size = (rotated.width(), rotated.height());
+    // One acquisition and cut decision for the whole sheet, before any leaf
+    // is read: the raw band, owned vertical tracks and the certified cut.
+    let provisional_manual = manual_protected_mask(
+        options,
+        &output_regions(full_width, full_height, &split, options.layout),
+        size,
+        (scale_x, scale_y),
+        (full_width, full_height),
+    );
+    let source_cleanup::Output {
+        ownership_mask,
+        geometry: source_cleanup_geometry,
+    } = source_cleanup::resolve(
+        source_cleanup::Input {
+            rotated: &rotated,
+            color: analysis_rgb.as_ref(),
+            layout_plane,
+            threshold: analysis_threshold,
+            raw_source: canonical_routing_source.as_deref().unwrap_or(&rotated),
+            prepare_quality_raster,
+            effective_dpi,
+            calibration,
+            scale_x,
+            full_width,
+            full_height,
+            options,
+            document_prior: applicable_prior,
+            manual_protected: provisional_manual.as_ref(),
+        },
+        &mut split,
+    );
     timings.split_ms += split_started.elapsed().as_secs_f64() * 1_000.0;
     let mode_recommendation_started = Instant::now();
     // Auto evidence is read from each output leaf, so a gutter, a fold shadow
     // or a discarded offcut cannot speak for the pages. Operator zones are
     // page-normalized, so an operator-edited page keeps the full-page domain.
-    let size = (rotated.width(), rotated.height());
     let page = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
     let leaf_regions = output_regions(full_width, full_height, &split, options.layout);
     let domain_specs: Vec<(Rect, PageHalf)> = if options.manual_zones.picture.is_empty()
@@ -1806,34 +1892,13 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         vec![(page, PageHalf::Full)]
     };
     let domains: Vec<Rect> = domain_specs.iter().map(|&(domain, _)| domain).collect();
-    let page_manual_protected = {
-        let mut protected = manual_picture_crop_authority(options, size.0, size.1);
-        for &(region, half) in &leaf_regions {
-            if let Some(manual) = options.resolved_manual_content_for(half, full_width, full_height)
-            {
-                let mask = protected.get_or_insert_with(|| BinaryImage::new(size.0, size.1));
-                let left = ((region.x + manual.x.clamp(0.0, region.width)) * scale_x)
-                    .floor()
-                    .clamp(0.0, size.0.saturating_sub(1) as f64)
-                    as usize;
-                let top = ((region.y + manual.y.clamp(0.0, region.height)) * scale_y)
-                    .floor()
-                    .clamp(0.0, size.1.saturating_sub(1) as f64) as usize;
-                let right = ((region.x + manual.right().clamp(0.0, region.width)) * scale_x)
-                    .ceil()
-                    .clamp(0.0, size.0 as f64) as usize;
-                let bottom = ((region.y + manual.bottom().clamp(0.0, region.height)) * scale_y)
-                    .ceil()
-                    .clamp(0.0, size.1 as f64) as usize;
-                for y in top..bottom {
-                    for x in left..right {
-                        mask.set(x, y, true);
-                    }
-                }
-            }
-        }
-        protected
-    };
+    let page_manual_protected = manual_protected_mask(
+        options,
+        &leaf_regions,
+        size,
+        (scale_x, scale_y),
+        (full_width, full_height),
+    );
     // Keep acquisition-edge detection leaf-local even when manual picture or
     // fill zones keep the rest of analysis on the full-page domain, so editing
     // one leaf never alters the other leaf's scanner-bar verdict.
@@ -1864,6 +1929,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             paste_domains(&acq_domains, size, &leaf_masks, |mask| mask.as_ref())
         })
         .flatten();
+    // Owned vertical tracks join the acquisition verdict, so every consumer
+    // of that verdict, crop, blankness, source support and the rendered
+    // planes alike, excludes the same support.
+    let acquisition_edge_mask =
+        union_optional_masks(acquisition_edge_mask.as_ref(), ownership_mask.as_ref());
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
     let leaf_planes: Vec<_> = domain_specs
@@ -2046,6 +2116,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         text_mask: leaf(|leaf| leaf.text_mask.as_ref()),
         text_vicinity_mask,
         acquisition_edge_mask,
+        source_cleanup_geometry,
         content_picture_mask: leaf(|leaf| leaf.content_picture_mask.as_ref()),
         faint_stroke_masks,
         faint_core,

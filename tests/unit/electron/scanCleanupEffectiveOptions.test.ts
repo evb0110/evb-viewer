@@ -1,3 +1,4 @@
+import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
 import {describe, expect, it} from 'vitest';
 import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
@@ -211,6 +212,40 @@ describe('effective scan cleanup options', () => {
                 rotationDegrees: 0,
             },
         });
+    });
+
+    it('replays sealed source geometry only under its cutter, rotation and automatic crop', () => {
+        const sourceCleanupGeometry = scanCleanupSourceGeometry({
+            leafBoundaries: {leftEndXNormalized: 0.48, rightStartXNormalized: 0.51, certification: 'kept'},
+        });
+        const automaticSplit = {xNormalized: 0.5, rotationDegrees: 0 as const};
+        const input = {
+            options,
+            pageOverride: createScanCleanupPageOverride(),
+            dpi: 300,
+            qualityPath: 'raster' as const,
+            observedLayout: 'two-page-spread' as const,
+            sourceCleanupGeometry,
+            automaticSplit,
+        };
+        expect(resolveEffectiveScanCleanupOptions(input).sourceCleanupGeometry).toEqual(sourceCleanupGeometry);
+        expect(
+            resolveEffectiveScanCleanupOptions({...input, automaticSplit: {...automaticSplit, xNormalized: 0.52}}).sourceCleanupGeometry,
+        ).toBeUndefined();
+        expect(
+            resolveEffectiveScanCleanupOptions({...input, pageOverride: createScanCleanupPageOverride({rotationDegrees: 90})})
+                .sourceCleanupGeometry,
+        ).toBeUndefined();
+        expect(
+            resolveEffectiveScanCleanupOptions({
+                ...input,
+                pageOverride: createScanCleanupPageOverride({
+                    manualContentBoxes: {
+                        left: {xNormalized: 0.1, yNormalized: 0.1, widthNormalized: 0.35, heightNormalized: 0.8, rotationDegrees: 0},
+                    },
+                }),
+            }).sourceCleanupGeometry,
+        ).toBeUndefined();
     });
 
     it('maps the existing despeckle boolean to the native level contract', () => {

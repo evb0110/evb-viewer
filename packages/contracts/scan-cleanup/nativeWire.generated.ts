@@ -37,7 +37,12 @@ export type AnalysisOutputMetadata = { half: PageHalf, sourceRegion: PixelRect, 
  * Present when the manifest page carries its PDF geometry for the
  * lossless route.
  */
-pdfPlacement?: LosslessPlacement, };
+pdfPlacement?: LosslessPlacement, 
+/**
+ * Print-frame landmarks measured after acquisition ownership, on the
+ * entire upright source sheet.
+ */
+printLandmarks?: PrintLandmarks, };
 
 export type AnalysisPurpose = "classification" | "page-plan";
 
@@ -72,6 +77,13 @@ export type BinarizationMode = "otsu" | "sauvola" | "wolf" | "auto";
 
 export type CanvasScope = "page" | "document";
 
+/**
+ * The certified split's leaf boundaries, normalized on the upright sheet's
+ * width. The cut itself is the page's `automaticSplit`.
+ */
+
+export type CertifiedLeafBoundaries = { leftEndXNormalized: number, rightStartXNormalized: number, certification: CutterCertification, };
+
 export type CleanupMetadata = { version: number, sourcePageIndex: number, half: PageHalf, detectedSkewDegrees: number, skewConfidence: number, skewApplied: boolean, manualSkew?: boolean, layoutClassification: LayoutClassification, layoutConfidence: number, cutterXPx: number | null, splitGeometry: Array<Polygon>, splitSeam?: SplitSeamPolyline, sourceRegion: PixelRect, contentBox: PixelRect | null, 
 /**
  * Applied crop in deskewed/dewarped page-region coordinates.
@@ -102,8 +114,11 @@ foldClipLeftPx?: number, foldClipRightPx?: number,
 /**
  * Physical PDF rectangle for a source-grid continuous-tone raster. When
  * absent, assemblers retain the legacy behavior of covering the MediaBox.
+ * The horizontal Ink landmark projected through this output's render
+ * plan, in intrinsic raster pixels. Present only with a horizontal
+ * anchor whose source point lands on this output.
  */
-pdfImagePlacement?: PdfImagePlacement, 
+inkLandmarkIntrinsicXPx?: number, pdfImagePlacement?: PdfImagePlacement, 
 /**
  * How the compact source page is placed when it is kept instead of this
  * raster. Reported for whole-page outputs of pages whose PDF geometry the
@@ -142,7 +157,7 @@ renderRegion?: PixelRect, canvasWidthPx: number, canvasHeightPx: number, placeme
 /**
  * Unstructured diagnostics with no program logic or UI behind them.
  */
-warnings: Array<string>, warningEvents: Array<CleanupWarningEvent>, };
+warnings: Array<string>, warningEvents: Array<CleanupWarningEvent>, sourceCleanupGeometry?: SourceCleanupGeometry, };
 
 export type CleanupOptions = { dpi: number, sourceDpi?: number | null, sourceHasBilevelLayer?: boolean, sourceBackgroundDpi?: number | null, 
 /**
@@ -171,7 +186,13 @@ ocrPolarityOnly?: boolean, layout: LayoutMode,
  * by side, as a spread export lays out facing pages. It holds for the
  * page as authored, before any orthogonal rotation.
  */
-facingPairGeometry?: boolean, manualSplit?: NormalizedSplit | null, automaticSplit?: NormalizedSplit | null, manualSkewDegrees?: number | null, manualContentBoxes: ManualContentBoxes, automaticSkewDegrees?: AutomaticSkewDegrees, automaticContentBoxes?: ManualContentBoxes, manualZones?: ManualZones, cropContent: boolean, matchPageSize: boolean, pageAlignment: PageAlignment, placementOverrides: PlacementOverrides, placementAnchors?: PlacementAnchors, margins?: MarginsMm | null, dewarp?: DewarpOptions | null, experimental: ExperimentalOptions, rotationDegrees: OrthogonalRotation, excluded: boolean, skipBlankPages: boolean, maxPixels: number, maxDimensionPx: number, };
+facingPairGeometry?: boolean, manualSplit?: NormalizedSplit | null, automaticSplit?: NormalizedSplit | null, manualSkewDegrees?: number | null, manualContentBoxes: ManualContentBoxes, automaticSkewDegrees?: AutomaticSkewDegrees, automaticContentBoxes?: ManualContentBoxes, manualZones?: ManualZones, cropContent: boolean, matchPageSize: boolean, pageAlignment: PageAlignment, placementOverrides: PlacementOverrides, placementAnchors?: PlacementAnchors, 
+/**
+ * The page plan's measured source-space cleanup geometry: owned vertical
+ * acquisition marks and the certified cut's leaf boundaries. A direct
+ * request without it measures the same geometry from canonical pixels.
+ */
+sourceCleanupGeometry?: SourceCleanupGeometry | null, margins?: MarginsMm | null, dewarp?: DewarpOptions | null, experimental: ExperimentalOptions, rotationDegrees: OrthogonalRotation, excluded: boolean, skipBlankPages: boolean, maxPixels: number, maxDimensionPx: number, };
 
 /**
  * Structured counterpart of `CleanupMetadata::warnings` for every condition
@@ -216,6 +237,12 @@ export type ContentTextMaskSummary = { analysisWidthPx: number, analysisHeightPx
 export type ContentTransform = { scale: number, translateX: number, translateY: number, };
 
 export type ContentTrimSide = "left" | "top" | "right" | "bottom";
+
+/**
+ * How the engine arrived at a certified automatic cut.
+ */
+
+export type CutterCertification = "kept" | "fold-collapsed" | "repaired";
 
 /**
  * Where a spread cohort's accepted cutters fall, as ratios of the oriented
@@ -278,6 +305,12 @@ strokeWidthMedianPx?: number | null, xHeightMedianPx?: number | null,
  * band of cutters. The page still has to show a clean cut inside it.
  */
 cutterCorridor?: CutterCorridor | null, };
+
+/**
+ * The estimated full text frame from the longest coherent body spans.
+ */
+
+export type EstimatedFrame = { leftXNormalized: number, rightXNormalized: number, };
 
 export type ExperimentalOptions = { autoDewarp: boolean, autoDewarpDepth?: number | null, };
 
@@ -436,6 +469,13 @@ export type OutputModeRule = "blank" | "color-text-with-pictures" | "color" | "t
 
 export type OutputPlanes = { bilevel?: boolean, background?: BackgroundFile | null, foregroundMask?: boolean, foregroundAlpha?: boolean, pictureMask?: boolean, tonePreservationAlpha?: boolean, };
 
+/**
+ * One owned ribbon: base64 of packed little-endian u16 `(y, left, right)`
+ * knots in strictly increasing `y`.
+ */
+
+export type OwnershipRibbon = { knots: string, };
+
 export type Page = { inputPath: string, 
 /**
  * Fixed-resolution PDF render that owns analysis and Auto-routing.
@@ -510,7 +550,12 @@ cohortConflict?: CohortConflict,
  * On a whole-sheet fallback only: the one leaf a verified clean cut
  * leaves holding content, the other being empty paper.
  */
-suggestedKeepHalf?: KeepHalfSuggestion, };
+suggestedKeepHalf?: KeepHalfSuggestion, 
+/**
+ * The page plan's measured source-space cleanup geometry: owned vertical
+ * acquisition marks and the certified cut's leaf boundaries.
+ */
+sourceCleanupGeometry?: SourceCleanupGeometry, };
 
 export type PageStageTimings = { decodeMs?: number, analysisLevelMs?: number, normalizationMs?: number, illuminationPreparationMs?: number, layoutNormalizationMs?: number, calibrationMs?: number, pictureMaskMs?: number, modeRecommendationMs?: number, qualityNormalizationMs?: number, textAxisMs?: number, splitMs?: number, deskewMs?: number, contentMs?: number, rasterizationMs?: number, maskRasterizationMs?: number, binarizationMs?: number, thresholdPreparationMs?: number, thresholdingMs?: number, binaryPostprocessMs?: number, mixedCompositionMs?: number, outputProcessingMs?: number, renderMs?: number, writeMs?: number, };
 
@@ -532,14 +577,23 @@ export type PictureZoneLayer = "eraser1" | "painter2" | "eraser3";
 export type PixelRect = { xPx: number, yPx: number, widthPx: number, heightPx: number, };
 
 /**
- * How far down the margin box this leaf's ink top goes, as a fraction of the
- * box's height. `ink` moves content vertically only — horizontally it is
- * centred exactly like `top-center` — so the anchor carries one axis. The
- * caller owns the measurement and any document-wide clustering behind it;
- * native only places what it is told.
+ * Where `ink` places one leaf. `yNormalized` is how far down the margin box
+ * the leaf's ink top goes, as a fraction of the box's height. `x` names a
+ * source landmark and where its print frame puts it, as a signed physical
+ * offset from the usable canvas midpoint. Either axis may be absent; an
+ * absent axis keeps the ordinary Ink behaviour on it. The caller owns the
+ * measurement and the document-wide calibration behind both; native only
+ * places what it is told.
  */
 
-export type PlacementAnchor = { yNormalized: number, };
+export type PlacementAnchor = { yNormalized?: number, x?: PlacementAnchorX, };
+
+/**
+ * A horizontal Ink anchor: the source landmark lands this many physical
+ * points from the usable canvas midpoint.
+ */
+
+export type PlacementAnchorX = { source: SheetPoint, targetOffsetPoints: number, landmark: PrintLandmarkKind, };
 
 export type PlacementAnchors = { full?: PlacementAnchor | null, left?: PlacementAnchor | null, right?: PlacementAnchor | null, };
 
@@ -558,6 +612,18 @@ export type Polygon = { points: Array<Point>, };
  */
 
 export type PreviewPlacement = { canvasWidthPx: number, canvasHeightPx: number, contentWidthPx: number, contentHeightPx: number, offsetXPx: number, offsetYPx: number, margins: AppliedMargins, canvasOverflow: boolean, };
+
+/**
+ * The print-frame landmark a horizontal anchor names.
+ */
+
+export type PrintLandmarkKind = "body-left" | "body-right" | "head-center";
+
+/**
+ * One leaf's landmarks on the entire upright source sheet.
+ */
+
+export type PrintLandmarks = { bodyLeft?: SheetPoint, bodyRight?: SheetPoint, headCenter?: SheetPoint, estimatedFrame?: EstimatedFrame, bodyRows: number, leftSupport: number, rightSupport: number, };
 
 export type Progress = { stage: ProgressStage, 
 /**
@@ -600,6 +666,27 @@ export type ResolvedTextToneDiagnostics = { full?: TextToneDiagnostics | null, l
 export type ResultEnvelope = { version: number, type: string, result: ResultPayload, };
 
 export type ResultPayload = { "status": "success", completedPages: number, totalPages: number, documentInkPrior?: ResolvedDocumentInkPrior, } | { "status": "failure", code: NativeErrorCode, message: string, };
+
+/**
+ * A point on the entire upright source sheet, normalized on its width and
+ * height.
+ */
+
+export type SheetPoint = { xNormalized: number, yNormalized: number, };
+
+export type SourceCleanupGeometry = { schemaVersion: number, 
+/**
+ * The upright orientation the record was measured under.
+ */
+rotationDegrees: OrthogonalRotation, 
+/**
+ * The canonical analysis grid the ribbons were measured on.
+ */
+gridWidthPx: number, gridHeightPx: number, leafBoundaries?: CertifiedLeafBoundaries, 
+/**
+ * Empty is a measured verdict: the page owns no vertical mark.
+ */
+verticalOwnership: Array<OwnershipRibbon>, };
 
 export type SplitDiagnostics = { foldBand: FoldBand, analysisDpi: number, deskewAngleDegrees: number, deskewConfidence: number, cutterSlope: number, leftDeskewAngleDegrees: number, rightDeskewAngleDegrees: number, leftDeskewConfidence: number, rightDeskewConfidence: number, whitespaceX: number, foldX: number, decisionX: number, whitespaceScore: number, bilateralScore: number, leftPageScore: number, rightPageScore: number, leftContentScore: number, rightContentScore: number, leftSurfaceScore: number, rightSurfaceScore: number, leftInkPixels: number, rightInkPixels: number, leftOuterMarginScore: number, rightOuterMarginScore: number, outerMarginScore: number, gutterScore: number, agreementScore: number, foldScore: number, gutterDarknessScore: number, softGutterScore: number, softGutterCoverage: number, softGutterContinuity: number, softGutterMeanDepression: number, sparseGutterScore: number, sparseGutterCoverage: number, sparseGutterContinuity: number, sparseGutterMeanDepression: number, aspectRatio: number, aspectSpreadScore: number, aspectSingleScore: number, independentSpreadCues: number, offcutBoundaryScore: number, offcutEmptyScore: number, offcutPopulatedScore: number, offcutWidthScore: number, offcutNoTextRowsScore: number, alternativeProduct: number, evidenceProduct: number, whitespaceGatePassed: boolean, centralPositionGatePassed: boolean, bilateralGatePassed: boolean, outerMarginGatePassed: boolean, gutterGatePassed: boolean, independentGutterGatePassed: boolean, aspectSupportGatePassed: boolean, evidenceAgreementGatePassed: boolean, outerMarginRecovery: boolean, outerMarginWeakEdge: OuterMarginSide | null, sparseSpreadRecovered: boolean, abstained: boolean, };
 

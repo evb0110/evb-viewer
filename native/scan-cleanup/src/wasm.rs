@@ -453,6 +453,12 @@ impl PageRasterSource for RequestRasters<'_> {
         matches!(self.analysis, AnalysisRaster::Input)
     }
 
+    fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError> {
+        self.decode("Input", self.bytes(PageRaster::Input)?, |bytes| {
+            raster::bytes_may_have_chroma(bytes, options.max_pixels, options.max_dimension)
+        })
+    }
+
     fn read_image(
         &self,
         raster: PageRaster,

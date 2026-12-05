@@ -396,7 +396,7 @@ describe('scan-cleanup detection cache', () => {
         }
     });
 
-    it('places a CLI conversion over 256 outputs from every sheet, as a run does', async () => {
+    it('uses the bounded Y calibration from preview when a CLI conversion exceeds 256 outputs', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'evb-cli-ink-full-set-'));
         temporaryDirectories.push(directory);
         const inkOptions: IScanCleanupOptions = {
@@ -404,8 +404,8 @@ describe('scan-cleanup detection cache', () => {
             pageAlignment: 'ink',
         };
         // The bounded calibration keeps 256 evenly spaced outputs; the 44 it
-        // skips start higher and, among all 300, hold enough pages to be the
-        // book's top edge. A run measures from them, so the CLI must too.
+        // skips start higher. The unsampled sheets cannot set a different
+        // top edge in export from what was already shown in preview.
         const calibrated = new Set(Array.from({length: 256}, (_, index) => Math.floor((index * 299) / 255)));
         const records: IScanCleanupDetectionResult[] = Array.from({length: 300}, (_, index) => {
             const pageNumber = requirePageNumber(index + 1);
@@ -465,7 +465,8 @@ describe('scan-cleanup detection cache', () => {
                 },
                 inkOptions,
             );
-            expect(fields.placementAnchorsByPage?.['1']).toEqual({full: {yNormalized: expect.closeTo(0.15, 10)}});
+            expect(placementAnchorSummary.topEdgeNormalized).toBe(0.2);
+            expect(fields.placementAnchorsByPage?.['1']).toEqual({full: {yNormalized: 0}});
             const skippedPage = Array.from({length: 300}, (_, index) => index).find((index) => !calibrated.has(index))! + 1;
             expect(fields.placementAnchorsByPage?.[String(skippedPage)]).toEqual({full: {yNormalized: 0}});
         } finally {
