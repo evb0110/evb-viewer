@@ -449,9 +449,11 @@ jobs:
       - name: Electron bundle static integrity
         run: pnpm run test:electron-bundle-static-integrity:no-build
 
-      # A tarball keeps the native tools executable.
+      # Preserve native tool permissions and the generated map used by source-based tests.
       - name: Pack build
-        run: tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm .tmp/wasm-build-ids.json .tmp/windows-job-launcher
+        run: >-
+          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
+          .tmp/wasm-build-ids.json .tmp/windows-job-launcher app/platform/browser/browserWasmAssets.generated.json
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
