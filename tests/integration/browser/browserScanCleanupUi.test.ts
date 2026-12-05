@@ -3,8 +3,8 @@ import {
     facingInk,
     FACING_FIXTURE_DPI,
     FACING_FIXTURE_INDEX,
-    FACING_FIXTURE_PAGES,
     FACING_FIXTURE_PLATE,
+    isScanCleanupFacingPreviewReady,
     readScanCleanupFacingPreview,
 } from '@tests/helpers/createScanCleanupFacingFixture';
 import {createCanvas} from '@napi-rs/canvas';
@@ -316,7 +316,7 @@ describe('browser Scan Cleanup workspace', () => {
                 .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), {timeout: 90_000})
                 .toBe('completed');
 
-            await waitForPixels(page, FACING_FIXTURE_INDEX, FACING_FIXTURE_PAGES);
+            await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, {timeout: 30_000});
             const preview = async () =>
                 (await page.evaluate(readScanCleanupFacingPreview)).map(({half, png, dpi}) => ({
                     half,

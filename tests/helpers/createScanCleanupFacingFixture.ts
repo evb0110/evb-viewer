@@ -4,7 +4,7 @@ import {PDFDocument, StandardFonts, type PDFImage} from 'pdf-lib';
 export const FACING_FIXTURE_DPI = 150;
 export const FACING_FIXTURE_INDEX = 1;
 export const FACING_FIXTURE_PLATE = 6;
-export const FACING_FIXTURE_PAGES = 7;
+const FACING_FIXTURE_PAGES = 7;
 
 export async function createScanCleanupFacingFixture(pageScale = 1) {
     const pdf = await PDFDocument.create();
@@ -97,6 +97,21 @@ export async function createScanCleanupFacingFixture(pageScale = 1) {
         }
     }
     return Buffer.from(await pdf.save());
+}
+
+/** Detection can finish while the calibrated replacement for the displayed frame is still decoding. */
+export function isScanCleanupFacingPreviewReady(pageNumber: number) {
+    const images = [...document.querySelectorAll<HTMLImageElement>('.cleaned-outputs img.preview-pixel')];
+    return (
+        images.length === 2 &&
+        images.every(
+            (image) => image.complete && image.naturalWidth > 0 && image.alt.startsWith(`Cleaned scan preview for page ${pageNumber},`),
+        ) &&
+        document.querySelector('.preview-viewport-caption[data-canvas-notice=""]') !== null &&
+        !document.querySelector(
+            '.refresh-indicator, .preview-loading, .page-loading-overlay, .preview-refresh-error, .preview-message.is-error, .cutter-stage.is-stale-content',
+        )
+    );
 }
 
 /** Compose the displayed pixels using the actual image and clip rectangles. */

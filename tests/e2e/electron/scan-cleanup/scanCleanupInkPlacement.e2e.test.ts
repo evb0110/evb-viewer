@@ -3,6 +3,7 @@ import {
     facingInk,
     FACING_FIXTURE_INDEX,
     FACING_FIXTURE_PLATE,
+    isScanCleanupFacingPreviewReady,
     readScanCleanupFacingPreview,
 } from '@tests/helpers/createScanCleanupFacingFixture';
 import {execFileSync} from 'node:child_process';
@@ -184,23 +185,7 @@ async function selectFacingPage(session: ReturnType<typeof sessionFixture.getSes
         session.page,
         `.scan-thumbnail-list [data-document-thumbnail-item]:has(.scan-thumbnail-overlay[data-page-number="${sourcePage}"])`,
     );
-    await waitForFunctionInPage(
-        session.page,
-        (number: number) => {
-            const ready = [
-                ...document.querySelectorAll<HTMLImageElement>('.cleaned-outputs img.preview-pixel:not(.is-incoming):not(.is-outgoing)'),
-            ];
-            return (
-                ready.length === 2 &&
-                ready.every(
-                    (image) => image.complete && image.naturalWidth > 0 && image.alt.startsWith(`Cleaned scan preview for page ${number},`),
-                ) &&
-                !document.querySelector('.refresh-indicator, .preview-loading')
-            );
-        },
-        {timeout: 60_000},
-        sourcePage,
-    );
+    await waitForFunctionInPage(session.page, isScanCleanupFacingPreviewReady, {timeout: 60_000}, sourcePage);
 }
 
 function renderSavedInk(pdf: string, pageNumber: number, prefix: string, dpi: number) {
