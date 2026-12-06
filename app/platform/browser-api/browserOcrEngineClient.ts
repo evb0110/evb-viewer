@@ -1,6 +1,7 @@
 import {
     BROWSER_OCR_ENGINE_RESULT_SCHEMA,
     BROWSER_OCR_PREPROCESS_RESULT_SCHEMA,
+    readBrowserOcrResidentBytes,
     readBrowserOcrWasmMemoryBytes,
     type IBrowserOcrEngineResult,
     type IBrowserOcrPreprocessResult,
@@ -9,8 +10,9 @@ import {
     type TBrowserOcrRecognizeRequest,
 } from '@contracts/browserOcrEngine';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
+import {OCR_LANGUAGE_MODEL_BYTES} from '@contracts/ocrLanguages';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {BrowserWorkerClient, BrowserWorkerRequestOwner} from '@app/platform/browser-api/browserWorkerClient';
+import {BrowserWorkerClient, BrowserWorkerRequestOwner, BrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClient';
 import {settleBrowserWorkerResult, type ITypedPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
     BROWSER_OCR_ENGINE_WASM_PATH,
@@ -30,11 +32,13 @@ import {
 import type {BrowserWorkerBudget, IBrowserWorkerAdmission} from '@app/platform/browser-api/browserWorkerClient';
 import {
     browserHeavyWorkerAdmission,
+    BrowserWorkerLaneMemory,
     runWithBrowserWorkerAdmission,
-    type TBrowserHeavyWorkerCategory,
     type TBrowserWorkerCategoryLimit,
 } from '@app/platform/browser-api/browserWorkerAdmission';
 import {resolveBrowserEstimatedMemoryGiB, resolvePerformanceProfile} from '@app/utils/performanceProfile';
+import {readPnmSize} from '@ocr-core/ppmRaster';
+import {resolveTesseractRequestModels} from '@ocr-core/tesseractEngine';
 import * as v from 'valibot';
 
 const MIB = 1024 * 1024;
@@ -48,6 +52,9 @@ const PREPROCESS_IDLE_TTL_MS = 15_000;
 // 30 s on large pages desktop cleans.
 const PASS_TIMEOUT_MS = 3 * 60 * 1000;
 const PREPROCESS_BASE_WASM_BYTES = 32 * MIB;
+const ENGINE_BASE_BYTES = 192 * MIB;
+const ENGINE_BYTES_PER_PIXEL = 12;
+const MODEL_MEMORY_MULTIPLIER = 3;
 
 /**
  * Retained Tesseract WebAssembly linear-memory high-water caps per device tier.
@@ -128,7 +135,7 @@ export function resolveBrowserOcrLanes(pagePixels = 0, modelBytes = 0, cleanup?:
     const cores = typeof navigator === 'undefined' ? 2 : navigator.hardwareConcurrency || 2;
     const memoryGb = readNavigatorDeviceMemory();
     const totalBudget = ((memoryGb ?? resolveBrowserEstimatedMemoryGiB()) * 1024 * MIB) / 2;
-    const perLane = 192 * MIB + pagePixels * (12 + PAGE_OWNED_RASTER_BYTES_PER_PIXEL) + modelBytes * 3;
+    const perLane = estimateRecognitionBytes(pagePixels, modelBytes) + pagePixels * PAGE_OWNED_RASTER_BYTES_PER_PIXEL;
     const perPreprocess = cleanup ? PREPROCESS_BASE_WASM_BYTES + pagePixels * CLEANUP_BYTES_PER_PIXEL[cleanup] : 0;
     const single: IBrowserOcrLanes = {lanes: 1, preprocessLanes: cleanup ? 1 : 0};
     if (memoryGb !== undefined && memoryGb <= 4) {
@@ -157,6 +164,29 @@ export function resolveBrowserOcrLanes(pagePixels = 0, modelBytes = 0, cleanup?:
     return best;
 }
 
+function estimateRecognitionBytes(pagePixels: number, modelBytes: number) {
+    return ENGINE_BASE_BYTES + pagePixels * ENGINE_BYTES_PER_PIXEL + modelBytes * MODEL_MEMORY_MULTIPLIER;
+}
+
+function recognitionRasterMemory(image: TBrowserOcrRecognizeRequest['payload']['image']) {
+    if (!(image instanceof Uint8Array)) {
+        const pixels = image.width * image.height;
+        return {pixels, transferBytes: pixels * PAGE_OWNED_RASTER_BYTES_PER_PIXEL};
+    }
+    let pixels = image.byteLength;
+    try {
+        const {width, height} = readPnmSize(image);
+        if (Number.isSafeInteger(width * height) && width * height <= pixels) {
+            pixels = width * height;
+        }
+    } catch {
+        // The worker still owns validation. A raster without a recognized header is estimated from its length.
+    }
+    return {pixels, transferBytes: image.buffer.byteLength};
+}
+
+const recognizeLaneMemory = new WeakMap<BrowserWorkerClient<TPendingEngineRequest>, BrowserWorkerLaneMemory>();
+
 export class BrowserOcrEngineUnavailableError extends Error {
     public constructor(message: string) {
         super(message);
@@ -175,7 +205,14 @@ function createWorkerClient(
     },
 ) {
     let retainedWasmBytes = 0;
-    const client = new BrowserWorkerClient<TPendingEngineRequest>({
+    const recycleCap = engine?.wasmHeapRecycleCap;
+    const lane: BrowserWorkerLaneMemory | null = recycleCap
+        ? new BrowserWorkerLaneMemory({
+              category: 'ocr',
+              reclaim: () => client.resetWorker(),
+          })
+        : null;
+    const client: BrowserWorkerClient<TPendingEngineRequest> = new BrowserWorkerClient<TPendingEngineRequest>({
         idleTtlMs,
         createWorker: (name) => {
             retainedWasmBytes = 0;
@@ -185,27 +222,33 @@ function createWorkerClient(
         ...(engine?.preloadWasmPaths ? {preloadWasmPaths: engine.preloadWasmPaths} : {}),
         createError: (event) =>
             new BrowserOcrEngineUnavailableError(event.error instanceof Error ? event.error.message : event.message || fallbackMessage),
+        onWorkerReset: () => lane?.terminate(),
         handleMessage: (pendingRequests, response, onSettled) => {
+            const responseId = getBrowserPageOpsWorkerRequestId(response);
+            if (responseId === null || !pendingRequests.has(responseId)) {
+                return;
+            }
             if (engine?.budget) {
                 observeScanCleanupEngineReply(response);
             }
-            const responseId = getBrowserPageOpsWorkerRequestId(response);
-            const hadPending = responseId !== null && pendingRequests.has(responseId);
-            const recycleCap = engine?.wasmHeapRecycleCap;
-            const reportedWasmBytes = hadPending && recycleCap ? readBrowserOcrWasmMemoryBytes(response) : null;
-            settleBrowserWorkerResult(pendingRequests, response, onSettled);
-            if (!hadPending || pendingRequests.has(responseId!)) {
-                return;
-            }
+            lane?.observeResidentBytes(readBrowserOcrResidentBytes(response));
+            const reportedWasmBytes = recycleCap ? readBrowserOcrWasmMemoryBytes(response) : null;
             if (reportedWasmBytes !== null) {
                 retainedWasmBytes = Math.max(retainedWasmBytes, reportedWasmBytes);
             }
-            if (recycleCap && pendingRequests.size === 0 && retainedWasmBytes > recycleCap()) {
-                retainedWasmBytes = 0;
-                client.resetWorker();
-            }
+            settleBrowserWorkerResult(pendingRequests, response, () => {
+                if (recycleCap && retainedWasmBytes > recycleCap()) {
+                    client.resetWorker();
+                } else {
+                    lane?.park();
+                    onSettled();
+                }
+            });
         },
     });
+    if (lane) {
+        recognizeLaneMemory.set(client, lane);
+    }
     return client;
 }
 
@@ -271,12 +314,11 @@ function getPreprocessOwner() {
  */
 function runWorkerRequest<TResult>(
     pool: BrowserWorkerRequestOwner<TPendingEngineRequest>,
-    request: Omit<TBrowserOcrEngineRequest, 'id'>,
+    request: Omit<TBrowserOcrRecognizeRequest, 'id'> | Omit<TBrowserOcrPreprocessRequest, 'id'>,
     signal: AbortSignal,
     readResult: (data: unknown) => TResult | null,
     timeout: {ms: number; message: string},
     admission: IBrowserWorkerAdmission = {},
-    category: TBrowserHeavyWorkerCategory = 'ocr',
     categoryLimit?: TBrowserWorkerCategoryLimit,
 ): Promise<TResult> {
     const {payload} = request;
@@ -291,23 +333,46 @@ function runWorkerRequest<TResult>(
     }
     signal.throwIfAborted();
     const createAbortError = () => (signal.reason instanceof Error ? signal.reason : new DOMException('OCR was canceled', 'AbortError'));
-    return runWithBrowserWorkerAdmission(
-        {
-            category,
-            priority: 'batch',
-            ...(categoryLimit === undefined ? {} : {categoryLimit}),
-            signal,
-            createAbortError,
-        },
-        () => {
-            const requestId = pool.createRequestId();
-            const onAbort = () => pool.cancel(requestId, createAbortError());
-            signal.addEventListener('abort', onAbort, {once: true});
-            return pool
-                .run(
-                    requestId,
-                    (client, _isAdmitted, workerKey) =>
-                        new Promise<TResult>((resolve, reject) => {
+    const run = () => {
+        const requestId = pool.createRequestId();
+        let waitingForMemory = false;
+        const onAbort = () => {
+            // While weighted admission is pending its abort releases the lane before the pool can reuse the client.
+            if (!waitingForMemory) {
+                pool.cancel(requestId, createAbortError());
+            }
+        };
+        signal.addEventListener('abort', onAbort, {once: true});
+        return pool
+            .run(
+                requestId,
+                async (client, isAdmitted, workerKey) => {
+                    const lane = recognizeLaneMemory.get(client);
+                    if (request.type === 'recognize' && lane) {
+                        const {pixels, transferBytes} = recognitionRasterMemory(request.payload.image);
+                        const modelBytes = resolveTesseractRequestModels(request.payload).reduce(
+                            (bytes, code) => bytes + OCR_LANGUAGE_MODEL_BYTES[code],
+                            0,
+                        );
+                        const admitting = lane.admit({
+                            priority: 'batch',
+                            estimateBytes:
+                                Math.max(estimateRecognitionBytes(pixels, modelBytes), lane.residentBytes + modelBytes) + transferBytes,
+                            signal,
+                            createAbortError,
+                        });
+                        if (admitting) {
+                            waitingForMemory = true;
+                            await admitting;
+                            waitingForMemory = false;
+                        }
+                    }
+                    if (!isAdmitted() || signal.aborted) {
+                        lane?.settle(client.hasWorker());
+                        throw signal.aborted ? createAbortError() : new BrowserWorkerResetError();
+                    }
+                    return new Promise<TResult>((resolve, reject) => {
+                        try {
                             const worker = client.getWorker(workerKey);
                             const updateAffinity = (nextKey: string | null) => {
                                 if (finalAffinityKey !== undefined) {
@@ -339,12 +404,36 @@ function runWorkerRequest<TResult>(
                                 {...request, id: requestId},
                                 payload.image instanceof Uint8Array ? [payload.image.buffer] : payload.image.tiles,
                             );
-                        }),
-                    admission,
-                )
-                .finally(() => signal.removeEventListener('abort', onAbort));
-        },
-    ).finally(closeTiles);
+                        } catch (error) {
+                            reject(error);
+                            if (lane) {
+                                // A failed post left a pending request; end its worker before returning the charge.
+                                if (client.hasPendingRequest(requestId)) {
+                                    client.resetWorker();
+                                }
+                                lane.settle(client.hasWorker());
+                            }
+                        }
+                    });
+                },
+                admission,
+            )
+            .finally(() => signal.removeEventListener('abort', onAbort));
+    };
+    const result =
+        request.type === 'recognize'
+            ? run()
+            : runWithBrowserWorkerAdmission(
+                  {
+                      category: 'ocr-preprocess',
+                      priority: 'batch',
+                      ...(categoryLimit === undefined ? {} : {categoryLimit}),
+                      signal,
+                      createAbortError,
+                  },
+                  run,
+              );
+    return result.finally(closeTiles);
 }
 
 /** Runs one page's Tesseract passes on the dedicated Tesseract worker pool. */
@@ -408,7 +497,6 @@ export function preprocessBrowserOcrRaster(
                 message: 'OCR preprocessing did not finish within its time limit',
             },
             scanCleanupEngineAdmission(concurrency),
-            'ocr-preprocess',
             categoryLimit,
         ),
     );

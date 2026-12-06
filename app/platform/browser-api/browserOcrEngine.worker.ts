@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 
 import {parseBrowserOcrEngineRequest, type IBrowserOcrEngineResult, type TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
+import {OCR_LANGUAGE_MODEL_BYTES, type TOcrModelCode} from '@contracts/ocrLanguages';
 import {BROWSER_OCR_ENGINE_GLUE_PATH, BROWSER_OCR_ENGINE_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
 import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
@@ -13,6 +14,9 @@ import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tes
 
 declare const self: DedicatedWorkerGlobalScope;
 
+let peakWasmMemoryBytes = 0;
+let cachedModelBytes = 0;
+const requestedModels = new Set<TOcrModelCode>();
 const recognizeWithEngine = createTesseractEngine({
     loadEngine: async () => {
         // Load the glue and binary from the same immutable cohort.
@@ -25,7 +29,22 @@ const recognizeWithEngine = createTesseractEngine({
             module,
         };
     },
-    loadModel: readCachedOcrModel,
+    // Charge the pinned model's backing even if another model fails while it is still loading.
+    loadModel: (code) => {
+        if (!requestedModels.has(code)) {
+            requestedModels.add(code);
+            cachedModelBytes += OCR_LANGUAGE_MODEL_BYTES[code];
+        }
+        return readCachedOcrModel(code);
+    },
+    observeWasmMemoryBytes: (bytes) => {
+        peakWasmMemoryBytes = Math.max(peakWasmMemoryBytes, bytes);
+    },
+});
+
+const readMemory = () => ({
+    wasmMemoryBytes: recognizeWithEngine.getWasmMemoryBytes(),
+    residentBytes: peakWasmMemoryBytes + cachedModelBytes,
 });
 
 function readRaster(image: TBrowserOcrRecognizeRequest['payload']['image']) {
@@ -63,7 +82,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                 ok: true,
                 type: request.type,
                 data,
-                wasmMemoryBytes: recognizeWithEngine.getWasmMemoryBytes(),
+                ...readMemory(),
             },
             data.passes.flatMap((pass) => pass.outputs.map((output) => output.buffer)),
         );
@@ -83,7 +102,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                       } satisfies ISerializableErrorEnvelope<TOcrErrorCode>,
                   }
                 : {}),
-            wasmMemoryBytes: recognizeWithEngine.getWasmMemoryBytes(),
+            ...readMemory(),
         });
     } finally {
         if (!(request.payload.image instanceof Uint8Array)) {

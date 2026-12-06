@@ -98,6 +98,8 @@ export interface ITesseractEngineSource {
         module: WebAssembly.Module;
     }>;
     loadModel: (code: TOcrModelCode) => Promise<Uint8Array>;
+    /** Samples a pass before its instance can be replaced or dropped on error. */
+    observeWasmMemoryBytes?: (bytes: number) => void;
 }
 
 /**
@@ -233,7 +235,11 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                 const bilevel = request.passes.some((pass) => pass.runtime.thresholdingMethod === 'sauvola') && isBilevelPnm(request.image);
                 const passes: IOcrEngineResult['passes'] = [];
                 for (const pass of request.passes) {
-                    passes.push(await runPass(engine, request.image, bilevel, modelBytes, pass));
+                    try {
+                        passes.push(await runPass(engine, request.image, bilevel, modelBytes, pass));
+                    } finally {
+                        source.observeWasmMemoryBytes?.(readActiveMemoryBytes());
+                    }
                 }
                 return {passes};
             } catch (error) {

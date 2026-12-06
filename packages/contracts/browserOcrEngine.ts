@@ -208,9 +208,18 @@ export function parseBrowserOcrEngineRequest(value: unknown) {
 
 /** Validates optional retained WASM linear-memory telemetry attached to a worker reply envelope. */
 export function readBrowserOcrWasmMemoryBytes(response: unknown): number | null {
+    return readBrowserOcrMemoryBytes(response, 'wasmMemoryBytes');
+}
+
+/** Reads the worker lifetime heap peak plus its retained JS model backing. */
+export function readBrowserOcrResidentBytes(response: unknown): number | null {
+    return readBrowserOcrMemoryBytes(response, 'residentBytes');
+}
+
+function readBrowserOcrMemoryBytes(response: unknown, key: string): number | null {
     if (typeof response !== 'object' || response === null) {
         return null;
     }
-    const value: unknown = Reflect.get(response, 'wasmMemoryBytes');
+    const value: unknown = Reflect.get(response, key);
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
