@@ -78,14 +78,27 @@ const PRODUCT_PATTERNS = Object.freeze([
     'scripts/evb-pi-mcp-extension.mjs',
 ]);
 
+const RUST_WORKSPACE_PATTERNS = Object.freeze(['**/Cargo.*', '**/rust-toolchain*', '**/nextest.toml', '**/.cargo/**']);
+
 const NATIVE_PATTERNS = Object.freeze([
     'native/**',
-    '.cargo/**',
-    'rust-toolchain.toml',
+    ...RUST_WORKSPACE_PATTERNS,
     'packages/contracts/**',
     'public/fonts/annotation/**',
     'public/pdf/standard_fonts/**',
     'tests/fixtures/electron/interop/**',
+]);
+
+// Rust tests also embed inputs outside the Cargo dependency graph.
+const RUST_EXTERNAL_INPUT_PATTERNS = Object.freeze([
+    'packages/contracts/**',
+    'public/fonts/annotation/**',
+    'public/pdf/standard_fonts/**',
+    'tests/fixtures/**',
+    'scripts/fixtures/**',
+    'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
+    'scripts/lib/cli-error.mjs',
+    'resources/qpdf/**',
 ]);
 
 const SCAN_CLEANUP_PATTERNS = Object.freeze([
@@ -223,8 +236,9 @@ function listBrowserSpecs() {
 }
 
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
-/** @typedef {IChangedRealAppTests & {browser_specs: string[], lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
+/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], verifiedTree?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -265,7 +279,7 @@ function matchesAny(file, patterns) {
 
 /** @param {string} file @returns {boolean} */
 function isDocsPath(file) {
-    if (matchesAny(file, WASM_ARTIFACT_PATTERNS)) {
+    if (matchesAny(file, WASM_ARTIFACT_PATTERNS) || matchesAny(file, RUST_WORKSPACE_PATTERNS)) {
         return false;
     }
     if (matchesAny(file, DOCS_PATTERNS)) {
@@ -336,7 +350,7 @@ function requireWorkflowGates(needs, event) {
         jobs.has('publication_policy') !== publicationRequired ||
         !jobs.has('build_wasm') ||
         finalizeSelectedJobs(jobs).length !== jobs.size ||
-        (verifiedTree ? event !== 'push' || jobs.size !== 2 : !jobs.has('lint') || !jobs.has('unit')) ||
+        (verifiedTree ? event !== 'push' || jobs.size !== (jobs.has('rust') ? 3 : 2) : !jobs.has('lint') || !jobs.has('unit')) ||
         (event === 'workflow_dispatch' && jobs.size !== ALL_GATED_JOBS.length)
     ) {
         throw new Error('Incomplete changed-area job selection');
@@ -358,6 +372,58 @@ function requireWorkflowGates(needs, event) {
     }
 }
 
+/** @type {IRustTestSelection} An empty crate list selects the entire workspace. */
+const fullRustTests = {rust_crates: [], rust_catastrophe: true};
+
+/** @typedef {{name: string, manifest_path: string, dependencies: {path?: string | null}[]}} ICargoWorkspacePackage */
+
+/** @returns {ICargoWorkspacePackage[]} */
+function readCargoWorkspace() {
+    const metadata = execFileSync(
+        'cargo',
+        ['metadata', '--manifest-path', 'native/Cargo.toml', '--locked', '--offline', '--no-deps', '--format-version', '1'],
+        {encoding: 'utf8'},
+    );
+    return JSON.parse(metadata).packages;
+}
+
+/** @param {string[]} files @param {() => ICargoWorkspacePackage[]} loadWorkspace @returns {IRustTestSelection} */
+function selectRustTests(files, loadWorkspace) {
+    if (files.some((file) => matchesAny(file, [...RUST_WORKSPACE_PATTERNS, ...RUST_EXTERNAL_INPUT_PATTERNS]))) {
+        return fullRustTests;
+    }
+
+    // A non-source change may affect another crate through an embedded fixture.
+    const nativeFiles = files.filter((file) => file.startsWith('native/') && !isDocsPath(file));
+    if (nativeFiles.length === 0 || nativeFiles.some((file) => !file.endsWith('.rs'))) {
+        return fullRustTests;
+    }
+
+    /** @type {ICargoWorkspacePackage[]} */
+    let packages;
+    try {
+        packages = loadWorkspace();
+    } catch {
+        process.stderr.write('Cannot read Cargo workspace metadata. Selecting the full Rust suite.\n');
+        return fullRustTests;
+    }
+
+    const dependencyPaths = new Set(packages.flatMap(({dependencies}) => dependencies.map((dependency) => dependency.path)));
+    const members = new Map(
+        packages.map((member) => [normalizePath(path.relative(process.cwd(), path.dirname(member.manifest_path))), member]),
+    );
+    const crates = new Set();
+    for (const file of nativeFiles) {
+        const member = members.get(file.split('/').slice(0, 2).join('/'));
+        if (!member || dependencyPaths.has(path.dirname(member.manifest_path))) {
+            return fullRustTests;
+        }
+        crates.add(member.name);
+    }
+
+    return {rust_crates: [...crates].sort(), rust_catastrophe: crates.has('evb-scan-cleanup')};
+}
+
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
@@ -366,6 +432,7 @@ export function classifyChangedFiles(files, options = {}) {
     if (event === 'pull_request' && options.fastGateOnly === true) {
         return {
             ...changedTests,
+            ...fullRustTests,
             browser_specs: [],
             lanes: [],
             selected: finalizeSelectedJobs(new Set(['publication_policy', 'lint', 'unit', 'build_wasm'])),
@@ -380,6 +447,7 @@ export function classifyChangedFiles(files, options = {}) {
     if (event === 'workflow_dispatch') {
         return {
             ...changedTests,
+            ...fullRustTests,
             browser_specs: listBrowserSpecs(),
             lanes: allLaneNames,
             selected: [...ALL_GATED_JOBS],
@@ -392,8 +460,14 @@ export function classifyChangedFiles(files, options = {}) {
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
+        // A passing PR can have scoped Rust tests. Run the full suite on the merge
+        // whenever its diff would select Rust, while reusing the other PR gates.
+        if (classifyChangedFiles(files, {lanes: availableLanes}).selected.includes('rust')) {
+            selected.add('rust');
+        }
         return {
             ...changedTests,
+            ...fullRustTests,
             browser_specs: [],
             lanes: [],
             selected: finalizeSelectedJobs(selected),
@@ -408,6 +482,7 @@ export function classifyChangedFiles(files, options = {}) {
         }
         return {
             ...changedTests,
+            ...fullRustTests,
             browser_specs: listBrowserSpecs(),
             lanes: allLaneNames,
             selected: finalizeSelectedJobs(selected),
@@ -581,6 +656,9 @@ export function classifyChangedFiles(files, options = {}) {
 
     return {
         ...changedTests,
+        ...(event === 'pull_request' && selected.has('rust')
+            ? selectRustTests(normalizedFiles, options.readCargoWorkspace ?? readCargoWorkspace)
+            : fullRustTests),
         browser_specs: allBrowserSpecsRequired ? listBrowserSpecs() : [...selectedBrowserSpecs].sort(),
         lanes: [...selectedLanes].sort(),
         selected: finalizeSelectedJobs(selected),
@@ -1031,12 +1109,12 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
 
     /** @type {string[] | null} */
     let files = null;
-    if (event !== 'workflow_dispatch' && !isVerifiedTree) {
+    if (event !== 'workflow_dispatch') {
         files =
             explicitFiles.length > 0
                 ? explicitFiles
                 : getChangedFiles({
-                      base,
+                      base: isVerifiedTree ? `${head}^1` : base,
                       head,
                       includeWorktree,
                   });
@@ -1055,6 +1133,8 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `browser_specs=${JSON.stringify(selection.browser_specs)}`,
         `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
         `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,
+        `rust_crates=${JSON.stringify(selection.rust_crates)}`,
+        `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
     ];
 
     if (outputFile) {

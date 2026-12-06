@@ -6,9 +6,7 @@ use evaluate::{compare_catastrophes, evaluate_corpus};
 use evb_scan_cleanup::calibration::CalibrationConfig;
 use report::{read_baseline, write_reports};
 use scan_primitives::parallel::ThreadPoolBuilder;
-use std::{env, path::PathBuf, process::ExitCode};
-
-const DEFAULT_THREADS: usize = 1;
+use std::{env, path::PathBuf, process::ExitCode, thread};
 
 #[derive(Debug)]
 struct Arguments {
@@ -44,12 +42,12 @@ fn main() -> ExitCode {
 
 fn run(arguments: Arguments) -> Result<Vec<String>, String> {
     let corpus = corpus::build_corpus()?;
+    let threads = thread::available_parallelism().map_or(1, |count| count.get());
     let pool = ThreadPoolBuilder::new()
-        .num_threads(DEFAULT_THREADS)
+        .num_threads(threads)
         .build()
         .map_err(|error| format!("failed to build fixed-size thread pool: {error}"))?;
-    let report =
-        pool.install(|| evaluate_corpus(&corpus, DEFAULT_THREADS, arguments.calibration))?;
+    let report = pool.install(|| evaluate_corpus(&corpus, threads, arguments.calibration))?;
     write_reports(&arguments.out, &report)?;
 
     println!(

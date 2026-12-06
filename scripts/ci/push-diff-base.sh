@@ -15,11 +15,11 @@
 # A merged pull request proves itself. When the head is a merge of the proved
 # `before` commit and a pull request head that contains it, with the same tree
 # as that head, and that pull request merged into the current branch with a
-# passing run of the workflow on that head, the run already covered everything
-# that changed since the proved base. The script then prints the head itself so
-# the classifier selects only policy and `build_wasm` (keeping `browser-wasm`
-# and the `main` WASM cache available to web deploys and PRs). An in-flight
-# `before` run is never accepted as proved.
+# passing run of the workflow on that head, the run covered the applicable PR
+# gates for the changes since the proved base. The script prints the head itself so
+# the classifier reuses the applicable PR gates, keeps policy and `build_wasm`
+# for publication and the main WASM cache, and reruns any applicable Rust job
+# at full scope. An in-flight `before` run is never accepted as proved.
 #
 # GitHub clears `.pull_requests` to `[]` on `pull_request` workflow runs after
 # a pull request merges and its branch is deleted, so the target branch binding
