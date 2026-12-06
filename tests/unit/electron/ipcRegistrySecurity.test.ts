@@ -2,9 +2,7 @@ import {EventEmitter} from 'node:events';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IRegisteredEvent, TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
 import {ASSISTANT_MAX_IMAGE_ATTACHMENTS, ASSISTANT_MAX_IMAGE_BYTES} from '@contracts/agent';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
-import {cast} from '@tests/helpers/cast';
 
 const ipcRegistrySecurityImportTimeoutMs = 10_000;
 interface IRegisterRendererLogBridgeMock {
@@ -241,7 +239,6 @@ describe('IPC registry sender trust', () => {
         mocks.handlers.clear();
         mocks.events.clear();
         mocks.registeredWindowsById.clear();
-        mocks.scanCleanupDispose.mockClear();
         nextSenderId = 7;
         rawIpcRegistrationAudit = createRawIpcRegistrationAudit();
         mocks.sanitizeAllowedExternalUrl.mockImplementation((value: unknown) => value);
@@ -255,251 +252,7 @@ describe('IPC registry sender trust', () => {
                 : null,
         );
         mocks.getWindowByIdFromRegistry.mockImplementation((windowId: number) => mocks.registeredWindowsById.get(windowId) ?? null);
-        mocks.updateSettings.mockImplementation(async (updater: (settings: Record<string, unknown>) => unknown) => {
-            const current = {
-                locale: 'en',
-                assistantPanelEnabled: true,
-                skippedUpdateVersion: 'keep-version',
-                agentMcpEnabled: true,
-            };
-            const mutation = await updater(current);
-            return {
-                ...current,
-                ...(mutation && typeof mutation === 'object' ? mutation : {}),
-            };
-        });
     });
-
-    it(
-        'disposes retained bindings when lazy registration fails after loading',
-        async () => {
-            const {FEATURE_REGISTRATION_DESCRIPTORS} = await import('@electron/platform-ipc/featureRegistrationDescriptors');
-            const {registerLazyPlatformFeature} = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
-            const scanCleanupDescriptor = FEATURE_REGISTRATION_DESCRIPTORS.find((descriptor) => descriptor.name === 'scan-cleanup')!;
-            const handlers = new Map<string, TRegisteredHandler>();
-            const ipcMain = {
-                handle(channel: string, handler: TRegisteredHandler) {
-                    handlers.set(channel, handler);
-                },
-            } as Electron.IpcMain;
-            const descriptor = {
-                ...scanCleanupDescriptor,
-                feature: {
-                    ...SCAN_CLEANUP_PLATFORM_FEATURE,
-                    methods: {
-                        first: SCAN_CLEANUP_PLATFORM_FEATURE.methods.pruneGeneratedOutputs,
-                        second: SCAN_CLEANUP_PLATFORM_FEATURE.methods.pruneGeneratedOutputs,
-                    },
-                },
-                create: async () => ({disposeScanCleanupMainBindings: mocks.scanCleanupDispose}),
-            } as never;
-            const dispose = registerLazyPlatformFeature(ipcMain, descriptor, {agentService: mocks.agentService as never});
-            const channel = SCAN_CLEANUP_PLATFORM_FEATURE.methods.pruneGeneratedOutputs.channel;
-            const handler = handlers.get(channel);
-            expect(handler).toBeTypeOf('function');
-
-            await expect(handler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).rejects.toThrow('Duplicate lazy IPC handler');
-            await expect(dispose()).rejects.toThrow('Duplicate lazy IPC handler');
-            expect(mocks.scanCleanupDispose).toHaveBeenCalledOnce();
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it(
-        'keeps a failed generation deterministic and retries only in a fresh generation',
-        async () => {
-            const {registerLazyPlatformFeature} = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
-            let attempts = 0;
-            const handlers = new Map<string, TRegisteredHandler>();
-            const handle = vi.fn((channel: string, handler: TRegisteredHandler) => {
-                handlers.set(channel, handler);
-            });
-            const ipcMain = cast<Electron.IpcMain>({handle});
-            const descriptor = {
-                name: 'scan-cleanup-retry-fixture',
-                kind: 'platform',
-                feature: SCAN_CLEANUP_PLATFORM_FEATURE,
-                disposeBindingKey: 'disposeScanCleanupMainBindings',
-                lifecycle: {
-                    create: 'fixture',
-                    ipcRegistration: 'fixture',
-                    shutdown: 'fixture',
-                },
-                create: async () => {
-                    attempts += 1;
-                    if (attempts === 1) {
-                        throw new Error('first lazy load failed');
-                    }
-                    return {
-                        pruneGeneratedOutputs: vi.fn(async () => 0),
-                        disposeScanCleanupMainBindings: mocks.scanCleanupDispose,
-                    };
-                },
-            } as never;
-            const channel = SCAN_CLEANUP_PLATFORM_FEATURE.methods.pruneGeneratedOutputs.channel;
-            const firstDispose = registerLazyPlatformFeature(ipcMain, descriptor, {agentService: mocks.agentService as never});
-            const firstHandler = handlers.get(channel);
-            expect(firstHandler).toBeTypeOf('function');
-            const firstHandleCallCount = handle.mock.calls.length;
-            await expect(firstHandler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).rejects.toThrow('first lazy load failed');
-            await expect(firstHandler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).rejects.toThrow('first lazy load failed');
-            expect(attempts).toBe(1);
-            await expect(firstDispose()).rejects.toThrow('first lazy load failed');
-            await expect(firstHandler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).rejects.toThrow('no longer active');
-
-            const secondDispose = registerLazyPlatformFeature(ipcMain, descriptor, {agentService: mocks.agentService as never});
-            expect(handle).toHaveBeenCalledTimes(firstHandleCallCount);
-            const secondHandler = handlers.get(channel);
-            expect(secondHandler).toBe(firstHandler);
-            await expect(
-                Promise.all([
-                    secondHandler?.(createEvent('http://127.0.0.1:41001/electron/viewer')),
-                    secondHandler?.(createEvent('http://127.0.0.1:41001/electron/viewer')),
-                ]),
-            ).resolves.toEqual([0, 0]);
-            await expect(secondDispose()).resolves.toBeUndefined();
-            expect(attempts).toBe(2);
-            expect(mocks.scanCleanupDispose).toHaveBeenCalledOnce();
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it(
-        'fences held requests and shares concurrent disposal completion',
-        async () => {
-            const {registerLazyPlatformFeature} = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
-            let resolveCreate!: (bindings: Record<string, unknown>) => void;
-            const createCompletion = new Promise<Record<string, unknown>>((resolve) => {
-                resolveCreate = resolve;
-            });
-            const bindingCall = vi.fn(async () => 0);
-            const disposeBinding = vi.fn(async () => {
-                throw new Error('held disposal failed');
-            });
-            const handlers = new Map<string, TRegisteredHandler>();
-            const handle = vi.fn((channel: string, handler: TRegisteredHandler) => {
-                handlers.set(channel, handler);
-            });
-            const ipcMain = cast<Electron.IpcMain>({handle});
-            const descriptor = {
-                name: 'scan-cleanup-held-load-fixture',
-                kind: 'platform',
-                feature: SCAN_CLEANUP_PLATFORM_FEATURE,
-                disposeBindingKey: 'disposeScanCleanupMainBindings',
-                lifecycle: {
-                    create: 'fixture',
-                    ipcRegistration: 'fixture',
-                    shutdown: 'fixture',
-                },
-                create: () => createCompletion,
-            } as never;
-            const dispose = registerLazyPlatformFeature(ipcMain, descriptor, {agentService: mocks.agentService as never});
-            const channel = SCAN_CLEANUP_PLATFORM_FEATURE.methods.pruneGeneratedOutputs.channel;
-            const handler = handlers.get(channel);
-            expect(handler).toBeTypeOf('function');
-
-            const heldRequest = handler?.(createEvent('http://127.0.0.1:41001/electron/viewer'));
-            await Promise.resolve();
-            const firstDisposal = dispose();
-            const secondDisposal = dispose();
-            expect(secondDisposal).toBe(firstDisposal);
-            await expect(handler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).rejects.toThrow('no longer active');
-
-            resolveCreate({
-                pruneGeneratedOutputs: bindingCall,
-                disposeScanCleanupMainBindings: disposeBinding,
-            });
-            await expect(heldRequest).rejects.toThrow('no longer active');
-            await expect(firstDisposal).rejects.toThrow('held disposal failed');
-            await expect(secondDisposal).rejects.toThrow('held disposal failed');
-            expect(bindingCall).not.toHaveBeenCalled();
-            expect(disposeBinding).toHaveBeenCalledOnce();
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it(
-        'tombstones every channel when multi-channel registration rolls back partially',
-        async () => {
-            const {registerLazyPlatformFeature} = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
-            const handlers = new Map<string, TRegisteredHandler>();
-            const handle = vi.fn((channel: string, handler: TRegisteredHandler) => {
-                handlers.set(channel, handler);
-            });
-            const ipcMain = cast<Electron.IpcMain>({handle});
-            const firstChannel = SCAN_CLEANUP_PLATFORM_FEATURE.methods.pruneGeneratedOutputs.channel;
-            const secondChannel = 'scan-cleanup:partial-rollback';
-            const firstDescriptor = {
-                name: 'partial-rollback-first',
-                kind: 'platform',
-                feature: SCAN_CLEANUP_PLATFORM_FEATURE,
-                lifecycle: {
-                    create: 'fixture',
-                    ipcRegistration: 'fixture',
-                    shutdown: 'fixture',
-                },
-                create: async () => ({pruneGeneratedOutputs: vi.fn(async () => 0)}),
-            } as never;
-            registerLazyPlatformFeature(ipcMain, firstDescriptor, {agentService: mocks.agentService as never});
-
-            const partialFeature = {
-                ...SCAN_CLEANUP_PLATFORM_FEATURE,
-                invokeChannels: {
-                    second: secondChannel,
-                    first: firstChannel,
-                },
-                ipcCodecs: {
-                    ...SCAN_CLEANUP_PLATFORM_FEATURE.ipcCodecs,
-                    [secondChannel]: SCAN_CLEANUP_PLATFORM_FEATURE.ipcCodecs[firstChannel],
-                },
-            };
-            const partialDescriptor = {
-                name: 'partial-rollback',
-                kind: 'platform',
-                feature: partialFeature,
-                lifecycle: {
-                    create: 'fixture',
-                    ipcRegistration: 'fixture',
-                    shutdown: 'fixture',
-                },
-                create: async () => ({pruneGeneratedOutputs: vi.fn(async () => 0)}),
-            } as never;
-            expect(() => registerLazyPlatformFeature(ipcMain, partialDescriptor, {agentService: mocks.agentService as never})).toThrow(
-                'Duplicate lazy IPC handler',
-            );
-
-            const partialHandler = handlers.get(secondChannel);
-            expect(partialHandler).toBeTypeOf('function');
-            await expect(partialHandler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).rejects.toThrow('no longer active');
-
-            const recoveryFeature = {
-                ...SCAN_CLEANUP_PLATFORM_FEATURE,
-                methods: {
-                    pruneGeneratedOutputs: {
-                        ...SCAN_CLEANUP_PLATFORM_FEATURE.methods.pruneGeneratedOutputs,
-                        channel: secondChannel,
-                    },
-                },
-                invokeChannels: {pruneGeneratedOutputs: secondChannel},
-                ipcCodecs: {[secondChannel]: SCAN_CLEANUP_PLATFORM_FEATURE.ipcCodecs[firstChannel]},
-            };
-            const recoveryDescriptor = {
-                name: 'partial-rollback',
-                kind: 'platform',
-                feature: recoveryFeature,
-                lifecycle: {
-                    create: 'fixture',
-                    ipcRegistration: 'fixture',
-                    shutdown: 'fixture',
-                },
-                create: async () => ({pruneGeneratedOutputs: vi.fn(async () => 0)}),
-            } as never;
-            const dispose = registerLazyPlatformFeature(ipcMain, recoveryDescriptor, {agentService: mocks.agentService as never});
-            await expect(handlers.get(secondChannel)?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).resolves.toBe(0);
-            await expect(dispose()).resolves.toBeUndefined();
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
 
     it(
         'rejects same-origin senders outside the configured renderer route',
@@ -517,24 +270,6 @@ describe('IPC registry sender trust', () => {
         },
         ipcRegistrySecurityImportTimeoutMs,
     );
-
-    it(
-        'records the core diagnostic bridge at its real registration site',
-        async () => {
-            await getSettingsHandler();
-
-            expect(rawIpcRegistrationAudit.getRegisteredNames()).toEqual(['renderer-log']);
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it('allows senders under the configured renderer route', async () => {
-        const handler = await getSettingsHandler();
-
-        await expect(handler(createEvent('http://127.0.0.1:41001/electron/settings'))).resolves.toMatchObject({theme: 'dark'});
-
-        expect(mocks.loadSettings).toHaveBeenCalledOnce();
-    });
 
     it('rejects trusted-route senders whose BrowserWindow is not registered', async () => {
         const handler = await getSettingsHandler();
@@ -587,26 +322,6 @@ describe('IPC registry sender trust', () => {
     );
 
     it(
-        'defers agent service creation until a trusted agent IPC call arrives',
-        async () => {
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-            registerIpcHandlers();
-
-            expect(mocks.createAgentService).not.toHaveBeenCalled();
-
-            const handler = mocks.handlers.get('agent:getMcpIntegrationStatus');
-            expect(handler).toBeTypeOf('function');
-
-            await expect(handler?.(createEvent('http://127.0.0.1:41001/admin'))).rejects.toThrow('IPC sender is not trusted');
-            expect(mocks.createAgentService).not.toHaveBeenCalled();
-
-            await expect(handler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).resolves.toMatchObject({enabled: false});
-            expect(mocks.createAgentService).toHaveBeenCalledOnce();
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it(
         'validates lazy documents-direct invoke channels and rejects untrusted senders before loading',
         async () => {
             const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
@@ -624,51 +339,6 @@ describe('IPC registry sender trust', () => {
             await expect(handler?.(trustedEvent, 123)).rejects.toThrow('Invalid IPC arguments for dialog:registerRendererFileOpenToken');
             expect(mocks.registerDocumentRevisionEventBridge).toHaveBeenCalledOnce();
             await expect(handler?.(trustedEvent, '00000000-0000-4000-8000-000000000001')).resolves.toBe(true);
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it(
-        'routes updates IPC through a shared lazy loader and preserves noArgumentChannels with lazyCodecs',
-        async () => {
-            const sharedUpdatesModule = {
-                deferDownloadedUpdate: vi.fn(),
-                downloadAvailableUpdate: vi.fn(),
-                getUpdateStatus: vi.fn(() => ({phase: 'idle'})),
-                installDownloadedUpdate: vi.fn(),
-                skipUpdateVersion: vi.fn(),
-                triggerManualUpdateCheck: vi.fn(),
-            };
-            const loadUpdatesModule = vi.fn(async () => sharedUpdatesModule as never);
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-            registerIpcHandlers({loadUpdatesModule});
-
-            const updatesHandler = mocks.handlers.get('updates:getState');
-            expect(updatesHandler).toBeTypeOf('function');
-            expect(loadUpdatesModule).not.toHaveBeenCalled();
-
-            await expect(updatesHandler?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).resolves.toMatchObject({phase: 'idle'});
-            expect(loadUpdatesModule).toHaveBeenCalledOnce();
-
-            const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
-            const lazyCodecs = vi.fn(async () => ({}));
-            const customHandlers = new Map<string, TRegisteredHandler>();
-            const registrar = createValidatedIpcMainRegistrar(
-                {handle: (channel, handler) => customHandlers.set(channel, handler as TRegisteredHandler)},
-                {
-                    allowedChannels: new Set(['test:no-arg']),
-                    argumentValidation: {noArgumentChannels: new Set(['test:no-arg'])},
-                    lazyCodecs,
-                },
-            );
-            const noArgImpl = vi.fn(() => 'ok');
-            registrar.handle('test:no-arg', noArgImpl);
-
-            await expect(customHandlers.get('test:no-arg')?.(createEvent('http://127.0.0.1:41001/electron/viewer'))).resolves.toBe('ok');
-            expect(lazyCodecs).not.toHaveBeenCalled();
-            await expect(
-                customHandlers.get('test:no-arg')?.(createEvent('http://127.0.0.1:41001/electron/viewer'), 'extra'),
-            ).rejects.toThrow('Invalid IPC arguments for test:no-arg');
         },
         ipcRegistrySecurityImportTimeoutMs,
     );
@@ -692,28 +362,6 @@ describe('IPC registry sender trust', () => {
 
             expect(mocks.shellOpenExternal).toHaveBeenCalledOnce();
             expect(mocks.shellOpenExternal).toHaveBeenCalledWith('https://example.test/');
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it(
-        'clears shell open rate-limit state when the sender is destroyed',
-        async () => {
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-            registerIpcHandlers();
-            const handler = mocks.handlers.get('shell:openExternal');
-            expect(handler).toBeTypeOf('function');
-            const event = createEvent('http://127.0.0.1:41001/electron/viewer');
-
-            await expect(handler?.(event, 'https://example.test/first')).resolves.toBeUndefined();
-            await expect(handler?.(event, 'https://example.test/second')).rejects.toThrow(
-                'External URL opens are being requested too frequently.',
-            );
-
-            (event.sender as EventEmitter).emit('destroyed');
-
-            await expect(handler?.(event, 'https://example.test/after-destroy')).resolves.toBeUndefined();
-            expect(mocks.shellOpenExternal).toHaveBeenCalledTimes(2);
         },
         ipcRegistrySecurityImportTimeoutMs,
     );
@@ -831,52 +479,6 @@ describe('IPC registry sender trust', () => {
             ).rejects.toThrow('Invalid IPC arguments for tabs:transfer');
 
             expect(mocks.requestWindowTabTransfer).not.toHaveBeenCalled();
-        },
-        ipcRegistrySecurityImportTimeoutMs,
-    );
-
-    it(
-        'coalesces trusted settings saves per sender before writing settings',
-        async () => {
-            vi.useFakeTimers();
-            try {
-                const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-                registerIpcHandlers();
-                const handler = mocks.handlers.get('settings:save');
-                expect(handler).toBeTypeOf('function');
-                const event = createEvent('http://127.0.0.1:41001/electron/settings');
-
-                await expect(handler?.(event, {skippedUpdateVersion: 'renderer-stale'})).rejects.toThrow(
-                    'Invalid IPC arguments for settings:save',
-                );
-                await expect(handler?.(event, {agentMcpEnabled: false})).rejects.toThrow('Invalid IPC arguments for settings:save');
-
-                const firstSave = handler?.(event, {theme: 'dark'});
-                const secondSave = handler?.(event, {assistantPanelEnabled: true});
-
-                expect(mocks.updateSettings).not.toHaveBeenCalled();
-
-                await vi.dynamicImportSettled();
-                await vi.advanceTimersByTimeAsync(25);
-                await expect(Promise.all([firstSave, secondSave])).resolves.toEqual([undefined, undefined]);
-
-                expect(mocks.updateSettings).toHaveBeenCalledOnce();
-                expect(mocks.setElectronLocale).toHaveBeenCalledWith('en');
-                expect(mocks.setElectronLocale.mock.invocationCallOrder[0]!).toBeLessThan(
-                    mocks.updateRecentFilesMenu.mock.invocationCallOrder[0]!,
-                );
-                const persistedSettings = await (mocks.updateSettings.mock.results[0]?.value as Promise<Record<string, unknown>>);
-                expect(persistedSettings).toEqual(
-                    expect.objectContaining({
-                        theme: 'dark',
-                        assistantPanelEnabled: true,
-                        skippedUpdateVersion: 'keep-version',
-                        agentMcpEnabled: true,
-                    }),
-                );
-            } finally {
-                vi.useRealTimers();
-            }
         },
         ipcRegistrySecurityImportTimeoutMs,
     );

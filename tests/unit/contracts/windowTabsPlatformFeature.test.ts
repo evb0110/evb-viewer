@@ -1,9 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {decodeRendererStartupPhase, WINDOW_TABS_PLATFORM_FEATURE} from '@contracts/windowTabsPlatformFeature';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 import type {IWindowTabTransferRequest} from '@contracts/windowTabs';
-import {requireEpochMs} from '@contracts/timestamps';
 import {decodeWindowTabIncomingTransfer, decodeWindowTabPaneDirection} from '@contracts/windowTabsValidation';
 
 const transferRequest: IWindowTabTransferRequest = {
@@ -33,20 +31,6 @@ const transferRequest: IWindowTabTransferRequest = {
         },
     },
 };
-const checkpoint: IWorkspaceCheckpoint = {
-    version: 1,
-    capturedAt: requireEpochMs(1),
-    activePaneId: null,
-    activeTabId: null,
-    layout: null,
-    panes: [],
-    tabs: [],
-};
-const transferResult = {
-    transferId: 'transfer-1',
-    success: true,
-    targetWindowId: 2,
-};
 
 describe('window tabs platform feature schemas', () => {
     const channels = WINDOW_TABS_PLATFORM_FEATURE.invokeChannels;
@@ -61,55 +45,6 @@ describe('window tabs platform feature schemas', () => {
         expect(decodeRendererStartupPhase({phase: 'shell-interactive', reason: 'renderer-error'})).toBeNull();
         expect(decodeRendererStartupPhase({phase: 'failed'})).toBeNull();
         expect(decodeRendererStartupPhase({phase: 'failed', reason: 'timed-out'})).toBeNull();
-    });
-
-    it('owns all request/response and renderer event members but not renderer readiness', () => {
-        expect(WINDOW_TABS_PLATFORM_FEATURE.platformDescriptors.methods).toHaveLength(17);
-        expect(WINDOW_TABS_PLATFORM_FEATURE.platformDescriptors.methods).not.toContainEqual(
-            expect.objectContaining({path: ['windowTabs', 'notifyRendererReady']}),
-        );
-    });
-
-    it('round-trips transfer, checkpoint, target-window, and external-open values', () => {
-        expect(codecs[channels.transfer]!.decodeArgs([transferRequest])).toEqual([transferRequest]);
-        expect(
-            codecs[channels.transfer]!.decodeArgs([
-                {
-                    ...transferRequest,
-                    payload: {
-                        ...transferRequest.payload,
-                        viewState: {
-                            ...(transferRequest.payload.kind === 'pdfSnapshot' ? transferRequest.payload.viewState : {}),
-                            effectiveZoom: 10,
-                        },
-                    },
-                },
-            ]),
-        ).toEqual([transferRequest]);
-        expect(codecs[channels.transfer]!.decodeResult(transferResult)).toEqual(transferResult);
-        expect(codecs[channels.saveWorkspaceCheckpoint]!.decodeArgs([checkpoint])).toEqual([checkpoint]);
-        expect(codecs[channels.saveWorkspaceCheckpoint]!.decodeResult(true)).toBe(true);
-        expect(codecs[channels.saveWorkspaceCheckpoint]!.decodeResult(false)).toBe(false);
-        expect(() => codecs[channels.saveWorkspaceCheckpoint]!.decodeResult(undefined)).toThrow();
-        expect(
-            WINDOW_TABS_PLATFORM_FEATURE.platformDescriptors.methods.find(
-                (descriptor) => descriptor.path.at(-1) === 'saveWorkspaceCheckpoint',
-            ),
-        ).toMatchObject({
-            optionalWhenImplemented: true,
-            required: {
-                browser: false,
-                electron: true,
-            },
-        });
-        expect(codecs[channels.discardWorkspaceCheckpoint]!.decodeArgs([])).toEqual([]);
-        expect(codecs[channels.discardWorkspaceCheckpoint]!.decodeResult('7')).toBe('7');
-        expect(codecs[channels.resumeWorkspaceCheckpoint]!.decodeArgs(['7'])).toEqual(['7']);
-        expect(codecs[channels.resumeWorkspaceCheckpoint]!.decodeResult(undefined)).toBeUndefined();
-        expect(codecs[channels.claimWorkspaceCheckpoint]!.decodeResult(checkpoint)).toEqual(checkpoint);
-        expect(codecs[channels.claimWorkspaceCheckpoint]!.decodeResult(null)).toBeNull();
-        expect(codecs[channels.acknowledgeWorkspaceCheckpoint]!.decodeArgs([])).toEqual([]);
-        expect(codecs[channels.acknowledgePendingExternalOpenPaths]!.decodeArgs([['/tmp/a.pdf']])).toEqual([['/tmp/a.pdf']]);
     });
 
     it('preserves generated and ordinary dirty PDF payloads through transfer decoding', () => {

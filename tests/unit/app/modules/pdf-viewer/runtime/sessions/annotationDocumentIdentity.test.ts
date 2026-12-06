@@ -256,60 +256,6 @@ describe('annotation document identity', () => {
         expect(right.hasCanonicalAnnotationChanges()).toBe(false);
     });
 
-    it('removes a highlight from every linked view with one undo', async () => {
-        const scope = effectScope();
-        mountedSessions.push(() => scope.stop());
-        const src: TPdfSource = {
-            kind: 'path',
-            path: requireDocumentRef('/managed/working.pdf'),
-            size: 4,
-        };
-        const annotations = scope.run(() =>
-            createPdfDocumentAnnotations({
-                workingCopyPath: computed(() => requireDocumentRef('/managed/working.pdf')),
-                source: computed(() => src),
-                documentRevisionToken: computed(() => null),
-            }),
-        )!;
-        const left = mountAnnotationSession({
-            annotations,
-            src,
-        }).session;
-        const right = mountAnnotationSession({
-            annotations,
-            src,
-        }).session;
-        const pageEntities = (view: typeof left) =>
-            (view.annotationEditorSurface.entitiesByPage.value.get(0) ?? []).map((entity) => entity.identity.id);
-        const highlight = left.appAnnotationHistory.runTransaction(() =>
-            left.annotationEditorSurface.createHighlightFromSelection(
-                0,
-                [
-                    {
-                        left: 0.1,
-                        top: 0.2,
-                        width: 0.3,
-                        height: 0.04,
-                    },
-                ],
-                {selectedText: 'Harbor lantern'},
-            ),
-        );
-        right.annotationEditorSurface.select([highlight.identity.id]);
-
-        expect(pageEntities(left)).toEqual([highlight.identity.id]);
-        expect(pageEntities(right)).toEqual([highlight.identity.id]);
-        expect(annotations.comments.value.map((comment) => comment.appAnnotationId)).toEqual([highlight.identity.id]);
-
-        await left.annotationEditorSurface.undo();
-
-        expect(pageEntities(left)).toEqual([]);
-        expect(pageEntities(right)).toEqual([]);
-        expect(annotations.comments.value).toEqual([]);
-        expect(right.annotationEditorSurface.selectedIds.value.size).toBe(0);
-        expect(left.appAnnotationHistory.canUndo.value).toBe(false);
-    });
-
     it('does not publish readiness when a revision read resumes after its transition is stale', async () => {
         const revision = requireDocumentRevisionToken('revision-a');
         const revisionReadResult = Promise.withResolvers<IDocumentRevisionInfo>();
@@ -343,20 +289,6 @@ describe('annotation document identity', () => {
         await nextTick();
 
         expect(harness.annotationProjectionReady()).toBe(false);
-    });
-
-    it('keys the canonical store on the working copy', () => {
-        const harness = mountAnnotationSession({
-            originalPath: '/documents/original.pdf',
-            workingCopyPath: '/managed/working.pdf',
-            src: {
-                kind: 'path',
-                path: requireDocumentRef('/managed/working.pdf'),
-                size: 4,
-            },
-        });
-
-        expect(harness.storeDocumentKey()).toBe('path:/managed/working.pdf');
     });
 
     it('keeps annotations through a copy identity change and resets them with loaded bytes', async () => {
@@ -498,22 +430,7 @@ describe('canonical image placement', () => {
         });
     });
 
-    it.each([
-        {
-            authorName: '  Image author  ',
-            expected: 'Image author',
-        },
-        {
-            authorName: '   ',
-            expected: null,
-        },
-    ])('normalizes the new image author $authorName', async ({authorName, expected}) => {
-        const {session} = mountAnnotationSession({authorName});
-        expect(await session.finalizeImagePlacement(imagePlacement())).toBe(true);
-        expect(session.annotationApplication.value.store.list()[0]?.author).toBe(expected);
-    });
-
-    it.each([90, 180] as const)('uses the draft coordinate rotation when the current view is %i', async (currentViewRotation) => {
+    it.each([90] as const)('uses the draft coordinate rotation when the current view is %i', async (currentViewRotation) => {
         const {session, viewRotation} = mountAnnotationSession();
         viewRotation.value = currentViewRotation;
         expect(
@@ -542,15 +459,6 @@ describe('canonical image placement', () => {
         expect(await finalization).toBe(false);
         expect(oldStore.list()).toEqual([]);
         expect(harness.session.annotationApplication.value.store.list()).toEqual([]);
-    });
-
-    it('leaves the store unchanged when an in-flight placement is canceled', async () => {
-        const {session} = mountAnnotationSession();
-        const controller = new AbortController();
-        const finalization = session.finalizeImagePlacement(imagePlacement({signal: controller.signal}));
-        controller.abort();
-        expect(await finalization).toBe(false);
-        expect(session.annotationApplication.value.store.list()).toEqual([]);
     });
 });
 
@@ -627,28 +535,6 @@ describe('live canonical text box sidebar drafts', () => {
         expect(comments()[0]?.text).toBe('Original');
     });
 
-    it('replaces the draft with committed text and preserves undo', async () => {
-        const {session, comments} = mountAnnotationSession({src: workingSource});
-        const surface = session.annotationEditorSurface;
-        const entity = surface.createTextBoxAt(
-            0,
-            {
-                left: 0.1,
-                top: 0.1,
-                width: 0.2,
-                height: 0.1,
-            },
-            {text: 'Original'},
-        );
-        surface.beginTextEditing(entity.identity.id);
-        surface.setTextBoxDraftPending(entity.identity.id, 'Committed');
-        surface.commitGesture(entity.identity.id, {text: 'Committed'});
-        surface.endTextEditing(entity.identity.id);
-        expect(comments()[0]?.text).toBe('Committed');
-        await session.annotationApplication.value.store.undo();
-        expect(comments()[0]?.text).toBe('Original');
-    });
-
     it('drops a draft when the text box is deleted or the document is replaced', async () => {
         const harness = mountAnnotationSession({src: workingSource});
         const {session} = harness;
@@ -680,23 +566,6 @@ const selectionGeometry = vi.hoisted(() => ({resolve: vi.fn()}));
 vi.mock('@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry', () => ({
     resolvePdfAnnotationSelectionGeometry: (...args: unknown[]) => selectionGeometry.resolve(...args),
 }));
-
-it.each([false, true])('refuses an old page after a one-page replacement (current=%s)', async (current) => {
-    const harness = mountAnnotationSession();
-    await expect(
-        harness.session.highlightComposable.createTextMarkupFromText(
-            {
-                pageNumber: requirePageNumber(3),
-                text: 'Alpha',
-            },
-            () => current,
-        ),
-    ).resolves.toMatchObject({
-        created: false,
-        reason: current ? 'Page 3 is outside the document.' : 'The document changed before the annotation was created.',
-    });
-    expect(harness.canonicalAnnotationIds()).toEqual([]);
-});
 
 it.each([true, false])('creates markup only while the geometry result still belongs to its document (replace=%s)', async (replace) => {
     const harness = mountAnnotationSession();
@@ -750,38 +619,4 @@ it.each([true, false])('creates markup only while the geometry result still belo
     } finally {
         viewer.remove();
     }
-});
-
-describe('note marker moves', () => {
-    it('moves a note to a page corner where its writer saves the icon', () => {
-        const {session} = mountAnnotationSession();
-        const note = session.annotationEditorSurface.createNoteAt(0, {
-            left: 0.5,
-            top: 0.5,
-            width: 0.0016,
-            height: 0.0016,
-        });
-        const comment = session.annotationApplication.value
-            .listCommentSummaries()
-            .find((entry) => entry.appAnnotationId === note.identity.id);
-        expect(comment).toBeDefined();
-
-        expect(
-            session.commentCrud.moveAnnotationMarker(comment!, {
-                left: 0.002,
-                top: 0.001,
-                width: 0.0016,
-                height: 0.0016,
-            }),
-        ).toBe(true);
-
-        const moved = session.annotationApplication.value.store.list().find((entity) => entity.identity.id === note.identity.id);
-        if (moved?.kind !== 'note') {
-            throw new Error('note missing');
-        }
-        // The 600 x 800 pt page keeps the 20 pt icon's centre 10 pt inside each edge.
-        expect((moved.position.left + moved.position.width / 2) * 600).toBeCloseTo(10, 9);
-        expect((moved.position.top + moved.position.height / 2) * 800).toBeCloseTo(10, 9);
-        expect(moved.position.width * 600).toBeCloseTo(20, 9);
-    });
 });

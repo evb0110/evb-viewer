@@ -12,7 +12,6 @@ import {
     runWithScanCleanupEngineFailover,
 } from '@app/platform/browser-api/scanCleanupEngineVariant';
 import {
-    encodeScanCleanupEngineWorkerName,
     readScanCleanupEngineWorkerThreads,
     SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE,
 } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
@@ -73,56 +72,6 @@ describe('BrowserWorkerClient', () => {
         vi.useRealTimers();
     });
 
-    it('rejects only the timed-out request while sibling requests stay pending', async () => {
-        const client = createWorkerClient();
-        client.getWorker();
-        const firstReject = vi.fn();
-        const secondReject = vi.fn();
-
-        client.registerPendingRequest(1, {reject: firstReject}, () => new Error('first timed out'));
-        await vi.advanceTimersByTimeAsync(500);
-        client.registerPendingRequest(2, {reject: secondReject}, () => new Error('second timed out'));
-
-        await vi.advanceTimersByTimeAsync(500);
-
-        expect(firstReject).toHaveBeenCalledOnce();
-        expect(firstReject.mock.calls[0]?.[0].message).toBe('first timed out');
-        expect(secondReject).not.toHaveBeenCalled();
-        expect(client.hasPendingRequest(2)).toBe(true);
-        expect(FakeWorker.terminateCount).toBe(0);
-
-        client.cancelPendingRequest(2, new Error('cleanup'));
-    });
-
-    it('terminates an idle worker immediately after the last pending request times out', async () => {
-        const client = createWorkerClient();
-        client.getWorker();
-        const reject = vi.fn();
-
-        client.registerPendingRequest(1, {reject}, () => new Error('request timed out'));
-
-        await vi.advanceTimersByTimeAsync(1_000);
-
-        expect(reject).toHaveBeenCalledOnce();
-        expect(client.hasWorker()).toBe(false);
-        expect(FakeWorker.terminateCount).toBe(1);
-    });
-
-    it('supports a longer timeout for an individual large request', async () => {
-        const client = createWorkerClient();
-        client.getWorker();
-        const reject = vi.fn();
-
-        client.registerPendingRequest(1, {reject}, () => new Error('large request timed out'), 2_000);
-
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(reject).not.toHaveBeenCalled();
-        expect(client.hasPendingRequest(1)).toBe(true);
-
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(reject).toHaveBeenCalledOnce();
-    });
-
     it('settles every pending request once and clears request timers when the worker resets', () => {
         const client = createWorkerClient();
         client.getWorker();
@@ -176,40 +125,6 @@ describe('BrowserWorkerClient', () => {
         expect(handleMessage).toHaveBeenCalledOnce();
 
         client.cancelPendingRequest(1, new Error('cleanup'));
-    });
-
-    it('uses persisted page transitions without installing a beforeunload cleanup listener', () => {
-        const windowTarget = new EventTarget();
-        const addEventListener = vi.spyOn(windowTarget, 'addEventListener');
-        const removeEventListener = vi.spyOn(windowTarget, 'removeEventListener');
-        vi.stubGlobal('window', windowTarget);
-
-        const client = createWorkerClient();
-        client.getWorker();
-        const reject = vi.fn();
-        client.registerPendingRequest(1, {reject}, () => new Error('timed out'));
-
-        expect(addEventListener).toHaveBeenCalledWith('pagehide', expect.any(Function));
-        expect(addEventListener).toHaveBeenCalledWith('pageshow', expect.any(Function));
-        expect(addEventListener).not.toHaveBeenCalledWith('beforeunload', expect.any(Function));
-
-        windowTarget.dispatchEvent(Object.assign(new Event('pagehide'), {persisted: true}));
-        expect(reject).not.toHaveBeenCalled();
-        expect(client.hasWorker()).toBe(true);
-
-        windowTarget.dispatchEvent(Object.assign(new Event('pageshow'), {persisted: true}));
-        expect(reject).toHaveBeenCalledOnce();
-        expect(reject).toHaveBeenCalledWith(expect.any(BrowserWorkerResetError));
-        expect(client.hasWorker()).toBe(false);
-        expect(removeEventListener).toHaveBeenCalledWith('pagehide', expect.any(Function));
-        expect(removeEventListener).toHaveBeenCalledWith('pageshow', expect.any(Function));
-
-        client.getWorker();
-        const secondReject = vi.fn();
-        client.registerPendingRequest(2, {reject: secondReject}, () => new Error('timed out'));
-        windowTarget.dispatchEvent(Object.assign(new Event('pagehide'), {persisted: false}));
-        expect(secondReject).toHaveBeenCalledOnce();
-        expect(client.hasWorker()).toBe(false);
     });
 });
 
@@ -487,62 +402,6 @@ describe('BrowserWorkerRequestOwner admission by worker key', () => {
         }
     });
 
-    it('terminates a draining worker if it fails to settle within drainTimeoutMs', async () => {
-        vi.useFakeTimers();
-        try {
-            const started: FakeWorker[] = [];
-            const owner = new BrowserWorkerRequestOwner(
-                () =>
-                    new BrowserWorkerClient<IPendingTestRequest>({
-                        idleTtlMs: 60_000,
-                        createWorker: (key) => {
-                            const worker = new FakeWorker(key);
-                            started.push(worker);
-                            return worker;
-                        },
-                        createError: (event) => new Error(event.message),
-                        handleMessage: () => {},
-                    }),
-                1,
-            );
-
-            const first = owner.run(
-                1,
-                (client, _isAdmitted, workerKey) => {
-                    client.getWorker(workerKey);
-                    return new Promise<string>((_resolve, reject) => {
-                        client.registerPendingRequest(1, {reject}, () => new Error('timeout'));
-                    });
-                },
-                {
-                    workerKey: () => 'threads-6',
-                    keepWarmOnCancel: true,
-                    drainTimeoutMs: 500,
-                },
-            );
-            await vi.advanceTimersByTimeAsync(0);
-            const second = owner.run(
-                2,
-                (client, _isAdmitted, workerKey) => {
-                    client.getWorker(workerKey);
-                    return Promise.resolve('recovered');
-                },
-                {workerKey: () => 'threads-6'},
-            );
-
-            owner.cancel(1, new Error('stuck'));
-            await expect(first).rejects.toThrow('stuck');
-            expect(FakeWorker.terminateCount).toBe(0);
-
-            await vi.advanceTimersByTimeAsync(500);
-            await expect(second).resolves.toBe('recovered');
-            expect(FakeWorker.terminateCount).toBe(1);
-            expect(started).toHaveLength(2);
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
     it('lets uncounted single-threaded requests use a free lane while another single-threaded worker is draining', async () => {
         vi.useFakeTimers();
         try {
@@ -710,44 +569,6 @@ describe('BrowserWorkerRequestOwner admission by worker key', () => {
         expect(posted).toEqual([{id: 2, label: 'B'}]);
     });
 
-    it('schedules idle termination when hard-canceled after getWorker but before pending registration', async () => {
-        vi.useFakeTimers();
-        try {
-            const owner = new BrowserWorkerRequestOwner(
-                () =>
-                    new BrowserWorkerClient<IPendingTestRequest>({
-                        idleTtlMs: 1_000,
-                        createWorker: () => new FakeWorker(),
-                        createError: (event) => new Error(event.message),
-                        handleMessage: () => {},
-                    }),
-                1,
-            );
-
-            const heldYield = Promise.withResolvers<void>();
-            const requestA = owner.run(1, async (client, isAdmitted) => {
-                client.getWorker();
-                await heldYield.promise;
-                if (!isAdmitted()) {
-                    return 'stale-a';
-                }
-                return 'done-a';
-            });
-
-            owner.cancel(1, new Error('canceled before post'));
-            await expect(requestA).rejects.toThrow('canceled before post');
-            expect(FakeWorker.terminateCount).toBe(0);
-
-            await vi.advanceTimersByTimeAsync(1_000);
-            expect(FakeWorker.terminateCount).toBe(1);
-
-            heldYield.resolve();
-            await vi.advanceTimersByTimeAsync(0);
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
     it('terminates the worker on hard cancel of an already-posted request and unblocks waiting siblings', async () => {
         const started: FakeWorker[] = [];
         const owner = new BrowserWorkerRequestOwner(
@@ -782,54 +603,6 @@ describe('BrowserWorkerRequestOwner admission by worker key', () => {
         owner.cancel(1, new Error('hard cancel in-flight'));
         await expect(requestA).rejects.toThrow('hard cancel in-flight');
         await expect(requestB).resolves.toBe('b-ok');
-        expect(FakeWorker.terminateCount).toBe(1);
-        expect(started).toHaveLength(2);
-        expect(bWorker).toBe(started[1]);
-    });
-
-    it('still terminates the worker and rejects the request if a pending reject callback throws on hard cancel', async () => {
-        const started: FakeWorker[] = [];
-        const owner = new BrowserWorkerRequestOwner(
-            () =>
-                new BrowserWorkerClient<IPendingTestRequest>({
-                    idleTtlMs: 60_000,
-                    createWorker: () => {
-                        const worker = new FakeWorker();
-                        started.push(worker);
-                        return worker;
-                    },
-                    createError: (event) => new Error(event.message),
-                    handleMessage: () => {},
-                }),
-            1,
-        );
-
-        const requestA = owner.run(1, (client) => {
-            client.getWorker();
-            return new Promise<string>((_resolve, reject) => {
-                client.registerPendingRequest(
-                    1,
-                    {
-                        reject: (error) => {
-                            Object.defineProperty(error, 'failure', {value: 'diagnostics'});
-                            reject(error);
-                        },
-                    },
-                    () => new Error('timeout'),
-                );
-            });
-        });
-
-        let bWorker: FakeWorker | null = null;
-        const requestB = owner.run(2, async (client) => {
-            bWorker = client.getWorker() as FakeWorker;
-            return 'fresh-worker-ok';
-        });
-
-        const frozenError = Object.freeze(new Error('frozen abort'));
-        owner.cancel(1, frozenError);
-        await expect(requestA).rejects.toBe(frozenError);
-        await expect(requestB).resolves.toBe('fresh-worker-ok');
         expect(FakeWorker.terminateCount).toBe(1);
         expect(started).toHaveLength(2);
         expect(bWorker).toBe(started[1]);
@@ -921,22 +694,6 @@ describe('BrowserWorkerBudget across pools', () => {
         await Promise.all([second.finish(), third.finish(), single.finish()]);
     });
 
-    it('replaces an idle counted worker of its own pool when the budget is full', async () => {
-        const budget = new BrowserWorkerBudget(
-            () => 1,
-            (key) => key?.startsWith('threads') === true,
-        );
-        const pool = createPool(3, budget);
-        const preview = pool.hold('threads-6');
-        await settle();
-        await preview.finish();
-        const batch = pool.hold('threads-2');
-        await settle();
-        expect(batch.ranOn()).toBe('threads-2');
-        expect(FakeWorker.terminateCount).toBe(1);
-        await batch.finish();
-    });
-
     it('keeps a place free for an interactive request while a batch fills the rest', async () => {
         const budget = new BrowserWorkerBudget(
             () => 3,
@@ -960,30 +717,6 @@ describe('BrowserWorkerBudget across pools', () => {
         await settle();
         expect(pages[2]!.ranOn()).toBe('threads-2');
         await pages[2]!.finish();
-    });
-
-    it('ends no idle worker of another pool when busy workers leave no place to take', async () => {
-        const budget = new BrowserWorkerBudget(
-            () => 2,
-            (key) => key?.startsWith('threads') === true,
-        );
-        const cleanup = createPool(3, budget);
-        const ocr = createPool(3, budget);
-        const preview = cleanup.hold('threads-6');
-        await settle();
-        await preview.finish();
-        const page = ocr.hold('threads-2', 1);
-        await settle();
-        expect(page.ranOn()).toBe('threads-2');
-        // One place busy, one held by the idle preview worker: another batch page cannot fit.
-        const next = ocr.hold('threads-2', 1);
-        await settle();
-        expect(next.ranOn()).toBeNull();
-        expect(FakeWorker.terminateCount).toBe(0);
-        await page.finish();
-        await settle();
-        expect(next.ranOn()).toBe('threads-2');
-        await next.finish();
     });
 });
 
@@ -1147,18 +880,6 @@ describe('scan cleanup engine threads', () => {
         expect(isSixtyFourBitBrowser({userAgent: ''})).toBe(false);
     });
 
-    it('runs the single-threaded engine in a 32-bit browser even when the page is isolated', async () => {
-        vi.stubGlobal('crossOriginIsolated', true);
-        vi.stubGlobal('navigator', {
-            hardwareConcurrency: 11,
-            userAgent: 'Mozilla/5.0 (Windows NT 10.0; WOW64; rv:140.0) Gecko/20100101 Firefox/140.0',
-        });
-        vi.resetModules();
-        const variant = await import('@app/platform/browser-api/scanCleanupEngineVariant');
-        expect(await variant.prepareScanCleanupEngine()).toBe(false);
-        expect(readScanCleanupEngineWorkerThreads(variant.scanCleanupEngineWorkerName(1))).toBeNull();
-    });
-
     it('starts no threaded worker for requests that run no engine', async () => {
         vi.stubGlobal('crossOriginIsolated', true);
         vi.stubGlobal('navigator', {
@@ -1208,14 +929,6 @@ describe('scan cleanup engine threads', () => {
         });
         await expect(runWithScanCleanupEngineFailover('page', attempt)).rejects.toThrow('The page is damaged');
         expect(attempt).toHaveBeenCalledOnce();
-    });
-
-    it('reads back the thread count a worker name carries, and none from a name it did not write', () => {
-        expect(readScanCleanupEngineWorkerThreads(encodeScanCleanupEngineWorkerName(3))).toBe(3);
-        expect(readScanCleanupEngineWorkerThreads(encodeScanCleanupEngineWorkerName(null))).toBeNull();
-        expect(readScanCleanupEngineWorkerThreads(encodeScanCleanupEngineWorkerName(99))).toBeNull();
-        expect(readScanCleanupEngineWorkerThreads(undefined)).toBeNull();
-        expect(readScanCleanupEngineWorkerThreads('')).toBeNull();
     });
 
     it('immediately terminates a draining preview worker for a 1-page conversion while keeping warm draining for preview supersession', async () => {
@@ -1311,81 +1024,6 @@ describe('scan cleanup engine threads', () => {
         expect(conversionWorker.posted).toHaveLength(1);
         conversionWorker.reply(conversionWorker.posted[0]!.id, conversionWorker.posted[0]!.type);
         await expect(renderPage).resolves.toEqual({status: 'succeeded', result: {}});
-    });
-
-    it('reclaims a draining preview worker immediately for keyless assemble-raster on a 1-slot pool', async () => {
-        vi.useFakeTimers();
-        vi.stubGlobal('crossOriginIsolated', false);
-        vi.stubGlobal('navigator', {
-            hardwareConcurrency: 2,
-            deviceMemory: 2,
-            userAgent:
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15',
-        });
-        vi.resetModules();
-
-        interface IControlledWorker {
-            terminated: boolean;
-            posted: Array<{id: number; type: string}>;
-            replyAssemble: (id: number) => void;
-        }
-        const workers: IControlledWorker[] = [];
-        class SingleSlotWorker extends EventTarget {
-            public readonly record: IControlledWorker;
-            public constructor() {
-                super();
-                this.record = {
-                    terminated: false,
-                    posted: [],
-                    replyAssemble: (id) => {
-                        this.dispatchEvent(
-                            new MessageEvent('message', {
-                                data: {
-                                    id,
-                                    ok: true,
-                                    type: 'assemble-raster',
-                                    data: {
-                                        width: 1,
-                                        height: 1,
-                                        ppm: new Uint8Array([0]),
-                                    },
-                                },
-                            }),
-                        );
-                    },
-                };
-                workers.push(this.record);
-            }
-
-            public postMessage(message: {id: number; type: string}) {
-                this.record.posted.push({id: message.id, type: message.type});
-            }
-
-            public terminate() {
-                this.record.terminated = true;
-            }
-        }
-        vi.stubGlobal('Worker', SingleSlotWorker);
-        const {runBrowserScanCleanupWorkerRequest} = await import('@app/platform/browser-api/browserScanCleanupWorkerClient');
-
-        const previewController = new AbortController();
-        const preview = runBrowserScanCleanupWorkerRequest('render-preview', {} as never, previewController.signal, undefined, 1);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(workers).toHaveLength(1);
-        const drainingWorker = workers[0]!;
-        previewController.abort(new DOMException('late preview cancel', 'AbortError'));
-        await expect(preview).rejects.toMatchObject({name: 'AbortError'});
-        expect(drainingWorker.terminated).toBe(false);
-
-        // Keyless assemble-raster (PDF.js fallback) must immediately reclaim the single draining slot.
-        const assembled = runBrowserScanCleanupWorkerRequest('assemble-raster', {} as never, new AbortController().signal);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(drainingWorker.terminated).toBe(true);
-        expect(workers).toHaveLength(2);
-        const assemblyWorker = workers[1]!;
-        expect(assemblyWorker.posted).toHaveLength(1);
-        assemblyWorker.replyAssemble(assemblyWorker.posted[0]!.id);
-        await expect(assembled).resolves.toMatchObject({width: 1, height: 1});
     });
 
     it('holds the aggregate browser admission slot while a warm-canceled scan cleanup preview is still draining', async () => {

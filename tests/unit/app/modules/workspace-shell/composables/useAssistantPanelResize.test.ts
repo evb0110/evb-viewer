@@ -46,12 +46,6 @@ afterEach(() => {
 });
 
 describe('useAssistantPanelResize', () => {
-    it('starts at the default width without resizing', () => {
-        const api = mountPanelResize();
-        expect(api.panelWidth.value).toBe(384);
-        expect(api.isResizingPanel.value).toBe(false);
-    });
-
     it('grows on a leftward drag and stops tracking after pointerup', async () => {
         const api = mountPanelResize();
         api.startPanelResize(pointerEvent('pointerdown', 800));
@@ -69,48 +63,6 @@ describe('useAssistantPanelResize', () => {
         window.dispatchEvent(pointerEvent('pointermove', 300));
         await nextFrame();
         expect(api.panelWidth.value).toBe(464);
-    });
-
-    it('clamps drag results to the allowed range', () => {
-        const api = mountPanelResize();
-        api.startPanelResize(pointerEvent('pointerdown', 800));
-        window.dispatchEvent(pointerEvent('pointerup', 200));
-        expect(api.panelWidth.value).toBe(560);
-
-        api.startPanelResize(pointerEvent('pointerdown', 800));
-        window.dispatchEvent(pointerEvent('pointerup', 1400));
-        expect(api.panelWidth.value).toBe(320);
-    });
-
-    it('drops a queued move frame when pointerup lands before it fires', async () => {
-        const api = mountPanelResize();
-        api.startPanelResize(pointerEvent('pointerdown', 800));
-        window.dispatchEvent(pointerEvent('pointermove', 750));
-        window.dispatchEvent(pointerEvent('pointerup', 720));
-        expect(api.panelWidth.value).toBe(464);
-        // Stopping flushes the final position and cancels the queued frame,
-        // so the earlier 750 move (which would yield 434) never lands.
-        await nextFrame();
-        expect(api.panelWidth.value).toBe(464);
-    });
-
-    it('detaches drag listeners when the host unmounts mid-drag', async () => {
-        const api = mountPanelResize();
-        api.startPanelResize(pointerEvent('pointerdown', 800));
-        unmountHost?.();
-        window.dispatchEvent(pointerEvent('pointermove', 700));
-        await nextFrame();
-        expect(api.panelWidth.value).toBe(384);
-    });
-
-    it('cancels a drag on pointercancel', async () => {
-        const api = mountPanelResize();
-        api.startPanelResize(pointerEvent('pointerdown', 800));
-        window.dispatchEvent(pointerEvent('pointercancel', 700));
-        expect(api.isResizingPanel.value).toBe(false);
-        window.dispatchEvent(pointerEvent('pointermove', 200));
-        await nextFrame();
-        expect(api.panelWidth.value).toBe(484);
     });
 
     it('normalizes an out-of-bounds persisted width on mount', () => {

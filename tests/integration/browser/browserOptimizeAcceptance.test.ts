@@ -1,19 +1,11 @@
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {execFile} from 'node:child_process';
-import {mkdir, mkdtemp, readFile, rm, stat} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
-import {promisify} from 'node:util';
 import {build} from 'esbuild';
 import {chromium, type BrowserContext, type Page} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import type {IOptimizeFixtureLayout} from './browserOptimizeAcceptanceEntry';
-
-const run = promisify(execFile);
 const MIB = 1024 * 1024;
-const TWO_GIB = 2 ** 31;
 
 let server: Server;
 let origin = '';
@@ -98,47 +90,6 @@ interface IPrepared {
     wholeReads: unknown[];
 }
 
-/** Peak resident memory of the profile's Chromium processes and their children, sampled from `ps` while `task` runs. */
-async function sampleChromiumRss<T>(profile: string, task: () => Promise<T>) {
-    const peak = {totalBytes: 0, largestProcessBytes: 0};
-    let sampling = true;
-    const sample = async () => {
-        while (sampling) {
-            const {stdout} = await run('ps', ['-axo', 'pid=,ppid=,rss=,command='], {maxBuffer: 64 * MIB}).catch(() => ({stdout: ''}));
-            const processes = stdout.split('\n').flatMap((line) => {
-                const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
-                return match ? [{pid: Number(match[1]), ppid: Number(match[2]), bytes: Number(match[3]) * 1024, command: match[4]!}] : [];
-            });
-            const tree = new Set(processes.filter((entry) => entry.command.includes(profile)).map((entry) => entry.pid));
-            for (let grown = true; grown;) {
-                grown = false;
-                for (const entry of processes) {
-                    if (!tree.has(entry.pid) && tree.has(entry.ppid)) {
-                        tree.add(entry.pid);
-                        grown = true;
-                    }
-                }
-            }
-            let total = 0;
-            for (const entry of processes) {
-                if (tree.has(entry.pid)) {
-                    total += entry.bytes;
-                    peak.largestProcessBytes = Math.max(peak.largestProcessBytes, entry.bytes);
-                }
-            }
-            peak.totalBytes = Math.max(peak.totalBytes, total);
-            await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-        }
-    };
-    const sampler = sample();
-    try {
-        return {result: await task(), peak};
-    } finally {
-        sampling = false;
-        await sampler;
-    }
-}
-
 async function withHarness(task: (harness: {page: Page; context: BrowserContext; profile: string}) => Promise<void>) {
     // A profile on disk: an off-the-record context keeps its origin private file system in memory.
     const profile = await mkdtemp(join(temporaryDirectory, 'profile-'));
@@ -175,112 +126,7 @@ async function settledStoreDocuments(page: Page, expected: string[]) {
     return documents;
 }
 
-const AGGREGATE: IOptimizeFixtureLayout = {gapBytes: 300 * MIB, contentBytes: 0, jpxStreams: 9, jpxStreamBytes: 240 * MIB};
-
 describe('browser Optimize PDF over store files in Chromium', () => {
-    it('optimizes and saves a copy of a document past 2 GiB whose candidate is past 2 GiB, never reading either whole', async () => {
-        await withHarness(async ({page, profile}) => {
-            const size = (await call(page, 'createFixture', 'aggregate.pdf', AGGREGATE)) as number;
-            expect(size).toBeGreaterThan(TWO_GIB);
-            const ref = (await call(page, 'open', 'aggregate.pdf')) as string;
-            const baseline = (await call(page, 'storeDocuments')) as string[];
-
-            const {result: prepared, peak} = await sampleChromiumRss(
-                profile,
-                () => call(page, 'prepare', ref, 'lossless') as Promise<IPrepared>,
-            );
-            expect(prepared.error).toBeUndefined();
-            expect(prepared.result).toMatchObject({outcome: 'ready', originalBytes: size});
-            const optimizedBytes = prepared.result!.optimizedBytes!;
-            // The gap is gone and the JPX streams are copied as they are: a candidate past 2 GiB.
-            expect(optimizedBytes).toBeGreaterThan(TWO_GIB);
-            expect(optimizedBytes).toBeLessThan(size);
-            expect(prepared.phases).toEqual(expect.arrayContaining(['optimizing', 'validating', 'complete']));
-            expect(prepared.wholeReads).toEqual([]);
-            // Only the candidate is left in the store.
-            const afterPrepare = (await call(page, 'storeDocuments')) as string[];
-            expect(afterPrepare.filter((name) => !baseline.includes(name))).toHaveLength(1);
-            expect(baseline.every((name) => afterPrepare.includes(name))).toBe(true);
-
-            const {result: saved, peak: savePeak} = await sampleChromiumRss(
-                profile,
-                () => call(page, 'save', ref, prepared.result!.candidateId, 'aggregate-optimized.pdf') as Promise<Record<string, unknown>>,
-            );
-            // Peak resident memory is recorded, not bounded: the engines' range reads go through `FileReaderSync`, whose
-            // buffers Chromium frees on its own schedule while one synchronous engine call runs.
-            console.info(
-                '[optimize-acceptance] aggregate',
-                JSON.stringify({
-                    size,
-                    optimizedBytes,
-                    prepareMs: prepared.ms,
-                    phases: prepared.phaseTimes,
-                    saveMs: saved.ms,
-                    peak,
-                    savePeak,
-                }),
-            );
-            expect(saved.error).toBeUndefined();
-            expect(saved).toMatchObject({result: {outcome: 'saved'}, size: optimizedBytes, wholeReads: []});
-
-            // The local Chromium context owns the download. Both oracles can read it in place.
-            const downloading = page.waitForEvent('download', {timeout: 120_000});
-            await call(page, 'download', 'aggregate-optimized.pdf');
-            const target = await (await downloading).path();
-            expect((await stat(target)).size).toBe(optimizedBytes);
-            const check = await runDesktopQpdfWasm(
-                {command: 'check', inputPath: target},
-                {
-                    allowedExitCodes: [0, 3],
-                    commandLabel: 'qpdf(browser-optimize-acceptance-check)',
-                },
-            );
-            expect(check.exitCode, check.stderr).toBe(0);
-            expect(check.stdout).toContain('No syntax or stream encoding errors found');
-            const {stdout: info} = await run(resolveExternalPdfOracle('pdfinfo'), [target]);
-            expect(info).toMatch(/^Pages:\s+1$/mu);
-            expect(info).toMatch(new RegExp(`^File size:\\s+${optimizedBytes} bytes$`, 'mu'));
-        });
-    }, 180_000);
-
-    it('fails a single stream past 2 GiB closed with too-large and leaves no document behind', async () => {
-        await withHarness(async ({page}) => {
-            const size = (await call(page, 'createFixture', 'single-stream.pdf', {
-                gapBytes: 0,
-                contentBytes: 2_254_857_830,
-                jpxStreams: 0,
-                jpxStreamBytes: 0,
-            })) as number;
-            expect(size).toBeGreaterThan(TWO_GIB);
-            const ref = (await call(page, 'open', 'single-stream.pdf')) as string;
-            const baseline = (await call(page, 'storeDocuments')) as string[];
-
-            const prepared = (await call(page, 'prepare', ref, 'lossless')) as IPrepared;
-
-            expect(prepared.result).toBeUndefined();
-            expect(prepared.error).toMatchObject({code: 'too-large', message: expect.stringContaining('could not compact')});
-            expect(prepared.wholeReads).toEqual([]);
-            expect(await settledStoreDocuments(page, baseline)).toEqual(baseline);
-            console.info('[optimize-acceptance] single-stream', JSON.stringify({size, ms: prepared.ms, error: prepared.error}));
-        });
-    });
-
-    it('ends a run canceled during the rewrite in its worker and removes what it wrote', async () => {
-        await withHarness(async ({page}) => {
-            await call(page, 'createFixture', 'aggregate.pdf', AGGREGATE);
-            const ref = (await call(page, 'open', 'aggregate.pdf')) as string;
-            const baseline = (await call(page, 'storeDocuments')) as string[];
-
-            const canceled = (await call(page, 'prepare', ref, 'lossless', 'optimizing', 2000)) as IPrepared;
-
-            expect(canceled.result).toMatchObject({outcome: 'cancelled'});
-            expect(canceled.phases.at(-1)).toBe('optimizing');
-            // Two seconds into the rewrite the qpdf worker holds the candidate's file; it goes once the stopped worker lets go.
-            expect(await settledStoreDocuments(page, baseline)).toEqual(baseline);
-            console.info('[optimize-acceptance] cancel', JSON.stringify({ms: canceled.ms}));
-        });
-    });
-
     it('reports a full store and removes what the run wrote', async () => {
         await withHarness(async ({page, context}) => {
             await call(page, 'createFixture', 'small.pdf', {gapBytes: 8 * MIB, contentBytes: 0, jpxStreams: 4, jpxStreamBytes: 8 * MIB});

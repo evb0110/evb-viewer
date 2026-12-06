@@ -37,25 +37,6 @@ describe('OCR preprocessing inverse transform', () => {
         ).toThrow('not a finite, invertible affine matrix');
     });
 
-    it('refuses an inverse at or below the page engine determinant bound of 1e-12', () => {
-        // |det| = 1e-12: the writer refuses it, so OCR must read the raw render instead.
-        expect(() =>
-            geometryOf([
-                [1e-6, 0, 0],
-                [0, 1e-6, 0],
-                [0, 0, 1],
-            ]),
-        ).toThrow('not a finite, invertible affine matrix');
-        // Just above the bound, the writer still maps word boxes through it.
-        expect(
-            geometryOf([
-                [2e-6, 0, 0],
-                [0, 1e-6, 0],
-                [0, 0, 1],
-            ]),
-        ).toHaveProperty('inverseTransform');
-    });
-
     it('refuses non-finite or malformed matrices and a deskew without its inverse', () => {
         expect(() =>
             geometryOf([

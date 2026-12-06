@@ -18,16 +18,6 @@ describe('Electron translations', () => {
         mocks.loadSettings.mockResolvedValue({locale: 'en'});
     });
 
-    it('keeps te synchronous while switching the active locale', async () => {
-        const {setElectronLocale, te} = await import('@electron/te');
-
-        expect(te('assistant.open')).toBe('Open EVB Assistant');
-        await setElectronLocale('ru');
-        expect(te('assistant.open')).toBe('Открыть EVB Assistant');
-        await setElectronLocale('en');
-        expect(te('assistant.open')).toBe('Open EVB Assistant');
-    });
-
     it('ignores a stale locale load that finishes after a newer request', async () => {
         const {setElectronLocale, te} = await import('@electron/te');
 

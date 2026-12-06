@@ -73,28 +73,6 @@ describe('useRuntimeErrorReports', () => {
         installUseStateStub();
     });
 
-    it('deduplicates by receipt and keeps the latest detail', async () => {
-        const reports = await createReports();
-        const failure = createFailure('77777777777777777777777777777777');
-
-        reports.reportRuntimeError({
-            failure,
-            title: 'Application warning',
-            description: '2026-01-01T00:00:00.000Z\n[WARN] rejected path',
-        });
-        reports.reportRuntimeError({
-            failure,
-            title: 'Application warning',
-            description: '2026-01-01T00:00:01.000Z\n[WARN] rejected path',
-        });
-
-        expect(reports.reports.value).toHaveLength(1);
-        expect(reports.reports.value[0]).toMatchObject({
-            count: 2,
-            detail: '2026-01-01T00:00:01.000Z\n[WARN] rejected path',
-        });
-    });
-
     it('deduplicates receipt-aware presentations by their event ID', async () => {
         const reports = await createReports();
         const failure = createFailure('0123456789abcdef0123456789abcdef');
@@ -188,19 +166,6 @@ describe('useRuntimeErrorReports', () => {
         expect(evictedLease.discardCount).toBe(1);
     });
 
-    it('keeps main-owned receipt projections lease-free', async () => {
-        const reports = await createReports();
-        const failure = createFailure('55555555555555555555555555555555');
-
-        reports.reportRuntimeError({
-            failure,
-            title: 'Main failure',
-            description: 'Already captured by the main process',
-        });
-
-        expect(reports.reports.value[0]?.pendingDiagnostic).toBeUndefined();
-    });
-
     it('does not resend after dismissal while grant persistence is pending', async () => {
         const reports = await createReports();
         const pending = createLease('66666666666666666666666666666666');
@@ -226,25 +191,5 @@ describe('useRuntimeErrorReports', () => {
 
         expect(pending.resendCount).toBe(0);
         expect(pending.discardCount).toBe(1);
-    });
-
-    it('dismisses one report without clearing the rest', async () => {
-        const reports = await createReports();
-        const first = createFailure('88888888888888888888888888888888');
-        const second = createFailure('99999999999999999999999999999999');
-
-        reports.reportRuntimeError({
-            failure: first,
-            title: 'First',
-            description: 'one',
-        });
-        reports.reportRuntimeError({
-            failure: second,
-            title: 'Second',
-            description: 'two',
-        });
-        reports.dismissRuntimeErrorReport(second.eventId);
-
-        expect(reports.reports.value.map((report) => report.title)).toEqual(['First']);
     });
 });

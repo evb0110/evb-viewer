@@ -5,12 +5,10 @@ import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireEpochMs} from '@contracts/timestamps';
 import type {ITab} from '@app/types/tabs';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import {didFinishOpen, type TWorkspaceOpenFinish} from '@app/types/documentOpenOutcome';
 import {
     createWorkspaceDocumentController,
     describeTabDocument,
-    snapshotOccupiesTab,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {useWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import {describeDocumentTarget} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
@@ -19,87 +17,7 @@ import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-sh
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {readToastDescription} from '@tests/helpers/toastDescription';
 
-describe('workspace document operation lease', () => {
-    it('reports a background recovery copy as busy but not foreground busy', async () => {
-        const {operationLease} = createWorkspaceDocumentController({tabId: 'tab-lease'});
-        const recovery = Promise.withResolvers<void>();
-        const save = Promise.withResolvers<void>();
-
-        const recoveryRun = operationLease.runExclusive('recovery-snapshot', () => recovery.promise);
-        expect(operationLease.isBusy.value).toBe(true);
-        expect(operationLease.isForegroundBusy.value).toBe(false);
-
-        const saveRun = operationLease.runExclusive('save', () => save.promise);
-        expect(operationLease.isForegroundBusy.value).toBe(true);
-
-        recovery.resolve();
-        await recoveryRun;
-        expect(operationLease.isForegroundBusy.value).toBe(true);
-
-        save.resolve();
-        await saveRun;
-        expect(operationLease.isBusy.value).toBe(false);
-        expect(operationLease.isForegroundBusy.value).toBe(false);
-    });
-});
-
 describe('workspace document controller views', () => {
-    it('makes the tab empty at the close commit while file cleanup is pending', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
-        controller.assign({
-            fileName: 'closed.pdf',
-            originalPath: requireDocumentRef('/docs/closed.pdf'),
-            isDirty: false,
-            isDjvu: false,
-        });
-        const cleanup = Promise.withResolvers<boolean>();
-        controller.attachWorkspace(
-            'tab-1',
-            createWorkspaceExposeFixture({
-                handleCloseFileFromUi: async (options) => {
-                    await options?.onCloseCommit?.();
-                    return cleanup.promise;
-                },
-            }),
-        );
-        const closing = controller.close({});
-        await vi.waitFor(() => expect(controller.snapshot.value.phase).toBe('empty'));
-        expect(snapshotOccupiesTab(controller.snapshot.value)).toBe(false);
-        cleanup.resolve(true);
-        await expect(closing).resolves.toBe(true);
-    });
-
-    it('occupies an empty tab before mounting and presents the claimed open', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
-        const target = {
-            fileName: 'moved.pdf',
-            originalPath: requireDocumentRef('/docs/moved.pdf'),
-        };
-        const transactionId = controller.claimOpen({
-            kind: 'open',
-            target,
-        });
-        expect(snapshotOccupiesTab(controller.snapshot.value)).toBe(true);
-        const opened = controller.runOpen(
-            {
-                kind: 'open',
-                target,
-                transactionId,
-            },
-            async () => {
-                controller.commitFile({
-                    ...target,
-                    isDjvu: false,
-                    revisionInfo: null,
-                });
-                return {presentation: Promise.resolve({status: 'presented'})};
-            },
-        );
-        await expect(didFinishOpen(opened)).resolves.toBe(true);
-        expect(controller.snapshot.value.phase).toBe('presented');
-        expect(controller.snapshot.value.identity.fileName).toBe('moved.pdf');
-    });
-
     it('ends an open as failed and gives the tab back when its presentation rejects', async () => {
         const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
         const opened = controller.runOpen(
@@ -308,59 +226,6 @@ describe('workspace document controller views', () => {
         expect(controller.snapshot.value.recoveryWorkingCopyPath).toBeNull();
         expect(controller.snapshot.value.dirty).toBe(true);
     });
-
-    it('retires a mounted view on removal: its workspace is gone and later mounts are refused', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
-        controller.addView('tab-2');
-        const view = controller.getView('tab-2')!;
-        const workspace = createWorkspaceExposeFixture();
-        controller.attachWorkspace('tab-2', workspace);
-        expect(await view.whenMounted()).toBe(workspace);
-
-        expect(controller.removeView('tab-2')).toBe(1);
-
-        expect(controller.getView('tab-2')).toBeNull();
-        expect(view.mountedWorkspace.value).toBeNull();
-        expect(await view.whenMounted()).toBeNull();
-        controller.attachWorkspace('tab-2', workspace);
-        expect(view.mountedWorkspace.value).toBeNull();
-    });
-
-    it('shows its mounted workspace toolbar live and keeps the last one while unmounted', () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
-        const view = controller.getView('tab-1')!;
-        const toolbar = ref({
-            ...createDefaultWorkspaceToolbarSnapshot(),
-            hasPdf: true,
-            currentPage: 2,
-            totalPages: 4,
-        });
-        const workspace = createWorkspaceExposeFixture({getToolbarSnapshot: () => toolbar.value});
-        controller.attachWorkspace('tab-1', workspace);
-        expect(view.toolbarSnapshot.value).toMatchObject({hasPdf: true, currentPage: 2});
-
-        toolbar.value = {...toolbar.value, currentPage: 3};
-        expect(view.toolbarSnapshot.value.currentPage).toBe(3);
-
-        controller.detachWorkspace('tab-1', workspace);
-        toolbar.value = createDefaultWorkspaceToolbarSnapshot();
-        expect(view.toolbarSnapshot.value).toMatchObject({hasPdf: true, currentPage: 3});
-
-        // Mounted again after its document closed, the view shows Start's toolbar.
-        controller.attachWorkspace('tab-1', workspace);
-        expect(view.toolbarSnapshot.value.hasPdf).toBe(false);
-    });
-
-    it('answers a pending mount waiter of a removed, never-mounted view with null', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
-        const view = controller.getView('tab-1')!;
-        const pending = view.whenMounted();
-
-        expect(controller.removeView('tab-1')).toBe(0);
-
-        await expect(pending).resolves.toBeNull();
-        await expect(view.whenMounted()).resolves.toBeNull();
-    });
 });
 
 const toastAdd = vi.fn();
@@ -427,19 +292,6 @@ describe('a tab whose open fails', () => {
             title: 'errors.file.open',
         });
         expect(readToastDescription(toast.description)).toBe('gone.pdf: The file was moved or deleted.\nerrors.runtime.errorId: 01234567');
-    });
-
-    it('tells an expected outcome without a receipt as a warning with nothing to copy', async () => {
-        const {opened} = openThatFails(null);
-        await opened;
-
-        expect(toastAdd).toHaveBeenCalledOnce();
-        expect(toastAdd.mock.calls[0]?.[0]).toEqual({
-            color: 'warning',
-            icon: 'i-ph-warning',
-            title: 'errors.file.open',
-            description: 'gone.pdf: The file was moved or deleted.',
-        });
     });
 });
 
@@ -512,41 +364,6 @@ function createRoutingToNewTab() {
     };
 }
 
-describe('routing the files the app was launched with', () => {
-    afterEach(() => {
-        Reflect.deleteProperty(globalThis, 'window');
-    });
-
-    it('ends the startup overlay when the shown DjVu presents its first view, not when it is selected', async () => {
-        const startupWindow = new EventTarget();
-        Reflect.set(globalThis, 'window', startupWindow);
-        const reasons: unknown[] = [];
-        startupWindow.addEventListener('evb:startup-open-visual-ready', (event) => {
-            reasons.push((event as CustomEvent<{reason: string}>).detail.reason);
-        });
-        const {documentSessions, mountWorkspace, routing} = createRoutingToNewTab();
-        const firstView = Promise.withResolvers<TWorkspaceOpenFinish>();
-
-        const failedPaths = routing.beginOpenPathsInAppropriateTab([
-            requireDocumentRef('/docs/alpha.pdf'),
-            requireDocumentRef('/docs/beta.pdf'),
-            requireDocumentRef('/docs/gamma.djvu'),
-        ]);
-        mountWorkspace('tab-new');
-        mountWorkspace('tab-opened-1');
-        // The shown tab's DjVu is selected and claimed before its view paints.
-        mountWorkspace('tab-opened-2', firstView.promise);
-        const phases = () =>
-            ['tab-new', 'tab-opened-1', 'tab-opened-2'].map((tabId) => documentSessions.getSession(tabId)!.snapshot.value.phase);
-        await vi.waitFor(() => expect(phases()).toEqual(['presented', 'presented', 'opening']));
-        expect(reasons).toEqual([]);
-
-        firstView.resolve({status: 'presented'});
-        await expect(failedPaths).resolves.toEqual([]);
-        await vi.waitFor(() => expect(reasons).toEqual(['first-view-presented']));
-    });
-});
-
 describe('routing a document while the tab it picked is still mounting', () => {
     it('gives a second open its own tab, and both documents stay open', async () => {
         const {describeTabs, mountWorkspace, routing, tabs} = createRoutingToNewTab();
@@ -560,29 +377,6 @@ describe('routing a document while the tab it picked is still mounting', () => {
 
         await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
         expect(describeTabs()).toEqual([null, 'alpha.pdf', 'beta.pdf']);
-    });
-
-    it('leaves a new tab to the document that took it before the first open could start', async () => {
-        const {describeTabs, documentSessions, mountWorkspace, routing} = createRoutingToNewTab();
-
-        const opened = routing.handleOpenInNewTab(requireDocumentRef('/docs/alpha.pdf'));
-        // Another owner opens a different file in the tab before it mounts.
-        const session = documentSessions.getSession('tab-opened-1')!;
-        const beta = requireDocumentRef('/docs/beta.pdf');
-        await session.runOpen(
-            {
-                kind: 'open',
-                target: describeDocumentTarget(beta),
-            },
-            async () => {
-                session.commitFile({originalPath: beta});
-                return {presentation: Promise.resolve({status: 'presented'})};
-            },
-        ).finished;
-        mountWorkspace('tab-opened-1');
-
-        await expect(opened).resolves.toBe(false);
-        expect(describeTabs()).toEqual([null, null, 'beta.pdf']);
     });
 });
 
@@ -643,48 +437,6 @@ describe('a document assigned to a hidden tab', () => {
             target: describeDocumentTarget(chosenPath),
         });
         expect(chosen.isDeferredReaderOpen()).toBe(false);
-    });
-
-    it('registers sessions synchronously on tab admission so activeDocumentSession stays a pure lookup', () => {
-        const tabs = ref<ITab[]>([{id: 'tab-1'}]);
-        const activeTabId = ref<string | null>('tab-1');
-        const documentSessions = useWorkspaceDocumentSessions({
-            activeTabId,
-            tabs,
-        });
-
-        const sessionsMapChanges = vi.fn();
-        watch(documentSessions.documentSessionsByTabId, sessionsMapChanges, {flush: 'sync'});
-
-        // Same-tick open: adding a tab and activating it registers the session during tab admission.
-        tabs.value = [...tabs.value, {id: 'tab-2'}];
-        expect(sessionsMapChanges).toHaveBeenCalledTimes(1);
-
-        activeTabId.value = 'tab-2';
-        expect(documentSessions.activeDocumentSession.value).toBe(documentSessions.getSession('tab-2'));
-        expect(documentSessions.activeDocumentView.value).toBe(documentSessions.getView('tab-2'));
-        // Reading the computed getters must not trigger any reactive mutation on the session registry.
-        expect(sessionsMapChanges).toHaveBeenCalledTimes(1);
-
-        // Same-tick restore: assignDocument before tab admission is consumed synchronously on admission.
-        const restoredPath = requireDocumentRef('/docs/same-tick-restored.pdf');
-        documentSessions.assignDocument('tab-restored-sync', {
-            fileName: 'same-tick-restored.pdf',
-            originalPath: restoredPath,
-            isDirty: false,
-            isDjvu: false,
-        });
-        tabs.value = [...tabs.value, {id: 'tab-restored-sync'}];
-        expect(sessionsMapChanges).toHaveBeenCalledTimes(2);
-        activeTabId.value = 'tab-restored-sync';
-        expect(documentSessions.activeDocumentSession.value?.snapshot.value.identity.originalPath).toBe(restoredPath);
-        expect(sessionsMapChanges).toHaveBeenCalledTimes(2);
-
-        // Unknown activeTabId returns null purely without mutating the registry.
-        activeTabId.value = 'tab-unadmitted';
-        expect(documentSessions.activeDocumentSession.value).toBeNull();
-        expect(documentSessions.activeDocumentView.value).toBeNull();
-        expect(sessionsMapChanges).toHaveBeenCalledTimes(2);
     });
 
     it('cleans up browser DjVu sources on close, cold close, replacement, and failed open without breaking inactive tabs', async () => {

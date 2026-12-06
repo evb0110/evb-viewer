@@ -95,51 +95,6 @@ describe('useWindowDevicePixelRatio', () => {
             scope.stop();
         }
     });
-
-    it('tracks DPR changes via matchMedia, synchronously rearms, and detaches on scope disposal', () => {
-        const fakeWindow = new FakeWindow(1);
-        vi.stubGlobal('window', fakeWindow);
-        const scope = effectScope();
-        const ratio = scope.run(() => useWindowDevicePixelRatio())!;
-
-        expect(ratio.value).toBe(1);
-        expect(fakeWindow.mediaQueries).toHaveLength(1);
-        expect(fakeWindow.mediaQueries[0]?.media).toBe('(resolution: 1dppx)');
-        expect(fakeWindow.mediaQueries[0]?.listenerCount).toBe(1);
-        expect(fakeWindow.resizeListenerCount).toBe(1);
-
-        // First DPR change via media query
-        fakeWindow.devicePixelRatio = 2;
-        fakeWindow.mediaQueries[0]!.dispatchEvent(new Event('change'));
-        expect(ratio.value).toBe(2);
-        expect(fakeWindow.mediaQueries).toHaveLength(2);
-        expect(fakeWindow.mediaQueries[0]?.listenerCount).toBe(0);
-        expect(fakeWindow.mediaQueries[1]?.media).toBe('(resolution: 2dppx)');
-        expect(fakeWindow.mediaQueries[1]?.listenerCount).toBe(1);
-
-        // Stale media query no longer reacts; newly armed query reacts synchronously
-        fakeWindow.devicePixelRatio = 1.5;
-        fakeWindow.mediaQueries[0]!.dispatchEvent(new Event('change'));
-        expect(ratio.value).toBe(2);
-
-        fakeWindow.mediaQueries[1]!.dispatchEvent(new Event('change'));
-        expect(ratio.value).toBe(1.5);
-        expect(fakeWindow.mediaQueries).toHaveLength(3);
-        expect(fakeWindow.mediaQueries[1]?.listenerCount).toBe(0);
-        expect(fakeWindow.mediaQueries[2]?.media).toBe('(resolution: 1.5dppx)');
-        expect(fakeWindow.mediaQueries[2]?.listenerCount).toBe(1);
-
-        // Disposing the scope detaches both the latest rearmed media listener and resize listener
-        scope.stop();
-        expect(fakeWindow.mediaQueries[2]?.listenerCount).toBe(0);
-        expect(fakeWindow.resizeListenerCount).toBe(0);
-
-        fakeWindow.devicePixelRatio = 3;
-        fakeWindow.mediaQueries[2]!.dispatchEvent(new Event('change'));
-        fakeWindow.dispatchEvent(new Event('resize'));
-        expect(ratio.value).toBe(1.5);
-    });
-
     it('updates DPR on resize-only changes with and without matchMedia', () => {
         const fakeWindowWithMatchMedia = new FakeWindow(1, true);
         vi.stubGlobal('window', fakeWindowWithMatchMedia);

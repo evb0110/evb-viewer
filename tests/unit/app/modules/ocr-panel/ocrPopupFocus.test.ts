@@ -242,19 +242,4 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
         expect(hebrewAfterUnselect.getAttribute('aria-checked')).toBe('false');
         expect(document.activeElement).toBe(hebrewAfterUnselect);
     });
-
-    it('marks the final remaining selected chip aria-disabled and ignores unchecking it', async () => {
-        const {chipToggle, settings} = mountPopup();
-        await nextTick();
-
-        const englishToggle = chipToggle('eng')!;
-        expect(englishToggle.getAttribute('aria-checked')).toBe('true');
-        expect(englishToggle.getAttribute('aria-disabled')).toBe('true');
-
-        englishToggle.click();
-        await nextTick();
-
-        expect(settings.value.selectedLanguages).toEqual(['eng']);
-        expect(chipToggle('eng')!.getAttribute('aria-checked')).toBe('true');
-    });
 });

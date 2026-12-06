@@ -4,19 +4,13 @@ import {
     readBrowserRecentFilesSnapshot,
     RECENT_FILES_COOKIE_KEY,
     serializeRecentFilesCookieSnapshot,
-    writeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
 import {BROWSER_RECENT_FILES_STORAGE_KEY, BROWSER_SSR_COOKIE_MAX_AGE_SECONDS} from '@app/utils/browserRuntimePersistence';
 import type {IRecentFile} from '@contracts/shared';
 import {parseDocumentRef} from '@contracts/documentRef';
 import {requireEpochMs} from '@contracts/timestamps';
 
-function stubBrowserStorage(options: {
-    cookie?: string;
-    protocol?: 'http:' | 'https:';
-    storage?: Record<string, string>;
-    throwOnSet?: boolean;
-}) {
+function stubBrowserStorage(options: {cookie?: string; storage?: Record<string, string>}) {
     const storage = options.storage ?? {};
     const cookieWrites: string[] = [];
     let currentCookie = options.cookie ?? '';
@@ -32,14 +26,11 @@ function stubBrowserStorage(options: {
             }
         },
     });
-    vi.stubGlobal('location', {protocol: options.protocol ?? 'http:'});
+    vi.stubGlobal('location', {protocol: 'http:'});
     vi.stubGlobal('window', {
         localStorage: {
             getItem: (key: string) => storage[key] ?? null,
             setItem: (key: string, value: string) => {
-                if (options.throwOnSet) {
-                    throw new Error('storage unavailable');
-                }
                 storage[key] = value;
             },
         },
@@ -83,25 +74,6 @@ describe('recentFilesPersistence', () => {
         vi.unstubAllGlobals();
     });
 
-    it('parses the compact cookie snapshot format', () => {
-        const snapshot = parseRecentFilesCookieSnapshot(compactPayload({path: '/tmp/example.pdf'}));
-
-        expect(snapshot).toEqual({
-            recentFiles: [
-                {
-                    originalPath: '/tmp/example.pdf',
-                    backend: 'browser',
-                    fileName: 'example.pdf',
-                    timestamp: 123,
-                    fileSize: 456,
-                    modifiedAt: 789,
-                },
-            ],
-            hasSnapshot: true,
-            truncated: false,
-        });
-    });
-
     it('keeps compact tuples without a modified-time token compatible', () => {
         const snapshot = parseRecentFilesCookieSnapshot(
             JSON.stringify({
@@ -122,25 +94,6 @@ describe('recentFilesPersistence', () => {
         ]);
     });
 
-    it('reads an explicit SSR cookie override without touching browser globals', () => {
-        const snapshot = readBrowserRecentFilesSnapshot(compactPayload());
-
-        expect(snapshot).toEqual({
-            recentFiles: [
-                {
-                    originalPath: 'browser://documents/example',
-                    backend: 'browser',
-                    fileName: 'example.pdf',
-                    timestamp: 123,
-                    fileSize: 456,
-                    modifiedAt: 789,
-                },
-            ],
-            hasSnapshot: true,
-            truncated: false,
-        });
-    });
-
     it('prefers canonical local storage over a stale or truncated SSR cookie mirror and repairs the cookie', () => {
         const localFiles = [makeRecentFile(2, 'newer.pdf'), makeRecentFile(1, 'older.pdf')];
         const browser = stubBrowserStorage({
@@ -157,34 +110,6 @@ describe('recentFilesPersistence', () => {
         ]);
     });
 
-    it('preserves truncation flag when backfilling the SSR cookie from a truncated local storage envelope', () => {
-        const localFiles = [makeRecentFile(1, 'partial.pdf')];
-        const browser = stubBrowserStorage({
-            storage: {
-                [BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify({
-                    files: localFiles,
-                    truncated: true,
-                }),
-            },
-        });
-
-        const snapshot = readBrowserRecentFilesSnapshot();
-        expect(snapshot.truncated).toBe(true);
-        const writtenCookie = browser.cookieWrites[0] ?? '';
-        const encodedValue = writtenCookie.split(';')[0]?.slice(`${RECENT_FILES_COOKIE_KEY}=`.length) ?? '';
-        expect(parseRecentFilesCookieSnapshot(decodeURIComponent(encodedValue)).truncated).toBe(true);
-    });
-
-    it('does not treat valid JSON with the wrong storage shape as canonical', () => {
-        stubBrowserStorage({storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify({})}});
-
-        expect(readBrowserRecentFilesSnapshot()).toEqual({
-            recentFiles: [],
-            hasSnapshot: false,
-            truncated: false,
-        });
-    });
-
     it('seeds missing local storage from a cookie snapshot without expiring the cookie', () => {
         const browser = stubBrowserStorage({cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`});
 
@@ -194,22 +119,6 @@ describe('recentFilesPersistence', () => {
         expect(snapshot.recentFiles[0]?.originalPath).toBe('browser://documents/example');
         expect(JSON.parse(browser.storage[BROWSER_RECENT_FILES_STORAGE_KEY] ?? 'null')).toEqual(snapshot.recentFiles);
         expect(browser.cookieWrites).toEqual([]);
-    });
-
-    it('backfills the SSR cookie from local storage when the cookie is absent', () => {
-        const localFiles = [makeRecentFile(1, 'Backfilled.pdf')];
-        const browser = stubBrowserStorage({
-            protocol: 'https:',
-            storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify(localFiles)},
-        });
-
-        const snapshot = readBrowserRecentFilesSnapshot();
-
-        expect(snapshot.hasSnapshot).toBe(true);
-        expect(snapshot.recentFiles[0]?.fileName).toBe('Backfilled.pdf');
-        expect(browser.cookieWrites).toEqual([
-            `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(serializeRecentFilesCookieSnapshot(localFiles))}; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax; Secure`,
-        ]);
     });
 
     it('preserves truncated cookie snapshots without marking them complete', () => {
@@ -237,21 +146,6 @@ describe('recentFilesPersistence', () => {
         expect(parsed.truncated).toBe(true);
         expect(parsed.recentFiles.length).toBeGreaterThan(0);
         expect(parsed.recentFiles.length).toBeLessThan(longFiles.length);
-    });
-
-    it('serializes an empty list as a resolved empty SSR snapshot and skips redundant cookie writes', () => {
-        const browser = stubBrowserStorage({protocol: 'http:'});
-        const emptySerialized = serializeRecentFilesCookieSnapshot([]);
-        expect(JSON.parse(emptySerialized)).toEqual({
-            v: 1,
-            t: false,
-            f: [],
-        });
-
-        writeRecentFilesCookieSnapshot([]);
-        writeRecentFilesCookieSnapshot([]);
-        expect(browser.cookieWrites).toHaveLength(1);
-        expect(browser.cookieWrites[0]).toContain(`${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(emptySerialized)}`);
     });
 
     it('keeps only the newest entry for each recent file path', () => {

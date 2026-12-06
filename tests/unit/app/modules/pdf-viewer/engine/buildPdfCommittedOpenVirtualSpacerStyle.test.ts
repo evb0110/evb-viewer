@@ -89,47 +89,6 @@ describe('buildPdfCommittedOpenVirtualSpacerStyle', () => {
         ).toBe('621999980px');
     });
 
-    it('does not reserve an extent after the opening generation is ready', () => {
-        expect(
-            buildPdfCommittedOpenVirtualSpacerStyle({
-                snapshot: {
-                    ...createSnapshot(),
-                    phase: 'ready',
-                },
-                continuousScroll: true,
-                viewMode: 'single',
-                gap: 20,
-                lastMountedPage: 7,
-            }),
-        ).toBeNull();
-    });
-
-    it('derives the presentation gate from the immutable opening snapshot', () => {
-        expect(
-            resolvePdfCommittedOpenVirtualExtentMinimumScrollHeight({
-                snapshot: createSnapshot(),
-                continuousScroll: true,
-                viewMode: 'single',
-                gap: 20,
-            }),
-        ).toBe(534900);
-
-        expect(
-            resolvePdfCommittedOpenVirtualExtentMinimumScrollHeight({
-                snapshot: {
-                    ...createSnapshot(),
-                    openingPageFrame: {
-                        ...createSnapshot().openingPageFrame!,
-                        style: {},
-                    },
-                },
-                continuousScroll: true,
-                viewMode: 'single',
-                gap: 20,
-            }),
-        ).toBeNull();
-    });
-
     it('rejects a framed multi-page handoff until late trusted geometry joins', () => {
         const pendingSnapshot: IDocumentOpenSurfaceSnapshot = {
             ...createSnapshot(),

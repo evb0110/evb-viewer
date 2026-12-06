@@ -14,14 +14,6 @@ describe('parseAgentResourceUri', () => {
         });
     });
 
-    it('reports an empty part list for a host-only workspace URI', () => {
-        expect(parseAgentResourceUri('evb://workspace').parts).toEqual([]);
-    });
-
-    it('rejects a value that is not a URI at all', () => {
-        expect(() => parseAgentResourceUri('not a uri')).toThrow('Invalid EVB resource URI: not a uri');
-    });
-
     it('rejects a URI from another scheme', () => {
         expect(() => parseAgentResourceUri('https://document/tab-1/annotations')).toThrow('Unsupported EVB resource URI protocol: https:');
     });

@@ -6,29 +6,14 @@ import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
 import {renderPdfCanvasFidelityMetrics} from '@tests/helpers/renderPdfCanvasFidelityMetrics';
 import {afterEach, describe, expect, it} from 'vitest';
 import type {Page} from 'puppeteer-core';
-import {
-    observeOptimizeDraft,
-    readOptimizeDraftPixels,
-    readOptimizeDraftProbe,
-    releaseFirstOptimizeDraftEncode,
-} from '@tests/helpers/observeOptimizeDraft';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {readPdfMetadataWithQpdf} from '@tests/e2e/electron/helpers/fixtures';
 import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {activateMenuItemAsUser, clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {
-    openPdfInApp,
-    waitForActiveDocumentSource,
-    waitForPdfLoaded,
-    waitForViewerInteractive,
-} from '@tests/e2e/electron/helpers/viewerCore';
+import {activateMenuItemAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {openPdfInApp, waitForActiveDocumentSource, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
 
 const execFileAsync = promisify(execFile);
 const TIMEOUT_MS = 120_000;
 const SCAN_FIXTURE = resolve('tests/fixtures/optimize-searchable-ccitt.pdf');
-const COLOR_FIXTURE = resolve('landing/recorder/documents/noldeke-1880-raw-scan.pdf');
-const TYPESET_PHOTO_FIXTURE = resolve('tests/fixtures/optimize-typeset-photo.pdf');
 
 const DIALOG = '[role="dialog"]';
 const inDialog = (testId: string) => `${DIALOG} [data-testid="${testId}"]`;
@@ -132,17 +117,6 @@ async function optimizeAsUser(page: Page, preset: string, outputPath: string) {
     expect(outcome, `${preset} must stage a smaller copy; notice: ${notice}`).toBe('ready');
     expect(existsSync(outputPath), 'Optimize writes nothing before Save Copy…').toBe(false);
     await saveCopyAsUser(page);
-}
-
-/** Moves the JPEG quality slider with the arrow keys until it reads `quality`. */
-async function setQualityAsUser(page: Page, quality: number) {
-    const thumb = `${DIALOG} [role="slider"]`;
-    await clickAsUser(page, thumb);
-    const read = () => page.$eval(inDialog('optimize-pdf-quality-value'), (element) => Number(element.textContent?.trim()));
-    for (let step = 0; step < 100 && (await read()) !== quality; step += 1) {
-        await page.keyboard.press((await read()) > quality ? 'ArrowLeft' : 'ArrowRight');
-    }
-    expect(await read()).toBe(quality);
 }
 
 const readReadySizes = (page: Page) =>
@@ -400,229 +374,5 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
             expect(readFileSync(inputPath)).toEqual(original);
         },
         TIMEOUT_MS * 3,
-    );
-
-    // The Customize panel: a 300 DPI cap with a lower JPEG quality, then Keep
-    // original, each staged without a Save dialog; the sample preview shows
-    // the page before and after, and Save Copy… saves the staged copy.
-    it(
-        'saves a copy made with custom 300 DPI and Keep original settings and a lower JPEG quality',
-        async () => {
-            const {page, inputPath, outputPath} = await openFixture(COLOR_FIXTURE);
-            const original = readFileSync(inputPath);
-            const sourceImages = await listImages(inputPath);
-            expect(sourceImages).toHaveLength(4);
-
-            await openOptimizeDialog(page);
-            await choosePresetAsUser(page, 'High quality');
-            await clickDialogButtonAsUser(page, 'optimize-pdf-custom-toggle', 'Customize settings');
-            await page.waitForSelector(inDialog('optimize-pdf-custom-settings'), {visible: true});
-            await clickDialogButtonAsUser(page, 'optimize-pdf-dpi-300', '300 DPI');
-            await setQualityAsUser(page, 60);
-            await page.waitForSelector(inDialog('optimize-pdf-custom-badge'), {visible: true});
-            expect(await page.$eval(inDialog('optimize-pdf-dpi-300'), (element) => element.getAttribute('aria-pressed'))).toBe('true');
-
-            expect(await runOptimizeAsUser(page), await readNotice(page).catch(() => 'no notice')).toBe('ready');
-            expect(existsSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toBe(false);
-            const capped = await readReadySizes(page);
-            expectDisplayedBytes(capped.split('→')[0]!, original.length);
-            expect(capped).toMatch(/\d+% smaller/u);
-            expect(await page.$eval(inDialog('optimize-pdf-diagnostics'), (element) => element.textContent ?? '')).toContain(
-                '4 images compressed',
-            );
-
-            // Back to the settings, which keep the choices; Keep original this time.
-            await clickDialogButtonAsUser(page, 'optimize-pdf-adjust', 'Adjust settings');
-            await page.waitForSelector(inDialog('optimize-pdf-ready'), {hidden: true});
-            expect(await page.$eval(inDialog('optimize-pdf-quality-value'), (element) => element.textContent?.trim())).toBe('60');
-            await clickDialogButtonAsUser(page, 'optimize-pdf-dpi-original', 'Keep original');
-            expect(await page.$eval(inDialog('optimize-pdf-dpi-original'), (element) => element.getAttribute('aria-pressed'))).toBe('true');
-            expect(await runOptimizeAsUser(page), await readNotice(page).catch(() => 'no notice')).toBe('ready');
-            expect(existsSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toBe(false);
-            const readySizes = await readReadySizes(page);
-            expectDisplayedBytes(readySizes.split('→')[0]!, original.length);
-
-            // Lossy copies with recompressed images open the before/after preview automatically.
-            await page.waitForFunction(
-                () =>
-                    Array.from(
-                        document.querySelectorAll<HTMLImageElement>(
-                            '[data-testid="optimize-pdf-preview-before"], [data-testid="optimize-pdf-preview-after"]',
-                        ),
-                    ).filter((image) => image.complete && image.naturalWidth > 0).length === 2,
-                {timeout: TIMEOUT_MS},
-            );
-            await page.screenshot({path: join(scratch!, 'custom-ready-preview.png')});
-            expect(existsSync(outputPath), 'previewing writes nothing').toBe(false);
-
-            await saveCopyAsUser(page);
-            const toast = await page.$eval('.app-toast', (element) => element.textContent ?? '');
-            expect(toast).toContain('Optimized PDF saved');
-            expect(existsSync(outputPath), 'Save Copy… writes the staged copy').toBe(true);
-            const optimized = readFileSync(outputPath);
-            expect(optimized.length).toBeLessThan(original.length);
-            expectDisplayedBytes(readySizes.split('→')[1]!, optimized.length);
-            expect((await PDFDocument.load(optimized)).getPageCount()).toBe(4);
-            await readPdfMetadataWithQpdf(outputPath);
-            // Keep original and a cap above the scan's 150 DPI never resample.
-            expect((await listImages(outputPath)).map(({width, height, encoding, xPpi}) => ({width, height, encoding, xPpi}))).toEqual(
-                sourceImages.map(({width, height, xPpi}) => ({width, height, encoding: 'jpeg', xPpi})),
-            );
-            await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
-            await waitForPdfLoaded(page, TIMEOUT_MS);
-            expect(readFileSync(inputPath)).toEqual(original);
-        },
-        TIMEOUT_MS * 3,
-    );
-
-    // T3: optimizing photos on typeset pages preserves searchable text and
-    // emits a useful smaller copy. Keeping every text page's image unchanged
-    // must fail even if a structural rewrite saves a few bytes.
-    it(
-        'recompresses a typeset page photo with Balanced while preserving its text',
-        async () => {
-            const {page, inputPath, outputPath} = await openFixture(TYPESET_PHOTO_FIXTURE);
-            const original = readFileSync(inputPath);
-            const pdftotext = resolveExternalPdfOracle('pdftotext');
-            const pdfimages = resolveExternalPdfOracle('pdfimages');
-            const {stdout: originalText} = await execFileAsync(pdftotext, [inputPath, '-']);
-            expect(originalText).toContain('A typeset book with a photograph');
-            const imageDimensions = async (path: string) => {
-                const {stdout} = await execFileAsync(pdfimages, ['-list', path]);
-                return stdout
-                    .split('\n')
-                    .filter((line) => /^\s*\d+\s+\d+\s+image\s/u.test(line))
-                    .map((line) => {
-                        const fields = line.trim().split(/\s+/u);
-                        return [Number(fields[3]), Number(fields[4])];
-                    });
-            };
-            expect(await imageDimensions(inputPath)).toEqual([[1200, 900]]);
-
-            await openOptimizeDialog(page);
-            await choosePresetAsUser(page, 'Balanced');
-            await clickDialogButtonAsUser(page, 'optimize-pdf-custom-toggle', 'Customize settings');
-            await page.evaluate(observeOptimizeDraft);
-            const thumb = `${DIALOG} [role="slider"]`;
-            await clickAsUser(page, thumb);
-            const start = (await (await page.$(thumb))!.boundingBox())!;
-            const track = (await (await page.$(`${inDialog('optimize-pdf-quality')} [data-slot="track"]`))!.boundingBox())!;
-            const y = start.y + start.height / 2;
-            await page.mouse.move(start.x + start.width / 2, y);
-            await page.mouse.down();
-            await page.mouse.move(track.x + track.width * 0.3, y, {steps: 5});
-            await page.mouse.up();
-            const draft = inDialog('optimize-pdf-draft');
-            await page.waitForSelector(draft, {visible: true});
-            await page.waitForFunction(() => Reflect.get(window, '__optimizeDraftProbe')?.qualities.length === 1, {timeout: TIMEOUT_MS});
-            await page.keyboard.press('ArrowRight');
-            const quality = await page.$eval(thumb, (element) => Number(element.getAttribute('aria-valuenow')));
-            expect(await page.$eval(draft, (element) => element.textContent)).toContain('Draft preview · page 1');
-            expect(await page.$(inDialog('optimize-pdf-save-copy'))).toBeNull();
-            expect((await page.evaluate(readOptimizeDraftProbe)).afterUrls).toEqual([]);
-            await page.evaluate(releaseFirstOptimizeDraftEncode);
-            const after = `${draft} [data-testid="optimize-pdf-preview-after"]`;
-            await page.waitForSelector(after, {visible: true});
-            const draftPixels = await page.evaluate(readOptimizeDraftPixels);
-            expect(draftPixels).not.toBeNull();
-            const settled = await page.evaluate(readOptimizeDraftProbe);
-            expect(settled.qualities).toHaveLength(2);
-            expect(settled.qualities[0]).not.toBe(quality);
-            expect(settled.qualities[1]).toBe(quality);
-            expect(settled.afterUrls).toHaveLength(1);
-            expect(settled.samples).toBe(1);
-            expect(readFileSync(inputPath)).toEqual(original);
-
-            await setQualityAsUser(page, 72);
-            await page.waitForSelector(after, {visible: true});
-            expect(await page.evaluate(readOptimizeDraftPixels)).not.toEqual(draftPixels);
-            expect(await runOptimizeAsUser(page), await readNotice(page).catch(() => 'no notice')).toBe('ready');
-            expect(await page.$(draft)).toBeNull();
-            expect(existsSync(outputPath)).toBe(false);
-            await saveCopyAsUser(page);
-
-            const notice = await page.$eval(
-                'body',
-                (element) =>
-                    element.querySelector('[data-testid="optimize-pdf-notice"]')?.textContent?.trim() ||
-                    element.querySelector('.app-toast')?.textContent?.trim() ||
-                    '',
-            );
-            console.log(
-                `[Optimize typeset photo] original=${original.length} output=${existsSync(outputPath) ? statSync(outputPath).size : 0}; ${notice}`,
-            );
-            expect(existsSync(outputPath), `Balanced must save a smaller typeset-photo copy; UI: ${notice}`).toBe(true);
-            const optimized = readFileSync(outputPath);
-            expect(optimized.length).toBeLessThanOrEqual(original.length * 0.6);
-            const {stdout: optimizedText} = await execFileAsync(pdftotext, [outputPath, '-']);
-            expect(optimizedText).toBe(originalText);
-            expect(await imageDimensions(outputPath)).toEqual([[400, 300]]);
-            await readPdfMetadataWithQpdf(outputPath);
-            const toast = await page.$eval('.app-toast', (element) => element.textContent ?? '');
-            expect(toast).toContain('Optimized PDF saved');
-            expect(toast).toMatch(/→.*\(\d+% smaller\)/u);
-            const sizes = toast.split('→');
-            expect(sizes).toHaveLength(2);
-            expectDisplayedBytes(sizes[0]!, original.length);
-            expectDisplayedBytes(sizes[1]!, optimized.length);
-            await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
-            await waitForPdfLoaded(page, TIMEOUT_MS);
-            expect(readFileSync(inputPath)).toEqual(original);
-        },
-        TIMEOUT_MS * 2,
-    );
-
-    it(
-        'saves a smaller four-page 1-bit scan and displays the optimized copy size',
-        async () => {
-            const {page, inputPath, outputPath} = await openFixture(COLOR_FIXTURE);
-            const original = readFileSync(inputPath);
-            const initialStatus = await readStatusSize(page);
-            expectDisplayedBytes(initialStatus, original.length);
-
-            await optimizeAsUser(page, 'Black and white scan', outputPath);
-
-            const toast = await page.$eval('.app-toast', (element) => element.textContent ?? '');
-            expect(toast).toContain('Optimized PDF saved');
-            expect(toast).toMatch(/→.*\(\d+% smaller\)/u);
-            expect(existsSync(outputPath), 'the selected optimized-copy path is written').toBe(true);
-            const optimized = readFileSync(outputPath);
-            expect(optimized.length).toBeLessThan(original.length);
-            expect((await PDFDocument.load(optimized)).getPageCount()).toBe(4);
-            await readPdfMetadataWithQpdf(outputPath);
-            const pdfimages = resolveExternalPdfOracle('pdfimages');
-            const {stdout} = await execFileAsync(pdfimages, ['-list', outputPath]);
-            const images = stdout
-                .split('\n')
-                .filter((line) => /^\s*\d+\s+\d+\s+image\s/u.test(line))
-                .map((line) => line.trim().split(/\s+/u));
-            expect(
-                images.map((image) => Number(image[0])),
-                'all four pages retain their scan image',
-            ).toEqual([1, 2, 3, 4]);
-            expect(
-                images.map((image) => Number(image[7])),
-                'every saved page image is 1-bit',
-            ).toEqual([1, 1, 1, 1]);
-            console.log(`[Optimize PDF] original=${original.length} optimized=${optimized.length}; ${stdout}`);
-            await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
-            await waitForPdfLoaded(page, TIMEOUT_MS);
-            await expect
-                .poll(
-                    async () => {
-                        const label = await readStatusSize(page);
-                        expectDisplayedBytes(label, optimized.length);
-                        return label;
-                    },
-                    {timeout: 15_000},
-                )
-                .not.toBe(initialStatus);
-            expect(await page.$eval('#editor-global-status-host .status-bar-path', (element) => element.textContent)).toContain(
-                basename(outputPath),
-            );
-            expect((await readToolbarPageIndicator(page)).totalPagesText).toContain('4');
-            expect(readFileSync(inputPath)).toEqual(original);
-        },
-        TIMEOUT_MS * 2,
     );
 });

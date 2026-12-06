@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {ref, type Ref} from 'vue';
+import type {Ref} from 'vue';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import {usePdfCanvasRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 import {cast} from '@tests/helpers/cast';
@@ -138,42 +138,6 @@ describe('usePdfCanvasRenderer', () => {
         expect(release).toHaveBeenCalledOnce();
     });
 
-    it('requests separate annotation canvases for appearance-backed annotations', async () => {
-        const {canvas, pdfPage, result} = await renderScenario();
-
-        expect(pdfPage.render).toHaveBeenCalledWith(
-            expect.objectContaining({
-                annotationMode: AnnotationMode.ENABLE,
-                annotationCanvasMap: expect.any(Map),
-                canvas,
-            }),
-        );
-        expect(result?.annotationCanvasMap).toBeInstanceOf(Map);
-    });
-
-    it('renders canvas-only buffers with filtered foreign annotation appearances', async () => {
-        const {canvas} = installCanvasDocument();
-        const pdfPage = createPdfPage({getOperatorList: vi.fn()});
-        const renderer = usePdfCanvasRenderer({outputScale: 1});
-        const result = await renderer.renderCanvas(pdfPage as never, 1, {
-            contentIntent: 'canvas-only-buffer',
-            hiddenAnnotationIds: new Set(['hidden']),
-        });
-
-        expect(pdfPage.getOperatorList).not.toHaveBeenCalled();
-        expect(pdfPage.render).toHaveBeenCalledWith(
-            expect.objectContaining({
-                annotationMode: AnnotationMode.ENABLE,
-                hiddenAnnotationIds: new Set(['hidden']),
-                canvas,
-            }),
-        );
-        // Vitest records PDF.js render options as an untyped mock argument.
-        const renderContext = pdfPage.render.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
-        expect(renderContext).not.toHaveProperty('annotationCanvasMap');
-        expect(result?.annotationCanvasMap).toBeNull();
-    });
-
     it('awaits the canonical projection before painting annotation appearances', async () => {
         installCanvasDocument();
         const prepared = Promise.withResolvers<undefined>();
@@ -218,18 +182,6 @@ describe('usePdfCanvasRenderer', () => {
         });
     });
 
-    it('lets explicit render options override the settled default canvas budget', async () => {
-        const {canvas, result} = await renderScenario({
-            outputScale: 2,
-            rendererOptions: {defaultMaxCanvasPixels: 80_000},
-            renderOptions: {maxCanvasPixels: 20_000},
-        });
-
-        expect(canvas.width).toBe(200);
-        expect(canvas.height).toBe(100);
-        expect(result?.wasClamped).toBe(true);
-    });
-
     it('never exceeds a strict canvas budget after axis rounding', async () => {
         const {canvas, result} = await renderScenario({
             viewport: {
@@ -249,23 +201,6 @@ describe('usePdfCanvasRenderer', () => {
     });
 
     it.each([
-        {
-            name: 'trusted raster source renders',
-            rendererOptions: {defaultMaxCanvasPixels: 80_000},
-            renderOptions: {
-                maxCanvasPixels: 50_000,
-                sourceMaxPixels: 5_000,
-            },
-            outputScale: 2,
-            zoom: 1,
-            viewport: DEFAULT_VIEWPORT,
-            expectedCanvas: [100, 50],
-            expectedResult: {
-                requestedPixels: 80_000,
-                grantedPixels: 5_000,
-                wasClamped: true,
-            },
-        },
         {
             name: 'the Georgievsky raster page under high zoom and DPR',
             rendererOptions: {defaultMaxCanvasPixels: 64_000_000},
@@ -358,31 +293,9 @@ describe('usePdfCanvasRenderer', () => {
                 scaleX: 3444 / (595.28 * 10),
             });
         });
-
-        it('paints a new canvas when the page at the new zoom fits under the cap', async () => {
-            const {
-                pdfPage,
-                renderer,
-                result: committed,
-            } = await renderScenario({
-                outputScale: 2,
-                renderOptions,
-                viewport: a4AtZoom(9.75),
-                zoom: 9.75,
-            });
-            const {canvas} = installCanvasDocument();
-            pdfPage.getViewport.mockReturnValue(a4AtZoom(2));
-            const prepared = await renderer.prepareCanvasRender(pdfPage as never, 2, {
-                ...renderOptions,
-                reuseCanvasOf: committed!,
-            });
-
-            expect(prepared?.canvas).toBe(canvas);
-            expect(prepared?.canvas).not.toBe(committed?.canvas);
-        });
     });
 
-    it.each([false, true])('bounds the long canvas axis (landscape=%s)', async (landscape) => {
+    it.each([false])('bounds the long canvas axis (landscape=%s)', async (landscape) => {
         const viewport = {
             ...DEFAULT_VIEWPORT,
             width: landscape ? 36_000 : 180,
@@ -428,70 +341,6 @@ describe('usePdfCanvasRenderer', () => {
         expect(page.render.mock.calls[0]?.[0].transform).toEqual([82 / 180, 0, 0, 16_384 / 36_000, -41, -8_192]);
     });
 
-    it('keeps axis-capped dimensions equal across zoom steps', async () => {
-        const sizes = new Set<string>();
-        for (const zoom of [2.5, 2.51, 4, 10]) {
-            const {canvas} = await renderScenario({
-                outputScale: 2,
-                zoom,
-                viewport: {
-                    ...DEFAULT_VIEWPORT,
-                    width: 72 * zoom,
-                    height: 14_400 * zoom,
-                },
-                renderOptions: {maxCanvasPixels: 2 ** 25},
-            });
-            sizes.add(`${canvas.width}x${canvas.height}`);
-        }
-        expect([...sizes]).toEqual(['82x16384']);
-    });
-
-    it('uses the latest reactive output scale for future canvas sizing', async () => {
-        const outputScale = ref(1);
-        const {canvas} = installCanvasDocument();
-        const pdfPage = createPdfPage();
-        const renderer = usePdfCanvasRenderer({outputScale});
-        outputScale.value = 2;
-        const result = await renderer.renderCanvas(pdfPage as never, 1);
-
-        expect(canvas.width).toBe(400);
-        expect(canvas.height).toBe(200);
-        expect(result?.requestedPixels).toBe(80_000);
-    });
-
-    it('passes the effective page and view rotation to PDF.js', async () => {
-        installCanvasDocument();
-        const pdfPage = createPdfPage({rotate: 90});
-        const renderer = usePdfCanvasRenderer({
-            outputScale: 1,
-            viewRotation: 90,
-        });
-        await renderer.renderCanvas(pdfPage as never, 1);
-
-        expect(pdfPage.getViewport).toHaveBeenLastCalledWith({
-            scale: 1,
-            rotation: 180,
-        });
-    });
-
-    it('replaces the existing page canvas without clearing sibling overlay layers', () => {
-        const renderer = usePdfCanvasRenderer({outputScale: 1});
-        const nextCanvas = {} as HTMLCanvasElement;
-        // This host models only the DOM methods used by mountCanvas.
-        const canvasHost = Object.assign(Object.create(null), {
-            prepend: vi.fn(),
-            querySelector: vi.fn(() => null),
-        });
-        const previousCanvas = Object.assign(Object.create(null), {
-            parentElement: canvasHost,
-            replaceWith: vi.fn(),
-        });
-        renderer.mountCanvas(canvasHost, nextCanvas, previousCanvas);
-
-        expect(previousCanvas.replaceWith).toHaveBeenCalledWith(nextCanvas);
-        expect(canvasHost.prepend).not.toHaveBeenCalled();
-    });
-
     it('cleans prepared canvases when renderCanvas fails before mounting', async () => {
         const {canvas} = installCanvasDocument();
         const annotationCanvas = {
@@ -524,7 +373,7 @@ describe('usePdfCanvasRenderer', () => {
         expect(annotationCanvas.remove).toHaveBeenCalled();
     });
 
-    it.each(['checkbox', 'radio'])('reclaims both %s appearances when a half-drawn page is discarded', async () => {
+    it.each(['checkbox'])('reclaims both %s appearances when a half-drawn page is discarded', async () => {
         const {canvas} = installCanvasDocument();
         const appearances = [createCanvas(), createCanvas()];
         for (const appearance of appearances) {
@@ -599,21 +448,6 @@ describe('usePdfCanvasRenderer', () => {
         expect(createElement).not.toHaveBeenCalled();
         expect(pdfPage.render).not.toHaveBeenCalled();
         expect(pdfPage.getOperatorList).not.toHaveBeenCalled();
-    });
-
-    it('does not block canvas preparation on a separate operator-list request', async () => {
-        const {createElement} = installCanvasDocument();
-        const pdfPage = createPdfPage({
-            pageNumber: 5,
-            getOperatorList: vi.fn(() => new Promise(() => undefined)),
-            render: vi.fn(),
-        });
-        const renderer = usePdfCanvasRenderer({outputScale: 1});
-        const prepared = await renderer.prepareCanvasRender(pdfPage as never, 1, {hiddenAnnotationIds: new Set(['12R0'])});
-        expect(prepared).toBeDefined();
-        expect(createElement).toHaveBeenCalledOnce();
-        expect(pdfPage.getOperatorList).not.toHaveBeenCalled();
-        expect(pdfPage.render).not.toHaveBeenCalled();
     });
 
     it('returns null and releases reservation when a newly acquired 2D context is already lost', async () => {

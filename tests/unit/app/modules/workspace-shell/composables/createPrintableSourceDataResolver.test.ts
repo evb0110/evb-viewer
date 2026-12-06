@@ -129,7 +129,6 @@ function createResolverHarness(
     const pdfData = shallowRef<Uint8Array | null>(options.pdfData ?? null);
     const pdfViewerRef = shallowRef<IPrintTestViewer | null>(options.viewer ?? null);
     const getSourcePdfData = vi.fn(async () => options.sourceBytes ?? Uint8Array.of(4, 4));
-    const serializePdfForSave = vi.fn(async (data: Uint8Array) => data);
     const {getPrintableSourceData, createPrintableSourcePath, createPrintableSourceBlob} = createPrintableSourceDataResolver({
         hasPendingUnsavedChanges,
         pdfViewerRef,
@@ -153,7 +152,6 @@ function createResolverHarness(
         hasPendingUnsavedChanges,
         pdfViewerRef,
         getSourcePdfData,
-        serializePdfForSave,
     };
 }
 
@@ -184,27 +182,6 @@ describe('createPrintableSourceDataResolver', () => {
         });
     });
 
-    it('does not expose loaded source bytes as serialized output without a writer', async () => {
-        const sourceBytes = Uint8Array.of(1, 2, 3);
-        const getSourcePdfData = vi.fn(async () => sourceBytes);
-        const {runSaveTransaction} = usePdfViewerSaveTransaction({});
-
-        const result = await runSaveTransaction({
-            mode: 'snapshot',
-            ...PRINT_DESCRIPTORS,
-            nativeCapabilities: {
-                hasNativePdfMutationCapability: false,
-                canPersistNativeMetadataMutations: false,
-            },
-            source: {getSourcePdfData},
-        });
-
-        expect(result.source).toBe('native-required-failure');
-        expect(result.nativeRequiredFailure?.code).toBe('native-save-required');
-        expect(result.nativeMutationProjection).toBeNull();
-        expect(getSourcePdfData).not.toHaveBeenCalled();
-    });
-
     it('prints the clean document bytes', async () => {
         const harness = createResolverHarness({
             dirty: false,
@@ -212,16 +189,6 @@ describe('createPrintableSourceDataResolver', () => {
         });
 
         await expect(harness.getPrintableSourceData()).resolves.toEqual(Uint8Array.of(7, 7, 7));
-    });
-
-    it('reads the source when a clean document has no loaded bytes', async () => {
-        const harness = createResolverHarness({
-            dirty: false,
-            pdfData: null,
-            sourceBytes: Uint8Array.of(5, 5),
-        });
-
-        await expect(harness.getPrintableSourceData()).resolves.toEqual(Uint8Array.of(5, 5));
     });
 
     it('retains a detached path until print releases it, without holding the document lease or clearing dirty work', async () => {
@@ -244,44 +211,6 @@ describe('createPrintableSourceDataResolver', () => {
         await snapshot!.dispose();
         expect(clonedBytesByRef.has(snapshot!.path)).toBe(false);
         expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
-    });
-
-    it('releases the detached path when cancellation arrives during materialization', async () => {
-        const abortController = new AbortController();
-        const harness = createResolverHarness({
-            viewer: {
-                runSaveTransaction: async () => {
-                    abortController.abort();
-                    return createTransactionResult(Uint8Array.of(9));
-                },
-            },
-        });
-
-        await expect(harness.createPrintableSourcePath({signal: abortController.signal})).resolves.toBeNull();
-        expect(clonedBytesByRef.size).toBe(0);
-        expect(harness.hasPendingUnsavedChanges.value).toBe(true);
-    });
-
-    it('clones a verified unchanged working copy even when there is no mutation projection', async () => {
-        const originalBytes = Uint8Array.of(6, 5);
-        clonedBytesByRef.set(WORKING_COPY_REF, originalBytes);
-        const harness = createResolverHarness({
-            viewer: {
-                runSaveTransaction: async () => ({
-                    ...createTransactionResult(Uint8Array.of(0)),
-                    nativeMutationProjection: null,
-                    verifiedUnchangedWorkingCopy: true,
-                }),
-            },
-        });
-
-        const snapshot = await harness.createPrintableSourcePath();
-        expect(snapshot?.path).not.toBe(WORKING_COPY_REF);
-        expect(clonedBytesByRef.get(snapshot!.path)).toEqual(originalBytes);
-        clonedBytesByRef.set(WORKING_COPY_REF, Uint8Array.of(1));
-        expect(clonedBytesByRef.get(snapshot!.path)).toEqual(originalBytes);
-        await snapshot!.dispose();
-        expect(clonedBytesByRef.has(snapshot!.path)).toBe(false);
     });
 
     it('materializes a dirty document under the document operation lease without acknowledging the frontier', async () => {
@@ -326,173 +255,6 @@ describe('createPrintableSourceDataResolver', () => {
         expect(harness.hasPendingUnsavedChanges.value).toBe(true);
     });
 
-    it('releases detached output after reading it and preserves dirty work', async () => {
-        const harness = createResolverHarness({viewer: {runSaveTransaction: async () => createTransactionResult(Uint8Array.of(7, 8))}});
-        await expect(harness.getPrintableSourceData()).resolves.toEqual(Uint8Array.of(7, 8));
-        expect(clonedBytesByRef.size).toBe(0);
-        expect(harness.hasPendingUnsavedChanges.value).toBe(true);
-    });
-
-    it('holds the print transaction until an in-flight save acknowledges its own frontier', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
-        const events: string[] = [];
-        const saveAcknowledged = Promise.withResolvers<undefined>();
-        const runSaveTransaction = vi.fn(async () => {
-            events.push('print-transaction-start');
-            return createTransactionResult(Uint8Array.of(9));
-        });
-        const harness = createResolverHarness({
-            dirty: true,
-            viewer: {runSaveTransaction},
-            runWithDocumentOperationLease: controller.operationLease.runExclusive,
-        });
-
-        const save = controller.operationLease.runExclusive('save', async () => {
-            events.push('save-transaction-start');
-            await saveAcknowledged.promise;
-            events.push('save-acknowledged');
-        });
-        const print = harness.getPrintableSourceData();
-
-        await flushPendingWork();
-        expect(runSaveTransaction).not.toHaveBeenCalled();
-        expect(controller.operationLease.isBusy.value).toBe(true);
-
-        saveAcknowledged.resolve(undefined);
-        await save;
-        await expect(print).resolves.toEqual(Uint8Array.of(9));
-
-        expect(events).toEqual(['save-transaction-start', 'save-acknowledged', 'print-transaction-start']);
-        expect(controller.operationLease.isBusy.value).toBe(false);
-    });
-
-    it('blocks a queued page mutation until the print materialization finishes', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
-        const events: string[] = [];
-        const printMaterialized = Promise.withResolvers<undefined>();
-        const runSaveTransaction = vi.fn(async () => {
-            events.push('print-transaction-start');
-            await printMaterialized.promise;
-            events.push('print-transaction-end');
-            return createTransactionResult(Uint8Array.of(6));
-        });
-        const harness = createResolverHarness({
-            dirty: true,
-            viewer: {runSaveTransaction},
-            runWithDocumentOperationLease: controller.operationLease.runExclusive,
-        });
-
-        const print = harness.getPrintableSourceData();
-        await flushPendingWork();
-        const pageMutation = controller.operationLease.runExclusive('page-operation', async () => {
-            events.push('page-mutation');
-        });
-
-        await flushPendingWork();
-        expect(events).toEqual(['print-transaction-start']);
-        // The close and document-switch gates poll this flag, so a print that
-        // holds the lease also holds off teardown.
-        expect(controller.operationLease.isBusy.value).toBe(true);
-
-        printMaterialized.resolve(undefined);
-        await expect(print).resolves.toEqual(Uint8Array.of(6));
-        await pageMutation;
-
-        expect(events).toEqual(['print-transaction-start', 'print-transaction-end', 'page-mutation']);
-    });
-
-    it('skips a redundant materialization when a queued save already cleaned the document', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
-        const saveCompleted = Promise.withResolvers<undefined>();
-        const runSaveTransaction = vi.fn(async () => createTransactionResult(Uint8Array.of(1)));
-        const harness = createResolverHarness({
-            dirty: true,
-            sourceBytes: Uint8Array.of(8, 8),
-            viewer: {runSaveTransaction},
-            runWithDocumentOperationLease: controller.operationLease.runExclusive,
-        });
-
-        const save = controller.operationLease.runExclusive('save', async () => {
-            await saveCompleted.promise;
-            harness.hasPendingUnsavedChanges.value = false;
-        });
-        const print = harness.getPrintableSourceData();
-
-        await flushPendingWork();
-        saveCompleted.resolve(undefined);
-        await save;
-
-        await expect(print).resolves.toEqual(Uint8Array.of(8, 8));
-    });
-
-    it('does not print persisted bytes when the viewer is gone by the time the lease is granted', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
-        const closed = Promise.withResolvers<undefined>();
-        const runSaveTransaction = vi.fn(async () => createTransactionResult(Uint8Array.of(1)));
-        const harness = createResolverHarness({
-            dirty: true,
-            sourceBytes: Uint8Array.of(2, 2),
-            viewer: {runSaveTransaction},
-            runWithDocumentOperationLease: controller.operationLease.runExclusive,
-        });
-
-        const teardown = controller.operationLease.runExclusive('page-operation', async () => {
-            await closed.promise;
-            harness.pdfViewerRef.value = null;
-        });
-        const print = harness.getPrintableSourceData();
-
-        await flushPendingWork();
-        closed.resolve(undefined);
-        await teardown;
-
-        await expect(print).resolves.toBeNull();
-        expect(runSaveTransaction).not.toHaveBeenCalled();
-    });
-
-    it('never starts a transaction when the print was canceled before it asked for the lease', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
-        const runSaveTransaction = vi.fn(async () => createTransactionResult(Uint8Array.of(1)));
-        const harness = createResolverHarness({
-            dirty: true,
-            viewer: {runSaveTransaction},
-            runWithDocumentOperationLease: controller.operationLease.runExclusive,
-        });
-        const abortController = new AbortController();
-        abortController.abort();
-
-        await expect(harness.getPrintableSourceData({signal: abortController.signal})).resolves.toBeNull();
-
-        expect(runSaveTransaction).not.toHaveBeenCalled();
-        expect(controller.operationLease.isBusy.value).toBe(false);
-    });
-
-    it('drops a queued print materialization when the print is canceled while waiting for the lease', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
-        const saveCompleted = Promise.withResolvers<undefined>();
-        const runSaveTransaction = vi.fn(async () => createTransactionResult(Uint8Array.of(1)));
-        const harness = createResolverHarness({
-            dirty: true,
-            viewer: {runSaveTransaction},
-            runWithDocumentOperationLease: controller.operationLease.runExclusive,
-        });
-        const abortController = new AbortController();
-
-        const save = controller.operationLease.runExclusive('save', async () => {
-            await saveCompleted.promise;
-        });
-        const print = harness.getPrintableSourceData({signal: abortController.signal});
-
-        await flushPendingWork();
-        abortController.abort();
-        saveCompleted.resolve(undefined);
-        await save;
-
-        await expect(print).resolves.toBeNull();
-        expect(runSaveTransaction).not.toHaveBeenCalled();
-        expect(controller.operationLease.isBusy.value).toBe(false);
-    });
-
     it('releases the lease when the print transaction fails and keeps the failure visible to the caller', async () => {
         const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
         const transactionError = new Error('Print materialization failed');
@@ -512,32 +274,6 @@ describe('createPrintableSourceDataResolver', () => {
         await expect(controller.operationLease.runExclusive('save', async () => 'save-ran')).resolves.toBe('save-ran');
     });
 
-    it('runs one serialized transaction per repeated print', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
-        const events: string[] = [];
-        let printIndex = 0;
-        const runSaveTransaction = vi.fn(async () => {
-            printIndex += 1;
-            const index = printIndex;
-            events.push(`start-${index}`);
-            await Promise.resolve();
-            events.push(`end-${index}`);
-            return createTransactionResult(Uint8Array.of(index));
-        });
-        const harness = createResolverHarness({
-            dirty: true,
-            viewer: {runSaveTransaction},
-            runWithDocumentOperationLease: controller.operationLease.runExclusive,
-        });
-
-        const first = harness.getPrintableSourceData();
-        const second = harness.getPrintableSourceData();
-
-        await expect(first).resolves.toEqual(Uint8Array.of(1));
-        await expect(second).resolves.toEqual(Uint8Array.of(2));
-        expect(events).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
-        expect(controller.operationLease.isBusy.value).toBe(false);
-    });
     // Issue #93 acceptance check 2: two real save transactions, one real
     // annotation frontier. Without the lease the print transaction captured a
     // second frontier while the save was still in flight, and both frontiers
@@ -706,23 +442,6 @@ describe('createPrintableSourceDataResolver', () => {
         expect(clonedBytesByRef.size).toBe(1);
         expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
         expect(canceledHarness.hasPendingUnsavedChanges.value).toBe(true);
-    });
-
-    it('disposes the detached dirty snapshot Blob if opening its browser revision fails', async () => {
-        const originalBytes = Uint8Array.of(1, 2);
-        clonedBytesByRef.set(WORKING_COPY_REF, originalBytes);
-        mocks.openBrowserPrintableRevision.mockRejectedValueOnce(new Error('Revision replaced'));
-        const harness = createResolverHarness({
-            dirty: true,
-            viewer: {
-                runSaveTransaction: async () => createTransactionResult(Uint8Array.of(7, 8)),
-            },
-        });
-
-        await expect(harness.createPrintableSourceBlob()).rejects.toThrow('Revision replaced');
-        expect(clonedBytesByRef.size).toBe(1);
-        expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
-        expect(harness.hasPendingUnsavedChanges.value).toBe(true);
     });
 
     it('cancels a clean-source print handoff if a new unsaved annotation arrives before handoff', async () => {

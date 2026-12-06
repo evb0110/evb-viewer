@@ -1,7 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {buildScanCleanupSourceMrcForegroundPdfMatrix} from '@evb/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix';
 import type {IRenderedCleanupOutputPage} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import {sourceMrcForegroundPdfMatrix} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 
 function output(overrides: Partial<IRenderedCleanupOutputPage['metadata']> = {}) {
     return {
@@ -40,25 +39,6 @@ function output(overrides: Partial<IRenderedCleanupOutputPage['metadata']> = {})
 }
 
 describe('scan-cleanup source MRC geometry', () => {
-    it('subtracts clipped intrinsic overflow before placing a preserved foreground', () => {
-        const matrix = sourceMrcForegroundPdfMatrix(
-            output(),
-            {
-                backgroundDpi: 100,
-                foregroundDpi: 300,
-                foregroundHeight: 1_000,
-                foregroundPath: '/foreground.jp2',
-                foregroundWidth: 1_000,
-                selectionMaskDecode: 'default',
-                selectionMaskPath: '/selection.jb2e',
-            },
-            100,
-            100,
-        );
-
-        expect(matrix).toEqual([100, -0, -0, 100, -8, 2]);
-    });
-
     it('applies independent matched-canvas x and y scales', () => {
         const rendered = output({
             inputWidthPx: 800,

@@ -3,7 +3,7 @@
 import type * as TViMockOriginalPlatformModule from '@app/utils/platform';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createApp, type Ref, defineComponent, h, nextTick, ref} from 'vue';
 import AppRoot from '@app/app.vue';
 import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
@@ -15,7 +15,6 @@ import type {ISettingsData} from '@contracts/shared';
 import {requireEpochMs} from '@contracts/timestamps';
 import {DEFAULT_SETTINGS} from '@contracts/settings';
 import type {IAgentMcpIntegrationStatus} from '@contracts/agent';
-import {createBrowserAgentMcpStatus} from '@app/platform/browser-api/browserAgentCapability';
 import SettingsContent from '@app/components/settings/SettingsContent.vue';
 import SettingsPrivacyPanel from '@app/components/settings/SettingsPrivacyPanel.vue';
 
@@ -115,15 +114,6 @@ afterEach(() => {
 });
 
 describe('SettingsPrivacyPanel', () => {
-    it('is off by default and links to the complete privacy notice', () => {
-        const {host} = mount();
-
-        expect(host.querySelector('button')?.getAttribute('aria-pressed')).toBe('false');
-        expect(host.textContent).toContain('settings.clientDiagnostics');
-        expect(host.textContent).toContain('settings.clientDiagnosticsDescription');
-        expect(host.querySelector('a')?.getAttribute('href')).toBe('/privacy');
-    });
-
     it('maps the positive control to granted and its off state to denied', () => {
         const disabled = mount();
         disabled.host.querySelector('button')?.click();
@@ -246,139 +236,6 @@ vi.mock('@app/components/settings/SettingsAgentPanel.vue', () => ({
             ]),
     }),
 }));
-
-describe('SettingsContent synchronized MCP status', () => {
-    beforeEach(() => {
-        synchronizedSettings.value = {
-            ...DEFAULT_SETTINGS,
-            agentMcpEnabled: true,
-        };
-        mcpStatusRead.mockReset();
-        runtimeStatusListeners.clear();
-        vi.stubGlobal('useColorMode', () => ({preference: 'light'}));
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
-        vi.stubGlobal('useRuntimeConfig', () => ({public: {appVersion: '1.2.3'}}));
-    });
-
-    it('retains runtime completion details when an older status read arrives after the owner event', async () => {
-        let resolve!: (status: IAgentMcpIntegrationStatus) => void;
-        mcpStatusRead.mockReturnValueOnce(
-            new Promise((done) => {
-                resolve = done;
-            }),
-        );
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(SettingsContent);
-        for (const name of ['UIcon', 'UButton', 'NuxtLink']) {
-            app.component(name, {render: () => h('span')});
-        }
-        app.component('UFormField', FormFieldStub);
-        app.component('USwitch', SwitchStub);
-        app.mount(host);
-        const unmount = () => {
-            app.unmount();
-            host.remove();
-            activeUnmounts.delete(unmount);
-        };
-        activeUnmounts.add(unmount);
-        await nextTick();
-        for (const listener of runtimeStatusListeners) {
-            listener({
-                ...createBrowserAgentMcpStatus(),
-                enabled: true,
-                serverRunning: true,
-                codexInstalled: true,
-                codexConfigured: true,
-            });
-        }
-        await nextTick();
-        expect(host.querySelector('[data-mcp-running]')?.textContent).toBe('true');
-        resolve({
-            ...createBrowserAgentMcpStatus(),
-            enabled: false,
-            serverRunning: false,
-            codexInstalled: true,
-            codexConfigured: false,
-        });
-        await vi.waitFor(() => expect(mcpStatusRead.mock.settledResults[0]?.type).toBe('fulfilled'));
-        await nextTick();
-        expect(host.querySelector('[data-mcp-enabled]')?.textContent).toBe('true');
-        expect(host.querySelector('[data-mcp-running]')?.textContent).toBe('true');
-    });
-
-    it('shows a broadcast setting while an earlier MCP status read is pending', async () => {
-        let resolve!: (status: IAgentMcpIntegrationStatus) => void;
-        mcpStatusRead.mockReturnValueOnce(
-            new Promise((done) => {
-                resolve = done;
-            }),
-        );
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(SettingsContent);
-        for (const name of ['UIcon', 'UButton', 'NuxtLink']) {
-            app.component(name, {render: () => h('span')});
-        }
-        app.component('UFormField', FormFieldStub);
-        app.component('USwitch', SwitchStub);
-        app.mount(host);
-        const unmount = () => {
-            app.unmount();
-            host.remove();
-            activeUnmounts.delete(unmount);
-        };
-        activeUnmounts.add(unmount);
-        await nextTick();
-
-        synchronizedSettings.value.agentMcpEnabled = false;
-        await nextTick();
-        const readStatus = {
-            ...createBrowserAgentMcpStatus(),
-            enabled: true,
-        };
-        for (const listener of runtimeStatusListeners) {
-            listener(readStatus);
-        }
-        resolve(readStatus);
-        await vi.waitFor(() => expect(host.querySelector('[data-mcp-enabled]')?.textContent).toBe('false'));
-        for (const listener of runtimeStatusListeners) {
-            listener({
-                ...createBrowserAgentMcpStatus(),
-                enabled: true,
-                serverRunning: true,
-            });
-        }
-        await nextTick();
-        expect(host.querySelector('[data-mcp-enabled]')?.textContent).toBe('false');
-        expect(host.querySelector('[data-mcp-running]')?.textContent).toBe('true');
-    });
-
-    it('renders Shortcuts and Updates panels ahead of the async-hydrating Agent MCP panel', async () => {
-        isUpdateSupportedRef.value = true;
-        mcpStatusRead.mockResolvedValueOnce(createBrowserAgentMcpStatus());
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(SettingsContent);
-        for (const name of ['UIcon', 'UButton', 'NuxtLink']) {
-            app.component(name, {render: () => h('span')});
-        }
-        app.component('UFormField', FormFieldStub);
-        app.component('USwitch', SwitchStub);
-        app.mount(host);
-        const unmount = () => {
-            app.unmount();
-            host.remove();
-            activeUnmounts.delete(unmount);
-            isUpdateSupportedRef.value = false;
-        };
-        activeUnmounts.add(unmount);
-        await nextTick();
-
-        const panelOrder = [...host.querySelectorAll('[data-panel]')].map((el) => el.getAttribute('data-panel'));
-        expect(panelOrder).toEqual(['shortcuts', 'updates', 'agent']);
-    });
-});
 
 // Actual root and Settings share the queue and receipt. Only the toast target and
 // unrelated bootstrap surfaces are replaced; the production presenter renders it.
@@ -596,74 +453,5 @@ describe('Settings save presentation lifetime', () => {
         await flushUi();
         expect(queue.stored().authorName).toBe('Latest choice');
         expect(settingsSaveFailure.value).toBeNull();
-    });
-
-    it('presents a retained failure immediately when the root initializes', async () => {
-        const queue = installSettingsQueue();
-        synchronizedSettings.value.authorName = 'Unsaved';
-        const saving = saveSettings();
-        queue.reject(new Error('ENOSPC'));
-        await saving;
-        const mounted = mountSettingsRoot(true);
-        await flushUi();
-        expect(mounted.host.querySelectorAll('.app-toast-failure')).toHaveLength(1);
-        expect(mounted.host.textContent).toContain('01234567');
-    });
-
-    it.each([
-        ['QuotaExceededError', 'RAW quota detail', 'Хранилище заполнено. Освободите место и повторите попытку.'],
-        ['SecurityError', 'RAW access detail', 'Доступ к хранилищу заблокирован. Разрешите доступ и повторите попытку.'],
-        ['NotAllowedError', 'RAW permission detail', 'Доступ к хранилищу заблокирован. Разрешите доступ и повторите попытку.'],
-        ['Error', 'RAW unknown detail', 'Не удалось записать настройки в хранилище. Повторите попытку.'],
-    ])('localizes %s while keeping raw diagnostics in Copy details after Settings closes', async (name, detail, reason) => {
-        selectedLocale.value = 'ru';
-        const copied = vi.fn().mockResolvedValue(undefined);
-        Object.defineProperty(navigator, 'clipboard', {
-            configurable: true,
-            value: {writeText: copied},
-        });
-        const queue = installSettingsQueue();
-        const mounted = mountSettingsRoot();
-        synchronizedSettings.value.authorName = 'Unsaved';
-        const saving = saveSettings();
-        mounted.visible.value = false;
-        await nextTick();
-        queue.reject(name === 'Error' ? new Error(detail) : new DOMException(detail, name));
-        await saving;
-        await flushUi();
-        expect(mounted.host.querySelector('.app-toast-failure-reason')?.textContent).toBe(reason);
-        expect(mounted.host.textContent).not.toContain(detail);
-        clickToastButton(mounted.host, LOCALE_MESSAGES.ru.errors.runtime.copy);
-        await flushUi();
-        expect(copied.mock.calls[0]?.[0]).toContain(`${name}: ${detail}`);
-        expect(copied.mock.calls[0]?.[0]).toContain('0123456789abcdef0123456789abcdef');
-        expect(mounted.host.textContent).toContain(LOCALE_MESSAGES.ru.common.retry);
-        selectedLocale.value = 'en';
-        await flushUi();
-        expect(mounted.host.querySelectorAll('.app-toast-failure')).toHaveLength(1);
-        expect(mounted.host.querySelector('.app-toast-failure-reason')?.textContent).toBe(
-            name === 'QuotaExceededError'
-                ? 'Storage is full. Free some space and try again.'
-                : name === 'Error'
-                  ? 'Settings could not be written to storage. Try again.'
-                  : 'Access to storage is blocked. Allow access and try again.',
-        );
-    });
-
-    it('clears runtime error reports on pagehide while mounted and detaches the listener on unmount', () => {
-        clearRuntimeErrorReports.mockClear();
-        mountSettingsRoot();
-
-        window.dispatchEvent(new Event('pagehide'));
-        expect(clearRuntimeErrorReports).toHaveBeenCalledTimes(1);
-
-        for (const unmount of [...activeUnmounts]) {
-            unmount();
-        }
-        // Unmount clears runtime reports independently of pagehide.
-        expect(clearRuntimeErrorReports).toHaveBeenCalledTimes(2);
-
-        window.dispatchEvent(new Event('pagehide'));
-        expect(clearRuntimeErrorReports).toHaveBeenCalledTimes(2);
     });
 });

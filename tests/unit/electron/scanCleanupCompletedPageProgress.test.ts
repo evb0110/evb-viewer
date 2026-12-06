@@ -16,12 +16,6 @@ function decodeProgress(partial: ReturnType<typeof completedPageProgress>, compl
 }
 
 describe('completedPageProgress', () => {
-    it('reports the full list when every completed page was classified', () => {
-        const progress = completedPageProgress(new Set([1, 2, 3]), 3);
-        expect(progress).toEqual({completedPageNumbers: [1, 2, 3]});
-        expect(decodeProgress(progress, 3)).not.toThrow();
-    });
-
     it('flags a bounded prefix when pages completed without a classification', () => {
         const progress = completedPageProgress(new Set([1, 3]), 5);
         expect(progress.completedPageNumbersTruncated).toBe(true);

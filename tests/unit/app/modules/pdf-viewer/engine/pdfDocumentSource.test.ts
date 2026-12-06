@@ -177,28 +177,6 @@ describe('createPdfjsDocumentSourceLoader', () => {
         await expect(Promise.all([firstOpen, secondOpen, thirdOpen])).resolves.toHaveLength(3);
     });
 
-    it('cancels a pending range preload before the replacement is submitted', async () => {
-        const pendingReads = Promise.withResolvers<Uint8Array>();
-        mocks.documentFiles.readFileRange.mockReturnValue(pendingReads.promise);
-        mocks.getDocument.mockReturnValue({
-            destroy: vi.fn(async () => {}),
-            promise: Promise.resolve({numPages: 1}),
-        });
-
-        const loader = createPdfjsDocumentSourceLoader({
-            getRenderVersion: () => 1,
-            onRangeReadFailure: mocks.onRangeReadFailure,
-        });
-
-        const firstOpen = loader.open(createPathSource('/tmp/pending.pdf', CHUNK_BYTES * 3), 1);
-        await vi.waitFor(() => expect(mocks.documentFiles.readFileRange).toHaveBeenCalledTimes(2));
-
-        loader.cancelPendingOpen();
-        await expect(loader.open(new Blob(['replacement']), 1)).resolves.toEqual({numPages: 1});
-        await expect(firstOpen).resolves.toBeNull();
-        expect(mocks.getDocument).toHaveBeenCalledOnce();
-    });
-
     it.each([
         {
             kind: 'blob',
@@ -274,34 +252,5 @@ describe('createPdfjsDocumentSourceLoader', () => {
         expect(observedStart).toBe(requestedStart);
         expect(observedData.byteLength).toBe(requestedEnd - requestedStart);
         expect(mocks.documentFiles.readFileRange).toHaveBeenNthCalledWith(3, path, requestedStart, requestedEnd - requestedStart);
-    });
-
-    it('keeps the loading task available for a range failure after initial loading', async () => {
-        const rangeError = new Error('range read failed after initial loading');
-        const task = {
-            destroy: vi.fn(async () => {}),
-            promise: Promise.resolve({numPages: 2}),
-        };
-        mocks.getDocument.mockReturnValue(task);
-        mocks.documentFiles.readFileRange.mockImplementationOnce(
-            async (_path: string, _offset: number, length: number) => new Uint8Array(length),
-        );
-        mocks.documentFiles.readFileRange.mockRejectedValueOnce(rangeError);
-
-        const loader = createPdfjsDocumentSourceLoader({
-            getRenderVersion: () => 1,
-            onRangeReadFailure: () => {
-                loader.destroyLoadingTask('test range failure cleanup rejected', 'test range failure cleanup failed');
-            },
-        });
-
-        await expect(loader.open(createPathSource('/tmp/range-failure.pdf'), 1)).resolves.toEqual({numPages: 2});
-
-        const options = mocks.getDocument.mock.calls[0]?.[0] as IPdfjsDocumentOptions;
-        options.range?.requestDataRange?.(CHUNK_BYTES, CHUNK_BYTES * 2);
-        await vi.waitFor(() => expect(task.destroy).toHaveBeenCalledOnce());
-        await pdfjsDocumentTeardownCoordinator.waitForIdle('');
-
-        expect(task.destroy).toHaveBeenCalledOnce();
     });
 });

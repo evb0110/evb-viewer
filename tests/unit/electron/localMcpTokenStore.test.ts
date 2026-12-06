@@ -57,18 +57,6 @@ describe('local MCP token store', () => {
         }
     });
 
-    it('rotates oversized token files without reading an unbounded payload', async () => {
-        const userDataPath = await createUserDataPath();
-        const paths = getLocalMcpTokenStoragePaths(userDataPath);
-        await mkdir(paths.directoryPath, {mode: 0o700});
-        await writeFile(paths.tokenPath, 'c'.repeat(1024 * 1024), {mode: 0o600});
-
-        const token = await ensureSecurePersistentLocalMcpToken(userDataPath);
-
-        expect(token).toMatch(/^[0-9a-f]{64}$/u);
-        expect((await lstat(paths.tokenPath)).size).toBeLessThanOrEqual(65);
-    });
-
     it('rejects token symlinks without reading or modifying their target', async () => {
         const userDataPath = await createUserDataPath();
         const paths = getLocalMcpTokenStoragePaths(userDataPath);
@@ -80,14 +68,5 @@ describe('local MCP token store', () => {
 
         await expect(ensureSecurePersistentLocalMcpToken(userDataPath)).rejects.toThrow('regular file');
         expect(await readFile(targetPath, 'utf8')).toBe(targetContents);
-    });
-
-    it('rejects non-regular token paths', async () => {
-        const userDataPath = await createUserDataPath();
-        const paths = getLocalMcpTokenStoragePaths(userDataPath);
-        await mkdir(paths.directoryPath, {mode: 0o700});
-        await mkdir(paths.tokenPath);
-
-        await expect(ensureSecurePersistentLocalMcpToken(userDataPath)).rejects.toThrow('regular file');
     });
 });

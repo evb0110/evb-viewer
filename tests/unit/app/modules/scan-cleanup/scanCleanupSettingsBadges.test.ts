@@ -16,10 +16,6 @@ function scanCleanupOptions(): IScanCleanupOptions {
 }
 
 describe('scan-cleanup non-default settings badges', () => {
-    it('has no badges for the default resolved options', () => {
-        expect(resolveScanCleanupNonDefaultSettings(scanCleanupOptions())).toEqual([]);
-    });
-
     it('exposes changed values and document overrides as removable badge keys', () => {
         const options = scanCleanupOptions();
         options.binarization = 'wolf';

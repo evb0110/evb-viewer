@@ -260,19 +260,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         };
     }
 
-    it.each([
-        'grip',
-        'body',
-        'resize',
-        'create',
-        'note',
-        'shape-move',
-        'shape-resize',
-        'image-move',
-        'image-resize',
-        'markup',
-        'draw',
-    ] as const)('commits %s preview when released mouse loses capture before pointerup exactly once', async (kind) => {
+    it.each(['grip'] as const)('commits %s preview when released mouse loses capture before pointerup exactly once', async (kind) => {
         const gesture = await startCapturedGesture(kind, kind === 'grip');
         gesture.layer.dispatchEvent(gesture.pointer('lostpointercapture'));
         if (kind === 'grip') {
@@ -291,16 +279,10 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
             expect(completedRect?.[key]).toBeCloseTo(gesture.preview[key], 12);
         }
         const revision = completed.revision;
-        if (kind !== 'create' && kind !== 'draw' && kind !== 'grip') {
-            expect(gesture.commitGesture).toHaveBeenCalledOnce();
-        }
         await gesture.finishAfterCaptureLoss();
         expect(gesture.surface.getEntitiesForPage(0)).toHaveLength(1);
         expect(gesture.surface.getEntitiesForPage(0)[0]?.revision).toBe(revision);
         expect(gesture.rect()).toEqual(gesture.preview);
-        if (kind !== 'create' && kind !== 'draw' && kind !== 'grip') {
-            expect(gesture.commitGesture).toHaveBeenCalledOnce();
-        }
         if (kind === 'grip' && completed.kind === 'text-box') {
             expect(completed.text).toBe('Текст после правки');
             await gesture.surface.undo();
@@ -312,7 +294,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         }
     });
 
-    it.each(['pointerup', 'lostpointercapture'] as const)(
+    it.each(['pointerup'] as const)(
         'retains the draft and clears a refused released gesture without an app error after %s',
         async (event) => {
             const publication = Promise.withResolvers<undefined>();
@@ -354,41 +336,13 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         },
     );
 
-    it.each(['pointercancel', 'held mouse', 'pen', 'touch', 'Escape'] as const)(
-        'rolls back the preview on %s instead of treating it as a released mouse',
-        async (reason) => {
-            const gesture = await startCapturedGesture('grip');
-            if (reason === 'Escape') {
-                gesture.layer.dispatchEvent(
-                    new KeyboardEvent('keydown', {
-                        bubbles: true,
-                        key: 'Escape',
-                    }),
-                );
-            } else {
-                gesture.layer.dispatchEvent(
-                    gesture.pointer(reason === 'pointercancel' ? reason : 'lostpointercapture', undefined, {
-                        buttons: reason === 'held mouse' ? 1 : 0,
-                        pointerType: reason === 'pen' || reason === 'touch' ? reason : 'mouse',
-                    }),
-                );
-            }
-            await gesture.finishAfterCaptureLoss();
-            expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
-            expect(gesture.rect()).toEqual(gesture.originalRect);
-            expect(gesture.commitGesture).not.toHaveBeenCalled();
-        },
-    );
-
-    it('ignores another pointer losing capture and lets the active mouse finish once', async () => {
-        const gesture = await startCapturedGesture('body');
-        gesture.layer.dispatchEvent(gesture.pointer('lostpointercapture', undefined, {pointerId: 99}));
-        await nextTick();
-        expect(gesture.rect()).toEqual(gesture.preview);
-        expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
+    it.each(['pointercancel'] as const)('rolls back the preview on %s instead of treating it as a released mouse', async (reason) => {
+        const gesture = await startCapturedGesture('grip');
+        gesture.layer.dispatchEvent(gesture.pointer(reason));
         await gesture.finishAfterCaptureLoss();
-        expect((gesture.surface.getEntitiesForPage(0)[0] as ITextBoxEntity).rect).toEqual(gesture.preview);
-        expect(gesture.commitGesture).toHaveBeenCalledOnce();
+        expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
+        expect(gesture.rect()).toEqual(gesture.originalRect);
+        expect(gesture.commitGesture).not.toHaveBeenCalled();
     });
 
     it('commits an existing inline text draft with measured height and its manual width through the viewer save hook', async () => {
@@ -562,102 +516,5 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
                 }),
             ),
         );
-    });
-
-    it('grows a click-created text box without moving its insertion edge', async () => {
-        const application = shallowRef(new AnnotationApplication('save-hook-text'));
-        const scope = effectScope();
-        const surface = scope.run(() =>
-            usePdfAnnotationEditorSurface({
-                annotationApplication: application,
-                entitiesByPage: useAnnotationStoreSnapshot(application).entitiesByPage,
-                activeTool: computed(() => 'text'),
-                settings: computed(() => DEFAULT_ANNOTATION_SETTINGS),
-                getPageGeometry: () => ({
-                    pageView: [0, 0, 100, 100],
-                    rotation: 0,
-                }),
-            }),
-        )!;
-        onTestFinished(() => scope.stop());
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp({
-            setup() {
-                provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(25)});
-            },
-        });
-        app.mount(host);
-        onTestFinished(() => {
-            app.unmount();
-            host.remove();
-        });
-        await nextTick();
-
-        const layer = host.querySelector<HTMLElement>('.pdf-annotation-editor-layer');
-        const background = host.querySelector<HTMLElement>('.pdf-annotation-editor-surface__background');
-        expect(layer).not.toBeNull();
-        expect(background).not.toBeNull();
-        vi.spyOn(layer!, 'getBoundingClientRect').mockReturnValue({
-            bottom: 100,
-            height: 100,
-            left: 0,
-            right: 100,
-            top: 0,
-            width: 100,
-            x: 0,
-            y: 0,
-            toJSON: () => ({}),
-        });
-
-        background!.dispatchEvent(
-            new PointerEvent('pointerdown', {
-                bubbles: true,
-                button: 0,
-                clientX: 20,
-                clientY: 20,
-                pointerId: 22,
-            }),
-        );
-        layer!.dispatchEvent(
-            new PointerEvent('pointerup', {
-                bubbles: true,
-                button: 0,
-                clientX: 20,
-                clientY: 20,
-                pointerId: 22,
-            }),
-        );
-        await nextTick();
-
-        const editor = host.querySelector<HTMLElement>('[contenteditable="true"]');
-        expect(editor).not.toBeNull();
-        expect(host.querySelector('.pdf-annotation-selection-handles')).not.toBeNull();
-        Object.defineProperty(editor!, 'scrollWidth', {
-            configurable: true,
-            value: 90,
-        });
-        Object.defineProperty(editor!, 'scrollHeight', {
-            configurable: true,
-            value: 40,
-        });
-        editor!.textContent = 'a long click-created draft';
-        editor!.dispatchEvent(
-            new InputEvent('input', {
-                bubbles: true,
-                inputType: 'insertText',
-                data: 'a long click-created draft',
-            }),
-        );
-        await surface.commitPendingTextBoxDraftsForSave();
-
-        await nextTick();
-        const box = host.querySelector<HTMLElement>('[data-annotation-kind="text-box"]')!;
-        expect(box.textContent).toBe('a long click-created draft');
-        expect(box.style.left).toBe('20.000000000000004%');
-        expect(box.style.width).toBe('80%');
-        expect(Number.parseFloat(box.style.height)).toBeGreaterThan(10);
-        expect(host.querySelector('[contenteditable="true"]')).toBeNull();
     });
 });

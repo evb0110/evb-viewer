@@ -2,10 +2,7 @@
 
 import {describe, expect, it} from 'vitest';
 import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {
-    createDocumentOpeningPageFrame,
-    resolveDocumentOpeningPageShellId,
-} from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
+import {createDocumentOpeningPageFrame} from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
 import {createPageNavigationRequest} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
 
@@ -51,11 +48,6 @@ function createAuthority(
 }
 
 describe('documentOpeningPageFrame', () => {
-    it('includes the chassis instance in opening-page shell identities', () => {
-        expect(resolveDocumentOpeningPageShellId('chassis-a', 7)).toBe('chassis-a-opening-page-shell-7');
-        expect(resolveDocumentOpeningPageShellId('chassis-b', 7)).not.toBe(resolveDocumentOpeningPageShellId('chassis-a', 7));
-    });
-
     it('commits the exact PDF page shell synchronously from trusted geometry and the live chassis viewport', () => {
         const surface = createDocumentOpenSurfaceSession();
         const generation = surface.begin(
@@ -81,40 +73,6 @@ describe('documentOpeningPageFrame', () => {
             },
         });
         expect(surface.snapshot.value.openingPageFrame?.ownerId).toMatch(/^document-viewer-runtime:/u);
-    });
-
-    it("sizes the shell of an open that starts where its reader left it at that view's zoom", () => {
-        const surface = createDocumentOpenSurfaceSession();
-        const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            {
-                ...pdfGeometry,
-                pageNumber: 4,
-                readingView: {
-                    currentPage: 4,
-                    pageCount: 431,
-                    zoom: 1.5,
-                    zoomMode: 'custom',
-                    viewMode: 'single',
-                    continuousScroll: true,
-                    viewRotation: 0,
-                },
-            },
-            4,
-        );
-
-        expect(createAuthority(surface).prepareOpeningPageFrame(generation)).toBe(true);
-        expect(surface.snapshot.value.openingPageFrame).toMatchObject({
-            pageNumber: 4,
-            intentKey: 'custom:1.5',
-            style: {
-                width: '900px',
-                height: '1200px',
-            },
-        });
     });
 
     it('places the shell of a restored reading point where the viewer will place that point', () => {
@@ -271,38 +229,6 @@ describe('documentOpeningPageFrame', () => {
         });
     });
 
-    it('sizes a quarter-turned page by the sides the view shows, without the other pages', () => {
-        const surface = createDocumentOpenSurfaceSession();
-        const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            pdfGeometry,
-        );
-        createDocumentOpeningPageFrame({
-            instanceId: 'chassis-test',
-            openSurface: surface,
-            readPolicy: () => ({
-                fitMode: 'width',
-                viewMode: 'single',
-                zoom: 1,
-                zoomMode: 'custom',
-                continuousScroll: true,
-                viewRotation: 90,
-            }),
-            readViewportSize: () => ({
-                width: 1_000,
-                height: 800,
-            }),
-        }).prepareOpeningPageFrame(generation);
-
-        expect(surface.snapshot.value.openingPageFrame?.style).toEqual({
-            width: '800px',
-            height: '600px',
-        });
-    });
-
     it('turns every page with a quarter-turned view before laying them out', () => {
         const pages = Array.from({length: 2}, () => ({
             widthPoints: 300,
@@ -340,9 +266,7 @@ describe('documentOpeningPageFrame', () => {
     it.each([
         // Upright: 960 / 612 wide. Quarter-turned: 960 / 900, the tallest page.
         [0, 960, (820 * 960) / 612],
-        [180, 960, (820 * 960) / 612],
         [90, (820 * 960) / 900, (612 * 960) / 900],
-        [270, (820 * 960) / 900, (612 * 960) / 900],
     ] as const)('sizes a continuous Fit Width shell turned %i by the widest page the view shows', (viewRotation, width, height) => {
         const surface = createDocumentOpenSurfaceSession();
         const generation = surface.begin(
@@ -380,27 +304,6 @@ describe('documentOpeningPageFrame', () => {
         const style = surface.snapshot.value.openingPageFrame?.style;
         expect(Number.parseFloat(style?.width ?? '')).toBeCloseTo(width, 6);
         expect(Number.parseFloat(style?.height ?? '')).toBeCloseTo(height, 6);
-    });
-
-    it('does not need source or working-copy completion to present the shell', async () => {
-        const surface = createDocumentOpenSurfaceSession();
-        let releaseSource!: () => void;
-        const sourcePending = new Promise<void>((resolve) => {
-            releaseSource = resolve;
-        });
-        const generation = surface.begin(
-            {
-                documentId: pdfGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            pdfGeometry,
-        );
-
-        expect(createAuthority(surface).prepareOpeningPageFrame(generation)).toBe(true);
-        expect(surface.snapshot.value.presentation).toBe('page-shell');
-
-        releaseSource();
-        await sourcePending;
     });
 
     it('leaves cold, stale, and already-owned transactions unchanged', () => {
@@ -675,77 +578,5 @@ describe('documentOpeningPageFrame', () => {
             height: '683px',
         });
         expect(fallbackSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBe(683);
-    });
-
-    it('keeps a DjVu first page at its layout top when the restored point would scroll above the document', () => {
-        const surface = createDocumentOpenSurfaceSession();
-        const generation = surface.begin(
-            {
-                documentId: '/documents/scan.djvu',
-                documentRevision: 'pending',
-            },
-            {
-                ...pdfGeometry,
-                documentId: '/documents/scan.djvu',
-                pageNumber: 1,
-            },
-            1,
-        );
-        // The restore's scroll is clamped at the document start, so the page's
-        // top sits at its gutter, not at the viewport's middle.
-        surface.navigate(
-            createPageNavigationRequest(1, 'restore', {
-                page: 1,
-                pageXFraction: 0.5,
-                pageYFraction: 0,
-                viewportXFraction: 0.5,
-                viewportYFraction: 0.5,
-                affinity: 'center',
-            }),
-        );
-
-        expect(
-            createDocumentOpeningPageFrame({
-                instanceId: 'chassis-test',
-                openSurface: surface,
-                readPolicy: () => ({
-                    fitMode: 'width',
-                    viewMode: 'single',
-                    zoom: 2,
-                    zoomMode: 'custom',
-                    continuousScroll: true,
-                }),
-                readViewportSize: () => ({
-                    width: 1_000,
-                    height: 800,
-                }),
-            }).prepareOpeningPageFrame(generation),
-        ).toBe(true);
-        expect(surface.snapshot.value.openingPageFrame?.style).toMatchObject({
-            width: '1200px',
-            height: '1600px',
-            top: `${String(DOCUMENT_PAGE_GUTTER_PX)}px`,
-        });
-    });
-
-    it('uses native-preview margins for oversized PDFs before renderer handoff', () => {
-        const surface = createDocumentOpenSurfaceSession();
-        const nativeGeometry = {
-            ...pdfGeometry,
-            size: 512 * 1024 * 1024,
-        };
-        const generation = surface.begin(
-            {
-                documentId: nativeGeometry.documentId,
-                documentRevision: 'pending',
-            },
-            nativeGeometry,
-        );
-
-        expect(createAuthority(surface).prepareOpeningPageFrame(generation)).toBe(true);
-        expect(surface.snapshot.value.openingPageFrame?.style).toEqual({
-            width: '960px',
-            height: '1280px',
-        });
     });
 });

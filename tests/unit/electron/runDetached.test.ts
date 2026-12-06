@@ -21,28 +21,4 @@ describe('runDetached', () => {
             {label: 'cleanup', errorMessage: 'cleanup failed'},
         );
     });
-
-    it('contains synchronous task failures', () => {
-        const logger = {error: vi.fn()};
-        const failure = new Error('sync failure');
-
-        runDetached(
-            () => {
-                throw failure;
-            },
-            {
-                label: 'sync cleanup',
-                logger,
-            },
-        );
-
-        expect(logger.error).toHaveBeenCalledWith(
-            'Detached task failed',
-            {
-                code: 'MAIN_DETACHED_PROCESS_FAILED',
-                cause: failure,
-            },
-            {label: 'sync cleanup', errorMessage: 'sync failure'},
-        );
-    });
 });

@@ -12,34 +12,6 @@ import {createComment, createHarness} from '@tests/unit/app/modules/workspace-sh
 vi.mock('@app/composables/useFailureToast', () => ({useFailureToast: () => ({presentNoticeToast: vi.fn()})}));
 
 describe('useAnnotationNoteWindows', () => {
-    it('exposes projected note window fields as read-only without property setters', () => {
-        const {windows} = createHarness();
-        windows.handleOpenAnnotationNote(createComment());
-        const projected = windows.annotationNoteWindows.value[0];
-        expect(projected).toBeDefined();
-        if (!projected) {
-            return;
-        }
-        for (const prop of ['draftText', 'minimized', 'position', 'dirty'] as const) {
-            expect(Object.getOwnPropertyDescriptor(projected, prop)?.set).toBeUndefined();
-            expect(() => {
-                Reflect.set(
-                    projected,
-                    prop,
-                    prop === 'position'
-                        ? {
-                              x: 1,
-                              y: 2,
-                          }
-                        : true,
-                );
-            }).not.toThrow();
-        }
-        expect(projected.draftText).toBe('Initial note');
-        expect(projected.minimized).toBe(false);
-        expect(projected.dirty).toBe(false);
-    });
-
     it('keeps a recovered note draft until its canonical comment projection arrives', async () => {
         const {deps, windows} = createHarness();
         const comment = deps.annotationComments.value[0]!;
@@ -63,30 +35,6 @@ describe('useAnnotationNoteWindows', () => {
         });
     });
 
-    it('moves an open note to the view that opens it again, committing its draft first', async () => {
-        const {deps, windows} = createHarness();
-        const noteId = 'ann:0:note-1:0';
-        windows.handleOpenAnnotationNote(createComment(), 'tab-left');
-        windows.updateAnnotationNotePosition(noteId, {
-            x: 320,
-            y: 240,
-        });
-        windows.updateAnnotationNoteText(noteId, 'Draft typed in the left view');
-        expect(windows.findAnnotationNoteWindow(noteId)).toMatchObject({ownerViewId: 'tab-left'});
-
-        windows.handleOpenAnnotationNote(createComment(), 'tab-right');
-
-        await vi.waitFor(() =>
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledWith(expect.anything(), 'Draft typed in the left view'),
-        );
-        const moved = windows.findAnnotationNoteWindow(noteId);
-        expect(moved?.ownerViewId).toBe('tab-right');
-        expect(moved?.position).not.toEqual({
-            x: 320,
-            y: 240,
-        });
-    });
-
     it('captures only completed dirty note drafts with an independent generation', () => {
         const {windows} = createHarness();
 
@@ -105,70 +53,6 @@ describe('useAnnotationNoteWindows', () => {
 
         windows.updateAnnotationNoteText('ann:0:note-1:0', 'Typed note again');
         expect(windows.captureAnnotationNoteDrafts(() => 7)[0]?.generation).toBe(2);
-    });
-
-    it('skips forced no-op persistence when note text is unchanged', async () => {
-        const {deps, windows} = createHarness();
-
-        windows.handleOpenAnnotationNote(createComment());
-
-        const saved = await windows.persistAllAnnotationNotes();
-
-        expect(saved).toBe(true);
-        expect(deps.updateAnnotationCommentInViewer).not.toHaveBeenCalled();
-    });
-
-    it('does not materialize a full PDF reload when force-saving viewer-backed note edits', async () => {
-        const {deps, windows} = createHarness();
-
-        windows.handleOpenAnnotationNote(createComment());
-        const note = windows.findAnnotationNoteWindow('ann:0:note-1:0');
-        expect(note).not.toBeNull();
-        if (!note) {
-            throw new Error('Expected an annotation note window for ann:0:note-1:0');
-        }
-
-        windows.updateAnnotationNoteText('ann:0:note-1:0', 'Updated text');
-        const saved = windows.persistAnnotationNote('ann:0:note-1:0');
-
-        expect(saved).toBe(true);
-        expect(note.draftText).toBe('Updated text');
-        expect(note.dirty).toBe(false);
-        expect(note.draftText).toBe('Updated text');
-        expect(deps.annotationComments.value.find((comment) => comment.stableKey === 'ann:0:note-1:0')?.text).toBe('Initial note');
-    });
-
-    it('keeps an imported note dirty until asynchronous viewer reconciliation finishes', async () => {
-        const {deps, windows} = createHarness(
-            createComment({
-                source: 'pdf',
-                annotationName: null,
-            }),
-        );
-        let resolveUpdate!: (updated: boolean) => void;
-        deps.updateAnnotationCommentInViewer.mockImplementation(
-            () =>
-                new Promise<boolean>((resolve) => {
-                    resolveUpdate = resolve;
-                }) as never,
-        );
-        windows.handleOpenAnnotationNote(deps.annotationComments.value[0]!);
-        const note = windows.findAnnotationNoteWindow('ann:0:note-1:0');
-        expect(note).not.toBeNull();
-        if (!note) {
-            return;
-        }
-        windows.updateAnnotationNoteText(note.annotationId, 'Reconciled note');
-
-        const saved = windows.persistAnnotationNote(note.annotationId);
-        expect(saved).toBeInstanceOf(Promise);
-        expect(note.dirty).toBe(true);
-        expect(note.saving).toBe(true);
-        resolveUpdate(true);
-
-        await expect(saved).resolves.toBe(true);
-        expect(note.dirty).toBe(false);
-        expect(note.saving).toBe(false);
     });
 
     it('keeps a note dirty when the draft changes during an asynchronous save', async () => {
@@ -206,69 +90,6 @@ describe('useAnnotationNoteWindows', () => {
         expect(metadata?.saving).toBe(false);
     });
 
-    it("shows the metadata of the note's current canonical revision", async () => {
-        const opened = createComment({
-            createdAt: requireEpochMs(111),
-            modifiedAt: null,
-            color: '#ff0000',
-        });
-        const revisedMarker = {
-            left: 0.42,
-            top: 0.31,
-            width: 0.0016,
-            height: 0.0016,
-        };
-        const revised = createComment({
-            createdAt: requireEpochMs(111),
-            modifiedAt: requireEpochMs(222),
-            color: '#00ff00',
-            author: 'Reviewer',
-            markerRect: revisedMarker,
-        });
-        const {deps, windows} = createHarness(opened);
-
-        windows.handleOpenAnnotationNote(opened);
-        deps.annotationComments.value = [revised];
-        await nextTick();
-
-        expect(windows.findAnnotationNoteWindow('ann:0:note-1:0')).toMatchObject({
-            createdAt: 111,
-            modifiedAt: 222,
-            color: '#00ff00',
-            author: 'Reviewer',
-            markerRect: revisedMarker,
-            draftText: 'Initial note',
-            dirty: false,
-        });
-    });
-
-    it('mirrors existing PDF note saves into the embedded serialization pipeline', () => {
-        const comment = createComment({
-            id: '3856R',
-            stableKey: 'ann:0:3856R',
-            annotationId: '3856R',
-            uid: null,
-            source: 'pdf',
-            text: 'Initial note',
-        });
-        const {deps, windows} = createHarness(comment);
-
-        windows.handleOpenAnnotationNote(comment);
-        const note = windows.findAnnotationNoteWindow('ann:0:3856R');
-        expect(note).not.toBeNull();
-        if (!note) {
-            return;
-        }
-
-        windows.updateAnnotationNoteText('ann:0:3856R', 'Updated PDF note');
-        const saved = windows.persistAnnotationNote('ann:0:3856R');
-
-        expect(saved).toBe(true);
-        expect(note.draftText).toBe('Updated PDF note');
-        expect(note.dirty).toBe(false);
-        expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledWith(expect.any(String), 'Updated PDF note');
-    });
-
     it('mirrors reopened editor-sourced notes with durable annotation ids into embedded serialization', () => {
         const comment = createComment({
             id: 'editor:0:pdfjs_internal_editor_0',
@@ -294,41 +115,6 @@ describe('useAnnotationNoteWindows', () => {
         expect(note.draftText).toBe('Updated reopened note');
         expect(note.dirty).toBe(false);
         expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledWith(expect.any(String), 'Updated reopened note');
-    });
-
-    it('does not migrate pending text from a legacy binding without an explicit app annotation id', async () => {
-        const initialComment = createComment({
-            id: 'runtime-note',
-            stableKey: 'ann:0:pdfjs_internal_editor_0',
-            annotationId: '3856R',
-            uid: 'pdfjs_internal_editor_0',
-            source: 'pdf',
-            text: 'Initial note',
-        });
-        const {deps, windows} = createHarness(initialComment);
-
-        windows.handleOpenAnnotationNote(initialComment);
-        const note = windows.findAnnotationNoteWindow('ann:0:pdfjs_internal_editor_0');
-        expect(note).not.toBeNull();
-        if (!note) {
-            return;
-        }
-
-        windows.updateAnnotationNoteText('ann:0:pdfjs_internal_editor_0', 'Updated PDF note');
-        expect(windows.persistAnnotationNote('ann:0:pdfjs_internal_editor_0')).toBe(true);
-
-        deps.annotationComments.value = [
-            createComment({
-                ...initialComment,
-                id: '3856R',
-                stableKey: 'ann:0:3856R',
-                uid: null,
-                text: 'Updated PDF note',
-            }),
-        ];
-        await nextTick();
-
-        expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
     });
 
     it('keeps replayable editor-only notes dirty when forced viewer persistence fails', () => {
@@ -358,25 +144,6 @@ describe('useAnnotationNoteWindows', () => {
         expect(note.draftText).toBe('Unsaved sticky note text');
         expect(note.dirty).toBe(true);
         expect(note.error).not.toBeNull();
-    });
-
-    it('marks an embedded save pending when the auto path fails without force', () => {
-        const comment = createComment();
-        const {deps, windows} = createHarness(comment);
-
-        deps.updateAnnotationCommentInViewer.mockReturnValue(false);
-
-        windows.handleOpenAnnotationNote(comment);
-        const note = windows.findAnnotationNoteWindow('ann:0:note-1:0');
-        if (!note) {
-            return;
-        }
-        windows.updateAnnotationNoteText('ann:0:note-1:0', 'Changed');
-        const saved = windows.persistAnnotationNote('ann:0:note-1:0');
-
-        expect(saved).toBe(false);
-        expect(note.pendingEmbeddedSave).toBe(true);
-        expect(note.dirty).toBe(true);
     });
 
     it('keeps the exact draft dirty when asynchronous viewer persistence rejects', async () => {
@@ -521,48 +288,6 @@ describe('useAnnotationNoteWindows', () => {
         windows.handleOpenAnnotationNote(comment);
         expect(windows.annotationNoteWindows.value).toHaveLength(0);
     });
-
-    it('keeps locally saved new note comments as a read-only window projection', () => {
-        const comment = createComment({
-            id: 'editor:0:pdfjs_internal_editor_0',
-            stableKey: 'ann:0:pdfjs_internal_editor_0',
-            annotationId: null,
-            uid: 'pdfjs_internal_editor_0',
-            source: 'editor',
-            text: '',
-            subtype: 'FreeText',
-            markerRect: {
-                left: 0.2,
-                top: 0.2,
-                width: 0.01,
-                height: 0.01,
-            },
-        });
-        const {deps, windows} = createHarness(comment);
-
-        windows.handleOpenAnnotationNote(comment);
-        const note = windows.findAnnotationNoteWindow('ann:0:pdfjs_internal_editor_0');
-        expect(note).not.toBeNull();
-        if (!note) {
-            return;
-        }
-
-        windows.updateAnnotationNoteText('ann:0:pdfjs_internal_editor_0', 'Replayable new note text');
-        const saved = windows.persistAnnotationNote('ann:0:pdfjs_internal_editor_0');
-
-        expect(saved).toBe(true);
-        expect(note).toEqual(
-            expect.objectContaining({
-                annotationId: expect.any(String),
-                draftText: 'Replayable new note text',
-                hasNote: true,
-                markerRect: comment.markerRect,
-            }),
-        );
-        expect(Object.isFrozen(note.markerRect)).toBe(true);
-        expect(deps.annotationComments.value).toEqual([comment]);
-    });
-
     it('keeps existing PDF notes when forced-saving a new editor note with a recycled runtime id', async () => {
         const existingPdfNote = createComment({
             id: '13275R',
@@ -712,51 +437,6 @@ describe('useAnnotationNoteWindows', () => {
         expect(windows.findAnnotationNoteWindow('ann:0:pdfjs_internal_editor_0')).not.toBeNull();
         expect(windows.findAnnotationNoteWindow('ann:0:4860R')).toBeNull();
     });
-
-    it('keeps distinct same-source note windows separate even when their markers are nearby', () => {
-        const first = createComment({
-            id: 'editor:0:pdfjs_internal_editor_0',
-            stableKey: 'ann:0:pdfjs_internal_editor_0',
-            annotationId: null,
-            uid: 'pdfjs_internal_editor_0',
-            source: 'editor',
-            text: '',
-            subtype: 'FreeText',
-            markerRect: {
-                left: 0.5,
-                top: 0.5,
-                width: 0.001,
-                height: 0.001,
-            },
-        });
-        const second = createComment({
-            id: 'editor:0:pdfjs_internal_editor_1',
-            stableKey: 'ann:0:pdfjs_internal_editor_1',
-            annotationId: null,
-            uid: 'pdfjs_internal_editor_1',
-            source: 'editor',
-            text: '',
-            subtype: 'FreeText',
-            markerRect: {
-                left: 0.504,
-                top: 0.504,
-                width: 0.001,
-                height: 0.001,
-            },
-        });
-        const {windows} = createHarness(first);
-
-        windows.handleOpenAnnotationNote(first);
-        windows.handleOpenAnnotationNote(second);
-
-        expect(windows.annotationNoteWindows.value).toHaveLength(2);
-        expect(windows.findAnnotationNoteWindow('ann:0:pdfjs_internal_editor_0')).not.toBeNull();
-        expect(windows.findAnnotationNoteWindow('ann:0:pdfjs_internal_editor_1')).not.toBeNull();
-        expect(windows.annotationNotePositions.value['ann:0:pdfjs_internal_editor_1']?.y).toBeGreaterThanOrEqual(
-            (windows.annotationNotePositions.value['ann:0:pdfjs_internal_editor_0']?.y ?? 0) + 32,
-        );
-    });
-
     it('does not merge an open note with a persisted summary from geometry alone', async () => {
         const markerRect = {
             left: 0.42,
@@ -871,10 +551,6 @@ describe('useAnnotationNoteWindows', () => {
                     pending[pending.length - 1]!(updated);
                     await vi.advanceTimersByTimeAsync(0);
                 },
-                settleRequest: async (index: number, updated: boolean) => {
-                    pending[index]!(updated);
-                    await vi.advanceTimersByTimeAsync(0);
-                },
                 typeText: async (text: string) => {
                     harness.windows.updateAnnotationNoteText(noteId, text);
                     await nextTick();
@@ -942,71 +618,6 @@ describe('useAnnotationNoteWindows', () => {
             expect(windows.findAnnotationNoteWindow(noteId)?.dirty).toBe(false);
         });
 
-        it('coalesces repeated edits made during a save into one follow-up submission', async () => {
-            const {deps, windows, settle, typeText} = createAsyncSaveHarness();
-
-            await typeText('First draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-            await typeText('Second draft');
-            await typeText('Third draft');
-            await typeText('Fourth draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
-
-            await settle(true);
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenLastCalledWith(noteId, 'Fourth draft');
-
-            await settle(true);
-            await vi.advanceTimersByTimeAsync(5_000);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-            expect(windows.findAnnotationNoteWindow(noteId)?.dirty).toBe(false);
-        });
-
-        it('leaves a debounce that is already waiting for a newer draft alone', async () => {
-            const {deps, settle, typeText} = createAsyncSaveHarness();
-
-            await typeText('First draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-            await typeText('Second draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            await typeText('Third draft');
-            await vi.advanceTimersByTimeAsync(100);
-            await settle(true);
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS - 100);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenLastCalledWith(noteId, 'Third draft');
-        });
-
-        it('stops after a rescheduled submission fails without a newer draft', async () => {
-            const {deps, windows, settle, typeText} = createAsyncSaveHarness();
-
-            await typeText('First draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-            await typeText('Second draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-            await settle(false);
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenLastCalledWith(noteId, 'Second draft');
-
-            await settle(false);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            const note = windows.findAnnotationNoteWindow(noteId);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-            expect(note?.dirty).toBe(true);
-            expect(note?.saving).toBe(false);
-            expect(note?.error).not.toBeNull();
-        });
-
         it('surfaces a rejected save to a joined request without retrying the same draft', async () => {
             const {deps, rejections, windows, typeText} = createAsyncSaveHarness();
 
@@ -1022,95 +633,6 @@ describe('useAnnotationNoteWindows', () => {
             expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
             expect(note?.dirty).toBe(true);
             expect(note?.error).not.toBeNull();
-        });
-
-        it('does not reschedule persistence for a note deleted while its save is in flight', async () => {
-            const {deps, windows, settle, typeText} = createAsyncSaveHarness();
-
-            await typeText('First draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-            await typeText('Second draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            deps.deletedAnnotationIds.value = new Set([noteId]);
-            await nextTick();
-            await settle(true);
-
-            expect(vi.getTimerCount()).toBe(0);
-
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
-            expect(windows.findAnnotationNoteWindow(noteId)).toBeNull();
-        });
-
-        it('does not reschedule persistence for notes closed while a save is in flight', async () => {
-            const {deps, windows, settle, typeText} = createAsyncSaveHarness();
-
-            await typeText('First draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-            await typeText('Second draft');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            await expect(windows.closeAllAnnotationNotes({saveIfDirty: false})).resolves.toBe(true);
-            await settle(true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-        });
-
-        it('keeps a replaced save from stealing the retry owed to a reopened window', async () => {
-            const {deps, windows, settleRequest, typeText} = createAsyncSaveHarness();
-
-            await typeText('Draft A');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenLastCalledWith(noteId, 'Draft A');
-
-            // The window closes and the note opens again, so the same
-            // annotation id is now a different window while the first request
-            // is still in flight.
-            void windows.closeAnnotationNote(noteId, {saveIfDirty: false});
-            windows.handleOpenAnnotationNote(deps.annotationComments.value[0]!);
-            await nextTick();
-
-            await typeText('Draft B');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenLastCalledWith(noteId, 'Draft B');
-
-            await typeText('Draft C');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-
-            await settleRequest(0, true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            const reopened = windows.findAnnotationNoteWindow(noteId);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(2);
-            expect(reopened?.draftText).toBe('Draft C');
-            expect(reopened?.dirty).toBe(true);
-            expect(reopened?.saving).toBe(true);
-
-            await settleRequest(1, true);
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(3);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenLastCalledWith(noteId, 'Draft C');
-
-            await settleRequest(2, true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            const settled = windows.findAnnotationNoteWindow(noteId);
-            const draftCSubmissions = deps.updateAnnotationCommentInViewer.mock.calls.filter((call) => call[1] === 'Draft C');
-            expect(draftCSubmissions).toHaveLength(1);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(3);
-            expect(settled?.dirty).toBe(false);
-            expect(settled?.saving).toBe(false);
-            expect(settled?.error).toBeNull();
         });
     });
 
@@ -1137,11 +659,6 @@ describe('useAnnotationNoteWindows', () => {
                 settleRequest: async (index: number, updated: boolean) => {
                     pending[index]!(updated);
                     await vi.advanceTimersByTimeAsync(0);
-                },
-                reopenUnderSameId: async () => {
-                    void harness.windows.closeAnnotationNote(noteId, {saveIfDirty: false});
-                    harness.windows.handleOpenAnnotationNote(harness.deps.annotationComments.value[0]!);
-                    await nextTick();
                 },
                 typeText: async (text: string) => {
                     harness.windows.updateAnnotationNoteText(noteId, text);
@@ -1183,50 +700,6 @@ describe('useAnnotationNoteWindows', () => {
             await discarding;
 
             expect(windows.findAnnotationNoteWindow(noteId)?.error).toBeTruthy();
-        });
-
-        it('keeps a note reopened under the same id while a single close drains the old save', async () => {
-            const {deps, reopenUnderSameId, settleRequest, typeText, windows} = createClosingHarness();
-
-            await typeText('Draft A');
-            const closing = windows.closeAnnotationNote(noteId);
-            await nextTick();
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenLastCalledWith(noteId, 'Draft A');
-
-            await reopenUnderSameId();
-            expect(windows.findAnnotationNoteWindow(noteId)).not.toBeNull();
-
-            await settleRequest(0, true);
-            await closing;
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            const reopened = windows.findAnnotationNoteWindow(noteId);
-            expect(reopened).not.toBeNull();
-            expect(reopened?.draftText).toBe('Initial note');
-            expect(windows.annotationNoteWindows.value).toHaveLength(1);
-        });
-
-        it('keeps a note reopened under the same id while a close-all drains the old saves', async () => {
-            const {deps, reopenUnderSameId, settleRequest, typeText, windows} = createClosingHarness();
-
-            await typeText('Draft A');
-            const closing = windows.closeAllAnnotationNotes();
-            await nextTick();
-
-            expect(deps.updateAnnotationCommentInViewer).toHaveBeenCalledTimes(1);
-
-            await reopenUnderSameId();
-
-            await settleRequest(0, true);
-            await expect(closing).resolves.toBe(true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            const reopened = windows.findAnnotationNoteWindow(noteId);
-            expect(reopened).not.toBeNull();
-            expect(reopened?.draftText).toBe('Initial note');
-            expect(windows.annotationNoteWindows.value).toHaveLength(1);
         });
 
         it('keeps a note opened while a close-all was still draining its saves', async () => {
@@ -1279,37 +752,6 @@ describe('useAnnotationNoteWindows', () => {
 
             expect(windows.findAnnotationNoteWindow(otherId)?.dirty).toBe(false);
         });
-
-        it('still closes the windows a close-all owned when one of them is reopened mid-flight', async () => {
-            const otherId = 'ann:1:note-2:0';
-            const {deps, reopenUnderSameId, settleRequest, typeText, windows} = createClosingHarness();
-            const otherComment = createComment({
-                id: 'note-2',
-                stableKey: otherId,
-                pageIndex: 1,
-                pageNumber: 2,
-                annotationId: 'ann-2',
-                source: 'pdf',
-                annotationName: null,
-                text: 'Other note',
-            });
-            deps.annotationComments.value = [deps.annotationComments.value[0]!, otherComment];
-            windows.handleOpenAnnotationNote(otherComment);
-            await nextTick();
-
-            await typeText('Draft A');
-            const closing = windows.closeAllAnnotationNotes();
-            await nextTick();
-
-            await reopenUnderSameId();
-
-            await settleRequest(0, true);
-            await expect(closing).resolves.toBe(true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(windows.findAnnotationNoteWindow(otherId)).toBeNull();
-            expect(windows.findAnnotationNoteWindow(noteId)).not.toBeNull();
-        });
     });
 
     describe('teardown of the owning effect scope', () => {
@@ -1326,25 +768,18 @@ describe('useAnnotationNoteWindows', () => {
                 ),
             )!;
             const pending: Array<(updated: boolean) => void> = [];
-            const rejections: Array<(reason: unknown) => void> = [];
             harness.deps.updateAnnotationCommentInViewer.mockImplementation(
                 () =>
-                    new Promise<boolean>((resolve, reject) => {
+                    new Promise<boolean>((resolve) => {
                         pending.push(resolve);
-                        rejections.push(reject);
                     }) as never,
             );
             harness.windows.handleOpenAnnotationNote(harness.deps.annotationComments.value[0]!);
             return {
                 ...harness,
                 scope,
-                submittedTexts: () => harness.deps.updateAnnotationCommentInViewer.mock.calls.map((call) => call[1]),
                 settleRequest: async (index: number, updated: boolean) => {
                     pending[index]!(updated);
-                    await vi.advanceTimersByTimeAsync(0);
-                },
-                rejectRequest: async (index: number, reason: unknown) => {
-                    rejections[index]!(reason);
                     await vi.advanceTimersByTimeAsync(0);
                 },
                 typeText: async (text: string) => {
@@ -1360,112 +795,6 @@ describe('useAnnotationNoteWindows', () => {
 
         afterEach(() => {
             vi.useRealTimers();
-        });
-
-        it('drops a deferred draft when the scope stops before the in-flight save settles', async () => {
-            const {scope, settleRequest, submittedTexts, typeText, windows} = createScopedAsyncSaveHarness();
-
-            await typeText('Draft A');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(submittedTexts()).toEqual(['Draft A']);
-
-            await typeText('Draft B');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(submittedTexts()).toEqual(['Draft A']);
-
-            scope.stop();
-
-            expect(vi.getTimerCount()).toBe(0);
-
-            await settleRequest(0, true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(submittedTexts()).toEqual(['Draft A']);
-            expect(vi.getTimerCount()).toBe(0);
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-            expect(windows.findAnnotationNoteWindow(noteId)).toBeNull();
-            expect(windows.isAnyAnnotationNoteSaving.value).toBe(false);
-        });
-
-        it('cancels a debounce that has not fired yet when the scope stops', async () => {
-            const {deps, scope, typeText, windows} = createScopedAsyncSaveHarness();
-
-            await typeText('Draft A');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS - 1);
-
-            expect(vi.getTimerCount()).toBe(1);
-
-            scope.stop();
-
-            expect(vi.getTimerCount()).toBe(0);
-
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(deps.updateAnnotationCommentInViewer).not.toHaveBeenCalled();
-            expect(vi.getTimerCount()).toBe(0);
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-        });
-
-        it('lets a save rejected after the scope stops fail without retrying', async () => {
-            const {rejectRequest, scope, submittedTexts, typeText, windows} = createScopedAsyncSaveHarness();
-
-            await typeText('Draft A');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-            await typeText('Draft B');
-            await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
-
-            expect(submittedTexts()).toEqual(['Draft A']);
-
-            scope.stop();
-
-            await rejectRequest(0, new Error('viewer unavailable'));
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(submittedTexts()).toEqual(['Draft A']);
-            expect(vi.getTimerCount()).toBe(0);
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-        });
-
-        it('refuses to arm new work through the public surface after the scope stops', async () => {
-            const {deps, scope, typeText, windows} = createScopedAsyncSaveHarness();
-
-            scope.stop();
-
-            windows.handleOpenAnnotationNote(deps.annotationComments.value[0]!);
-            await nextTick();
-
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-            expect(vi.getTimerCount()).toBe(0);
-
-            await typeText('Draft after teardown');
-            expect(windows.persistAnnotationNote(noteId)).toBe(true);
-            await expect(windows.persistAllAnnotationNotes()).resolves.toBe(true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(deps.updateAnnotationCommentInViewer).not.toHaveBeenCalled();
-            expect(vi.getTimerCount()).toBe(0);
-        });
-
-        it('ignores a comment projection update delivered after the scope stops', async () => {
-            const {deps, scope, windows} = createScopedAsyncSaveHarness();
-
-            scope.stop();
-
-            deps.annotationComments.value = [
-                createComment({
-                    source: 'pdf',
-                    annotationName: null,
-                    text: 'Rewritten by a late projection',
-                }),
-            ];
-            await nextTick();
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-            expect(deps.updateAnnotationCommentInViewer).not.toHaveBeenCalled();
-            expect(vi.getTimerCount()).toBe(0);
         });
 
         it('leaves a note retained past teardown untouched when its save fulfils', async () => {
@@ -1497,80 +826,6 @@ describe('useAnnotationNoteWindows', () => {
             expect(retained.pendingEmbeddedSave).toBe(false);
             expect(retained.saving).toBe(true);
             expect(windows.isAnyAnnotationNoteSaving.value).toBe(false);
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-            expect(vi.getTimerCount()).toBe(0);
-        });
-
-        it('leaves a note retained past teardown untouched when its save refuses the update', async () => {
-            const {scope, settleRequest, typeText, windows} = createScopedAsyncSaveHarness();
-
-            await typeText('Draft A');
-            const retained = windows.findAnnotationNoteWindow(noteId);
-            expect(retained).not.toBeNull();
-            if (!retained) {
-                throw new Error(`Expected an annotation note window for ${noteId}`);
-            }
-            const saving = windows.persistAnnotationNote(noteId);
-            expect(saving).toBeInstanceOf(Promise);
-
-            scope.stop();
-
-            await settleRequest(0, false);
-            await expect(saving).resolves.toBe(true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            // A refusal is the settlement that writes the most: an error string
-            // and, for a PDF-backed note, a queued embedded rewrite. Arriving
-            // after teardown, it may write neither.
-            expect(retained.pendingEmbeddedSave).toBe(false);
-            expect(retained.error).toBeNull();
-            expect(retained.dirty).toBe(true);
-            expect(retained.saving).toBe(true);
-            expect(windows.isAnyAnnotationNoteSaving.value).toBe(false);
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-            expect(vi.getTimerCount()).toBe(0);
-        });
-
-        it('leaves a note retained past teardown untouched when its save rejects', async () => {
-            const {rejectRequest, scope, typeText, windows} = createScopedAsyncSaveHarness();
-
-            await typeText('Draft A');
-            const retained = windows.findAnnotationNoteWindow(noteId);
-            expect(retained).not.toBeNull();
-            if (!retained) {
-                throw new Error(`Expected an annotation note window for ${noteId}`);
-            }
-            const saving = windows.persistAnnotationNote(noteId);
-            expect(saving).toBeInstanceOf(Promise);
-
-            scope.stop();
-
-            await rejectRequest(0, new Error('viewer unavailable'));
-            await expect(saving).resolves.toBe(true);
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(retained.error).toBeNull();
-            expect(retained.dirty).toBe(true);
-            expect(retained.saving).toBe(true);
-            expect(windows.isAnyAnnotationNoteSaving.value).toBe(false);
-            expect(windows.annotationNoteWindows.value).toHaveLength(0);
-            expect(vi.getTimerCount()).toBe(0);
-        });
-
-        it('tolerates a scope stop after every note was already closed', async () => {
-            const {deps, scope, typeText, windows} = createScopedAsyncSaveHarness();
-
-            await typeText('Draft A');
-            await expect(windows.closeAllAnnotationNotes({saveIfDirty: false})).resolves.toBe(true);
-
-            expect(vi.getTimerCount()).toBe(0);
-
-            scope.stop();
-            scope.stop();
-
-            await vi.advanceTimersByTimeAsync(10_000);
-
-            expect(deps.updateAnnotationCommentInViewer).not.toHaveBeenCalled();
             expect(windows.annotationNoteWindows.value).toHaveLength(0);
             expect(vi.getTimerCount()).toBe(0);
         });

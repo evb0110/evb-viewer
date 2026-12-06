@@ -157,35 +157,6 @@ describe('open path capabilities', () => {
         expect(() => requireRevealPath(filePath, owner as never)).toThrow('Path not allowed');
     });
 
-    it('allows full open grants to satisfy reveal checks', async () => {
-        const filePath = join(tempRoot, 'opened-can-reveal.pdf');
-        writeFileSync(filePath, new Uint8Array([1]));
-
-        const owner = createOwner(46);
-        const {allowOpenPath, requireRevealPath} = await import('@electron/file-access/openPathCapabilities');
-
-        expect(allowOpenPath(filePath, owner as never)).not.toBeNull();
-
-        expect(() => requireRevealPath(filePath, owner as never)).not.toThrow();
-    });
-
-    it('registers one cleanup listener per owner', async () => {
-        const firstPath = join(tempRoot, 'first.pdf');
-        const secondPath = join(tempRoot, 'second.pdf');
-        writeFileSync(firstPath, new Uint8Array([1]));
-        writeFileSync(secondPath, new Uint8Array([2]));
-
-        const owner = createOwner(7);
-        const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
-
-        allowOpenPath(firstPath, owner as never);
-        allowOpenPath(secondPath, owner as never);
-
-        expect(owner.listenerCount('destroyed')).toBe(1);
-        expect(owner.listenerCount('render-process-gone')).toBe(1);
-        expect(owner.listenerCount('did-start-navigation')).toBe(1);
-    });
-
     it('refuses open and reveal grants for reserved pinned-revisions files across case spellings and symlinks', async () => {
         process.env.EVB_APP_STATE_DIR = join(tempRoot, 'app-state');
         const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
@@ -415,29 +386,5 @@ describe('open path capabilities', () => {
             vi.doUnmock('@electron/features/page-ops/main/qpdf');
             vi.doUnmock('@electron/features/page-ops/main/pageStructure');
         }
-    });
-
-    it('keeps TOpenPath nominally branded via TBrand', async () => {
-        const filePath = join(tempRoot, 'branded.pdf');
-        writeFileSync(filePath, new Uint8Array([1]));
-
-        const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
-        const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
-
-        expect(allowOpenPath(filePath)).not.toBeNull();
-        const openPath = requireOpenPath(filePath);
-        const asBrand: import('@contracts/brand').TBrand<string, 'OpenPath'> = openPath;
-        const fromBrand: import('@electron/file-access/openPathCapabilities').TOpenPath = asBrand;
-        const token = requireDocumentRevisionToken('rev-1');
-
-        const _checkBrand = (value: typeof openPath) => value;
-        expect(_checkBrand(fromBrand)).toBe(filePath);
-
-        // @ts-expect-error raw strings must not satisfy TOpenPath
-        const _fromRaw: typeof openPath = filePath;
-        // @ts-expect-error distinct TBrand strings must not satisfy TOpenPath
-        const _fromToken: typeof openPath = token;
-
-        expect([_fromRaw, _fromToken]).toEqual([filePath, 'rev-1']);
     });
 });

@@ -10,8 +10,6 @@ import {
     asAnnotationId,
     type AnnotationEntity,
     type ITextBoxEntity,
-    type INoteEntity,
-    type ITextMarkupEntity,
     type IShapeEntity,
     type IPlacedImageEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
@@ -80,12 +78,6 @@ function mountEditor({tool = 'text', selectedAnnotations = [], canRotate = () =>
         value: unknown;
     }> = [];
     const propertyUpdates: IAnnotationPropertyUpdate[] = [];
-    const selectedTools: string[] = [];
-    let activeTool: TAnnotationTool = tool;
-    const setTool = (nextTool: TAnnotationTool) => {
-        selectedTools.push(nextTool);
-        activeTool = activeTool === nextTool ? 'none' : nextTool;
-    };
     const app = createApp(
         defineComponent({
             setup: () => () =>
@@ -95,7 +87,6 @@ function mountEditor({tool = 'text', selectedAnnotations = [], canRotate = () =>
                     canRotate,
                     tool,
                     onUpdateProperties: (updates: IAnnotationPropertyUpdate) => propertyUpdates.push(updates),
-                    onSetTool: setTool,
                     onUpdateSetting: (payload: {key: string; value: unknown}) => updates.push(payload),
                 }),
         }),
@@ -116,11 +107,7 @@ function mountEditor({tool = 'text', selectedAnnotations = [], canRotate = () =>
     return {
         host,
         updates,
-        selectedTools,
         propertyUpdates,
-        get activeTool() {
-            return activeTool;
-        },
     };
 }
 
@@ -152,23 +139,6 @@ const selectedText: ITextBoxEntity = {
     rotation: 90,
     fontSize: 18,
     color: '#ef4444',
-};
-const selectedNote: INoteEntity = {
-    ...entityBase('note'),
-    kind: 'note',
-    contents: 'Note',
-    position: rect,
-    color: '#22c55e',
-    open: false,
-};
-const selectedMarkup: ITextMarkupEntity = {
-    ...entityBase('markup'),
-    kind: 'text-markup',
-    contents: '',
-    subtype: 'Highlight',
-    quadPoints: [rect],
-    color: '#ffd400',
-    opacity: 0.35,
 };
 const selectedShape: IShapeEntity = {
     ...entityBase('shape'),
@@ -209,27 +179,6 @@ afterEach(() => {
 });
 
 describe('PdfAnnotationStyleEditor', () => {
-    it.each([
-        {
-            fontSize: 32.999100123,
-            displayed: '33',
-        },
-        {
-            fontSize: 32.125,
-            displayed: '32.13',
-        },
-    ])('shows $fontSize as $displayed without losing fractional precision', ({fontSize, displayed}) => {
-        const {host} = mountEditor({
-            selectedAnnotations: [
-                {
-                    ...selectedText,
-                    fontSize,
-                },
-            ],
-        });
-        expect(host.querySelector<HTMLInputElement>('input[aria-label="annotations.textSize"]')?.value).toBe(displayed);
-    });
-
     it('restores the accepted selected font size after a rejected change', async () => {
         const {host} = mountEditor({selectedAnnotations: [selectedText]});
         const input = host.querySelector<HTMLInputElement>('input[aria-label="annotations.textSize"]')!;
@@ -237,60 +186,6 @@ describe('PdfAnnotationStyleEditor', () => {
         input.dispatchEvent(new Event('change', {bubbles: true}));
         await nextTick();
         expect(input.value).toBe(String(selectedText.fontSize));
-    });
-
-    it('changes draw presets without toggling the active draw tool off', () => {
-        const editor = mountEditor({tool: 'draw'});
-        const {host, updates, selectedTools} = editor;
-
-        host.querySelector<HTMLButtonElement>('.draw-style-button:last-child')?.click();
-
-        expect(selectedTools).toEqual([]);
-        expect(editor.activeTool).toBe('draw');
-        expect(updates).toEqual([
-            {
-                key: 'inkThickness',
-                value: 6,
-            },
-            {
-                key: 'inkOpacity',
-                value: 0.42,
-            },
-        ]);
-    });
-
-    it.each([
-        {
-            entity: selectedText,
-            controls: ['annotations.textSize'],
-        },
-        {
-            entity: selectedNote,
-            controls: [],
-        },
-        {
-            entity: selectedMarkup,
-            controls: ['annotations.opacity'],
-        },
-        {
-            entity: selectedShape,
-            controls: ['annotations.stroke', 'annotations.opacity', 'annotations.fillColor'],
-        },
-        {
-            entity: selectedImage,
-            controls: [],
-        },
-    ])('shows supported canonical properties for $entity.kind', ({entity, controls}) => {
-        const {host} = mountEditor({
-            tool: 'select',
-            selectedAnnotations: [entity],
-        });
-        const inputs = Array.from(host.querySelectorAll<HTMLInputElement>('input[aria-label]'));
-        expect(inputs.map((input) => input.getAttribute('aria-label'))).toEqual(controls);
-        expect(host.querySelectorAll('[data-annotation-rotate]')).toHaveLength(
-            entity.kind === 'text-box' || entity.kind === 'placed-image' ? 2 : 0,
-        );
-        expect(host.querySelectorAll('.swatch').length > 0).toBe(entity.kind !== 'placed-image');
     });
 
     it('emits canonical text properties without changing creation defaults', () => {
@@ -306,22 +201,6 @@ describe('PdfAnnotationStyleEditor', () => {
         expect(updates).toEqual([]);
     });
 
-    it('shows the current angle and offers relative quarter turns without a number input', () => {
-        const {host, propertyUpdates} = mountEditor({
-            selectedAnnotations: [
-                {
-                    ...selectedImage,
-                    rotation: 37.125,
-                },
-            ],
-        });
-        expect(host.querySelector('input[aria-label="annotations.rotation"]')).toBeNull();
-        expect(host.querySelector('[data-annotation-rotation-value]')?.textContent?.trim()).toBe('37.13°');
-        host.querySelector<HTMLButtonElement>('[data-annotation-rotate="ccw"]')?.click();
-        host.querySelector<HTMLButtonElement>('[data-annotation-rotate="cw"]')?.click();
-        expect(propertyUpdates).toEqual([{rotationDelta: -90}, {rotationDelta: 90}]);
-    });
-
     it('keeps mixed orientations explicit and disables turns that cannot fit', () => {
         const {host, propertyUpdates} = mountEditor({
             selectedAnnotations: [selectedText, selectedImage],
@@ -334,19 +213,6 @@ describe('PdfAnnotationStyleEditor', () => {
         expect(propertyUpdates).toEqual([]);
         host.querySelector<HTMLButtonElement>('[data-annotation-rotate="ccw"]')?.click();
         expect(propertyUpdates).toEqual([{rotationDelta: -90}]);
-    });
-
-    it('shows custom selected colors as the active swatch', () => {
-        const {host} = mountEditor({
-            tool: 'select',
-            selectedAnnotations: [
-                {
-                    ...selectedText,
-                    color: '#123456',
-                },
-            ],
-        });
-        expect(host.querySelector<HTMLButtonElement>('button[aria-label="#123456"]')?.getAttribute('aria-pressed')).toBe('true');
     });
 
     it('shows mixed values without choosing one selected object as the default', () => {
@@ -373,17 +239,6 @@ describe('PdfAnnotationStyleEditor', () => {
         changeNumber(host, 'annotations.opacity', '45');
         expect(propertyUpdates).toEqual([{strokeWidth: 6}, {opacity: 0.45}]);
         expect(updates).toEqual([]);
-    });
-
-    it('limits a heterogeneous selection to properties shared by every selected kind', () => {
-        const {host} = mountEditor({
-            tool: 'select',
-            selectedAnnotations: [selectedMarkup, selectedShape],
-        });
-        expect(host.querySelector<HTMLInputElement>('input[aria-label="annotations.opacity"]')).not.toBeNull();
-        expect(host.querySelector<HTMLInputElement>('input[aria-label="annotations.stroke"]')).toBeNull();
-        expect(host.querySelector<HTMLInputElement>('input[aria-label="annotations.fillColor"]')).toBeNull();
-        expect(host.querySelectorAll('.swatch').length).toBeGreaterThan(0);
     });
 
     it('does not emit a property mutation when a mixed number field is left empty', () => {

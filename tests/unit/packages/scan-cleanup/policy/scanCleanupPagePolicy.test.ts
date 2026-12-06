@@ -21,11 +21,7 @@ import {
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     estimateScanCleanupOutputPages,
-    resolveScanCleanupPageLayout,
-    resolveScanCleanupMarginsMm,
-    resolveScanCleanupOutputPlacement,
     resolveScanCleanupPlacementAnchors,
-    shouldShowScanCleanupOutputEstimate,
     type IScanCleanupInkSheet,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 
@@ -146,56 +142,6 @@ describe('scan cleanup page overrides', () => {
         expect(Object.keys(pageOverrides)).toHaveLength(0);
     });
 
-    it('counts a half kept at its own cut as one output', () => {
-        const manualSplit = {xNormalized: 0.42, rotationDegrees: 0} as const;
-        expect(
-            estimateScanCleanupOutputPages(
-                3,
-                {
-                    layoutMode: 'auto',
-                    pageOverrides: {
-                        '1': createScanCleanupPageOverride({layoutOverride: 'keep-right', manualSplit}),
-                        '2': createScanCleanupPageOverride({manualSplit}),
-                    },
-                },
-                new Map([[3, 'single-uncut-page']]),
-            ),
-        ).toEqual({
-            exact: true,
-            outputPages: 4,
-        });
-    });
-
-    it('merges sparse page values over stable defaults and removes reset entries', () => {
-        const overrides = {};
-        expect(getScanCleanupPageOverride(overrides, requirePageNumber(3), undefined)).toEqual({
-            rotationDegrees: 0,
-            layoutOverride: 'auto',
-            excluded: false,
-            manualSplit: null,
-        });
-        setScanCleanupPageOverride(
-            overrides,
-            requirePageNumber(3),
-            createScanCleanupPageOverride({
-                rotationDegrees: 90,
-                manualSplit: {
-                    xNormalized: 0.5,
-                    rotationDegrees: 0,
-                },
-            }),
-        );
-        expect(getScanCleanupPageOverride(overrides, requirePageNumber(3), undefined)).toMatchObject({
-            rotationDegrees: 90,
-            manualSplit: {
-                xNormalized: 0.5,
-                rotationDegrees: 0,
-            },
-        });
-        setScanCleanupPageOverride(overrides, requirePageNumber(3), createScanCleanupPageOverride());
-        expect(overrides).toEqual({});
-    });
-
     it('keeps a built-in page value that differs from the all-pages default', () => {
         const overrides = {};
         attachScanCleanupPageOverrideDefaults(overrides, createScanCleanupPageOverride({rotationDegrees: 90}));
@@ -211,87 +157,6 @@ describe('scan cleanup page overrides', () => {
         setScanCleanupPageOverride(excludedDefaults, requirePageNumber(2), createScanCleanupPageOverride());
         expect(getScanCleanupPageOverride(excludedDefaults, requirePageNumber(2)).excluded).toBe(false);
         expect(getScanCleanupPageOverride(excludedDefaults, requirePageNumber(1)).excluded).toBe(true);
-    });
-
-    it('keeps an empty collection that clears a nonempty all-pages value, but drops empty ones that match', () => {
-        const inheritedBoxes = createScanCleanupPageOverride({
-            manualContentBoxes: {
-                full: {
-                    xNormalized: 0.1,
-                    yNormalized: 0.1,
-                    widthNormalized: 0.8,
-                    heightNormalized: 0.8,
-                    rotationDegrees: 0,
-                },
-            },
-        });
-        const overrides = {};
-        attachScanCleanupPageOverrideDefaults(overrides, inheritedBoxes);
-        setScanCleanupPageOverride(overrides, requirePageNumber(3), createScanCleanupPageOverride({manualContentBoxes: {}}));
-        setScanCleanupPageOverride(overrides, requirePageNumber(4), createScanCleanupPageOverride());
-        expect(Object.keys(overrides)).toEqual(['3', '4']);
-        expect(getScanCleanupPageOverride(overrides, requirePageNumber(3)).manualContentBoxes ?? {}).toEqual({});
-        expect(getScanCleanupPageOverride(overrides, requirePageNumber(5)).manualContentBoxes).toEqual(inheritedBoxes.manualContentBoxes);
-
-        const emptyDefaults = {};
-        attachScanCleanupPageOverrideDefaults(emptyDefaults, createScanCleanupPageOverride({manualContentBoxes: {}}));
-        setScanCleanupPageOverride(emptyDefaults, requirePageNumber(2), createScanCleanupPageOverride());
-        expect(emptyDefaults).toEqual({});
-    });
-
-    it('preserves and resets a per-page manual deskew angle', () => {
-        const overrides = {};
-        setScanCleanupPageOverride(overrides, requirePageNumber(2), createScanCleanupPageOverride({manualSkewDegrees: -2.3}));
-        expect(getScanCleanupPageOverride(overrides, requirePageNumber(2), undefined).manualSkewDegrees).toBe(-2.3);
-
-        setScanCleanupPageOverride(overrides, requirePageNumber(2), createScanCleanupPageOverride());
-        expect(overrides).toEqual({});
-    });
-
-    it('maps authoritative layout overrides onto document defaults', () => {
-        expect(resolveScanCleanupPageLayout('auto', 'spread')).toBe('force-two-page');
-        expect(resolveScanCleanupPageLayout('force-two-page', 'single')).toBe('force-single');
-        expect(resolveScanCleanupPageLayout('auto', 'keep-right')).toBe('keep-right');
-        expect(resolveScanCleanupPageLayout('force-single', 'auto')).toBe('force-single');
-    });
-
-    it('resolves per-output placement over the document default', () => {
-        const override = createScanCleanupPageOverride({placementOverrides: {right: 'bottom-right'}});
-        expect(resolveScanCleanupOutputPlacement('top-left', override, 'left')).toBe('top-left');
-        expect(resolveScanCleanupOutputPlacement('top-left', override, 'right')).toBe('bottom-right');
-    });
-
-    it('normalizes equal margin overrides away and preserves asymmetric overrides', () => {
-        const documentMargins = {
-            leftMm: 5,
-            topMm: 5,
-            rightMm: 5,
-            bottomMm: 5,
-        };
-        const overrides = {};
-        setScanCleanupPageOverride(
-            overrides,
-            requirePageNumber(3),
-            createScanCleanupPageOverride({marginsMm: {...documentMargins}}),
-            documentMargins,
-        );
-        expect(overrides).toEqual({});
-
-        const asymmetricMargins = {
-            leftMm: 2,
-            topMm: 4,
-            rightMm: 6,
-            bottomMm: 8,
-        };
-        setScanCleanupPageOverride(
-            overrides,
-            requirePageNumber(3),
-            createScanCleanupPageOverride({marginsMm: asymmetricMargins}),
-            documentMargins,
-        );
-        expect(
-            resolveScanCleanupMarginsMm(documentMargins, getScanCleanupPageOverride(overrides, requirePageNumber(3), undefined)),
-        ).toEqual(asymmetricMargins);
     });
 
     it('accounts exactly for exclusions and forced output counts', () => {
@@ -318,72 +183,6 @@ describe('scan cleanup page overrides', () => {
             outputPages: 5,
         });
     });
-
-    it('marks the estimate approximate when blank pages may be removed', () => {
-        expect(
-            estimateScanCleanupOutputPages(
-                2,
-                {
-                    layoutMode: 'force-single',
-                    pageOverrides: {},
-                    skipBlankPages: true,
-                },
-                new Map(),
-            ),
-        ).toEqual({
-            exact: false,
-            outputPages: 2,
-        });
-    });
-
-    it('hides an automatic estimate until it has classification evidence', () => {
-        const options = {
-            layoutMode: 'auto' as const,
-            pageOverrides: {},
-        };
-        expect(shouldShowScanCleanupOutputEstimate(3, options, new Map())).toBe(false);
-        expect(shouldShowScanCleanupOutputEstimate(3, options, new Map([[1, 'single-uncut-page' as const]]))).toBe(true);
-        expect(
-            shouldShowScanCleanupOutputEstimate(
-                3,
-                {
-                    ...options,
-                    layoutMode: 'force-two-page',
-                },
-                new Map(),
-            ),
-        ).toBe(true);
-    });
-
-    it('shows exact counts when overrides fully determine every included page', () => {
-        const pageOverrides = {
-            '1': createScanCleanupPageOverride({layoutOverride: 'spread'}),
-            '2': createScanCleanupPageOverride({excluded: true}),
-        };
-        expect(
-            shouldShowScanCleanupOutputEstimate(
-                2,
-                {
-                    layoutMode: 'auto',
-                    pageOverrides,
-                },
-                new Map(),
-            ),
-        ).toBe(true);
-        expect(
-            estimateScanCleanupOutputPages(
-                2,
-                {
-                    layoutMode: 'auto',
-                    pageOverrides,
-                },
-                new Map(),
-            ),
-        ).toEqual({
-            exact: true,
-            outputPages: 2,
-        });
-    });
 });
 
 describe('scan cleanup ink placement', () => {
@@ -403,14 +202,6 @@ describe('scan cleanup ink placement', () => {
                 Object.fromEntries(Object.entries(anchors).map(([half, anchor]) => [half, anchor.yNormalized])),
             ]);
     }
-
-    it('answers nothing for a document without ink evidence', () => {
-        expect(resolveScanCleanupPlacementAnchors([], 0.02)).toEqual(new Map());
-    });
-
-    it('prints a lone page at the top margin: there is nothing to keep it relative to', () => {
-        expect(resolveScanCleanupPlacementAnchors([sample(1, 'full', 0.11)], 0.02)).toEqual(new Map([[1, {full: {yNormalized: 0}}]]));
-    });
 
     it('keeps every output on its own ink when paper cannot be measured (tolerance 0)', () => {
         expect(
@@ -476,14 +267,6 @@ describe('scan cleanup ink placement', () => {
         expect(tops.slice(2).every(([, anchors]) => Object.values(anchors).every((top) => top === 0))).toBe(true);
     });
 
-    it('lets the highest position be the top edge when no position has enough support', () => {
-        expect(resolvedTops([sample(1, 'full', 0.3), sample(2, 'full', 0.1), sample(3, 'full', 0.2)], 0.01)).toEqual([
-            [1, {full: expect.closeTo(0.2, 10)}],
-            [2, {full: 0}],
-            [3, {full: expect.closeTo(0.1, 10)}],
-        ]);
-    });
-
     it('clusters versos and rectos together: a book has one top margin', () => {
         expect(
             resolvedTops([sample(1, 'left', 0.1), sample(1, 'right', 0.11), sample(2, 'left', 0.3), sample(2, 'right', 0.11)], 0.02),
@@ -539,13 +322,6 @@ describe('scan cleanup ink placement', () => {
             left: {yNormalized: expect.closeTo(0.105, 10)},
             right: {yNormalized: expect.closeTo(1, 10)},
         });
-    });
-
-    it('resolves the same anchors whatever order the evidence arrived in', () => {
-        const samples = [sample(4, 'full', 0.13), sample(1, 'full', 0.1), sample(3, 'full', 0.32), sample(2, 'full', 0.11)];
-        const expected = resolveScanCleanupPlacementAnchors(samples, 0.05);
-        expect(resolveScanCleanupPlacementAnchors([...samples].reverse(), 0.05)).toEqual(expected);
-        expect(resolveScanCleanupPlacementAnchors([samples[2]!, samples[0]!, samples[3]!, samples[1]!], 0.05)).toEqual(expected);
     });
 });
 

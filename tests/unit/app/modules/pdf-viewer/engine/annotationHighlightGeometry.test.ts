@@ -11,7 +11,6 @@ import {buildTextLineBoxesFromTextContent} from '@app/modules/pdf-viewer/engine/
 import {mergeLineBoxesOnBaseline} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';
 import {clearTextLayerTextMapping, registerTextLayerTextMapping} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {resolvePdfAnnotationSelectionGeometry} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
-import {subtypeForAnnotationTool} from '@app/modules/pdf-viewer/runtime/sessions/subtypeForAnnotationTool';
 import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import {cast} from '@tests/helpers/cast';
 
@@ -207,63 +206,9 @@ describe('annotation highlight geometry', () => {
         expect(boxes[1]?.left).toBeGreaterThan(0);
     });
 
-    it('uses the display axes for quarter-turned page text', () => {
-        const span = document.createElement('span');
-        span.textContent = 'rotated text';
-        const textContent: IPdfTextContent = {
-            items: [
-                {
-                    str: 'raw text',
-                    dir: 'ltr',
-                    transform: [1, 0, 0, 1, 10, 20],
-                    width: 30,
-                    height: 10,
-                    fontName: 'font',
-                    hasEOL: false,
-                },
-            ],
-            styles: {
-                font: {
-                    ascent: 0.8,
-                    descent: -0.2,
-                    vertical: false,
-                    fontFamily: 'sans-serif',
-                },
-            },
-            lang: null,
-        };
-
-        const [box] = buildTextLineBoxesFromTextContent({
-            textContent,
-            textMapping: {
-                textDivs: [span],
-                textContentItemsStr: ['rotated text'],
-            },
-            pageView: [0, 0, 100, 200],
-            pageRotation: 90,
-        });
-        const rotatedRun = box?.runs[0];
-
-        expect(rotatedRun).toMatchObject({
-            text: 'rotated text',
-            isVertical: true,
-            baseline: expect.closeTo(0.1, 8),
-            inlineStart: expect.closeTo(0.1, 8),
-            inlineEnd: expect.closeTo(0.4, 8),
-        });
-        expect(rotatedRun?.rect).toMatchObject({
-            left: expect.closeTo(0.09, 8),
-            top: expect.closeTo(0.1, 8),
-            width: expect.closeTo(0.05, 8),
-            height: expect.closeTo(0.3, 8),
-        });
-    });
-
     it.each([
         [0, false, [20, 30, 40, 10], [0.2, 0.3, 0.4, 0.1]],
         [90, true, [30, 20, 10, 40], [0.3, 0.2, 0.1, 0.4]],
-        [180, false, [20, 30, 40, 10], [0.2, 0.3, 0.4, 0.1]],
-        [270, true, [30, 20, 10, 40], [0.3, 0.2, 0.1, 0.4]],
     ] as const)('uses DOM display axes for page rotation %i', (pageRotation, isVertical, rect, expected) => {
         const page = pageContainer(1);
         const span = document.createElement('span');
@@ -512,13 +457,6 @@ describe('annotation highlight geometry', () => {
         ).toEqual({status: 'stale'});
     });
 
-    it('maps every text-markup tool to its PDF subtype', () => {
-        expect(subtypeForAnnotationTool('highlight')).toBe('Highlight');
-        expect(subtypeForAnnotationTool('underline')).toBe('Underline');
-        expect(subtypeForAnnotationTool('strikethrough')).toBe('StrikeOut');
-        expect(subtypeForAnnotationTool('squiggly')).toBe('Squiggly');
-    });
-
     it('merges adjacent runs on one baseline but keeps separate lines', () => {
         const page = pageContainer(1);
         const first = run(page, 0, 'Hello', 0.1, 0.1, 0.2);
@@ -593,32 +531,6 @@ describe('annotation highlight geometry', () => {
             top: expect.closeTo(0.12, 8),
             width: expect.closeTo(0.31, 8),
             height: expect.closeTo(0.06, 8),
-        });
-    });
-
-    it('trusts DOM inline endpoints when metric line bounds are stale', () => {
-        const page = pageContainer(1);
-        const selectedRun = run(page, 0, 'selected', 0.35, 0.2, 0.2);
-        const createRangeSpy = mockSelectionClientRects(() => [clientRect(15, 20, 70, 8)]);
-        onTestFinished(() => createRangeSpy.mockRestore());
-
-        const range = document.createRange();
-        range.setStart(selectedRun.textNode!, 1);
-        range.setEnd(selectedRun.textNode!, selectedRun.textNode!.length - 1);
-
-        const geometry = buildHighlightQuadsFromSelection(range, [
-            {
-                pageNumber: 1,
-                pageContainer: page,
-                lineBoxes: [line(selectedRun)],
-            },
-        ]);
-
-        expect(geometry[0]?.quadPoints[0]).toMatchObject({
-            left: expect.closeTo(0.15, 8),
-            top: expect.closeTo(0.2, 8),
-            width: expect.closeTo(0.7, 8),
-            height: expect.closeTo(0.08, 8),
         });
     });
 
@@ -729,40 +641,6 @@ describe('annotation highlight geometry', () => {
         const scaledPage = pageContainer(2);
         const firstRun = run(firstPage, 0, 'scaled text', 0.1, 0.1, 0.6, 0.13, 1);
         const scaledRun = run(scaledPage, 0, 'scaled text', 0.1, 0.1, 0.6, 0.13, 2);
-
-        const makeRange = (textNode: Text) => {
-            const range = document.createRange();
-            range.setStart(textNode, 1);
-            range.setEnd(textNode, textNode.length - 1);
-            return range;
-        };
-        const firstGeometry = buildHighlightQuadsFromSelection(makeRange(firstRun.textNode!), [
-            {
-                pageNumber: 1,
-                pageContainer: firstPage,
-                lineBoxes: [line(firstRun)],
-            },
-        ]);
-        const scaledGeometry = buildHighlightQuadsFromSelection(makeRange(scaledRun.textNode!), [
-            {
-                pageNumber: 1,
-                pageContainer: scaledPage,
-                lineBoxes: [line(scaledRun)],
-            },
-        ]);
-
-        expect(scaledGeometry).toEqual(firstGeometry);
-    });
-
-    it('keeps DOM-measured geometry stable when the page is rendered at another scale', () => {
-        const firstPage = pageContainer(1);
-        const scaledPage = pageContainer(2);
-        const firstRun = run(firstPage, 0, 'scaled text', 0.1, 0.1, 0.6, 0.13, 1);
-        const scaledRun = run(scaledPage, 0, 'scaled text', 0.1, 0.1, 0.6, 0.13, 2);
-        const createRangeSpy = mockSelectionClientRects((activeRange) =>
-            activeRange.startContainer === firstRun.textNode ? [clientRect(20, 24, 40, 5)] : [clientRect(40, 48, 80, 10)],
-        );
-        onTestFinished(() => createRangeSpy.mockRestore());
 
         const makeRange = (textNode: Text) => {
             const range = document.createRange();

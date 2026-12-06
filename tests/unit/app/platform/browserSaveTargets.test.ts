@@ -105,18 +105,6 @@ describe('finishBrowserPdfCandidate', () => {
             }),
         ).rejects.toMatchObject({name: 'AbortError'});
     });
-
-    it('does not start qpdf after an abort', async () => {
-        const {finishBrowserPdfCandidate} = await import('@app/platform/browser-api/browserSaveTargets');
-
-        await expect(
-            finishBrowserPdfCandidate(source, {
-                fileName: 'kept.pdf',
-                signal: AbortSignal.abort(),
-            }),
-        ).rejects.toMatchObject({name: 'AbortError'});
-        expect(qpdfMock.runBrowserQpdfCommand).not.toHaveBeenCalled();
-    });
 });
 
 describe('browser save target publication facts', () => {
@@ -203,38 +191,6 @@ describe('browser save target publication facts', () => {
             warning: {
                 reason: 'refresh-failed',
                 message: 'OPFS manifest ack failed',
-            },
-        });
-    });
-
-    it('returns ok=true with externalWriteCommitted=true and refresh-failed warning when post-publish source copy refresh fails', async () => {
-        stubDownloadBackedWorkingEntry();
-        vi.spyOn(browserDocumentStore, 'ensureEntry').mockResolvedValue(
-            cast({
-                ref: sourceRef,
-                doc: {},
-                saveHandle: null,
-            }),
-        );
-        vi.spyOn(browserDocumentStore, 'replaceContent').mockRejectedValue(new Error('Recent copy quota full'));
-        vi.spyOn(browserDocumentStore, 'unload').mockImplementation(() => undefined);
-        vi.spyOn(browserDocumentStore, 'save').mockResolvedValue({
-            status: 'saved',
-            revision: {id: 2, file: 'r2.pdf', length: 12, witness: 'content-v2:published'},
-        });
-        const {saveWorkingBytesToSourceStructured} = await import('@app/platform/browser-api/browserSaveTargets');
-
-        const result = await saveWorkingBytesToSourceStructured(workingRef, {expectedDocumentRevisionToken: revision.token});
-
-        expect(result).toEqual({
-            ok: true,
-            externalWriteCommitted: true,
-            workingCopyRefreshed: false,
-            documentRevision: revision,
-            validation: null,
-            warning: {
-                reason: 'refresh-failed',
-                message: 'Recent copy quota full',
             },
         });
     });

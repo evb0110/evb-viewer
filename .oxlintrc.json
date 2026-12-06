@@ -325,12 +325,6 @@
       }
     },
     {
-      "files": ["tests/e2e/electron/drawing/annotationStrokeParity.e2e.test.ts"],
-      "rules": {
-        "invariants/e2e-click-as-user": "off"
-      }
-    },
-    {
       "files": [
         "packages/**",
         "scripts/**",

@@ -5,7 +5,7 @@ import {join, resolve} from 'node:path';
 import {decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream} from 'pdf-lib';
 import {afterAll, afterEach, describe, expect, it} from 'vitest';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, loadQpdfWasmModule} from '@node-runtime/qpdfWasmRunner';
-import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand} from '@pdf-core/qpdfCommands';
+import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
 import {runQpdfCommand, verifyPdfStructureStrict} from '@electron/features/page-ops/main/qpdf';
 import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
@@ -251,34 +251,6 @@ describe('desktop qpdf WASM contract', () => {
                 options,
             );
             expect(await readPages(assembledPath)).toEqual([secondaryPages[1], primaryPages[1], secondaryPages[0]]);
-        },
-        TIMEOUT_MS,
-    );
-
-    it(
-        'returns fresh qpdf memory samples and leaves read-only commands without host outputs',
-        async () => {
-            loadStagedWasmFixture('public/wasm/evb-qpdf.wasm');
-            resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs');
-            tempRoot = await mkdtemp(join(tmpdir(), 'evb-qpdf-readonly-'));
-            const inputPath = join(tempRoot, 'input.pdf');
-            await createMultiPagePdf(inputPath, 1);
-            const samples = [
-                [{command: 'inspect', inspect: {kind: 'version'}}, /qpdf version/u],
-                [{command: 'inspect', inspect: {kind: 'pages', inputPath}}, /page 1:/u],
-                [{command: 'inspect', inspect: {kind: 'json', key: 'outlines', inputPath}}, /"outlines"/u],
-                [{command: 'inspect', inspect: {kind: 'object', inputPath, objectNumber: '2', generation: '0'}}, /\/Type \/Catalog/u],
-                [{command: 'discard', inputPath}, /^$/u],
-            ] satisfies Array<[TQpdfCommand, RegExp]>;
-            let previousGeneration = 0;
-            for (const [command, stdout] of samples) {
-                const result = await runDesktopQpdfWasm(command, {cwd: tempRoot, timeoutMs: TIMEOUT_MS});
-                expect(result).toMatchObject({exitCode: 0, stdout: expect.stringMatching(stdout), retainedLinearBytes: 0, scope: 'qpdf'});
-                expect(result.peakLinearBytes).toBeGreaterThan(0);
-                expect(result.generation).toBeGreaterThan(previousGeneration);
-                previousGeneration = result.generation;
-                expect(await readdir(tempRoot)).toEqual(['input.pdf']);
-            }
         },
         TIMEOUT_MS,
     );

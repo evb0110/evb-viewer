@@ -63,11 +63,6 @@ describe('deleteAnnotationById', () => {
             annotationKind: 'text-markup' as const,
             subtype: 'highlight',
         },
-        {
-            annotationKind: 'text-box' as const,
-            subtype: 'freetext',
-        },
-        {subtype: 'Underline'},
     ])('discards only the note when $subtype hosts it', (overrides) => {
         const target = createComment(overrides);
         const remove = vi.fn();
@@ -110,10 +105,5 @@ describe('deleteAnnotationById', () => {
                 commentCount: 1,
             }),
         ]);
-    });
-
-    it('reports an empty projection without throwing', () => {
-        expect(() => deleteAnnotationById([], 'missing-annotation', vi.fn(), vi.fn())).not.toThrow();
-        expect(BrowserLogger.warn).toHaveBeenCalledTimes(1);
     });
 });

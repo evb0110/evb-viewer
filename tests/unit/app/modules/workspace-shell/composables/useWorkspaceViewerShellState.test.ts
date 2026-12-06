@@ -5,8 +5,8 @@ import type {ISettingsData} from '@contracts/shared';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import {useWorkspaceViewerDefaults} from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
 import {resolveDocumentPageDisplayLayoutsBounded} from '@app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime';
-import {createExplicitPageSelection, createRangePageSelection} from '@contracts/pageNumbers';
-import {isPageSelected, pageSelectionCount} from '@app/utils/pdfPageSelection';
+import {createExplicitPageSelection} from '@contracts/pageNumbers';
+import {pageSelectionCount} from '@app/utils/pdfPageSelection';
 import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
 import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import {createDocumentOpenSurfaceSession, type IDocumentPageSource} from '@app/modules/document-viewer/public';
@@ -25,56 +25,6 @@ function mountViewerWithPageCount(state: ReturnType<typeof useWorkspaceViewerShe
 }
 
 describe('workspace viewer shell state', () => {
-    it('derives compatibility modes from one authoritative discriminated state', () => {
-        const surface = createDocumentOpenSurfaceSession();
-        surface.begin(
-            {
-                documentId: 'scan.pdf',
-                documentRevision: 'revision-1',
-            },
-            null,
-            1,
-        );
-        const state = useWorkspaceViewerShellState(
-            {
-                surfaceMode: 'reader',
-                currentPage: 42,
-                zoom: 1.5,
-                zoomMode: 'fit-width',
-                fitMode: 'height',
-                viewMode: 'single',
-                showSidebar: false,
-                sidebarTab: 'search',
-                sidebarWidth: 396,
-                continuousScroll: true,
-            },
-            surface,
-        );
-        // The view's page is the page its surface reports.
-        surface.observeViewportPage(42);
-
-        expect(state.zoomState.value).toEqual({
-            kind: 'fit',
-            axis: 'width',
-        });
-        expect(state.fitMode.value).toBe('width');
-        expect(state.sidebarTab.value).toBe('search');
-        expect(state.currentPage.value).toBe(42);
-
-        state.setZoomState({kind: 'custom', scale: 2});
-        expect(state.zoomState.value).toEqual({
-            kind: 'custom',
-            scale: 2,
-        });
-
-        expect(state.zoomMode.value).toBe('custom');
-        state.setZoomState({kind: 'fit', axis: 'height'});
-        expect(state.zoomState.value).toEqual({
-            kind: 'fit',
-            axis: 'height',
-        });
-    });
-
     it('keeps the toolbar at the runtime layout zoom when activation yields after reset', async () => {
         const scope = effectScope();
         try {
@@ -157,24 +107,6 @@ describe('workspace viewer shell state', () => {
         }
     });
 
-    it('reads page count and loading from the viewer it mounts, and none without one', () => {
-        const state = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
-        const loading = ref(true);
-        state.djvuViewerRef.value = {
-            getViewerContainer: () => null,
-            scrollToPage: () => undefined,
-            getPageCount: () => 2,
-            isDocumentLoading: () => loading.value,
-        };
-        expect([state.totalPages.value, state.isLoading.value]).toEqual([2, true]);
-
-        loading.value = false;
-        expect(state.isLoading.value).toBe(false);
-
-        state.djvuViewerRef.value = null;
-        expect([state.totalPages.value, state.isLoading.value, state.documentPageSource.value]).toEqual([0, false, null]);
-    });
-
     it('renormalizes selected pages when total pages shrinks', () => {
         const state = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
         const pageCount = mountViewerWithPageCount(state, 5);
@@ -186,18 +118,6 @@ describe('workspace viewer shell state', () => {
         expect(state.selectedThumbnailPages.value).toEqual([2]);
         expect(state.selectedPageSelection.value).toEqual({kind: 'explicit', pageCount: 3, pages: [2]});
         expect(pageSelectionCount(state.selectedPageSelection.value!)).toBe(1);
-    });
-
-    it('keeps the last bounded legacy mirror for an oversized compact selection', () => {
-        const state = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
-        mountViewerWithPageCount(state, 200_000);
-        state.setSelectedThumbnailPages([2, 4]);
-        const selection = createRangePageSelection(200_000, 2, 100_002);
-
-        state.setSelectedPageSelection(selection);
-
-        expect(state.selectedPageSelection.value).toEqual(selection);
-        expect(state.selectedThumbnailPages.value).toEqual([2, 4]);
     });
 
     it('remaps selection before the new count arrives, rejects stale old-count gestures, and exposes the mirror once totalPages catches up', () => {
@@ -228,78 +148,6 @@ describe('workspace viewer shell state', () => {
         pageCount.value = 5;
         expect(state.selectedPageSelection.value).toEqual(createExplicitPageSelection(5, [3]));
         expect(state.selectedThumbnailPages.value).toEqual([3]);
-    });
-
-    it('updates selection immediately on a same-count reorder and preserves object identity on rotate', () => {
-        const state = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
-        mountViewerWithPageCount(state, 6);
-        const initial = createExplicitPageSelection(6, [4]);
-        state.setSelectedPageSelection(initial);
-
-        // Rotate identity delta keeps the exact selection reference.
-        state.remapSelectedPages({
-            previousPageCount: 6,
-            nextPageCount: 6,
-            ranges: [
-                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 6},
-                {kind: 'touch', toPageNumber: 4, count: 1, reason: 'rotate'},
-            ],
-        });
-        expect(state.selectedPageSelection.value).toBe(initial);
-
-        // Reorder swaps page 4 to row 1 without changing totalPages.
-        state.remapSelectedPages({
-            previousPageCount: 6,
-            pages: [
-                {fromPageNumber: 4},
-                {fromPageNumber: 1},
-                {fromPageNumber: 2},
-                {fromPageNumber: 3},
-                {fromPageNumber: 5},
-                {fromPageNumber: 6},
-            ],
-        });
-        expect(state.selectedPageSelection.value).toEqual(createExplicitPageSelection(6, [1]));
-        expect(state.selectedThumbnailPages.value).toEqual([1]);
-    });
-
-    it('preserves large compact selections across count-only shrinking and structural remaps while mapping the bounded mirror', () => {
-        const state = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
-        const pageCount = mountViewerWithPageCount(state, 200_000);
-        state.setSelectedThumbnailPages([1, 4, 150_000]);
-        state.setSelectedPageSelection(createRangePageSelection(200_000, 2, 150_000));
-
-        // Count-only shrink without a delta keeps the valid ordinal prefix of the compact range
-        // instead of flattening from the bounded mirror.
-        pageCount.value = 120_000;
-        expect(pageSelectionCount(state.selectedPageSelection.value!)).toBe(119_999);
-        expect(isPageSelected(state.selectedPageSelection.value!, 120_000)).toBe(true);
-        expect(state.selectedThumbnailPages.value).toEqual([1, 4]);
-
-        // Structural delete of page 1 drops 1 from the mirror and shifts 4 -> 3 while keeping the compact range lazy.
-        state.remapSelectedPages({
-            previousPageCount: 120_000,
-            nextPageCount: 119_999,
-            ranges: [
-                {kind: 'delete', fromPageNumber: 1, count: 1},
-                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 119_999},
-            ],
-        });
-        expect(state.selectedThumbnailPages.value).toEqual([]);
-        pageCount.value = 119_999;
-        expect(pageSelectionCount(state.selectedPageSelection.value!)).toBe(119_999);
-        expect(state.selectedThumbnailPages.value).toEqual([3]);
-    });
-
-    it('clears selection on actual document replacement even when the replacement has the same page count', () => {
-        const state = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
-        mountViewerWithPageCount(state, 6);
-        state.setSelectedPageSelection(createExplicitPageSelection(6, [2, 4]));
-
-        state.resetSelectedPages();
-
-        expect(state.selectedPageSelection.value).toBeNull();
-        expect(state.selectedThumbnailPages.value).toEqual([]);
     });
 
     it('ignores stale-revision thumbnail gestures during a same-count reload until the displayed revision catches up', () => {

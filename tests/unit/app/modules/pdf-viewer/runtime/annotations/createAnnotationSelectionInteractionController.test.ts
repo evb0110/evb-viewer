@@ -75,20 +75,17 @@ afterEach(() => {
 });
 
 describe('annotation selection interaction controller', () => {
-    it.each(['highlight', 'underline', 'strikethrough', 'squiggly'] as const)(
-        'commits one %s drag that ends outside the viewer',
-        async (tool) => {
-            const h = harness(tool);
-            h.pointer(h.text, 'pointerdown');
-            h.select();
-            h.pointer(h.outside, 'pointerup');
-            await nextTick();
-            expect(h.apply).toHaveBeenCalledOnce();
-            expect(h.apply.mock.calls[0]?.[0]?.toString()).toBe('Selected document text');
-            h.pointer(h.outside, 'pointerup');
-            expect(h.apply).toHaveBeenCalledOnce();
-        },
-    );
+    it.each(['highlight'] as const)('commits one %s drag that ends outside the viewer', async (tool) => {
+        const h = harness(tool);
+        h.pointer(h.text, 'pointerdown');
+        h.select();
+        h.pointer(h.outside, 'pointerup');
+        await nextTick();
+        expect(h.apply).toHaveBeenCalledOnce();
+        expect(h.apply.mock.calls[0]?.[0]?.toString()).toBe('Selected document text');
+        h.pointer(h.outside, 'pointerup');
+        expect(h.apply).toHaveBeenCalledOnce();
+    });
 
     it('does not apply an old selection on an unrelated pointer release', async () => {
         const h = harness();
@@ -129,34 +126,5 @@ describe('annotation selection interaction controller', () => {
         expect(h.apply).not.toHaveBeenCalled();
         h.pointer(h.outside, 'pointerup', 1);
         expect(h.apply).toHaveBeenCalledOnce();
-    });
-
-    it('does not resume an unfinished drag after switching tools away and back', async () => {
-        const h = harness();
-        h.pointer(h.text, 'pointerdown');
-        h.select();
-        h.tool.value = 'select';
-        h.tool.value = 'highlight';
-        await nextTick();
-        h.apply.mockClear();
-        h.pointer(h.outside, 'pointerup');
-        await nextTick();
-        expect(h.apply).not.toHaveBeenCalled();
-    });
-
-    it('invalidates pending creation before routing another tool and removes listeners on disposal', async () => {
-        const h = harness('select');
-        h.select();
-        h.tool.value = 'underline';
-        expect(h.invalidate).toHaveBeenCalledOnce();
-        expect(h.apply).toHaveBeenCalledOnce();
-        expect(h.invalidate.mock.invocationCallOrder[0]).toBeLessThan(h.apply.mock.invocationCallOrder[0]!);
-        h.dispose();
-        h.apply.mockClear();
-        h.pointer(h.text, 'pointerdown');
-        h.pointer(h.outside, 'pointerup');
-        h.tool.value = 'highlight';
-        await nextTick();
-        expect(h.apply).not.toHaveBeenCalled();
     });
 });

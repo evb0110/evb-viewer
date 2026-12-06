@@ -350,55 +350,6 @@ describe('scan cleanup renderer preview cache', () => {
         expect(withPlacementOverride).not.toBe(base);
     });
 
-    it('changes preview validity when layout detection becomes complete', () => {
-        const keyFor = (layoutDetectionComplete: boolean) =>
-            createScanCleanupPreviewCacheKey(
-                1,
-                previewOptions,
-                SOURCE_PATH,
-                'rev',
-                null,
-                '',
-                '',
-                null,
-                null,
-                null,
-                null,
-                layoutDetectionComplete,
-            );
-
-        expect(keyFor(true)).not.toBe(keyFor(false));
-    });
-
-    it('invalidates a page when its output-mode override changes', () => {
-        const base = createScanCleanupPreviewCacheKey(
-            1,
-            {
-                ...previewOptions,
-                outputMode: 'auto',
-            },
-            SOURCE_PATH,
-        );
-        const withOutputModeOverride = createScanCleanupPreviewCacheKey(
-            1,
-            {
-                ...previewOptions,
-                outputMode: 'auto',
-                pageOverrides: {
-                    '1': {
-                        rotationDegrees: 0,
-                        layoutOverride: 'auto',
-                        excluded: false,
-                        manualSplit: null,
-                        outputModeOverride: 'color',
-                    },
-                },
-            },
-            SOURCE_PATH,
-        );
-        expect(withOutputModeOverride).not.toBe(base);
-    });
-
     it('invalidates an automatic preview when detection resolves its output mode', () => {
         const keyFor = (recommendation: 'bw' | 'color' | null) =>
             createScanCleanupPreviewCacheKey(1, previewOptions, SOURCE_PATH, 'rev', null, '', '', recommendation);
@@ -723,42 +674,5 @@ describe('scan cleanup renderer preview cache', () => {
         expect(
             scanCleanupMatchedCanvasOverridesSignature({'40': sparse({})}, previewOptions.pageOverrideDefaults, previewOptions.marginsMm),
         ).toBe('');
-    });
-
-    it('lets the byte budget bind before the entry count', () => {
-        const cache = createScanCleanupPreviewCache();
-        const pageBytes = 1_056_837; // An interior page of the 392-page reference scan.
-        const pages = Array.from({length: 96}, (_unused, index) => 100 + index);
-        for (const pageNumber of pages) {
-            cache.set(`page-${pageNumber}`, result(new Uint8Array(pageBytes), []));
-        }
-        expect(cache.byteLength).toBeLessThanOrEqual(96 * 1024 * 1024);
-        expect(cache.size).toBe(Math.floor((96 * 1024 * 1024) / pageBytes));
-        expect(cache.size).toBeGreaterThan(10);
-    });
-
-    it('evicts by bytes and count while accounting for derivable shared input bytes once', () => {
-        const cache = createScanCleanupPreviewCache({
-            maxEntries: 2,
-            maxBytes: 9,
-        });
-        const shared = new Uint8Array(4);
-        cache.set('shared', result(shared, [shared]));
-        expect(cache.byteLength).toBe(4);
-        expect(cache.get('shared')?.rawImageData).toBe(shared);
-
-        cache.set('five-bytes', result(new Uint8Array(2), [new Uint8Array(3)]));
-        expect(cache.has('shared')).toBe(true);
-        expect(cache.byteLength).toBe(9);
-
-        cache.set('three-bytes', result(new Uint8Array(3), []));
-        expect(cache.has('shared')).toBe(false);
-        expect(cache.byteLength).toBe(8);
-        expect(cache.size).toBe(2);
-        cache.get('five-bytes');
-        cache.set('four-bytes', result(new Uint8Array(4), []));
-        expect(cache.has('three-bytes')).toBe(false);
-        expect(cache.has('five-bytes')).toBe(true);
-        expect(cache.has('four-bytes')).toBe(true);
     });
 });

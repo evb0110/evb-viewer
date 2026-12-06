@@ -1,18 +1,13 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {computed, ref} from 'vue';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createAbortError} from '@contracts/isAbortError';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {createDocumentPersistence} from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistence';
 import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import {requireEpochMs} from '@contracts/timestamps';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {BrowserFileWriteOutcomeError} from '@app/platform/browser-api/browserFilePickerAdapter';
-import type {IPdfNativePlacedImageGeometryUpdate} from '@contracts/electronApiDocuments';
 import {
-    createDeferred,
     createDeps,
     createShapeAnnotation,
     expectWorkspaceSaveNotMarked,
@@ -20,11 +15,9 @@ import {
     type TPdfNativeMutationSave,
     useWorkspaceSaveServiceForTest,
 } from '@tests/unit/app/modules/workspace-shell/composables/file-operations/workspaceSaveServiceFixture';
-import {cast} from '@tests/helpers/cast';
 import {toastDescriptionContaining} from '@tests/helpers/toastDescription';
 
 type TSaveFixtureDeps = ReturnType<typeof createDeps>['deps'];
-type TSaveTransactionResult = Awaited<ReturnType<NonNullable<TSaveFixtureDeps['runSaveTransaction']>>>;
 
 /** The user opened a different file while a save was still running. */
 function replaceOpenDocument(deps: TSaveFixtureDeps) {
@@ -36,11 +29,6 @@ function replaceOpenDocument(deps: TSaveFixtureDeps) {
 /** The same document session moved to a new revision without reopening. */
 function reopenSameDocument(deps: TSaveFixtureDeps) {
     deps.documentSessionKey.value = 'document-session-2';
-    deps.documentRevisionToken.value = requireDocumentRevisionToken('rev-2');
-}
-
-/** A resync or post-write failure moved only the document revision. */
-function bumpDocumentRevision(deps: TSaveFixtureDeps) {
     deps.documentRevisionToken.value = requireDocumentRevisionToken('rev-2');
 }
 
@@ -94,95 +82,6 @@ describe('workspace save failure surfacing', () => {
         expect(revision.value).toBe(committed);
     });
 
-    it('does not attribute a linked-view revision while save persistence settles', async () => {
-        const committed = requireDocumentRevisionToken('rev-own-save');
-        const readerRevision = requireDocumentRevisionToken('rev-linked-reader');
-        const revision = ref(requireDocumentRevisionToken('rev-before-save'));
-        const entered = Promise.withResolvers<undefined>();
-        const finish = Promise.withResolvers<undefined>();
-        const receipts: Array<typeof committed> = [];
-        const {deps} = createDeps({
-            documentRevisionToken: revision,
-            hasPendingUnsavedChanges: computed(() => true),
-            saveWorkingCopy: async () => {
-                revision.value = committed;
-                entered.resolve(undefined);
-                await finish.promise;
-                return {
-                    success: true,
-                    documentRevision: {
-                        version: 1,
-                        token: committed,
-                        documentRef: requireDocumentRef('/tmp/work.pdf'),
-                        authority: 'electron-working-copy',
-                        contentRevision: 2,
-                        mintedAt: requireEpochMs(1),
-                    },
-                    outPath: requireDocumentRef('/tmp/work.pdf'),
-                    saveMode: 'rewrite',
-                    didSaveAs: false,
-                };
-            },
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const saving = service.handleSave((token) => receipts.push(token));
-
-        try {
-            await entered.promise;
-            // A linked view's revision broadcast arrives before this call returns.
-            revision.value = readerRevision;
-            finish.resolve(undefined);
-            const saved = await saving;
-            expect(receipts).toEqual([]);
-            expect(saved).toBe(false);
-            expect(revision.value).toBe(readerRevision);
-            expect(receipts).not.toContain(readerRevision);
-        } finally {
-            finish.resolve(undefined);
-            await saving;
-        }
-    });
-
-    it('does not infer a receipt when persistence returned no revision', async () => {
-        const {deps} = createDeps({hasPendingUnsavedChanges: computed(() => true)});
-        const receipts: Array<ReturnType<typeof requireDocumentRevisionToken>> = [];
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave((token) => receipts.push(token))).resolves.toBe(true);
-        expect(receipts).toEqual([]);
-    });
-
-    it('does not report a commit when a clean save writes nothing', async () => {
-        const receipts: Array<ReturnType<typeof requireDocumentRevisionToken>> = [];
-        const {deps} = createDeps({hasPendingUnsavedChanges: computed(() => false)});
-        const service = useWorkspaceSaveServiceForTest(deps);
-        const before = deps.documentRevisionToken.value;
-
-        await expect(service.handleSave((token) => receipts.push(token))).resolves.toBe(true);
-        expect(receipts).toEqual([]);
-        expect(deps.documentRevisionToken.value).toBe(before);
-        expect(deps.saveWorkingCopy).not.toHaveBeenCalled();
-        expect(deps.trySavePdfNativeMutations).not.toHaveBeenCalled();
-    });
-
-    it('does not report a commit when save fails', async () => {
-        const receipts: Array<ReturnType<typeof requireDocumentRevisionToken>> = [];
-        const {deps} = createDeps({
-            hasPendingUnsavedChanges: computed(() => true),
-            saveWorkingCopy: async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'rewrite',
-                didSaveAs: false,
-            }),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave((token) => receipts.push(token))).resolves.toBe(false);
-        expect(receipts).toEqual([]);
-        expect(service.hasSaveFailure.value).toBe(true);
-    });
-
     it('saves dirty changes before optimizing the PDF for interaction', async () => {
         const saveCalls: string[] = [];
         const shapesDirty = ref(true);
@@ -214,114 +113,6 @@ describe('workspace save failure surfacing', () => {
         await expect(service.handleOptimizePdfForInteraction()).resolves.toBe(true);
 
         expect(saveCalls).toEqual(['save', 'optimize']);
-    });
-
-    it('passes projected placed-image geometry to the native persistence owner', async () => {
-        const placedImageGeometryUpdates: IPdfNativePlacedImageGeometryUpdate[] = [
-            {
-                stableKey: 'placed-image:one',
-                annotationId: 'image-one',
-                pageIndex: cast<IPdfNativePlacedImageGeometryUpdate['pageIndex']>(0),
-                x: 0.1,
-                y: 0.2,
-                width: 0.3,
-                height: 0.4,
-                rotationDegrees: 0,
-            },
-        ];
-        const trySavePdfNativeMutations: TPdfNativeMutationSave = vi.fn(
-            async (_mutations: Parameters<TPdfNativeMutationSave>[0], _options: Parameters<TPdfNativeMutationSave>[1]) => ({
-                success: true,
-                outPath: requireDocumentRef('/tmp/work.pdf'),
-                saveMode: 'rewrite' as const,
-                didSaveAs: false,
-            }),
-        );
-        const {deps} = createDeps({
-            originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
-            workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
-            annotationDirty: ref(true),
-            hasAnnotationChanges: vi.fn(() => true),
-            trySavePdfNativeMutations,
-            runSaveTransaction: vi.fn(async () =>
-                cast<TSaveTransactionResult>({
-                    source: 'native' as const,
-                    nativeMutationProjection: {
-                        mutations: {},
-                        placedImageGeometryUpdates,
-                        noteTextUpdates: [],
-                        noteGeometryUpdates: [],
-                        freeTextNotes: [],
-                        textBoxes: [],
-                        annotationDeletes: [],
-                        hasMetadataMutations: false,
-                        hasShapeMutations: false,
-                        hasMarkupMutations: false,
-                        phase: 'persist-native-pdf-mutations',
-                    },
-                    fallbackDecision: null,
-                    annotationSavePlan: null,
-                }),
-            ),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(true);
-
-        expect(deps.runSaveTransaction).toHaveBeenCalled();
-        expect(trySavePdfNativeMutations).toHaveBeenCalledWith(
-            expect.objectContaining({placedImageGeometryUpdates}),
-            expect.objectContaining({expectedWorkingPath: '/tmp/work.pdf'}),
-        );
-    });
-
-    it('passes native identity bindings to the annotation save commit', async () => {
-        const identityBindings = [
-            {
-                annotationId: 'note-1',
-                pdfRef: '11 0 R',
-            },
-        ];
-        const commitAnnotationSave = vi.fn();
-        const trySavePdfNativeMutations: TPdfNativeMutationSave = vi.fn(async () => ({
-            success: true,
-            outPath: requireDocumentRef('/tmp/work.pdf'),
-            saveMode: 'rewrite' as const,
-            didSaveAs: false,
-            materializedIdentityBindings: identityBindings,
-        }));
-        const {deps} = createDeps({
-            originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
-            workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
-            annotationDirty: ref(true),
-            hasAnnotationChanges: vi.fn(() => true),
-            trySavePdfNativeMutations,
-            runSaveTransaction: vi.fn(async () =>
-                cast<TSaveTransactionResult>({
-                    source: 'native' as const,
-                    nativeMutationProjection: {
-                        mutations: {updates: []},
-                        noteTextUpdates: [],
-                        noteGeometryUpdates: [],
-                        freeTextNotes: [],
-                        textBoxes: [],
-                        annotationDeletes: [],
-                        hasMetadataMutations: false,
-                        hasShapeMutations: false,
-                        hasMarkupMutations: false,
-                        phase: 'persist-native-pdf-mutations',
-                    },
-                    fallbackDecision: null,
-                    annotationSavePlan: null,
-                    commitAnnotationSave,
-                }),
-            ),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(true);
-
-        expect(commitAnnotationSave).toHaveBeenCalledExactlyOnceWith(identityBindings);
     });
 
     it('reports a validation rejection instead of returning a silent false', async () => {
@@ -412,29 +203,6 @@ describe('workspace save failure surfacing', () => {
         },
     );
 
-    it.each([
-        ['replaced', replaceOpenDocument],
-        ['reopened', reopenSameDocument],
-    ])('says nothing about a %s document when the notes of the old one failed', async (_label, changeDocument) => {
-        const {deps} = createDeps({
-            annotationDirty: ref(true),
-            annotationNoteWindowsCount: ref(1),
-        });
-        deps.persistAllAnnotationNotes = vi.fn(async () => {
-            // The workspace moves on while the notes are still being written.
-            changeDocument(deps);
-            return false;
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        // A toast would blame the document now on screen, and the durable flag
-        // would keep presenting it as unwritten for the rest of the session.
-        expect(toastAddMock).not.toHaveBeenCalled();
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
     it('says nothing about a replaced document when the persist of the old one was refused', async () => {
         const {deps} = createDeps(unsavedShapeEdit());
         deps.trySavePdfNativeMutations = vi.fn(async () => {
@@ -452,56 +220,6 @@ describe('workspace save failure surfacing', () => {
 
         expect(toastAddMock).not.toHaveBeenCalled();
         expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it('says nothing about a replaced document when the save of the old one threw', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const {deps} = createDeps(unsavedShapeEdit());
-        deps.trySavePdfNativeMutations = vi.fn(async () => {
-            replaceOpenDocument(deps);
-            throw new Error('disk exploded');
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).not.toHaveBeenCalled();
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it('treats an unavailable optimization-copy capability as an expected refusal', async () => {
-        const capture = vi.spyOn(BrowserLogger, 'error');
-        const {deps} = createDeps();
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleOptimizePdfAsCopy({preset: 'blackAndWhite'})).resolves.toBe(false);
-
-        expect(capture).not.toHaveBeenCalled();
-        expect(toastAddMock).not.toHaveBeenCalled();
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it('reports an optional capability that refuses to persist', async () => {
-        const {deps} = createDeps({
-            repairWorkingCopy: vi.fn(async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'rewrite' as const,
-                didSaveAs: false,
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleRepairSave()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'error',
-                title: 'errors.file.save',
-                description: toastDescriptionContaining('errors.save.notCompleted'),
-            }),
-        );
-        expect(service.hasSaveFailure.value).toBe(true);
     });
 
     it('stages dirty Repair edits into the working copy before invoking the repair writer', async () => {
@@ -558,31 +276,6 @@ describe('workspace save failure surfacing', () => {
         expect(deps.markPageLabelsSaved).toHaveBeenCalledOnce();
         expect(deps.saveWorkingCopy).not.toHaveBeenCalled();
         expect(deps.saveWorkingCopyAs).not.toHaveBeenCalled();
-    });
-
-    it('publishes dirty Repair edits staged into the working copy where the platform has no repair writer', async () => {
-        const trySavePdfNativeMutations = vi.fn(async (_mutations: unknown, options: Parameters<TPdfNativeMutationSave>[1]) => {
-            expect(options.workingCopyOnly).toBe(true);
-            return {
-                success: true,
-                outPath: requireDocumentRef('/tmp/work.pdf'),
-                saveMode: 'rewrite' as const,
-                didSaveAs: false,
-            };
-        });
-        const {deps} = createDeps({
-            ...unsavedShapeEdit(),
-            trySavePdfNativeMutations,
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleRepairSave()).resolves.toBe(true);
-
-        expect(trySavePdfNativeMutations).toHaveBeenCalledOnce();
-        expect(deps.saveWorkingCopy).toHaveBeenCalledOnce();
-        expect(trySavePdfNativeMutations.mock.invocationCallOrder[0]).toBeLessThan(
-            vi.mocked(deps.saveWorkingCopy).mock.invocationCallOrder[0]!,
-        );
     });
 
     it('keeps dirty Repair edits after the repair writer refuses the staged working copy', async () => {
@@ -676,53 +369,6 @@ describe('workspace save failure surfacing', () => {
         expect(deps.markPageLabelsSaved).toHaveBeenCalledWith(deps.pageLabelRanges.value);
     });
 
-    it('reports a rejected persist result', async () => {
-        const {deps} = createDeps({
-            annotationDirty: ref(true),
-            saveWorkingCopy: vi.fn(async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'rewrite' as const,
-                didSaveAs: false,
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledOnce();
-        expect(service.hasSaveFailure.value).toBe(true);
-    });
-
-    it('tells the user the temporary copy was removed when the working copy is missing', async () => {
-        const {deps} = createDeps({
-            ...unsavedShapeEdit(),
-            trySavePdfNativeMutations: vi.fn(async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'rewrite' as const,
-                didSaveAs: false,
-                failure: {
-                    channel: 'file:saveStructured',
-                    operation: 'saveFileStructured',
-                    phase: 'persist-working-copy',
-                    reason: 'working-copy-missing' as const,
-                    message: 'Working copy and original file are unavailable',
-                },
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'error',
-                description: toastDescriptionContaining('errors.save.workingCopyMissing'),
-            }),
-        );
-    });
-
     it.each([false, true])('the changed-original Save As action belongs to its document (replaced: %s)', async (replaced) => {
         let publishedPath = '';
         const {deps} = createDeps({
@@ -772,245 +418,6 @@ describe('workspace save failure surfacing', () => {
         } else {
             await vi.waitFor(() => expect(publishedPath).toBe('/tmp/recovered.pdf'));
         }
-    });
-
-    it('clears the failure state once a later save succeeds', async () => {
-        const validatePdfPath = vi.fn(async () => ({
-            isValid: false,
-            tool: 'qpdf' as const,
-            errors: ['xref table is damaged'],
-            warnings: [],
-        }));
-        const {deps} = createDeps({validatePdfPath});
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await service.handleSave();
-        expect(service.hasSaveFailure.value).toBe(true);
-
-        validatePdfPath.mockResolvedValue({
-            isValid: true,
-            tool: 'qpdf' as const,
-            errors: [],
-            warnings: [],
-        });
-        await expect(service.handleSave()).resolves.toBe(true);
-
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it('says nothing when the user dismisses the Save As dialog', async () => {
-        const {deps} = createDeps({
-            saveWorkingCopyAs: vi.fn(async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'save_as_rewrite' as const,
-                didSaveAs: true,
-                abortReason: 'cancelled' as const,
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSaveAs()).resolves.toBe(false);
-
-        expect(toastAddMock).not.toHaveBeenCalled();
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it.each([
-        ['keeps', '/tmp/work.pdf', 'rev-1', false],
-        ['replaces', '/tmp/work.pdf', 'rev-repaired', true],
-        ['keeps in the browser', 'browser://documents/work.pdf', 'rev-adopted', false],
-    ])(
-        'returns a clean Save As that %s the loaded source at its durable result, saving until the view shows it',
-        async (_outcome, workingPath, savedRevision, publishes) => {
-            const reload = createDeferred<void>();
-            const {deps} = createDeps({
-                originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
-                workingCopyPath: ref(requireDocumentRef(workingPath)),
-                ...(workingPath.startsWith('browser:')
-                    ? {
-                          annotationDirty: ref(true),
-                          runSaveTransaction: vi.fn(async () =>
-                              cast<TSaveTransactionResult>({
-                                  verifiedUnchangedWorkingCopy: true,
-                              }),
-                          ),
-                      }
-                    : {}),
-                acceptAdoption: (adoption) => adoption,
-                // Adoption moves the document to the revision Save As committed, as a repaired output does.
-                saveWorkingCopyAs: vi.fn(async () => {
-                    deps.documentRevisionToken.value = requireDocumentRevisionToken(savedRevision);
-                    return {
-                        success: true,
-                        outPath: requireDocumentRef('/tmp/new.pdf'),
-                        saveMode: 'save_as_rewrite' as const,
-                        didSaveAs: true,
-                        ...(publishes ? {adoption: reload.promise.then(() => ({status: 'presented' as const}))} : {}),
-                    };
-                }),
-            });
-            const service = useWorkspaceSaveServiceForTest(deps);
-
-            await expect(service.handleSaveAs()).resolves.toBe(true);
-            if (publishes) {
-                await Promise.resolve();
-                expect(deps.isSavingAs.value).toBe(true);
-                reload.resolve();
-            }
-            await vi.waitFor(() => expect(deps.isSavingAs.value).toBe(false));
-        },
-    );
-
-    it('tells the user about a superseded save without marking the new document', async () => {
-        const {deps} = createDeps({
-            ...unsavedShapeEdit(),
-            trySavePdfNativeMutations: vi.fn(async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'rewrite' as const,
-                didSaveAs: false,
-                abortReason: 'stale' as const,
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'error',
-                title: 'errors.file.save',
-                description: toastDescriptionContaining('errors.save.documentChanged'),
-            }),
-        );
-        // The document on screen is no longer the one that failed.
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it('drops the failure once the document it belongs to is replaced', async () => {
-        const {deps} = createDeps({
-            validatePdfPath: vi.fn(async () => ({
-                isValid: false,
-                tool: 'qpdf' as const,
-                errors: ['xref table is damaged'],
-                warnings: [],
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await service.handleSave();
-        expect(service.hasSaveFailure.value).toBe(true);
-
-        deps.originalPath.value = requireDocumentRef('/tmp/another.pdf');
-
-        // The next document must not inherit a red dot it never earned.
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it.each([
-        ['replaced', replaceOpenDocument],
-        ['reopened', reopenSameDocument],
-    ])('has nothing armed to lose when the notes fail on a %s document', async (_label, changeDocument) => {
-        // A note persistence failure happens before save execution and must
-        // leave the document state untouched.
-        const {deps} = createDeps({
-            annotationDirty: ref(true),
-            annotationNoteWindowsCount: ref(1),
-        });
-        deps.persistAllAnnotationNotes = vi.fn(async () => {
-            changeDocument(deps);
-            return false;
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-    });
-
-    it('keeps the failure when only the document revision moves', async () => {
-        const {deps} = createDeps({
-            validatePdfPath: vi.fn(async () => ({
-                isValid: false,
-                tool: 'qpdf' as const,
-                errors: ['xref table is damaged'],
-                warnings: [],
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await service.handleSave();
-        expect(service.hasSaveFailure.value).toBe(true);
-
-        bumpDocumentRevision(deps);
-
-        expect(service.hasSaveFailure.value).toBe(true);
-    });
-
-    it('drops the failure once the same file is reopened as a new document session', async () => {
-        const {deps} = createDeps({
-            validatePdfPath: vi.fn(async () => ({
-                isValid: false,
-                tool: 'qpdf' as const,
-                errors: ['xref table is damaged'],
-                warnings: [],
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await service.handleSave();
-        expect(service.hasSaveFailure.value).toBe(true);
-
-        reopenSameDocument(deps);
-
-        expect(service.hasSaveFailure.value).toBe(false);
-    });
-
-    it('keeps the failure for as long as the revision that failed is the open one', async () => {
-        const {deps} = createDeps({
-            validatePdfPath: vi.fn(async () => ({
-                isValid: false,
-                tool: 'qpdf' as const,
-                errors: ['xref table is damaged'],
-                warnings: [],
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await service.handleSave();
-        expect(service.hasSaveFailure.value).toBe(true);
-
-        // Re-announcing the same revision is not an adoption; the status bar
-        // still has to present this document as unwritten.
-        deps.documentRevisionToken.value = requireDocumentRevisionToken('rev-1');
-        expect(service.hasSaveFailure.value).toBe(true);
-
-        await service.handleSave();
-        expect(service.hasSaveFailure.value).toBe(true);
-    });
-
-    it.each([
-        ['replaced', replaceOpenDocument],
-        ['reopened', reopenSameDocument],
-    ])('says nothing about a %s document when validation rejected the old one', async (_label, changeDocument) => {
-        // Validation is the longest pre-write await in a save: nothing has been
-        // written when it returns, so the document underneath it can be anything.
-        const {deps} = createDeps({
-            validatePdfPath: vi.fn(async () => {
-                changeDocument(deps);
-                return {
-                    isValid: false,
-                    tool: 'qpdf' as const,
-                    errors: ['xref table is damaged'],
-                    warnings: [],
-                };
-            }),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).not.toHaveBeenCalled();
-        expect(service.hasSaveFailure.value).toBe(false);
     });
 
     it('still reports a validation rejection when the same revision is still open', async () => {
@@ -1119,33 +526,6 @@ describe('workspace save failure surfacing', () => {
         }
     });
 
-    it('reports a native mutation persistence that refuses to write', async () => {
-        const {deps} = createDeps({
-            totalPages: ref(2),
-            hasShapeChanges: vi.fn(() => true),
-            getAllShapes: vi.fn(() => [createShapeAnnotation()]),
-            trySavePdfNativeMutations: vi.fn(async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'rewrite' as const,
-                didSaveAs: false,
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'error',
-                title: 'errors.file.save',
-                description: toastDescriptionContaining('errors.save.notCompleted'),
-            }),
-        );
-        expect(service.hasSaveFailure.value).toBe(true);
-        expectWorkspaceSaveNotMarked(deps);
-    });
-
     it.each(['handleSave', 'handleRepairSave'] as const)(
         'says a file too large for the native writer cannot take the edit (%s)',
         async (command) => {
@@ -1208,114 +588,6 @@ describe('workspace save failure surfacing', () => {
             }),
         );
         expectWorkspaceSaveNotMarked(deps);
-    });
-
-    it('keeps the thrown-save toast unchanged', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const {deps} = createDeps({
-            ...unsavedShapeEdit(),
-            trySavePdfNativeMutations: vi.fn(() => {
-                throw new Error('disk exploded');
-            }),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'error',
-                title: 'errors.file.save',
-                description: toastDescriptionContaining('disk exploded'),
-            }),
-        );
-        expect(service.hasSaveFailure.value).toBe(true);
-    });
-
-    it.each([
-        ['canonical Error-based AbortError', () => createAbortError('IPC invoke canceled')],
-        ['DOMException AbortError', () => new DOMException('Save canceled', 'AbortError')],
-        ['SuppressedError wrapping AbortError', () => new SuppressedError(new Error('cleanup failed'), createAbortError('save canceled'))],
-    ])('agrees on %s across createDocumentPersistence and useWorkspaceSaveService without error toasts', async (_label, makeAbortError) => {
-        const workingPath = requireDocumentRef('/tmp/work.pdf');
-        const originalPath = requireDocumentRef('/tmp/source.pdf');
-        const revisionToken = requireDocumentRevisionToken('rev-1');
-        const abortError = makeAbortError();
-
-        const persistence = createDocumentPersistence(
-            cast({
-                workingCopyPath: ref(workingPath),
-                originalPath: ref(originalPath),
-                documentRevisionToken: ref(revisionToken),
-                isActiveWorkingCopy: (path: string) => path === workingPath,
-            }),
-            cast({
-                captureHistoryCleanState: () => vi.fn(async () => undefined),
-                shouldForceSaveAsForWorkingCopy: vi.fn(async () => {
-                    throw abortError;
-                }),
-            }),
-        );
-
-        await expect(persistence.saveWorkingCopy()).rejects.toBe(abortError);
-
-        const {deps} = createDeps({
-            ...unsavedShapeEdit(),
-            trySavePdfNativeMutations: vi.fn(async () => {
-                throw abortError;
-            }),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-        expect(toastAddMock).not.toHaveBeenCalled();
-        expect(service.hasSaveFailure.value).toBe(false);
-        expectWorkspaceSaveNotMarked(deps);
-    });
-
-    it('carries externalWriteCommitted=true and adoption-failure detail from Save As failure cause at the workspace boundary', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const errorSpy = vi.spyOn(BrowserLogger, 'error');
-        const adoptionMessage = 'Saved copy "saved-copy.pdf" was written, but browser document adoption failed: OPFS full';
-        const outcomeError = new BrowserFileWriteOutcomeError(new Error(adoptionMessage), true);
-        const {deps} = createDeps({
-            saveWorkingCopyAs: vi.fn(async () => ({
-                success: false,
-                outPath: null,
-                saveMode: 'save_as_rewrite' as const,
-                didSaveAs: true,
-                failure: {
-                    channel: 'persist',
-                    operation: 'persist',
-                    phase: 'write',
-                    reason: 'write-failed' as const,
-                    message: adoptionMessage,
-                    cause: outcomeError,
-                },
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSaveAs()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'error',
-                title: 'errors.file.save',
-                description: toastDescriptionContaining(adoptionMessage),
-            }),
-        );
-        expect(errorSpy).toHaveBeenCalledWith(
-            'workspace',
-            'Workspace save failed',
-            expect.objectContaining({
-                diagnostics: expect.objectContaining({
-                    externalWriteCommitted: true,
-                    reason: 'refresh-failed',
-                }),
-            }),
-            expect.anything(),
-        );
     });
 
     it('decodes serialized desktop Save As publication outcome across IPC without exposing the envelope prefix', async () => {

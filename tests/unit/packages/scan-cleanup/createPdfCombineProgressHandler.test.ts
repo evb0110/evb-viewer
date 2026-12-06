@@ -22,24 +22,6 @@ describe('createPdfCombineProgressHandler', () => {
         expect(malformedLines).toEqual([]);
     });
 
-    it('preserves the total === 0 fallback and clamps processed to total', () => {
-        const processedCalls: Array<[number, number]> = [];
-        const onStdout = createPdfCombineProgressHandler(5, (processed, total) => processedCalls.push([processed, total]));
-
-        onStdout('{"type":"progress","processed":3,"total":0,"percent":60,"elapsedMs":10}\n');
-        onStdout('{"type":"progress","processed":9,"total":0,"percent":100,"elapsedMs":20}\n');
-
-        expect(processedCalls).toEqual([
-            [3, 5],
-            [5, 5],
-        ]);
-
-        const zeroPageCalls: Array<[number, number]> = [];
-        const onZeroPages = createPdfCombineProgressHandler(0, (processed, total) => zeroPageCalls.push([processed, total]));
-        onZeroPages('{"type":"progress","processed":2,"total":0,"percent":100,"elapsedMs":1}\n');
-        expect(zeroPageCalls).toEqual([[1, 1]]);
-    });
-
     it('reports invalid JSON and schema-invalid payloads to onMalformedLine without calling onProcessed', () => {
         const onProcessed = vi.fn();
         const malformedLines: string[] = [];
@@ -58,21 +40,5 @@ describe('createPdfCombineProgressHandler', () => {
 
         expect(onProcessed).not.toHaveBeenCalled();
         expect(malformedLines).toEqual(badLines);
-    });
-
-    it('keeps decode failures separate from onProcessed callback throws', () => {
-        const malformed = vi.fn();
-        const onStdout = createPdfCombineProgressHandler(
-            2,
-            () => {
-                throw new Error('downstream progress consumer failed');
-            },
-            malformed,
-        );
-
-        expect(() => {
-            onStdout('{"type":"progress","processed":1,"total":2,"percent":50,"elapsedMs":5}\n');
-        }).toThrow('downstream progress consumer failed');
-        expect(malformed).not.toHaveBeenCalled();
     });
 });

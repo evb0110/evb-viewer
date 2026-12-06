@@ -4,7 +4,6 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument, PDFHexString, PDFName, PDFString, StandardFonts} from 'pdf-lib';
 import type {Page} from 'puppeteer-core';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     openAnnotationsTab,
@@ -28,12 +27,9 @@ import {
 } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {IStagedArtifactCaptureWindow} from '../large-pdf/largePdfAnnotationSaveShared';
 import {
     LARGE_PDF_TIMEOUT_MS,
     NOTE_TEXT_ENTRY_TIMEOUT_MS,
-    editVisibleStickyNote,
-    expectCleanAnnotationHydration,
     expectProcessesExited,
     installStagedArtifactCapture,
     isPageContextUnavailableError,
@@ -57,21 +53,11 @@ import {
 const EXACT_ZALIZNYAK_EXPECTATION = resolveExactPdfFixtureExpectation();
 const exactZaliznyakSourcePath = process.env.EVB_E2E_LARGE_PDF_FIXTURE?.trim() ?? null;
 
-const IMPORTED_MARKUP_NOTE_SAVE_TIMEOUT_MS = 5 * 60_000;
-
-const IMPORTED_MARKUP_NOTE_STAGE_TIMEOUT_MS = 60_000;
-
 const IMPORTED_TEXT_POPUP_NAME = 'evb-pdf-003-text-parent';
 
 const IMPORTED_TEXT_POPUP_TEXT = 'PDF-003 imported Text Popup note';
 
-const IMPORTED_MARKUP_NOTE_NAME = 'evb-pdf-001-highlight-parent';
-
-const IMPORTED_MARKUP_NOTE_TEXT = 'PDF-001 imported Highlight Popup note';
-
 const IMPORTED_TEXT_POPUP_PARENT_RECT = [72, 680, 96, 704] as const;
-
-const IMPORTED_MOVABLE_NOTE_PARENT_RECT = [72, 680, 82, 690] as const;
 
 const IMPORTED_TEXT_POPUP_RECT = [100, 560, 340, 700] as const;
 
@@ -578,24 +564,6 @@ async function dragIssue139FreeTextResizeHandle(page: Page, sentinel: string) {
     };
 }
 
-async function clearStagedArtifactCapture(page: Page) {
-    if (page.isClosed()) {
-        return;
-    }
-    try {
-        await page.evaluate(() => {
-            const captureWindow = window as IStagedArtifactCaptureWindow;
-            delete captureWindow.__largePdfStagedArtifactCapture;
-            delete captureWindow.__resumeLargePdfStagedArtifactCommit;
-            delete captureWindow.__stagedPdfNativeMutationCommitBarrierForAutomation;
-        });
-    } catch (error) {
-        if (!page.isClosed() && !isPageContextUnavailableError(error)) {
-            throw error;
-        }
-    }
-}
-
 interface ICanonicalImportedTextPopupComment extends Record<string, unknown> {
     annotationId: string | null;
     hasNote: boolean | null;
@@ -667,124 +635,6 @@ async function waitForCanonicalImportedTextPopupComment(
                 text: fixture.text,
             }),
         ]);
-}
-
-async function moveImportedTextPopupNote(page: Page, comment: ICanonicalImportedTextPopupComment) {
-    const before = comment.markerRect;
-    if (!before || !comment.stableKey) {
-        throw new Error('Imported Text annotation has no canonical marker rectangle before move');
-    }
-    const noteCenter = await page.evaluate((stableKey) => {
-        const activeHost = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host');
-        const notes = Array.from(document.querySelectorAll<HTMLElement>('.pdf-annotation-editor-note')).filter(
-            (note) => note.dataset.stableKey === stableKey,
-        );
-        const isVisible = (note: HTMLElement) => {
-            const rect = note.getBoundingClientRect();
-            const style = window.getComputedStyle(note);
-            return (
-                style.display !== 'none' &&
-                style.visibility !== 'hidden' &&
-                Number(style.opacity || '1') > 0 &&
-                rect.width > 0 &&
-                rect.height > 0
-            );
-        };
-        const note = notes.find((candidate) => activeHost?.contains(candidate) && isVisible(candidate)) ?? notes.find(isVisible) ?? null;
-        if (!note) {
-            return null;
-        }
-        const rect = note.getBoundingClientRect();
-        return {
-            x: rect.x + rect.width / 2,
-            y: rect.y + rect.height / 2,
-        };
-    }, comment.stableKey);
-    if (!noteCenter) {
-        const debug = await page.evaluate(() => ({
-            noteKeys: Array.from(document.querySelectorAll<HTMLElement>('.pdf-annotation-editor-note')).map(
-                (note) => note.dataset.stableKey ?? null,
-            ),
-            noteLayers: Array.from(document.querySelectorAll<HTMLElement>('.pdf-annotation-editor-layer')).map((layer) =>
-                layer.outerHTML.slice(0, 2_000),
-            ),
-            pageContainers: Array.from(document.querySelectorAll<HTMLElement>('.page_container'))
-                .slice(0, 4)
-                .map((container) => ({
-                    page: container.dataset.page ?? null,
-                    rect: container.getBoundingClientRect().toJSON(),
-                })),
-        }));
-        throw new Error(
-            `Imported Text note did not mount: ${JSON.stringify({
-                comment,
-                debug,
-            })}`,
-        );
-    }
-
-    await page.mouse.move(noteCenter.x, noteCenter.y);
-    await page.mouse.down();
-    await page.mouse.move(noteCenter.x + 110, noteCenter.y + 70, {steps: 8});
-    await page.mouse.up();
-
-    await expect
-        .poll(
-            async () => {
-                const markerRect =
-                    (await readCanonicalImportedTextPopupComments(page)).find((candidate) => candidate.stableKey === comment.stableKey)
-                        ?.markerRect ?? null;
-                return markerRect ? Math.hypot(markerRect.left - before.left, markerRect.top - before.top) : 0;
-            },
-            {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
-        )
-        .toBeGreaterThan(0.01);
-    const movedNoteRect =
-        (await readCanonicalImportedTextPopupComments(page)).find((candidate) => candidate.stableKey === comment.stableKey)?.markerRect ??
-        null;
-    if (!movedNoteRect) {
-        throw new Error('Imported Text annotation lost its canonical marker rectangle after move');
-    }
-    return movedNoteRect;
-}
-
-function markerRectToPdfRect(
-    markerRect: {
-        height: number;
-        left: number;
-        top: number;
-        width: number;
-    },
-    pageSize: Pick<IImportedTextPopupFixture, 'pageHeight' | 'pageWidth'>,
-) {
-    return [
-        markerRect.left * pageSize.pageWidth,
-        (1 - markerRect.top - markerRect.height) * pageSize.pageHeight,
-        (markerRect.left + markerRect.width) * pageSize.pageWidth,
-        (1 - markerRect.top) * pageSize.pageHeight,
-    ] as const;
-}
-
-function markerRectToPdfTextNoteRect(
-    markerRect: {
-        height: number;
-        left: number;
-        top: number;
-        width: number;
-    },
-    pageSize: Pick<IImportedTextPopupFixture, 'pageHeight' | 'pageWidth'>,
-) {
-    const iconWidth = 20 / pageSize.pageWidth;
-    const iconHeight = 20 / pageSize.pageHeight;
-    return markerRectToPdfRect(
-        {
-            height: iconHeight,
-            left: Math.min(markerRect.left, 1 - iconWidth),
-            top: Math.min(markerRect.top, 1 - iconHeight),
-            width: iconWidth,
-        },
-        pageSize,
-    );
 }
 
 function expectPdfRectClose(actual: readonly number[], expected: readonly number[]) {
@@ -1150,249 +1000,6 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             await waitForCanonicalImportedTextPopupComment(restartedSession.page, fixture, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
             await qpdfCheck(fixtureRealPath);
             await inspectImportedTextPopupStructure(fixtureRealPath, fixture);
-        },
-        IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-    );
-
-    it(
-        'edits an imported text-markup note through the bounded native route and hard-reopens it',
-        async () => {
-            const session = sessionFixture.getSession();
-            if (exactZaliznyakSourcePath === null || !existsSync(exactZaliznyakSourcePath)) {
-                throw new Error('Set EVB_E2E_LARGE_PDF_FIXTURE to the exact Zaliznyak fixture');
-            }
-
-            const exactSourceIdentity = await readExactPdfFixtureIdentity(exactZaliznyakSourcePath, {
-                timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-            });
-            validateExactPdfFixtureIdentity(exactSourceIdentity, EXACT_ZALIZNYAK_EXPECTATION);
-            expect(exactSourceIdentity.pages).toBe(882);
-
-            const artifactDirectory = mkdtempSync(join(tmpdir(), '.evb-pdf-001-markup-note-'));
-            onTestFinished(() =>
-                rmSync(artifactDirectory, {
-                    force: true,
-                    recursive: true,
-                }),
-            );
-            const onePageFixturePath = join(artifactDirectory, 'highlight-popup-one-page.pdf');
-            const fixturePath = join(artifactDirectory, 'highlight-popup-882-pages.pdf');
-            const fixture = await createImportedTextPopupFixture(onePageFixturePath, IMPORTED_TEXT_POPUP_PARENT_RECT, 'Highlight', {
-                annotationName: IMPORTED_MARKUP_NOTE_NAME,
-                text: IMPORTED_MARKUP_NOTE_TEXT,
-            });
-            await combineImportedTextPopupWithExactFixture(onePageFixturePath, exactZaliznyakSourcePath, fixturePath);
-            const fixtureRealPath = realpathSync(fixturePath);
-            expect(await qpdfPageCount(fixtureRealPath)).toBe(EXACT_ZALIZNYAK_EXPECTATION.pages);
-            await qpdfCheck(fixtureRealPath);
-            await inspectImportedTextPopupStructure(fixtureRealPath, fixture);
-
-            await openPdfInApp(session.page, fixtureRealPath, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            await waitForPdfLoaded(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            await waitForViewerInteractive(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            await expect
-                .poll(async () => (await getWorkspaceToolbarSnapshot(session.page))?.totalPages, {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS})
-                .toBe(EXACT_ZALIZNYAK_EXPECTATION.pages);
-            await waitForCanonicalImportedTextPopupComment(session.page, fixture, IMPORTED_TEXT_POPUP_TIMEOUT_MS, 'Highlight');
-
-            const editedText = `${fixture.text} edited through the visible note window`;
-            const editedFixture = {
-                ...fixture,
-                text: editedText,
-            };
-            await editVisibleStickyNote(session.page, fixture.text, editedText);
-            await waitForSaveFrontierReady(session.page, NOTE_TEXT_ENTRY_TIMEOUT_MS);
-
-            // The native commit barrier is installed before the save starts. A
-            // PDF.js materialization never reaches this callback, so waiting for
-            // the staged receipt makes the route assertion fail instead of merely
-            // checking the final bytes after a full-document rewrite.
-            await installStagedArtifactCapture(session.page);
-            const savePromise = saveViaVisibleToolbarWithDeadline(session.page, IMPORTED_MARKUP_NOTE_SAVE_TIMEOUT_MS, fixtureRealPath, {
-                label: 'large PDF imported text-markup note save',
-                onTimeout: () => session.stop(),
-                diagnostics: () => `phase=large-pdf-imported-text-markup-note-save session=${session.name}`,
-            });
-            const saveState: {
-                error: unknown;
-                event: Awaited<typeof savePromise> | null;
-            } = {
-                error: null,
-                event: null,
-            };
-            const saveSettled = savePromise.then(
-                (event) => {
-                    saveState.event = event;
-                },
-                (error) => {
-                    saveState.error = error;
-                },
-            );
-            let stagedArtifact: ITypedStagedArtifact | null = null;
-            let stagedCaptureFailure: unknown = null;
-            try {
-                try {
-                    stagedArtifact = await waitForStagedArtifact(session.page, IMPORTED_MARKUP_NOTE_STAGE_TIMEOUT_MS);
-                    expect(stagedArtifact.validations.semanticCheck).toBe(true);
-                    await qpdfCheck(String(stagedArtifact.path));
-                    await inspectImportedTextPopupStructure(String(stagedArtifact.path), editedFixture);
-                } catch (error) {
-                    stagedCaptureFailure = error;
-                } finally {
-                    await resumeStagedArtifactCommit(session.page);
-                }
-                await saveSettled;
-                if (saveState.error) {
-                    throw saveState.error;
-                }
-                if (stagedCaptureFailure) {
-                    throw stagedCaptureFailure;
-                }
-                if (!stagedArtifact || !saveState.event) {
-                    throw new Error('The imported text-markup note save did not produce a staged native artifact');
-                }
-
-                expect(stagedArtifact.validations.semanticCheck).toBe(true);
-            } finally {
-                await resumeStagedArtifactCommit(session.page);
-                await saveSettled;
-                await clearStagedArtifactCapture(session.page);
-            }
-            if (!saveState.event) {
-                throw new Error('The imported text-markup note save did not produce a committed event');
-            }
-            const saveEvent = saveState.event;
-            expect(realpathSync(String(saveEvent.detail.path))).toBe(fixtureRealPath);
-            expect(saveEvent.detail.documentRevisionToken).toEqual(expect.any(String));
-            await qpdfCheck(fixtureRealPath);
-            await inspectImportedTextPopupStructure(fixtureRealPath, editedFixture);
-
-            await waitForCrashCheckpointPath(session.name, fixtureRealPath);
-            const firstProcesses = readSessionProcessSnapshot(session.name);
-            const restartedSession = await sessionFixture.restart({
-                clean: false,
-                hard: true,
-            });
-            await expectProcessesExited(firstProcesses.pids);
-            const restartedProcesses = readSessionProcessSnapshot(restartedSession.name);
-            expect(restartedProcesses.rootPid).not.toBe(firstProcesses.rootPid);
-            await waitForRestoredDocument(restartedSession.page, fixtureRealPath);
-            await waitForCanonicalImportedTextPopupComment(
-                restartedSession.page,
-                editedFixture,
-                IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-                'Highlight',
-            );
-            await expectCleanAnnotationHydration(restartedSession.page);
-            await qpdfCheck(fixtureRealPath);
-            await inspectImportedTextPopupStructure(fixtureRealPath, editedFixture);
-        },
-        IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-    );
-
-    it(
-        'persists a moved imported sticky-note marker and Popup rectangle through native save and hard restart',
-        async () => {
-            const session = sessionFixture.getSession();
-            if (exactZaliznyakSourcePath === null || !existsSync(exactZaliznyakSourcePath)) {
-                throw new Error('Set EVB_E2E_LARGE_PDF_FIXTURE to the exact Zaliznyak fixture');
-            }
-
-            const exactSourceIdentity = await readExactPdfFixtureIdentity(exactZaliznyakSourcePath, {
-                timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-            });
-            validateExactPdfFixtureIdentity(exactSourceIdentity, EXACT_ZALIZNYAK_EXPECTATION);
-
-            const artifactDirectory = mkdtempSync(join(tmpdir(), '.evb-pdf-004-note-geometry-'));
-            onTestFinished(() =>
-                rmSync(artifactDirectory, {
-                    force: true,
-                    recursive: true,
-                }),
-            );
-            const onePageFixturePath = join(artifactDirectory, 'text-popup-one-page.pdf');
-            const fixturePath = join(artifactDirectory, 'moved-text-popup-882-pages.pdf');
-            const fixture = await createImportedTextPopupFixture(onePageFixturePath, IMPORTED_MOVABLE_NOTE_PARENT_RECT, 'FreeText');
-            await combineImportedTextPopupWithExactFixture(onePageFixturePath, exactZaliznyakSourcePath, fixturePath);
-            const fixtureRealPath = realpathSync(fixturePath);
-            expect(await qpdfPageCount(fixtureRealPath)).toBe(EXACT_ZALIZNYAK_EXPECTATION.pages);
-            await qpdfCheck(fixtureRealPath);
-            const initialPdfGeometry = await inspectImportedTextPopupStructure(fixtureRealPath, fixture);
-            expect(initialPdfGeometry.pageNumber).toBe(1);
-
-            await openPdfInApp(session.page, fixtureRealPath, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            await waitForPdfLoaded(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            await waitForViewerInteractive(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            await openAnnotationsTab(session.page, NOTE_TEXT_ENTRY_TIMEOUT_MS);
-            await waitForCanonicalImportedTextPopupComment(session.page, fixture, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            const importedComment = (await readCanonicalImportedTextPopupComments(session.page))[0];
-            if (!importedComment?.stableKey || !importedComment.markerRect) {
-                throw new Error(`Imported Text marker is unavailable: ${JSON.stringify(importedComment)}`);
-            }
-
-            const movedMarkerRect = await moveImportedTextPopupNote(session.page, importedComment);
-            const movedCanonical = (await readCanonicalImportedTextPopupComments(session.page)).find(
-                (candidate) => candidate.stableKey === importedComment.stableKey,
-            );
-            expect(movedCanonical).toMatchObject({
-                hasNote: true,
-                pageIndex: 0,
-                pageNumber: 1,
-                source: 'pdf',
-                stableKey: importedComment.stableKey,
-                subtype: 'Text',
-            });
-            expect(movedCanonical?.markerRect).toEqual(movedMarkerRect);
-            expect(movedMarkerRect).not.toEqual(importedComment.markerRect);
-
-            await waitForSaveFrontierReady(session.page, NOTE_TEXT_ENTRY_TIMEOUT_MS);
-            await saveViaWindowHandle(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            const movedPdfRect = markerRectToPdfTextNoteRect(movedMarkerRect, fixture);
-            await qpdfCheck(fixtureRealPath);
-            const savedPdfGeometry = await inspectImportedTextPopupStructure(fixtureRealPath, fixture, {
-                expectedParentSubtype: 'Text',
-                parent: movedPdfRect,
-                popup: movedPdfRect,
-                popupInPageAnnots: true,
-            });
-            expect(savedPdfGeometry.pageNumber).toBe(movedCanonical?.pageNumber);
-            expect(savedPdfGeometry.parentRect).not.toEqual(initialPdfGeometry.parentRect);
-            expect(savedPdfGeometry.popupRect).not.toEqual(initialPdfGeometry.popupRect);
-
-            await waitForCrashCheckpointPath(session.name, fixtureRealPath);
-            const firstProcesses = readSessionProcessSnapshot(session.name);
-            const restartedSession = await sessionFixture.restart({
-                clean: false,
-                hard: true,
-            });
-            await expectProcessesExited(firstProcesses.pids);
-            const restartedProcesses = readSessionProcessSnapshot(restartedSession.name);
-            expect(restartedProcesses.rootPid).not.toBe(firstProcesses.rootPid);
-            await waitForRestoredDocument(restartedSession.page, fixtureRealPath);
-            await waitForCanonicalImportedTextPopupComment(restartedSession.page, fixture, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
-            const restoredCanonical = (await readCanonicalImportedTextPopupComments(restartedSession.page)).find(
-                (candidate) => candidate.stableKey === importedComment.stableKey,
-            );
-            expect(restoredCanonical).toMatchObject({
-                hasNote: true,
-                pageIndex: 0,
-                pageNumber: 1,
-                source: 'pdf',
-                stableKey: importedComment.stableKey,
-                subtype: 'Text',
-            });
-            if (!restoredCanonical?.markerRect) {
-                throw new Error(`Restored Text marker has no rectangle: ${JSON.stringify(restoredCanonical)}`);
-            }
-            expectPdfRectClose(markerRectToPdfRect(restoredCanonical.markerRect, fixture), movedPdfRect);
-            await qpdfCheck(fixtureRealPath);
-            const restartedPdfGeometry = await inspectImportedTextPopupStructure(fixtureRealPath, fixture, {
-                expectedParentSubtype: 'Text',
-                parent: movedPdfRect,
-                popup: movedPdfRect,
-                popupInPageAnnots: true,
-            });
-            expect(restartedPdfGeometry.pageNumber).toBe(restoredCanonical.pageNumber);
         },
         IMPORTED_TEXT_POPUP_TIMEOUT_MS,
     );

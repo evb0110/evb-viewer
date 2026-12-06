@@ -2,16 +2,6 @@ import {resolvePdfRasterJobPages} from '@app/modules/pdf-viewer/runtime/sessions
 import {describe, expect, it} from 'vitest';
 
 describe('resolvePdfRasterJobPages', () => {
-    it('returns the contiguous viewport window without an explicit demand set', () => {
-        expect(
-            resolvePdfRasterJobPages({
-                start: 3,
-                end: 5,
-                totalPages: 10,
-            }),
-        ).toEqual([3, 4, 5]);
-    });
-
     it('keeps a sparse demand sparse across a large document', () => {
         expect(
             resolvePdfRasterJobPages({

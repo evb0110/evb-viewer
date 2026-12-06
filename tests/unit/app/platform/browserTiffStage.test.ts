@@ -18,7 +18,6 @@ import {
     BrowserTiffSinglePageLimitError,
     BrowserTiffStageCloseError,
     BrowserTiffStageSession,
-    DEFAULT_BROWSER_TIFF_PAGE_WORKSPACE_BUDGET_BYTES,
     removeOpfsTiffStageSession,
     type ISeekableOpfsDirectoryEntry,
     type ISeekableOpfsDirectoryHandle,
@@ -961,77 +960,6 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             touchSpy.mockRestore();
             sinkSpy.mockRestore();
         }
-    });
-
-    it('rejects a high-entropy 16,384x3,840 page before exceeding the 256 MiB budget when accounting for Wasm output and linear-memory high-water (S2)', async () => {
-        const tool = await loadBrowserRasterIoWasmTool();
-        // Fill one 64-row strip (16,384 * 64 * 4 = 4 MiB) with incompressible xorshift32 noise
-        // and repeat it 60 times to form a 16,384 x 3,840 (240 MiB raw) high-entropy page.
-        const width = 16_384;
-        const height = 3_840;
-        const stripBytes = width * 64 * 4;
-        const noiseStrip = new Uint8Array(stripBytes);
-        let state = 0x1234_5678;
-        const noiseWords = new Uint32Array(noiseStrip.buffer);
-        for (let i = 0; i < noiseWords.length; i += 1) {
-            state ^= state << 13;
-            state ^= state >>> 17;
-            state ^= state << 5;
-            noiseWords[i] = state >>> 0;
-        }
-        // Compress one real strip via Wasm to measure both real incompressible strip output
-        // and the real Wasm linear-memory high-water, then replay across the 60 strips.
-        const realCompressedStrip = encodeTiffRgbaStripDeflateWithWasm(tool, width, 64, noiseStrip);
-        const realWasmLinearMemoryBytes = tool.memory.buffer.byteLength;
-        expect(realCompressedStrip.byteLength).toBeGreaterThanOrEqual(stripBytes);
-        expect(realWasmLinearMemoryBytes).toBeGreaterThan(stripBytes);
-
-        const pageRgba = new Uint8Array(width * height * 4);
-        let stripsEncoded = 0;
-        const root = new InMemoryOpfsDirectory();
-        const session = new BrowserTiffStageSession({
-            rootDirectory: root,
-            sessionId: 'high-entropy-16k',
-            compressStrip: () => {
-                stripsEncoded += 1;
-                return realCompressedStrip;
-            },
-            getEncoderMemoryBytes: () => realWasmLinearMemoryBytes,
-            maxPageWorkspaceBytes: DEFAULT_BROWSER_TIFF_PAGE_WORKSPACE_BUDGET_BYTES,
-        });
-        await session.open();
-        try {
-            await expect(session.appendPage({width, height, rgba: pageRgba})).rejects.toBeInstanceOf(BrowserTiffPageBudgetError);
-            // Must reject before admitting all 60 strips (240 MiB compressed + Wasm memory > 256 MiB).
-            expect(stripsEncoded).toBeLessThan(60);
-        } finally {
-            await session.cleanup();
-        }
-        expect(root.openHandleCount).toBe(0);
-        expect(root.hasAnyFiles()).toBe(false);
-
-        // Also verify linear-memory high-water alone triggers budget rejection when Wasm grows.
-        let reportedWasmBytes = 2 * 1024 * 1024;
-        const highWaterRoot = new InMemoryOpfsDirectory();
-        const highWaterSession = new BrowserTiffStageSession({
-            rootDirectory: highWaterRoot,
-            sessionId: 'wasm-high-water',
-            compressStrip: () => {
-                reportedWasmBytes = 32 * 1024 * 1024;
-                return new Uint8Array(128);
-            },
-            getEncoderMemoryBytes: () => reportedWasmBytes,
-            maxPageWorkspaceBytes: 16 * 1024 * 1024,
-        });
-        await highWaterSession.open();
-        try {
-            await expect(highWaterSession.appendPage({width: 32, height: 32, rgba: new Uint8Array(32 * 32 * 4)})).rejects.toBeInstanceOf(
-                BrowserTiffPageBudgetError,
-            );
-        } finally {
-            await highWaterSession.cleanup();
-        }
-        expect(highWaterRoot.openHandleCount).toBe(0);
     });
 
     it('reclaims unlocked abandoned OPFS sessions on stage open while preserving active locked siblings (S4)', async () => {

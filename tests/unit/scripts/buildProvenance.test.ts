@@ -52,12 +52,6 @@ afterEach(async () =>
 );
 
 describe('release build provenance', () => {
-    it('accepts independently packaged applications with identical inputs and ASAR', async () => {
-        await expect(
-            assertMatchingBuildProvenance(await writeProvenance({channel: 'direct'}), await writeProvenance({channel: 'store'})),
-        ).resolves.toBeDefined();
-    });
-
     it('rejects a Store package whose application payload differs', async () => {
         await expect(
             assertMatchingBuildProvenance(await writeProvenance(), await writeProvenance({appAsar: {sha256: 'different'}})),

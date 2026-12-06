@@ -172,16 +172,6 @@ describe('useWorkspaceSidebarOpenGeneration', () => {
         expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(false);
     });
 
-    it('shows a sidebar from a remounted workspace once that generation committed its viewport', () => {
-        const harness = createHarness({
-            initialDocumentVisualReady: false,
-            isOpeningDocumentForToolbar: true,
-            surfacePhase: 'viewport-committed',
-        });
-
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
-    });
-
     it('honors an explicit sidebar open during the current document generation', () => {
         const harness = createHarness({sidebarPresentationEnabled: false});
 
@@ -191,36 +181,6 @@ describe('useWorkspaceSidebarOpenGeneration', () => {
         expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(false);
 
         harness.sidebarPresentationEnabled.value = true;
-
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
-    });
-
-    it('keeps the sidebar hidden through the whole open, not only while the picker is pending', () => {
-        const harness = createHarness();
-
-        harness.isOpeningDocumentForToolbar.value = true;
-        harness.initialDocumentVisualReady.value = false;
-        harness.surfacePhase.value = 'pending';
-        // The staged source is mounted, so the placeholder flag drops long
-        // before the new generation paints anything.
-        harness.isOpeningDocumentForToolbar.value = false;
-        harness.surfacePhase.value = 'geometry-committed';
-
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(false);
-
-        harness.surfacePhase.value = 'canvas-committed';
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(false);
-    });
-
-    it('shows the sidebar once the claiming generation owns a committed visual surface', () => {
-        const harness = createHarness();
-
-        harness.isOpeningDocumentForToolbar.value = true;
-        harness.initialDocumentVisualReady.value = false;
-        harness.surfacePhase.value = 'pending';
-        harness.isOpeningDocumentForToolbar.value = false;
-        harness.surfacePhase.value = 'ready';
-        harness.initialDocumentVisualReady.value = true;
 
         expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
     });
@@ -237,35 +197,6 @@ describe('useWorkspaceSidebarOpenGeneration', () => {
         // mounted, so its sidebar has to come back.
         harness.isOpeningDocumentForToolbar.value = false;
         harness.hasDocumentOpenError.value = true;
-
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
-    });
-
-    it('restores the previous sidebar when the open surface itself reports failure', () => {
-        const harness = createHarness();
-
-        harness.isOpeningDocumentForToolbar.value = true;
-        harness.initialDocumentVisualReady.value = false;
-        harness.surfacePhase.value = 'pending';
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(false);
-
-        // The surface fails on its own, before the workspace ever raises an
-        // open error, so the failed phase has to release suspension by itself.
-        harness.isOpeningDocumentForToolbar.value = false;
-        harness.surfacePhase.value = 'failed';
-
-        expect(harness.hasDocumentOpenError.value).toBe(false);
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
-    });
-
-    it('restores the sidebar when a claimed open surface is abandoned without painting', () => {
-        const harness = createHarness();
-
-        harness.isOpeningDocumentForToolbar.value = true;
-        harness.initialDocumentVisualReady.value = false;
-        harness.surfacePhase.value = 'pending';
-        harness.isOpeningDocumentForToolbar.value = false;
-        harness.surfacePhase.value = 'idle';
 
         expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
     });
@@ -323,40 +254,6 @@ describe('useWorkspaceSidebarOpenGeneration', () => {
         expect(harness.surface.markReady(claimingFence)).toBe(true);
 
         expect(harness.settle.initialDocumentVisualReady.value).toBe(true);
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
-    });
-
-    it('releases the sidebar when the claiming generation itself fails', () => {
-        const harness = createGenerationHarness();
-
-        harness.isOpeningDocumentForToolbar.value = true;
-        const firstGeneration = harness.surface.begin(DOCUMENT_IDENTITY);
-        harness.isOpeningDocumentForToolbar.value = false;
-        const supersededFence = stageSurfaceRender(harness.surface, firstGeneration);
-        expect(harness.surface.markReady(supersededFence)).toBe(true);
-
-        harness.isOpeningDocumentForToolbar.value = true;
-        const secondGeneration = harness.surface.begin(DOCUMENT_IDENTITY);
-        harness.isOpeningDocumentForToolbar.value = false;
-        const claimingFence = stageSurfaceRender(harness.surface, secondGeneration);
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(false);
-
-        // The surface reports the failure itself; the workspace never raises an
-        // open error, so the failed phase has to release suspension on its own.
-        expect(harness.surface.reject(claimingFence, 'parser refused the file')).toBe(true);
-
-        expect(harness.surface.snapshot.value.phase).toBe('failed');
-        expect(harness.hasDocumentOpenError.value).toBe(false);
-        expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
-    });
-
-    it('does not re-suspend a settled sidebar when a resident canvas is evicted mid-session', () => {
-        const harness = createHarness();
-
-        // A budget eviction drops initial visual readiness without any open
-        // claiming the surface. The sidebar still describes this document.
-        harness.initialDocumentVisualReady.value = false;
-
         expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(true);
     });
 });

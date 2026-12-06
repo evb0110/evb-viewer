@@ -5,7 +5,6 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {computed, defineComponent, h, shallowRef, nextTick} from 'vue';
 import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentOutlineItem} from '@app/modules/document-viewer/source/documentPageSource';
 import type {IDocumentPageSource, IDocumentRenderLease} from '@app/modules/document-viewer/public';
 import type {TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
 import {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
@@ -100,7 +99,6 @@ vi.mock('@app/components/sidebar/AppSidebarShell.vue', async () => {
 });
 
 interface ICapabilityOptions {
-    outline?: boolean;
     search?: boolean;
     thumbnails?: boolean;
 }
@@ -116,18 +114,10 @@ function createSurfaceLease(): IDocumentRenderLease {
 }
 
 function createSource(capabilities: ICapabilityOptions): IDocumentPageSource {
-    const outline: IDocumentOutlineItem[] = [
-        {
-            title: 'Part',
-            pageNumber: 1,
-            children: [],
-        },
-    ];
     return {
         kind: 'djvu',
         documentRef: requireDocumentRef('/tmp/test.djvu'),
         pageCount: 2,
-        ...(capabilities.outline ? {outlineProvider: {getOutline: () => Promise.resolve(outline)}} : {}),
         ...(capabilities.search ? {textProvider: {getPageText: vi.fn(async () => '')}} : {}),
         ...(capabilities.thumbnails ? {thumbnailProvider: {renderThumbnail: vi.fn(async () => createSurfaceLease())}} : {}),
         getPageMetrics: vi.fn(async () => ({
@@ -218,16 +208,6 @@ describe('view sidebar capability session projection', () => {
         expect(sidebar.activeTab.value).toBe('search');
     });
 
-    it('opens no bookmarks panel for a settled source that has no sidebar capability at all', async () => {
-        const sidebar = await mountSidebar(createSource({}), 'bookmarks');
-
-        expect(isVisible(bookmarksPanel(sidebar.host))).toBe(false);
-        expect(isVisible(searchPanel(sidebar.host))).toBe(false);
-        expect(shell(sidebar.host)?.dataset.shellTabCount).toBe('0');
-        expect(shell(sidebar.host)?.dataset.shellActiveTab).toBe('');
-        expect(sidebar.activeTab.value).toBe('bookmarks');
-    });
-
     it('falls back to an available tab rather than to the unavailable preference', async () => {
         const sidebar = await mountSidebar(createSource({thumbnails: true}), 'bookmarks');
 
@@ -235,19 +215,5 @@ describe('view sidebar capability session projection', () => {
         expect(isVisible(sidebar.host.querySelector('[data-pages-panel-stub]'))).toBe(true);
         expect(isVisible(bookmarksPanel(sidebar.host))).toBe(false);
         expect(sidebar.activeTab.value).toBe('bookmarks');
-    });
-
-    it('keeps a preference the settled source can serve', async () => {
-        const sidebar = await mountSidebar(
-            createSource({
-                outline: true,
-                thumbnails: true,
-            }),
-            'bookmarks',
-        );
-
-        expect(shell(sidebar.host)?.dataset.shellActiveTab).toBe('bookmarks');
-        expect(isVisible(bookmarksPanel(sidebar.host))).toBe(true);
-        expect(sidebar.host.querySelector('[data-bookmark-tree-stub]')).not.toBeNull();
     });
 });

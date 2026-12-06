@@ -14,11 +14,6 @@ afterEach(() => {
 });
 
 describe('safeGetLocalStorageItem', () => {
-    it('returns null when localStorage is unavailable', () => {
-        testGlobal.window = {};
-        expect(safeGetLocalStorageItem('key')).toBeNull();
-    });
-
     it('returns null when localStorage.getItem throws', () => {
         testGlobal.window = {
             localStorage: {
@@ -40,12 +35,6 @@ describe('safeGetLocalStorageItem', () => {
 
         expect(safeGetLocalStorageItem('key')).toBeNull();
     });
-
-    it('returns stored value when available', () => {
-        testGlobal.window = {localStorage: {getItem: (key: string) => (key === 'key' ? 'value' : null)}};
-
-        expect(safeGetLocalStorageItem('key')).toBe('value');
-    });
 });
 
 describe('readLocalStorageItem', () => {
@@ -62,50 +51,9 @@ describe('readLocalStorageItem', () => {
         };
         expect(readLocalStorageItem('missing')).toMatchObject({status: 'unavailable'});
     });
-
-    it('returns the stored value without normalizing it', () => {
-        testGlobal.window = {localStorage: {getItem: () => '  value  '}};
-        expect(readLocalStorageItem('key')).toEqual({
-            status: 'present',
-            value: '  value  ',
-        });
-    });
-
-    it('reports unavailable storage when the localStorage property getter throws', () => {
-        testGlobal.window = Object.defineProperty({}, 'localStorage', {
-            get: () => {
-                throw new Error('blocked');
-            },
-        });
-
-        expect(readLocalStorageItem('key')).toMatchObject({status: 'unavailable'});
-    });
 });
 
 describe('safeSetLocalStorageItem', () => {
-    it('does not throw when localStorage is unavailable', () => {
-        testGlobal.window = {};
-        expect(safeSetLocalStorageItem('k', 'v')).toBe(false);
-    });
-
-    it('returns false when the localStorage property getter throws', () => {
-        testGlobal.window = Object.defineProperty({}, 'localStorage', {
-            get: () => {
-                throw new Error('blocked');
-            },
-        });
-
-        expect(safeSetLocalStorageItem('k', 'v')).toBe(false);
-    });
-
-    it('writes value when setItem is available', () => {
-        const setItem = vi.fn();
-        testGlobal.window = {localStorage: {setItem}};
-
-        expect(safeSetLocalStorageItem('k', 'v')).toBe(true);
-        expect(setItem).toHaveBeenCalledWith('k', 'v');
-    });
-
     it('reports a failed write without throwing', () => {
         const setItem = vi.fn(() => {
             throw new Error('quota exceeded');

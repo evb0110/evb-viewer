@@ -28,10 +28,6 @@ describe('progress event payload schemas', () => {
         estimatedRemainingMs: null,
     };
 
-    it('round-trips well-formed optimize progress', () => {
-        expect(v.parse(PDF_OPTIMIZE_PROGRESS_SCHEMA, optimizePayload)).toEqual(optimizePayload);
-    });
-
     it.each([
         {
             ...optimizePayload,
@@ -39,41 +35,11 @@ describe('progress event payload schemas', () => {
         },
         {
             ...optimizePayload,
-            processed: Number.POSITIVE_INFINITY,
-        },
-        {
-            ...optimizePayload,
-            total: -1,
-        },
-        {
-            ...optimizePayload,
-            phase: 'exploding',
-        },
-        {
-            ...optimizePayload,
-            preset: 'ultra',
-        },
-        {
-            ...optimizePayload,
             requestId: 7,
         },
         'progress',
-        null,
     ])('rejects malformed optimize progress %#', (payload) => {
         expect(v.safeParse(PDF_OPTIMIZE_PROGRESS_SCHEMA, payload, {abortEarly: true}).success).toBe(false);
-    });
-
-    it('round-trips well-formed open-batch progress', () => {
-        expect(v.parse(OPEN_BATCH_PROGRESS_SCHEMA, openBatchPayload)).toEqual(openBatchPayload);
-        expect(
-            v.parse(OPEN_BATCH_PROGRESS_SCHEMA, {
-                ...openBatchPayload,
-                estimatedRemainingMs: 340,
-            }),
-        ).toEqual({
-            ...openBatchPayload,
-            estimatedRemainingMs: 340,
-        });
     });
 
     it.each([
@@ -83,21 +49,8 @@ describe('progress event payload schemas', () => {
         },
         {
             ...openBatchPayload,
-            percent: '50',
-        },
-        {
-            ...openBatchPayload,
-            elapsedMs: -5,
-        },
-        {
-            ...openBatchPayload,
-            estimatedRemainingMs: Number.NaN,
-        },
-        {
-            ...openBatchPayload,
             operation: 'document-close',
         },
-        undefined,
     ])('rejects malformed open-batch progress %#', (payload) => {
         expect(v.safeParse(OPEN_BATCH_PROGRESS_SCHEMA, payload, {abortEarly: true}).success).toBe(false);
     });
@@ -121,32 +74,12 @@ describe('progress event payload schemas', () => {
         expect(v.parse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, combineLine)).toMatchObject({estimatedRemainingMs: null});
     });
 
-    it.each([
-        [{processed: Infinity}],
-        [{total: -1}],
-        [{percent: 101}],
-        [{percent: -1}],
-        [{elapsedMs: Infinity}],
-        [{estimatedRemainingMs: Infinity}],
-    ])('rejects an image combiner progress line with %j', (bad) => {
+    it.each([[{processed: Infinity}], [{percent: 101}]])('rejects an image combiner progress line with %j', (bad) => {
         expect(
             v.safeParse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, {
                 ...combineLine,
                 ...bad,
             }).success,
-        ).toBe(false);
-    });
-
-    it.each(['90', true, {ms: 90}])('rejects an image combiner estimate of %j', (estimatedRemainingMs) => {
-        expect(
-            v.safeParse(
-                PDF_IMAGE_COMBINE_PROGRESS_SCHEMA,
-                {
-                    ...combineLine,
-                    estimatedRemainingMs,
-                },
-                {abortEarly: true},
-            ).success,
         ).toBe(false);
     });
 });

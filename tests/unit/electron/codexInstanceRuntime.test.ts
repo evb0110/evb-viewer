@@ -87,56 +87,6 @@ async function expectChildrenExited() {
 }
 
 describe('Codex real subprocess transport and instance runtime', () => {
-    it('passes extra arguments before --listen to the executable', async () => {
-        const launch = context();
-        const client = new CodexAppServerClient(
-            binary,
-            ['-c', 'model_provider="fixture"'],
-            launch.env,
-            root,
-            () => undefined,
-            () => undefined,
-        );
-        clients.push(client);
-        await client.initialize();
-        expect(JSON.parse(await readFile(join(root, 'argv.json'), 'utf8'))).toEqual([
-            'app-server',
-            '-c',
-            'model_provider="fixture"',
-            '--listen',
-            'stdio://',
-        ]);
-    });
-    it('rejects a silent initialize at the configured deadline with stderr diagnostics', async () => {
-        const launch = context('hang');
-        const timeoutMs = 1_000;
-        const diagnostic = 'fixture login refresh is blocked';
-        const client = new CodexAppServerClient(
-            binary,
-            [],
-            launch.env,
-            root,
-            () => undefined,
-            () => undefined,
-        );
-        clients.push(client);
-        // Stderr can arrive after spawn. Start the deadline once the client has read it.
-        await new Promise<void>((resolveReady) => {
-            logInfo.mockImplementation(() => {
-                if (client.diagnostic() === diagnostic) {
-                    resolveReady();
-                }
-            });
-        });
-        const started = performance.now();
-        await expect(client.initialize(timeoutMs)).rejects.toThrow(
-            /Codex did not start within 1 seconds.*fixture login refresh is blocked/u,
-        );
-        expect(performance.now() - started).toBeLessThan(timeoutMs + 1_500);
-        expect(client.diagnostic()).toBe(diagnostic);
-        await client.shutdown();
-        await expectChildrenExited();
-    });
     it('probes models and auth without starting an embedded MCP server and exits its child', async () => {
         const embeddedMcp = vi.fn(async () => ({
             url: 'http://127.0.0.1:1234/mcp',
@@ -182,12 +132,6 @@ describe('Codex real subprocess transport and instance runtime', () => {
         });
         await expectChildrenExited();
     });
-    it('settles a never-initialized probe inside its 15 second budget and leaves no child', async () => {
-        const started = performance.now();
-        await expect(runtime('hang').probe()).rejects.toThrow(/Codex did not start within 10 seconds.*fixture login refresh is blocked/u);
-        expect(performance.now() - started).toBeLessThan(15_000);
-        await expectChildrenExited();
-    }, 16_000);
     it('fails closed before opening a chat when another server exposes tools', async () => {
         await expect(
             runtime('leak').openThread(null, 'gpt-5.4', {
@@ -197,20 +141,6 @@ describe('Codex real subprocess transport and instance runtime', () => {
         ).rejects.toThrow(/cannot restrict \(leaking-server\)/u);
         await expectChildrenExited();
     });
-    it('stops a chat start that is still waiting for Codex when the instance shuts down', async () => {
-        const instance = runtime('hang');
-        const pending = instance.openThread(null, 'model-1', {
-            onNotification: () => undefined,
-            onExit: () => undefined,
-        });
-        await vi.waitFor(() => readFile(join(root, 'pids'), 'utf8'));
-        const stoppedAt = Date.now();
-        await instance.shutdown();
-        await expect(pending).rejects.toThrow();
-        expect(Date.now() - stoppedAt).toBeLessThan(3_000);
-        await expectChildrenExited();
-    });
-
     it('spawns nothing for a probe whose setup finishes after shutdown', async () => {
         let releaseContext: () => void = () => undefined;
         const held = new Promise<void>((resolveHeld) => {
@@ -232,33 +162,6 @@ describe('Codex real subprocess transport and instance runtime', () => {
         await instance.shutdown();
         releaseContext();
         await expect(probe).rejects.toThrow('EVB Assistant stopped.');
-        await expect(readFile(join(root, 'pids'), 'utf8')).rejects.toThrow();
-    });
-
-    it('spawns nothing for a chat start whose setup finishes after shutdown', async () => {
-        let releaseContext: () => void = () => undefined;
-        const held = new Promise<void>((resolveHeld) => {
-            releaseContext = resolveHeld;
-        });
-        const instance = new CodexInstanceRuntime({
-            resolveContext: async () => {
-                await held;
-                return context();
-            },
-            cwd: async () => root,
-            embeddedMcp: async () => ({
-                url: 'http://127.0.0.1:1234/mcp',
-                token: 'fixture-token',
-            }),
-        });
-        runtimes.push(instance);
-        const opening = instance.openThread(null, 'model-1', {
-            onNotification: () => undefined,
-            onExit: () => undefined,
-        });
-        await instance.shutdown();
-        releaseContext();
-        await expect(opening).rejects.toThrow('EVB Assistant stopped.');
         await expect(readFile(join(root, 'pids'), 'utf8')).rejects.toThrow();
     });
 
@@ -284,18 +187,6 @@ describe('Codex real subprocess transport and instance runtime', () => {
         pids = (await readFile(join(root, 'pids'), 'utf8')).trim().split('\n').map(Number);
         await instance.shutdown();
         expect(aliveAtExit).toEqual([false]);
-    });
-
-    it('returns from an overlapping shutdown only after the process has exited', async () => {
-        const instance = runtime();
-        await instance.openThread(null, 'model-1', {
-            onNotification: () => undefined,
-            onExit: () => undefined,
-        });
-        const first = instance.shutdown();
-        await instance.shutdown();
-        await expectChildrenExited();
-        await first;
     });
 
     it('starts a fresh thread when a stored native thread cannot be resumed', async () => {

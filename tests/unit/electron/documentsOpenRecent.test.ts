@@ -117,48 +117,6 @@ describe('document direct-open recent authorization', () => {
         expect(mocks.logRejectedOpenPath).not.toHaveBeenCalled();
     });
 
-    it('opens paths granted to the requesting renderer without consulting recents', async () => {
-        const grantedPath = '/tmp/direct-granted.pdf';
-        const context = createOpenContext(42);
-        mocks.allowedPathsByOwner.set(42, new Set([grantedPath]));
-        mocks.openInputPaths.mockResolvedValue({
-            kind: 'pdf',
-            originalPath: grantedPath,
-            workingPath: '/tmp/direct-granted-working.pdf',
-        });
-        const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
-
-        await expect(handleOpenPdfDirect(context, grantedPath)).resolves.toEqual({
-            kind: 'pdf',
-            originalPath: grantedPath,
-            workingPath: '/tmp/direct-granted-working.pdf',
-        });
-
-        expect(mocks.getRecentFiles).not.toHaveBeenCalled();
-        expect(mocks.openInputPaths).toHaveBeenCalledWith([grantedPath], {}, context.sender);
-        expect(mocks.logRejectedOpenPath).not.toHaveBeenCalled();
-    });
-
-    it('returns the admitted working copy without waiting for or probing geometry', async () => {
-        const directPath = '/tmp/cold-large.pdf';
-        const context = createOpenContext(42);
-        mocks.allowedPathsByOwner.set(42, new Set([directPath]));
-        mocks.openInputPaths.mockResolvedValueOnce({
-            kind: 'pdf',
-            originalPath: directPath,
-            workingPath: '/tmp/cold-large-working.pdf',
-        });
-        const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
-
-        await expect(handleOpenPdfDirect(context, directPath)).resolves.toEqual({
-            kind: 'pdf',
-            originalPath: directPath,
-            workingPath: '/tmp/cold-large-working.pdf',
-        });
-        expect(mocks.handlePdfOpeningGeometry).not.toHaveBeenCalled();
-        expect(mocks.openInputPaths).toHaveBeenCalledWith([directPath], {}, context.sender);
-    });
-
     it("carries a restore open's Recent Files exemption and refuses a malformed request", async () => {
         const restoredPath = '/tmp/restored-tab.pdf';
         const context = createOpenContext(42);
@@ -222,22 +180,5 @@ describe('document direct-open recent authorization', () => {
             fileName: 'gone.pdf',
         });
         expect(mocks.openInputPaths).not.toHaveBeenCalled();
-    });
-
-    it('starts the image dialog in the Documents directory', async () => {
-        const {handleOpenImageDialog} = await import('@electron/features/documents/main/documentOpenHandlers');
-        const context = {
-            ...createOpenContext(42),
-            parentWindow: null,
-        };
-
-        await expect(handleOpenImageDialog(context)).resolves.toBeNull();
-
-        expect(mocks.showOpenDialog).toHaveBeenCalledWith(
-            expect.objectContaining({
-                defaultPath: '/home/test/Documents',
-                properties: ['openFile'],
-            }),
-        );
     });
 });

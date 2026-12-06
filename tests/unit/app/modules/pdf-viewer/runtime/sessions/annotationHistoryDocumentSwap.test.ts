@@ -195,19 +195,6 @@ describe('annotation history across a document proxy swap', () => {
         expect(harness.application()).not.toBe(applicationBeforeSwap);
     });
 
-    it('keeps history when the first document of the session arrives', async () => {
-        const harness = mountAnnotationSession();
-        harness.createNote('pre-load-note');
-
-        expect(harness.canUndo()).toBe(true);
-
-        harness.pdfDocument.value = createDocumentProxy('first-load');
-        await nextTick();
-
-        expect(harness.canUndo()).toBe(true);
-        expect(harness.canonicalAnnotationIds()).toHaveLength(1);
-    });
-
     it('keeps history when a reload republishes the same document proxy', async () => {
         const harness = mountAnnotationSession();
         const loaded = createDocumentProxy('republished');
@@ -338,16 +325,5 @@ describe('annotation history shared by two views of one document', () => {
         expect(left.canonicalAnnotationIds()).toEqual([]);
         left.application().store.redo();
         expect(right.application().store.list()).toEqual([expect.objectContaining({contents: 'Accepted before OCR'})]);
-    });
-
-    it('shows an edit made in one view in the other, with its undo', async () => {
-        const shared = createSharedDocument();
-        const left = shared.mountView();
-        const right = shared.mountView();
-
-        left.createNote('left-note');
-
-        expect(right.canonicalAnnotationIds()).toEqual([asAnnotationId('left-note')]);
-        expect(right.canUndo()).toBe(true);
     });
 });

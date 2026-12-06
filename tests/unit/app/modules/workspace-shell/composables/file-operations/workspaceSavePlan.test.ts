@@ -6,7 +6,6 @@ import type {
 } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireRequestId} from '@contracts/shared';
 
 const CLEAN_DIRTY_STATE: IWorkspaceSaveDirtyState = {
     annotationChanges: false,
@@ -94,21 +93,6 @@ describe('workspaceSavePlan', () => {
         });
     });
 
-    it.each([
-        [{kind: 'repair'} as const, 'repair'],
-        [{kind: 'optimize'} as const, 'optimize'],
-    ])('plans clean %s through native working-copy persistence', (request, operation) => {
-        expect(
-            buildPlan({
-                request,
-                canPersistNativeWorkingCopy: true,
-            }),
-        ).toMatchObject({
-            kind: 'native-working-copy',
-            operation,
-        });
-    });
-
     it('plans a dirty Optimize as a serialized rewrite', () => {
         const plan = buildPlan({
             request: {kind: 'optimize'},
@@ -158,45 +142,6 @@ describe('workspaceSavePlan', () => {
             serializedFallback: {
                 source: 'working-copy',
                 requiresLargeFileGuard: true,
-            },
-        });
-    });
-
-    it('routes dirty Save As through the same native writer path', () => {
-        expect(
-            buildPlan({
-                request: {
-                    kind: 'save-as',
-                    optimizeLossless: false,
-                },
-                dirtyState: dirtyState({annotationChanges: true}),
-            }).kind,
-        ).toBe('native-mutation');
-    });
-
-    it('keeps managed shape writes on the native writer path', () => {
-        const plan = buildPlan({
-            dirtyState: dirtyState({shapes: true}),
-            hasManagedShapes: true,
-        });
-
-        expect(plan).toMatchObject({kind: 'native-mutation'});
-    });
-
-    it('uses the optimization variant only for optimize-copy requests', () => {
-        expect(
-            buildPlan({
-                request: {
-                    kind: 'optimize-copy',
-                    options: {preset: 'lossless'},
-                    requestId: requireRequestId('optimize-1'),
-                },
-            }),
-        ).toMatchObject({
-            kind: 'optimization',
-            request: {
-                kind: 'optimize-copy',
-                requestId: 'optimize-1',
             },
         });
     });

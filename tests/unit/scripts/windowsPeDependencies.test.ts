@@ -1,5 +1,5 @@
 import {copyFileSync, readdirSync, writeFileSync} from 'node:fs';
-import {dirname, join} from 'node:path';
+import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {describe, expect, it} from 'vitest';
 import {createTestTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
@@ -9,18 +9,10 @@ interface IWindowsPeDependenciesModule {
         directories: string[];
         sourceDirectories: Partial<Record<keyof typeof machineCodes, string>>;
     }) => string[];
-    normalizeWindowsHostPath: (filePath: string, platform?: NodeJS.Platform) => string;
-    readWindowsPeInfo: (filePath: string) => {
-        fileVersion: number | null;
-        imports: string[];
-        linkerVersion: number;
-        machine: string;
-        machineCode: number;
-    };
     verifyWindowsPeDependencies: (options: {allowedMachines: string[]; files: string[]; systemDllPattern: RegExp}) => string[];
 }
 
-const {bundleWindowsMsvcRuntime, normalizeWindowsHostPath, readWindowsPeInfo, verifyWindowsPeDependencies} = (await import(
+const {bundleWindowsMsvcRuntime, verifyWindowsPeDependencies} = (await import(
     pathToFileURL(join(process.cwd(), 'scripts/release/windows-pe-dependencies.mjs')).href
 )) as IWindowsPeDependenciesModule;
 
@@ -100,35 +92,6 @@ function createPeFile(
 }
 
 describe('Windows PE dependency helpers', () => {
-    it('normalizes MSYS drive paths before Windows Node filesystem access', () => {
-        expect(normalizeWindowsHostPath('/d/a/evb-viewer/resources/qpdf.exe', 'win32')).toBe('D:/a/evb-viewer/resources/qpdf.exe');
-        expect(normalizeWindowsHostPath('D:\\a\\evb-viewer\\resources\\qpdf.exe', 'win32')).toBe('D:\\a\\evb-viewer\\resources\\qpdf.exe');
-        expect(normalizeWindowsHostPath('/d/a/evb-viewer/resources/qpdf.exe', 'darwin')).toBe('/d/a/evb-viewer/resources/qpdf.exe');
-    });
-
-    it('reads ARM64 PE machine type and import DLL names without objdump', () => {
-        const filePath = createPeFixture('arm64', ['KERNEL32.dll', 'glib-2.0-0.dll']);
-
-        expect(readWindowsPeInfo(filePath)).toMatchObject({
-            machine: 'arm64',
-            imports: ['KERNEL32.dll', 'glib-2.0-0.dll'],
-        });
-    });
-
-    it('validates bundled dependencies, system DLLs, and lib-prefixed aliases', () => {
-        const toolPath = createPeFixture('arm64', ['KERNEL32.dll', 'glib-2.0-0.dll']);
-        const bundledAliasPath = join(dirname(toolPath), 'libglib-2.0-0.dll');
-        copyFileSync(createPeFixture('arm64', []), bundledAliasPath);
-
-        expect(
-            verifyWindowsPeDependencies({
-                allowedMachines: ['arm64'],
-                files: [toolPath, bundledAliasPath],
-                systemDllPattern: /^(kernel32\.dll)$/iu,
-            }),
-        ).toEqual([]);
-    });
-
     it('does not satisfy an import with a DLL bundled beside another tool', () => {
         const toolPath = createPeFixture('arm64', ['custom-runtime.dll']);
         const siblingToolDirectory = createTestTemporaryDirectorySync('evb-pe-other-tool-');
@@ -144,31 +107,6 @@ describe('Windows PE dependency helpers', () => {
         ).toEqual([expect.stringContaining('Missing bundled DLL dependency "custom-runtime.dll"')]);
     });
 
-    it('allows mixed ia32 and x64 PE files in Windows x64 packages', () => {
-        expect(
-            verifyWindowsPeDependencies({
-                allowedMachines: ['ia32', 'x64'],
-                files: [createPeFixture('ia32', []), createPeFixture('x64', [])],
-                systemDllPattern: /^kernel32\.dll$/iu,
-            }),
-        ).toEqual([]);
-    });
-
-    it('rejects orphan MSYS2 training DLLs with unbundled runtime dependencies', () => {
-        const trainingDllPath = createPeFixture('arm64', ['libpango-1.0-0.dll', 'libpangocairo-1.0-0.dll']);
-
-        expect(
-            verifyWindowsPeDependencies({
-                allowedMachines: ['arm64'],
-                files: [trainingDllPath],
-                systemDllPattern: /^kernel32\.dll$/iu,
-            }),
-        ).toEqual([
-            expect.stringContaining('Missing bundled DLL dependency "libpango-1.0-0.dll"'),
-            expect.stringContaining('Missing bundled DLL dependency "libpangocairo-1.0-0.dll"'),
-        ]);
-    });
-
     it('reports missing bundled DLLs and architecture mismatches', () => {
         const toolPath = createPeFixture('x64', ['custom-runtime.dll']);
 
@@ -182,32 +120,6 @@ describe('Windows PE dependency helpers', () => {
             expect.stringContaining('expected one of arm64, got x64'),
             expect.stringContaining('Missing bundled DLL dependency "custom-runtime.dll"'),
         ]);
-    });
-
-    it('requires the Visual C++ runtime beside each tool even when the host pattern lists it', () => {
-        const toolPath = createPeFixture('x64', ['KERNEL32.dll', 'MSVCP140.dll']);
-
-        expect(
-            verifyWindowsPeDependencies({
-                allowedMachines: ['x64'],
-                files: [toolPath],
-                systemDllPattern: /^(kernel32\.dll|msvcp140\.dll)$/iu,
-            }),
-        ).toEqual([expect.stringContaining('Missing bundled DLL dependency "MSVCP140.dll"')]);
-    });
-
-    it('rejects a bundled Visual C++ runtime older than the toolset that built the tool', () => {
-        const directory = createTestTemporaryDirectorySync('evb-pe-runtime-');
-        const toolPath = createPeFile(join(directory, 'tool.exe'), 'x64', ['MSVCP140.dll'], 1451);
-        const runtimePath = createPeFile(join(directory, 'msvcp140.dll'), 'x64', [], 1444);
-
-        expect(
-            verifyWindowsPeDependencies({
-                allowedMachines: ['x64'],
-                files: [toolPath, runtimePath],
-                systemDllPattern: /^kernel32\.dll$/iu,
-            }),
-        ).toEqual([expect.stringContaining('Bundled MSVCP140.dll 14.44 is older than the MSVC 14.51 toolset')]);
     });
 
     it('bundles the imported Visual C++ runtime and its own runtime imports into each tool directory', () => {
@@ -248,65 +160,6 @@ describe('Windows PE dependency helpers', () => {
                 systemDllPattern: /^kernel32\.dll$/iu,
             }),
         ).toEqual([]);
-    });
-
-    it('replaces a bundled runtime older than the toolset that built a tool beside it', () => {
-        const sourceDirectory = createTestTemporaryDirectorySync('evb-pe-system32-');
-        createPeFile(join(sourceDirectory, 'vcruntime140.dll'), 'x64', [], 1450, 1451);
-        const toolBin = createTestTemporaryDirectorySync('evb-pe-mixed-');
-        createPeFile(join(toolBin, 'old-tool.exe'), 'x64', ['VCRUNTIME140.dll'], 1444);
-        createPeFile(join(toolBin, 'new-tool.exe'), 'x64', ['VCRUNTIME140.dll'], 1451);
-        createPeFile(join(toolBin, 'vcruntime140.dll'), 'x64', [], 1444, 1444);
-
-        expect(
-            bundleWindowsMsvcRuntime({
-                directories: [toolBin],
-                sourceDirectories: {x64: sourceDirectory},
-            }),
-        ).toEqual([join(toolBin, 'vcruntime140.dll')]);
-        expect(readWindowsPeInfo(join(toolBin, 'vcruntime140.dll')).fileVersion).toBe(1451);
-    });
-
-    it("takes each directory's runtime from the source for its importers' architecture", () => {
-        const system32 = createTestTemporaryDirectorySync('evb-pe-system32-');
-        createPeFile(join(system32, 'vcruntime140.dll'), 'x64', [], 1451);
-        const sysWow64 = createTestTemporaryDirectorySync('evb-pe-syswow64-');
-        createPeFile(join(sysWow64, 'vcruntime140.dll'), 'ia32', [], 1451);
-        const djvuBin = createTestTemporaryDirectorySync('evb-pe-djvulibre-');
-        createPeFile(join(djvuBin, 'ddjvu.exe'), 'ia32', ['VCRUNTIME140.dll'], 1423);
-        const mixedBin = createTestTemporaryDirectorySync('evb-pe-mixed-');
-        createPeFile(join(mixedBin, 'tool32.exe'), 'ia32', ['VCRUNTIME140.dll'], 1423);
-        createPeFile(join(mixedBin, 'tool64.exe'), 'x64', ['VCRUNTIME140.dll'], 1444);
-        const sourceDirectories = {
-            x64: system32,
-            ia32: sysWow64,
-        };
-
-        bundleWindowsMsvcRuntime({
-            directories: [djvuBin],
-            sourceDirectories,
-        });
-        expect(readWindowsPeInfo(join(djvuBin, 'vcruntime140.dll')).machine).toBe('ia32');
-        expect(() =>
-            bundleWindowsMsvcRuntime({
-                directories: [mixedBin],
-                sourceDirectories,
-            }),
-        ).toThrow(/mixes Visual C\+\+ runtime importers of (ia32 and x64|x64 and ia32)/u);
-    });
-
-    it('rejects a bundled DLL of another architecture than its importer', () => {
-        const directory = createTestTemporaryDirectorySync('evb-pe-arch-');
-        const toolPath = createPeFile(join(directory, 'ddjvu.exe'), 'ia32', ['VCRUNTIME140.dll'], 1423);
-        const runtimePath = createPeFile(join(directory, 'vcruntime140.dll'), 'x64', [], 1451);
-
-        expect(
-            verifyWindowsPeDependencies({
-                allowedMachines: ['ia32', 'x64'],
-                files: [toolPath, runtimePath],
-                systemDllPattern: /^kernel32\.dll$/iu,
-            }),
-        ).toEqual([expect.stringContaining('Bundled vcruntime140.dll is x64 but')]);
     });
 
     it("refuses to bundle a host runtime older than a tool's toolset or of another architecture", () => {

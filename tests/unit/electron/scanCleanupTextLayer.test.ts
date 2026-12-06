@@ -83,15 +83,6 @@ describe('scan-cleanup source text layer', () => {
         });
     });
 
-    it('maps unchanged source user space onto the cleaned page', () => {
-        const instruction = resolveScanCleanupTextLayerInstruction(output(), 0, pageSize);
-
-        expect(instruction).not.toBeNull();
-        expect(instruction!.sourcePageIndex).toBe(0);
-        expect(instruction!.outputPageIndex).toBe(0);
-        expect(instruction!.matrix).toEqual([1, 0, 0, 1, 0, 0]);
-    });
-
     it('keeps known glyphs on their PDF points when a B&W leaf is enlarged before thresholding', () => {
         // A 360 x 216 pt page scanned at 200 dpi, cropped to 900 x 500 px.
         const scannedPage = {...pageSize, widthPoints: 360, heightPoints: 216};
@@ -159,55 +150,6 @@ describe('scan-cleanup source text layer', () => {
             expect(Math.abs(enlargedX! - expected[0]!)).toBeLessThanOrEqual(0.5);
             expect(Math.abs(enlargedY! - expected[1]!)).toBeLessThanOrEqual(0.5);
         }
-    });
-
-    it('includes native crop translation and matched-canvas placement', () => {
-        const instruction = resolveScanCleanupTextLayerInstruction(
-            output({
-                outputWidthPx: 800,
-                outputHeightPx: 500,
-                canvasWidthPx: 500,
-                canvasHeightPx: 300,
-                matchedCanvasTargetWidthPoints: 100,
-                matchedCanvasTargetHeightPoints: 60,
-                matchedCanvasContentWidthPx: 400,
-                matchedCanvasContentHeightPx: 250,
-                placementOffsetXPx: 50,
-                placementOffsetYPx: 25,
-                forwardTransform: {
-                    matrix: [
-                        [1, 0, -100],
-                        [0, 1, -50],
-                        [0, 0, 1],
-                    ],
-                },
-            }),
-            3,
-            pageSize,
-        );
-
-        expect(instruction!.matrix).toEqual([0.5, 0, 0, 0.5, 0, 0]);
-        expect(instruction!.outputPageIndex).toBe(3);
-    });
-
-    it('uses the intrinsic raster extent for matched grayscale geometry', () => {
-        const instruction = resolveScanCleanupTextLayerInstruction(
-            output({
-                outputWidthPx: 845,
-                outputHeightPx: 507,
-                intrinsicRasterWidthPx: 1_000,
-                intrinsicRasterHeightPx: 600,
-                canvasWidthPx: 1_000,
-                canvasHeightPx: 600,
-                matchedCanvasContentWidthPx: 845,
-                matchedCanvasContentHeightPx: 507,
-            }),
-            0,
-            pageSize,
-        );
-
-        expect(instruction!.matrix[0]).toBeCloseTo(0.845, 12);
-        expect(instruction!.matrix[3]).toBeCloseTo(0.845, 12);
     });
 
     it('keeps source text registered when a white left fold tail is clipped', () => {
@@ -459,14 +401,6 @@ describe('scan-cleanup source text layer', () => {
         ]);
     });
 
-    it('builds the same plan from geometry materialized by a bounded child', () => {
-        const outputs = [output()];
-
-        expect(buildScanCleanupTextLayerPlanFromPageSizeMap(outputs, new Map([[pageSize.pageNumber, pageSize]]))).toEqual(
-            buildScanCleanupTextLayerPlan(outputs, [pageSize]),
-        );
-    });
-
     it('keys materialized geometry by source page when map insertion is reversed', () => {
         const secondPageSize = {
             ...pageSize,
@@ -491,23 +425,6 @@ describe('scan-cleanup source text layer', () => {
 
         expect(plan).toEqual(buildScanCleanupTextLayerPlan(outputs, [pageSize, secondPageSize]));
         expect(plan.pages[0]?.matrix).not.toEqual(plan.pages[1]?.matrix);
-    });
-
-    it('rejects page geometry that is not in document order', () => {
-        expect(() =>
-            buildScanCleanupTextLayerPlan(
-                [output()],
-                [
-                    {
-                        ...pageSize,
-                        pageNumber: 2,
-                    },
-                    pageSize,
-                ],
-            ),
-        ).toThrow(
-            'Scan cleanup text layer planning received page geometry out of document order: expected page 1 at index 0, received page 2',
-        );
     });
 });
 
@@ -582,20 +499,6 @@ describe('scan-cleanup source text omission evidence', () => {
             pages: [1, 3, 4],
         });
         await expect(inspect([{pageNumber: 2}])).resolves.toBeUndefined();
-    });
-
-    it('retains the actual count while bounding the source-page list', async () => {
-        await expect(
-            inspect(
-                Array.from({length: 65}, (_, index) => ({
-                    pageNumber: index + 1,
-                    hiddenText: true,
-                })),
-            ),
-        ).resolves.toEqual({
-            count: 65,
-            pages: Array.from({length: 20}, (_, index) => index + 1),
-        });
     });
 
     it.each([

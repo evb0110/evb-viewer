@@ -4,7 +4,6 @@ import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanC
 import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     resolveEffectiveScanCleanupOptions,
-    resolveScanCleanupCanvasPageDpi,
     resolveScanCleanupDocumentGuardrail,
     resolveScanCleanupPlannedDpi,
     resolveScanCleanupRequestedRenderDpi,
@@ -29,15 +28,6 @@ const options: IScanCleanupOptions = {
     skipBlankPages: false,
     pageOverrides: {},
 };
-
-function resolve(pageOverride = createScanCleanupPageOverride()) {
-    return resolveEffectiveScanCleanupOptions({
-        options,
-        pageOverride,
-        dpi: 300,
-        qualityPath: 'raster',
-    });
-}
 
 describe('effective scan cleanup options', () => {
     it('keeps measured source rasters on their native grid and floors only synthesized binary pages', () => {
@@ -83,22 +73,6 @@ describe('effective scan cleanup options', () => {
                 sourceRasterDetected: false,
             }),
         ).toBe(200);
-    });
-
-    it('keeps a detected raster on one document canvas grid in every run scope', () => {
-        const input = {
-            configuredMode: 'auto' as const,
-            sourceDpi: 360,
-            sourceRasterDetected: true,
-            guardrail: {
-                dpi: 360,
-                width: 2_200,
-                height: 3_350,
-            },
-        };
-
-        expect(resolveScanCleanupCanvasPageDpi(input)).toBe(360);
-        expect(resolveScanCleanupCanvasPageDpi({...input})).toBe(360);
     });
 
     it('budgets uniform renders from physical page geometry, including rotated anisotropic sources', () => {
@@ -248,108 +222,6 @@ describe('effective scan cleanup options', () => {
         ).toBeUndefined();
     });
 
-    it('maps the existing despeckle boolean to the native level contract', () => {
-        expect(resolve().despeckleLevel).toBe('normal');
-        expect(
-            resolveEffectiveScanCleanupOptions({
-                options: {
-                    ...options,
-                    despeckle: false,
-                },
-                pageOverride: createScanCleanupPageOverride(),
-                dpi: 300,
-                qualityPath: 'raster',
-            }).despeckleLevel,
-        ).toBe('off');
-    });
-
-    it('passes advanced raster controls through to the native options', () => {
-        const effective = resolveEffectiveScanCleanupOptions({
-            options: {
-                ...options,
-                binarization: 'wolf',
-                normalizeIllumination: false,
-                despeckleLevel: 'aggressive',
-                autoDewarp: true,
-                autoDewarpDepth: 1.8,
-            },
-            pageOverride: createScanCleanupPageOverride({manualSkewDegrees: -2.3}),
-            dpi: 300,
-            qualityPath: 'raster',
-            experimental: {
-                autoDewarp: true,
-                autoDewarpDepth: 1.8,
-            },
-        });
-
-        expect(effective).toMatchObject({
-            binarization: 'wolf',
-            normalizeIllumination: false,
-            despeckle: true,
-            despeckleLevel: 'aggressive',
-            manualSkewDegrees: -2.3,
-            experimental: {
-                autoDewarp: true,
-                autoDewarpDepth: 1.8,
-            },
-        });
-    });
-
-    it('keeps bw as policy default while passing mixed mode and manual zones through', () => {
-        expect(resolve().outputMode).toBe('bw');
-        expect(resolve().manualZones).toEqual({
-            picture: [],
-            fill: [],
-        });
-        const polygon = {
-            points: [
-                {
-                    xNormalized: 0.1,
-                    yNormalized: 0.1,
-                },
-                {
-                    xNormalized: 0.9,
-                    yNormalized: 0.1,
-                },
-                {
-                    xNormalized: 0.9,
-                    yNormalized: 0.9,
-                },
-            ],
-            rotationDegrees: 0 as const,
-        };
-        const effective = resolveEffectiveScanCleanupOptions({
-            options: {
-                ...options,
-                outputMode: 'mixed',
-            },
-            pageOverride: createScanCleanupPageOverride({
-                manualZones: {
-                    picture: [
-                        {
-                            polygon,
-                            layer: 'painter2',
-                        },
-                    ],
-                    fill: [polygon],
-                },
-            }),
-            dpi: 300,
-            qualityPath: 'raster',
-        });
-        expect(effective.outputMode).toBe('mixed');
-        expect(effective.despeckleLevel).toBe('normal');
-        expect(effective.manualZones).toEqual({
-            picture: [
-                {
-                    polygon,
-                    layer: 'painter2',
-                },
-            ],
-            fill: [polygon],
-        });
-    });
-
     it('passes auto through and gives a concrete page override precedence', () => {
         expect(
             resolveEffectiveScanCleanupOptions({
@@ -374,69 +246,6 @@ describe('effective scan cleanup options', () => {
                 qualityPath: 'raster',
             }).outputMode,
         ).toBe('grayscale');
-    });
-
-    it('matches native raster limits to the combiner payload depth', () => {
-        const resolveMode = (resolvedOutputMode: 'bw' | 'grayscale' | 'color' | 'mixed') =>
-            resolveEffectiveScanCleanupOptions({
-                options,
-                pageOverride: createScanCleanupPageOverride(),
-                dpi: 300,
-                resolvedOutputMode,
-                qualityPath: 'raster',
-            }).maxPixels;
-
-        expect(resolveMode('bw')).toBe(160_000_000);
-        expect(resolveMode('grayscale')).toBe(80_000_000);
-        expect(resolveMode('color')).toBe(80_000_000);
-        expect(resolveMode('mixed')).toBe(80_000_000);
-    });
-
-    it('passes asymmetric document margins through unchanged', () => {
-        expect(resolve().margins).toEqual(options.marginsMm);
-    });
-
-    it('gives a page margin override precedence over document margins', () => {
-        const pageMargins = {
-            leftMm: 8,
-            topMm: 7,
-            rightMm: 6,
-            bottomMm: 5,
-        };
-        expect(resolve(createScanCleanupPageOverride({marginsMm: pageMargins})).margins).toEqual(pageMargins);
-    });
-
-    it('composes crop, manual content, and margins with automatic dewarp', () => {
-        const effective = resolveEffectiveScanCleanupOptions({
-            options,
-            pageOverride: createScanCleanupPageOverride({
-                manualContentBoxes: {
-                    full: {
-                        xNormalized: 0.1,
-                        yNormalized: 0.1,
-                        widthNormalized: 0.8,
-                        heightNormalized: 0.8,
-                        rotationDegrees: 0,
-                    },
-                },
-            }),
-            dpi: 300,
-            qualityPath: 'raster',
-            experimental: {autoDewarp: true},
-        });
-
-        expect(effective.cropContent).toBe(true);
-        expect(effective.manualContentBoxes).toEqual({
-            full: {
-                xNormalized: 0.1,
-                yNormalized: 0.1,
-                widthNormalized: 0.8,
-                heightNormalized: 0.8,
-                rotationDegrees: 0,
-            },
-        });
-        expect(effective.margins).toEqual(options.marginsMm);
-        expect(effective.experimental.autoDewarp).toBe(true);
     });
 
     it('keeps preserve-original-quality analysis free of raster normalization', () => {

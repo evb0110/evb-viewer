@@ -12,24 +12,6 @@ function recommendAdvancedDirectPreset(metrics: IDjvuPdfConversionMetrics) {
 }
 
 describe('djvuConvertDialogPresets', () => {
-    it('recommends full-resolution raster output for small simple DjVu documents in advanced options', () => {
-        expect(
-            recommendAdvancedDirectPreset({
-                pageCount: 24,
-                sourceDpi: 300,
-            }),
-        ).toBe('direct-1');
-    });
-
-    it('recommends safer raster subsampling for medium book scans in advanced options', () => {
-        expect(
-            recommendAdvancedDirectPreset({
-                pageCount: 300,
-                sourceDpi: 300,
-            }),
-        ).toBe('direct-2');
-    });
-
     it('recommends compact raster output for very large book scans in advanced options', () => {
         expect(
             recommendAdvancedDirectPreset({

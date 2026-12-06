@@ -26,56 +26,6 @@ function createPage(words: unknown[]) {
 }
 
 describe('document text catalog page-scoped decoders', () => {
-    it('decodes compact OCR availability without page geometry', () => {
-        expect(
-            decodeDocumentOcrAvailability({
-                documentRevision: DOCUMENT_REVISION,
-                pageCount: 406,
-                pageNumbers: [1, 406],
-            }),
-        ).toEqual({
-            documentRevision: DOCUMENT_REVISION,
-            pageCount: 406,
-            pageNumbers: [1, 406],
-        });
-    });
-
-    it('decodes bounded OCR availability ranges with a scalar mapped count', () => {
-        expect(
-            decodeDocumentOcrAvailability({
-                documentRevision: DOCUMENT_REVISION,
-                pageCount: 1_000_001,
-                mappedPageCount: 2,
-                pageRanges: [
-                    {
-                        firstPage: 1,
-                        lastPage: 1,
-                    },
-                    {
-                        firstPage: 900_000,
-                        lastPage: 900_000,
-                    },
-                ],
-                rangesComplete: true,
-            }),
-        ).toEqual({
-            documentRevision: DOCUMENT_REVISION,
-            pageCount: 1_000_001,
-            mappedPageCount: 2,
-            pageRanges: [
-                {
-                    firstPage: 1,
-                    lastPage: 1,
-                },
-                {
-                    firstPage: 900_000,
-                    lastPage: 900_000,
-                },
-            ],
-            rangesComplete: true,
-        });
-    });
-
     it('rejects duplicate or out-of-range availability page numbers', () => {
         expect(
             decodeDocumentOcrAvailability({

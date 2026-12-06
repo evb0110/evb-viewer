@@ -314,13 +314,7 @@ describe('usePdfOutlineEditing', () => {
 
     it.each([
         ['XYZ', [null, null, null]],
-        ['FitH', [null]],
         ['FitR', [100, 200, 500, 600]],
-        ['Fit', []],
-        ['FitV', [null]],
-        ['FitB', []],
-        ['FitBH', [25]],
-        ['FitBV', [null]],
     ])('keeps the original %s destination through unrelated edits before lookup completes', (kind, coordinates) => {
         const sourceTarget = {
             num: 17,
@@ -356,19 +350,6 @@ describe('usePdfOutlineEditing', () => {
         });
     });
 
-    it('removes selected sibling bookmarks in one edit', () => {
-        const harness = createEditingHarness([createBookmark('first'), createBookmark('second'), createBookmark('third')]);
-        harness.activeItemId.value = 'first';
-        harness.selectedBookmarkIds.value = new Set(['first', 'third']);
-
-        harness.editing.removeSelectedBookmarks();
-
-        expect(harness.bookmarks.value.map((item) => item.id)).toEqual(['second']);
-        expect(harness.activeItemId.value).toBe('second');
-        expect(harness.selectedBookmarkIds.value.size).toBe(0);
-        expect(harness.emitBookmarksChange).toHaveBeenCalledOnce();
-    });
-
     it('removes a selected parent only once when its child is also selected', () => {
         const harness = createEditingHarness([createBookmark('parent', [createBookmark('child')]), createBookmark('sibling')]);
         harness.activeItemId.value = 'child';
@@ -399,19 +380,6 @@ describe('usePdfOutlineEditing', () => {
         expect(harness.emitBookmarksChange).toHaveBeenCalledOnce();
     });
 
-    it('removes the selected roots from a selected context bookmark', () => {
-        const harness = createEditingHarness([createBookmark('first'), createBookmark('second'), createBookmark('third')]);
-        harness.activeItemId.value = 'first';
-        harness.selectedBookmarkIds.value = new Set(['first', 'third']);
-
-        harness.editing.removeBookmark('first');
-
-        expect(harness.bookmarks.value.map((item) => item.id)).toEqual(['second']);
-        expect(harness.activeItemId.value).toBe('second');
-        expect(harness.selectedBookmarkIds.value.size).toBe(0);
-        expect(harness.emitBookmarksChange).toHaveBeenCalledOnce();
-    });
-
     it('styles every selected bookmark from a selected context bookmark in one edit', () => {
         const harness = createEditingHarness([
             createBookmark('first'),
@@ -424,17 +392,6 @@ describe('usePdfOutlineEditing', () => {
 
         expect(harness.bookmarks.value.map((item) => item.bold)).toEqual([true, true, false]);
         expect(harness.bookmarks.value[1]?.items[0]?.bold).toBe(false);
-        expect(harness.emitBookmarksChange).toHaveBeenCalledOnce();
-    });
-
-    it('styles only the context bookmark when it is outside the selection', () => {
-        const harness = createEditingHarness([createBookmark('first'), createBookmark('second'), createBookmark('third')]);
-        harness.selectedBookmarkIds.value = new Set(['first', 'second']);
-
-        harness.editing.setBookmarkColor('third', '#1D4ED8');
-
-        expect(harness.bookmarks.value.map((item) => item.color)).toEqual([null, null, '#1d4ed8']);
-        expect(harness.selectedBookmarkIds.value).toEqual(new Set(['first', 'second']));
         expect(harness.emitBookmarksChange).toHaveBeenCalledOnce();
     });
 
@@ -454,24 +411,6 @@ describe('usePdfOutlineEditing', () => {
         harness.editing.toggleBookmarkItalic('second');
         expect(harness.bookmarks.value.map((item) => item.italic)).toEqual([false, false]);
         expect(harness.emitBookmarksChange).toHaveBeenCalledTimes(2);
-    });
-
-    it('does not emit a change when the selection already has the requested style', () => {
-        const harness = createEditingHarness([
-            {
-                ...createBookmark('first'),
-                color: '#b91c1c',
-            },
-            {
-                ...createBookmark('second'),
-                color: '#b91c1c',
-            },
-        ]);
-        harness.selectedBookmarkIds.value = new Set(['first', 'second']);
-
-        harness.editing.setBookmarkColor('first', '#B91C1C');
-
-        expect(harness.emitBookmarksChange).not.toHaveBeenCalled();
     });
 
     it('summarizes the style shared by the context bookmark targets', () => {

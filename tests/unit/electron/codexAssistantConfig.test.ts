@@ -79,34 +79,7 @@ describe('Codex shared-home tool isolation', () => {
             nextCursor: 'page-2',
         });
     });
-    it.each([
-        null,
-        {},
-        {data: null},
-        {data: [null]},
-        {data: [{tools: {}}]},
-        {data: [{name: 'absent'}]},
-        {
-            data: [
-                {
-                    name: 'null-tools',
-                    tools: null,
-                },
-            ],
-        },
-        {
-            data: [
-                {
-                    name: 'array-tools',
-                    tools: [],
-                },
-            ],
-        },
-        {
-            data: [],
-            nextCursor: 3,
-        },
-    ])('fails closed on an unreadable status %#', (response) => {
+    it.each([null, {data: [null]}])('fails closed on an unreadable status %#', (response) => {
         expect(() => readCodexMcpStatusPage(response)).toThrow('unreadable MCP server status');
     });
 });

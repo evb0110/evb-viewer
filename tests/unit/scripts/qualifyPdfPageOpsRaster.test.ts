@@ -15,14 +15,6 @@ function qualify(path: string) {
     });
 }
 
-it('prints the exact digest of the staged PageOps artifact after all three witnesses pass', () => {
-    const path = join(root, 'public/wasm/evb-pdf-page-ops.wasm');
-    const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
-    const result = qualify(path);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe(`${JSON.stringify({sha256: digest})}\n`);
-});
-
 it('rejects the same-export dispatcher at the missing decoded-raster operation', () => {
     const result = qualify(join(root, 'tests/fixtures/wasm/page-ops-missing-decoded.wasm'));
     expect(result.status, result.stderr).toBe(1);

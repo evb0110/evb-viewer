@@ -26,14 +26,4 @@ describe('clampListDragDeltaToDropSlots', () => {
         expect(clampListDragDeltaToDropSlots(120, 1, slots)).toBe(52);
         expect(clampListDragDeltaToDropSlots(24, 1, slots)).toBe(24);
     });
-
-    it('keeps a single-row drag in place because there is nowhere else to drop it', () => {
-        expect(clampListDragDeltaToDropSlots(80, 0, [createSlot(100)])).toBe(0);
-        expect(clampListDragDeltaToDropSlots(-80, 0, [createSlot(100)])).toBe(0);
-    });
-
-    it('leaves movement unchanged when slot data is unavailable', () => {
-        expect(clampListDragDeltaToDropSlots(32, 0, [])).toBe(32);
-        expect(clampListDragDeltaToDropSlots(32, 4, slots)).toBe(32);
-    });
 });

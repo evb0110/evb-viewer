@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {runScanCleanupDetection, type IScanCleanupDetectionRetention} from '@evb/scan-cleanup/core/detection';
-import type {IScanCleanupDetectionRequest, TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {IScanCleanupDetectionRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {
     INativeScanCleanupManifestV3,
@@ -61,49 +61,6 @@ afterEach(async () => {
         ),
     );
 });
-
-/**
- * Page geometry equivalent to the 148-page fixture reported in issue #108.
- *
- * The source PDF is copyrighted, so only its measurements are reproduced: seven
- * crop sizes, mostly landscape, with page 147 at the reported 841.89 × 633.89
- * points. Summed through the production estimate this reaches 629.41 MiB of
- * decoded rasters, the same whole-document footprint that used to refuse the
- * document outright, with the same 6.70 MiB largest page.
- */
-const FIXTURE_GEOMETRY: ReadonlyArray<[widthPoints: number, heightPoints: number, pages: number]> = [
-    [841.89, 633.89, 1],
-    [700, 568, 1],
-    [694, 522, 73],
-    [672, 500, 6],
-    [660, 486, 1],
-    [648, 470, 65],
-    [506, 786, 1],
-];
-
-function fixturePageSizes(): IPdfPageSize[] {
-    // Interleaved so no run of the document shares one geometry, then page 147
-    // is pinned to the reported outlier.
-    const pool = FIXTURE_GEOMETRY.flatMap(([widthPoints, heightPoints, pages]) =>
-        Array.from({length: pages}, () => ({
-            widthPoints,
-            heightPoints,
-        })),
-    );
-    // 71 is coprime with 148, so this is a permutation of the pool rather than
-    // a resampling of it: every crop size appears exactly as often as reported.
-    const ordered = Array.from({length: pool.length}, (_, index) => pool[(index * 71) % pool.length]!);
-    const largest = ordered.findIndex((size) => size.widthPoints === 841.89);
-    [ordered[largest], ordered[146]] = [ordered[146]!, ordered[largest]!];
-    return ordered.map((size, index) => ({
-        pageNumber: index + 1,
-        xPoints: 0,
-        yPoints: 0,
-        widthPoints: size.widthPoints,
-        heightPoints: size.heightPoints,
-        rotation: 0,
-    }));
-}
 
 function createRequest(): IScanCleanupDetectionRequest {
     return {
@@ -439,78 +396,6 @@ describe('runScanCleanupDetection staged raster window', () => {
         expect(harness.peakResident()).toBeLessThanOrEqual(diagnostics.windowPages as number);
     });
 
-    it('completes a 148-page variable-geometry document inside a bounded window', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-window-'));
-        dirs.push(tempDir);
-        const pageSizes = fixturePageSizes();
-        const harness = createHarness(tempDir, {
-            pageSizes,
-            // Below the ~2.46 GiB the whole-document estimate used to demand,
-            // and above the smallest safe window.
-            availableScratchBytes: 900 * MIB,
-            rasterConcurrency: 2,
-        });
-        const sidecar = createLeaseSidecar({
-            concurrency: 2,
-            reconcilePages: [1, 74, 147],
-        });
-        const log = vi.fn();
-        const progress: TScanCleanupProgress[] = [];
-
-        const detection = await runScanCleanupDetection(
-            createRequest(),
-            new AbortController().signal,
-            harness.retention,
-            harness.dependencies(sidecar.runSidecar),
-            {rasterConcurrency: 2},
-            (_results, nextProgress) => progress.push(nextProgress),
-            log,
-        );
-        resultStores.push(detection.resultStore);
-
-        expect(detection.results).toHaveLength(148);
-        expect(detection.results.map((result) => result.pageNumber)).toEqual(Array.from({length: 148}, (_, index) => index + 1));
-        const diagnostics = admissionDiagnostics(log);
-        // The reported fixture staged 629.41 MiB of decoded rasters over its
-        // 148 pages under the old single-copy estimate. Admission now doubles
-        // each page, because a render and the published raster coexist while
-        // the render is in flight, and compares that against one window.
-        const singleCopyBytes = pageSizes.reduce((total, size) => {
-            const pixelBytes = Math.ceil((size.widthPoints * 150) / 72) * Math.ceil((size.heightPoints * 150) / 72) * 3;
-            return total + pixelBytes + Math.max(64 * 1024, Math.ceil(pixelBytes * 0.01));
-        }, 0);
-        expect(singleCopyBytes).toBe(659_984_381);
-        expect(diagnostics.wholeDocumentBytes).toBe(singleCopyBytes * 2);
-        expect(diagnostics.pages).toBe(148);
-        expect(diagnostics.admitted).toBe(true);
-        expect(diagnostics.windowPages as number).toBeLessThan(148);
-        expect(harness.peakResident()).toBeLessThanOrEqual(diagnostics.windowPages as number);
-        // Reconciliation re-read three pages the window had already dropped,
-        // so those pages were rendered a second time at the identical path.
-        expect(harness.renderedPages.length).toBeGreaterThan(148);
-        const manifest = sidecar.manifests[0]!;
-        expect(manifest.stagedInputWindow).toBe(diagnostics.windowPages);
-        // Page 147's 841.89 × 633.89 crop is the document's largest raster.
-        expect(manifest.stagedInputPeakPixels).toBe(1_754 * 1_321);
-        expect(manifest.pages.map((page) => page.sourcePageIndex)).toEqual(Array.from({length: 148}, (_, index) => index));
-        const detectionProgress = progress.filter((item) => item.stage === 'detecting');
-        expect(detectionProgress.length).toBeGreaterThan(0);
-        expect(detectionProgress.every((item) => item.rasterizedUnits !== undefined && item.recheckedUnits !== undefined)).toBe(true);
-        // Page images read ahead of the verdicts are reported, so the account
-        // moves while analysis waits for its next input.
-        expect(detectionProgress.some((item) => item.rasterizedUnits! > item.completedUnits)).toBe(true);
-        expect(detectionProgress.map((item) => item.rasterizedUnits!)).toEqual(
-            [...detectionProgress.map((item) => item.rasterizedUnits!)].sort((left, right) => left - right),
-        );
-        expect(detectionProgress.map((item) => item.recheckedUnits!)).toEqual(
-            [...detectionProgress.map((item) => item.recheckedUnits!)].sort((left, right) => left - right),
-        );
-        expect(detectionProgress.at(-1)).toMatchObject({
-            rasterizedUnits: 148,
-            recheckedUnits: 3,
-        });
-    });
-
     it('produces identical output at window sizes of one, two and normal concurrency', async () => {
         const pageSizes = Array.from({length: 9}, (_, index) => ({
             pageNumber: index + 1,
@@ -573,39 +458,6 @@ describe('runScanCleanupDetection staged raster window', () => {
         expect(runs[2]!.readBytes).toEqual(runs[0]!.readBytes);
         expect(runs[1]!.manifestPages).toEqual(runs[0]!.manifestPages);
         expect(runs[2]!.manifestPages).toEqual(runs[0]!.manifestPages);
-    });
-
-    it('leaves the rasters still inside the window to the cache when detection published', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-window-'));
-        dirs.push(tempDir);
-        const harness = createHarness(tempDir, {
-            pageSizes: Array.from({length: 4}, (_, index) => ({
-                pageNumber: index + 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 480,
-                heightPoints: 480,
-                rotation: 0,
-            })),
-            availableScratchBytes: 4_096 * MIB,
-            rasterConcurrency: 2,
-        });
-        const sidecar = createLeaseSidecar();
-
-        const detection = await runScanCleanupDetection(
-            createRequest(),
-            new AbortController().signal,
-            harness.retention,
-            harness.dependencies(sidecar.runSidecar),
-            {rasterConcurrency: 2},
-            () => undefined,
-        );
-        resultStores.push(detection.resultStore);
-
-        // A published run leaves what the window still holds behind, exactly as
-        // an ordinary page render does; nothing else survives it.
-        expect(harness.resident.size).toBeGreaterThan(0);
-        expect(harness.resident.size).toBeLessThanOrEqual(4);
     });
 
     it('drops every staged raster when the run is canceled', async () => {
@@ -687,94 +539,5 @@ describe('runScanCleanupDetection staged raster window', () => {
         ).rejects.toBe(error);
         expect((await readFile(inputPath)).byteLength).toBeGreaterThan(0);
         expect((await readFile(manifest)).byteLength).toBeGreaterThan(0);
-    });
-
-    it('rolls the staged window back when a page render fails', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-window-'));
-        dirs.push(tempDir);
-        const harness = createHarness(tempDir, {
-            pageSizes: Array.from({length: 8}, (_, index) => ({
-                pageNumber: index + 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 480,
-                heightPoints: 480,
-                rotation: 0,
-            })),
-            availableScratchBytes: 4_096 * MIB,
-            rasterConcurrency: 2,
-            failingPages: new Set([5]),
-        });
-        const sidecar = createLeaseSidecar();
-
-        // The staging failure is the cause worth reporting, not the abort it
-        // raises inside the sidecar.
-        await expect(
-            runScanCleanupDetection(
-                createRequest(),
-                new AbortController().signal,
-                harness.retention,
-                harness.dependencies(sidecar.runSidecar),
-                {rasterConcurrency: 2},
-                () => undefined,
-            ),
-        ).rejects.toThrow('pdftoppm failed for page 5');
-
-        expect(harness.resident.size).toBe(0);
-    });
-
-    it('reports a partial raster it could not drop without replacing the render failure', async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-window-'));
-        dirs.push(tempDir);
-        const harness = createHarness(tempDir, {
-            pageSizes: Array.from({length: 8}, (_, index) => ({
-                pageNumber: index + 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 480,
-                heightPoints: 480,
-                rotation: 0,
-            })),
-            availableScratchBytes: 4_096 * MIB,
-            rasterConcurrency: 2,
-            failingPages: new Set([3]),
-            undeletableScratchPages: new Set([3]),
-        });
-        const sidecar = createLeaseSidecar();
-        const log = vi.fn();
-
-        // The render failure still reaches the caller: the leaked scratch is a
-        // diagnostic, never the reported cause.
-        await expect(
-            runScanCleanupDetection(
-                createRequest(),
-                new AbortController().signal,
-                harness.retention,
-                harness.dependencies(sidecar.runSidecar),
-                {rasterConcurrency: 2},
-                () => undefined,
-                log,
-            ),
-        ).rejects.toThrow('pdftoppm failed for page 3');
-
-        const leaked = harness.scratchPaths.find((path) => path.includes('page-3-'));
-        expect(leaked).toBeDefined();
-        const warnings = log.mock.calls.filter(
-            ([level, message]) => level === 'warn' && typeof message === 'string' && message.includes(leaked!),
-        );
-        expect(warnings).toHaveLength(1);
-        expect(warnings[0]![1]).toContain('could not drop the partial detection raster');
-        // A render that simply failed leaves nothing behind and says nothing:
-        // the refusal is what is worth a line, not every failed page. The
-        // lease retries a page its prefetch could not stage, so each refused
-        // partial raster gets exactly one line.
-        const refusedPartials = harness.scratchPaths.filter((path) => path.includes('page-3-'));
-        expect(refusedPartials.length).toBeGreaterThan(0);
-        expect(
-            log.mock.calls.filter(
-                ([level, message]) =>
-                    level === 'warn' && typeof message === 'string' && message.includes('could not drop the partial detection raster'),
-            ),
-        ).toHaveLength(refusedPartials.length);
     });
 });

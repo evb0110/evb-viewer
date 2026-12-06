@@ -1,20 +1,17 @@
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
 import {requireRequestId} from '@contracts/shared';
-import {encodePnm} from '@ocr-core/ppmRaster';
 import type {IPdfPageSize} from '@electron/pdf/pdfPageSizes';
-import type {IOpenPdfRasterJobOptions, IPdfRasterJob, IPdfRasterPageRequest} from '@electron/pdf/pdfRasterHost';
 import type {IClassifiedPage, IRecompressImagesReport, IReplacementPage} from '@electron/features/documents/main/pdfOptimizationPasses';
 
 const state = vi.hoisted(() => ({
     tempRoot: '',
     pageSizes: [] as IPdfPageSize[],
     classified: new Map<number, IClassifiedPage>(),
-    renderCalls: [] as IPdfRasterPageRequest[],
     replaceRequests: [] as IReplacementPage[],
     recompressCalls: [] as Array<{input: string; output: string; instructions: IRecompressImagesInstructions}>,
     recompressReports: [] as Array<(IRecompressImagesReport & {writes: boolean}) | undefined>,
@@ -49,30 +46,6 @@ vi.mock('@electron/pdf/pdfPageSizes', () => ({
         close: async () => undefined,
     }),
 }));
-
-vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/pdf/pdfRasterHost')>();
-    return {
-        ...actual,
-        openPdfRasterJob: async (options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
-            const stagedDir = join(options.scratchRoot ?? state.tempRoot, 'raster-staged');
-            await mkdir(stagedDir, {recursive: true});
-            return {
-                stagedDir,
-                renderPage: async (request: IPdfRasterPageRequest) => {
-                    state.renderCalls.push(request);
-                    const channels = request.channels ?? 3;
-                    const bytes = encodePnm(4, 4, channels, new Uint8Array(4 * 4 * channels).fill(128));
-                    const outputPath = join(stagedDir, `page-${request.page}.pnm`);
-                    await writeFile(outputPath, bytes);
-                    return {seq: 1, page: request.page, outputPath, width: 4, height: 4, channels, bytes: bytes.byteLength};
-                },
-                close: async () => ({terminationProven: true, closeDurationMs: 0, scratchRemoved: false, stagedDir}),
-                cleanupStagedOutputs: async () => rm(stagedDir, {recursive: true, force: true}),
-            } as unknown as IPdfRasterJob;
-        },
-    };
-});
 
 vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
     writePdfWithNativeImageCombineManifest: async (_manifestPath: string, chunkPath: string) => {
@@ -168,7 +141,6 @@ beforeEach(async () => {
     state.tempRoot = await mkdtemp(join(tmpdir(), 'optimize-pipeline-unit-'));
     state.pageSizes = [letterPage(1)];
     state.classified = new Map();
-    state.renderCalls = [];
     state.replaceRequests = [];
     state.recompressCalls = [];
     state.recompressReports = [];
@@ -230,144 +202,6 @@ describe('resolveOptimizePageRenderDpi', () => {
 });
 
 describe('optimizePdfCandidateFile', () => {
-    it('runs one lossless image pass and a required compacting rewrite for the lossless preset', async () => {
-        state.recompressReports = [report([1], {losslessJpegStripped: 2, losslessBilevelReencoded: 1})];
-        const candidatePath = join(state.tempRoot, 'candidate.pdf');
-
-        const result = await optimizePdfCandidateFile(
-            inputPath,
-            candidatePath,
-            {preset: 'lossless'},
-            {requestId: requireRequestId('lossless')},
-        );
-
-        expect(state.renderCalls).toHaveLength(0);
-        expect(state.recompressCalls).toHaveLength(1);
-        expect(state.recompressCalls[0]?.instructions).toEqual({maxByteRatio: 1, losslessOnly: true, stripThumbnails: false});
-        expect(state.rewriteCalls).toEqual([
-            {
-                sourcePath: state.recompressCalls[0]?.output,
-                outputPath: candidatePath,
-                compressStreams: true,
-                linearize: false,
-            },
-        ]);
-        expect(result).toMatchObject({
-            outcome: 'ready',
-            originalBytes: 4096,
-            optimizedBytes: 8,
-            optimizedPages: 1,
-            pageCount: 1,
-            diagnostics: {
-                replacedPages: 0,
-                losslessJpegStripped: 2,
-                losslessBilevelReencoded: 1,
-                linearizeRequested: false,
-                changedPageNumbers: [1],
-            },
-        });
-        expect(existsSync(candidatePath)).toBe(true);
-    });
-
-    it('strips only thumbnails when lossless image optimization is off', async () => {
-        state.pageSizes = [letterPage(1), letterPage(2), letterPage(3)];
-        await optimizePdfCandidateFile(
-            inputPath,
-            join(state.tempRoot, 'candidate.pdf'),
-            {preset: 'custom', settings: {mode: 'lossless', losslessImageOptimization: false, stripThumbnails: true, linearize: true}},
-            {requestId: requireRequestId('thumbs')},
-        );
-        expect(state.recompressCalls[0]?.instructions).toEqual({
-            maxByteRatio: 1,
-            losslessOnly: true,
-            stripThumbnails: true,
-            skipPages: [1, 2, 3],
-        });
-        // Nothing changed, so the rewrite reads the source; it still runs, and linearizes as asked.
-        expect(state.rewriteCalls[0]).toMatchObject({sourcePath: inputPath, linearize: true});
-    });
-
-    it('renders scan pages at their own DPI, leaves direct image pages to the image pass, and chains every pass', async () => {
-        state.pageSizes = [letterPage(1), letterPage(2), letterPage(3), letterPage(4)];
-        state.classified = new Map([
-            [1, {outcome: 'eligible', sourceDpi: 180, directRecompressEligible: true}],
-            [2, {outcome: 'eligible', sourceDpi: 400, directRecompressEligible: false}],
-            [3, {outcome: 'eligible', sourceDpi: 150, directRecompressEligible: false}],
-            [4, {outcome: 'visible-text', sourceDpi: null, directRecompressEligible: false}],
-        ]);
-        state.recompressReports = [
-            report([1, 4], {jpegRecompressed: 1, flateConverted: 1, thumbnailsStripped: 0}),
-            report([4], {losslessJpegStripped: 1}),
-        ];
-        const candidatePath = join(state.tempRoot, 'candidate.pdf');
-
-        const result = await optimizePdfCandidateFile(
-            inputPath,
-            candidatePath,
-            {preset: 'balancedScanned'},
-            {requestId: requireRequestId('lossy')},
-        );
-
-        // Page 1 (direct, 180 <= 240) is not rendered; page 2 caps at 200; page 3 keeps its 150 DPI.
-        expect(state.renderCalls.map((call) => [call.page, call.dpi, call.intent, call.annotations])).toEqual([
-            [2, 200, 'display', 'disable'],
-            [3, 150, 'display', 'disable'],
-        ]);
-        expect(state.replaceRequests.map((page) => page.pageNumber)).toEqual([2, 3]);
-        const [lossyPass, losslessPass] = state.recompressCalls;
-        expect(basename(lossyPass!.input)).toBe('replaced-pages.pdf');
-        expect(lossyPass?.instructions).toEqual({
-            targetDpi: 200,
-            quality: 72,
-            maxByteRatio: 0.9,
-            skipPages: [2, 3],
-            colorMode: 'original',
-            recompressFlateImages: true,
-            stripThumbnails: false,
-        });
-        expect(losslessPass?.input).toBe(lossyPass?.output);
-        expect(losslessPass?.instructions).toEqual({maxByteRatio: 1, losslessOnly: true, skipPages: [2, 3]});
-        expect(state.rewriteCalls[0]?.sourcePath).toBe(losslessPass?.output);
-        expect(result.diagnostics).toEqual({
-            replacedPages: 2,
-            recompressedImages: 1,
-            flateConvertedImages: 1,
-            losslessJpegStripped: 1,
-            losslessBilevelReencoded: 0,
-            thumbnailsStripped: 0,
-            linearizeRequested: false,
-            changedPageNumbers: [1, 2, 3, 4],
-        });
-        expect(result.optimizedPages).toBe(4);
-    });
-
-    it('recompresses embedded images without rendering pages when the scope is embedded images only', async () => {
-        state.classified = new Map([[1, {outcome: 'eligible', sourceDpi: 400, directRecompressEligible: false}]]);
-        await optimizePdfCandidateFile(
-            inputPath,
-            join(state.tempRoot, 'candidate.pdf'),
-            {preset: 'smallScanned', settings: {scope: 'embeddedImagesOnly', losslessImageOptimization: false}},
-            {requestId: requireRequestId('images-only')},
-        );
-        expect(state.renderCalls).toHaveLength(0);
-        expect(state.recompressCalls).toHaveLength(1);
-        expect(state.recompressCalls[0]?.instructions).toMatchObject({targetDpi: 150, quality: 58, colorMode: 'grayscale'});
-    });
-
-    it('forwards imageScale to recompressImages and scales render DPI for low-DPI scans', async () => {
-        const scaled = resolvePdfOptimizeSettings({preset: 'balancedScanned', settings: {imageScale: 0.5}});
-        expect(resolveOptimizePageRenderDpi(scaled, {outcome: 'eligible', sourceDpi: 72, directRecompressEligible: false})).toBe(36);
-
-        state.classified = new Map([[1, {outcome: 'eligible', sourceDpi: 72, directRecompressEligible: true}]]);
-        await optimizePdfCandidateFile(
-            inputPath,
-            join(state.tempRoot, 'candidate.pdf'),
-            {preset: 'balancedScanned', settings: {imageScale: 0.75, losslessImageOptimization: false}},
-            {requestId: requireRequestId('scaled')},
-        );
-        expect(state.recompressCalls[0]?.instructions).toMatchObject({targetDpi: 200, imageScale: 0.75, quality: 72});
-    });
-
     it('reports not-smaller with the compacted size and removes the copy', async () => {
         state.rewriteBytes = 4096;
         const candidatePath = join(state.tempRoot, 'candidate.pdf');

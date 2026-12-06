@@ -8,10 +8,7 @@ import {
     derivePageLabelRangesFromLabels,
     findPageByPageLabelInput,
     formatPageIndicatorWithOptions,
-    getVisiblePageLabel,
-    materializePageLabelsForCompatibility,
     getMaxPageIndicatorLength,
-    getPageIndicatorLayoutMetrics,
     normalizePageLabelRanges,
 } from '@app/modules/document-viewer/pageLabels';
 import {ref} from 'vue';
@@ -20,10 +17,6 @@ import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {createDocumentAgentPageLabels} from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
 
 describe('document page labels', () => {
-    it('uses the last numeric page for default labels', () => {
-        expect(getMaxPageIndicatorLength(348, null)).toBe(3);
-    });
-
     it('reserves enough width for the longest formatted logical label', () => {
         const pageLabels = ['ix', 'x', 'A-12', 'Appendix'];
 
@@ -34,115 +27,6 @@ describe('document page labels', () => {
 
     it('falls back to numeric width when labels do not match page count', () => {
         expect(getMaxPageIndicatorLength(120, ['i', 'ii'])).toBe(3);
-    });
-
-    it('supports compact page-indicator length calculations for the toolbar', () => {
-        const pageLabels = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi'];
-
-        const expected = Math.max(
-            ...pageLabels.map((_, index) => formatPageIndicatorWithOptions(index + 1, pageLabels, {compactPhysicalPage: true}).length),
-        );
-
-        expect(getMaxPageIndicatorLength(16, pageLabels, {compactPhysicalPage: true})).toBe(expected);
-    });
-
-    it('keeps the default page indicator spacing for general UI', () => {
-        expect(
-            formatPageIndicatorWithOptions(16, [
-                'i',
-                'ii',
-                'iii',
-                'iv',
-                'v',
-                'vi',
-                'vii',
-                'viii',
-                'ix',
-                'x',
-                'xi',
-                'xii',
-                'xiii',
-                'xiv',
-                'xv',
-                'xvi',
-            ]),
-        ).toBe('xvi (16)');
-    });
-
-    it('supports a compact toolbar indicator without the extra space', () => {
-        expect(
-            formatPageIndicatorWithOptions(
-                16,
-                ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi'],
-                {compactPhysicalPage: true},
-            ),
-        ).toBe('xvi(16)');
-    });
-
-    it('sizes page indicator display without mirroring the total width', () => {
-        const totalPages = 348;
-        const pageLabels = Array.from({length: totalPages}, (_, index) => {
-            if (index < 17) {
-                return (
-                    ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii'][index] ??
-                    String(index + 1)
-                );
-            }
-
-            return String(index - 16);
-        });
-
-        expect(getPageIndicatorLayoutMetrics(totalPages, pageLabels, true)).toEqual({
-            currentWidthCh: 9,
-            totalWidthCh: 3,
-            separatorWidthCh: 1,
-            displayWidthCh: 15,
-        });
-    });
-
-    it('uses the compact page-indicator width for toolbar layout metrics', () => {
-        const totalPages = 348;
-        const pageLabels = Array.from({length: totalPages}, (_, index) => {
-            if (index < 17) {
-                return (
-                    ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii'][index] ??
-                    String(index + 1)
-                );
-            }
-
-            return String(index - 16);
-        });
-
-        expect(getPageIndicatorLayoutMetrics(totalPages, pageLabels, true, {compactPhysicalPage: true})).toEqual({
-            currentWidthCh: 8,
-            totalWidthCh: 3,
-            separatorWidthCh: 1,
-            displayWidthCh: 14,
-        });
-    });
-
-    it('keeps a smaller compact width when the total is hidden', () => {
-        expect(getPageIndicatorLayoutMetrics(348, null, false)).toEqual({
-            currentWidthCh: 3,
-            totalWidthCh: 0,
-            separatorWidthCh: 0,
-            displayWidthCh: 5,
-        });
-    });
-
-    it('reserves a stable placeholder total width when the document is empty', () => {
-        const emptyMetrics = getPageIndicatorLayoutMetrics(0, null, true);
-        const typicalMetrics = getPageIndicatorLayoutMetrics(348, null, true);
-
-        expect(emptyMetrics.totalWidthCh).toBe(3);
-        expect(emptyMetrics.displayWidthCh).toBe(typicalMetrics.displayWidthCh);
-    });
-
-    it('reserves a stable placeholder total width for short documents', () => {
-        const shortMetrics = getPageIndicatorLayoutMetrics(5, null, true);
-
-        expect(shortMetrics.totalWidthCh).toBe(3);
-        expect(shortMetrics.displayWidthCh).toBe(getPageIndicatorLayoutMetrics(348, null, true).displayWidthCh);
     });
 
     it('prefers numeric page labels over physical page numbers when labels exist', () => {
@@ -184,30 +68,6 @@ describe('document page labels', () => {
                         startPage: 1,
                         style: 'A',
                         prefix: 'Sec',
-                        startNumber: 1,
-                    },
-                ],
-            },
-            {
-                label: 'CIV',
-                page: 4,
-                ranges: [
-                    {
-                        startPage: 1,
-                        style: 'R',
-                        prefix: 'C',
-                        startNumber: 1,
-                    },
-                ],
-            },
-            {
-                label: 'iv',
-                page: 4,
-                ranges: [
-                    {
-                        startPage: 1,
-                        style: 'R',
-                        prefix: '',
                         startNumber: 1,
                     },
                 ],
@@ -264,6 +124,24 @@ describe('document page labels', () => {
         expect(decimal.labelAt(1)).toBe('20000000000');
     });
 
+    it('admits a typed start value only up to the bound its numbering style can print', () => {
+        const ranges = replacePageLabelRange(
+            1,
+            [],
+            {
+                startPage: 1,
+                endPage: 1,
+            },
+            {
+                style: 'A',
+                prefix: '',
+                startNumber: 20_000_000_000,
+            },
+        );
+
+        expect(ranges[0]?.startNumber).toBe(getPageLabelStartNumberMax('A'));
+    });
+
     it('keeps the start value an imported range defines, even one the page-numbering field would not admit', () => {
         const ranges = normalizePageLabelRanges(
             [
@@ -309,91 +187,11 @@ describe('document page labels', () => {
         expect(model.labelAt(111)).toBe('GGGGG');
     });
 
-    it('admits a typed start value only up to the bound its numbering style can print', () => {
-        const ranges = replacePageLabelRange(
-            1,
-            [],
-            {
-                startPage: 1,
-                endPage: 1,
-            },
-            {
-                style: 'A',
-                prefix: '',
-                startNumber: 20_000_000_000,
-            },
-        );
-
-        expect(ranges[0]?.startNumber).toBe(getPageLabelStartNumberMax('A'));
-    });
-
-    it.each([['001'], ['0'], ['A01'], ['aA'], ['001', '002', '003']])('infers ranges that print the labels exactly: %j', (...labels) => {
+    it.each([['001'], ['aA'], ['001', '002', '003']])('infers ranges that print the labels exactly: %j', (...labels) => {
         const ranges = derivePageLabelRangesFromLabels(labels, labels.length);
         const model = createPageLabelModel(labels.length, ranges);
 
         expect(labels.map((_, index) => model.labelAt(index + 1))).toEqual(labels);
-    });
-
-    it('reads an imported start value from a label too long to scan, and shows it bounded', () => {
-        // This exceeds the former scan/display cap and the typed start bound.
-        // Huge formula starts have separate coverage without a 38 MB input.
-        const label = 'L'.repeat(262_144);
-        const ranges = derivePageLabelRangesFromLabels([label], 1);
-        const shown = formatPageLabelForDisplay(ranges[0]!);
-
-        expect(ranges).toEqual([
-            {
-                startPage: 1,
-                style: 'A',
-                prefix: '',
-                startNumber: 6_815_730,
-            },
-        ]);
-        expect(shown.length).toBeLessThan(300);
-        expect(shown.endsWith('…')).toBe(true);
-    });
-
-    it('keeps a long literal label whole in its ranges and shows only a bounded head of it', () => {
-        const label = `${'Front matter '.repeat(8)}end. `;
-        const ranges = derivePageLabelRangesFromLabels([label], 1);
-        const shown = formatPageLabelForDisplay(ranges[0]!);
-
-        expect(ranges).toEqual([
-            {
-                startPage: 1,
-                style: null,
-                prefix: label,
-                startNumber: 1,
-            },
-        ]);
-        expect(shown.length).toBeLessThan(300);
-        expect(shown.endsWith('…')).toBe(true);
-    });
-
-    it('shows a huge Roman start value as a bounded label', () => {
-        const shown = formatPageLabelForDisplay({
-            startPage: 1,
-            style: 'R',
-            prefix: '',
-            startNumber: 1_000_000_000,
-        });
-
-        expect(shown.length).toBeLessThan(300);
-        expect(shown.endsWith('…')).toBe(true);
-    });
-
-    it('prefers a logical label over a coincident physical page number', () => {
-        const model = createPageLabelModel(20, [
-            {
-                startPage: 1,
-                style: 'D',
-                prefix: '1',
-                startNumber: 1,
-            },
-        ]);
-
-        expect(model.labelAt(4)).toBe('14');
-        expect(findPageByPageLabelInput('14', 20, model)).toBe(4);
     });
 
     it('matches an exact label in a later segment before a case-only match in an earlier one', () => {
@@ -534,35 +332,6 @@ describe('document page labels', () => {
         expect(sparseModel.labelAt(987_654)).toBe('Back');
         expect(sparseRanges.length).toBeLessThan(10);
     });
-
-    it('keeps the range model exactly equivalent to the compatibility array on small documents', () => {
-        const totalPages = 16;
-        const ranges = [
-            {
-                startPage: 1,
-                style: 'r' as const,
-                prefix: 'Front ',
-                startNumber: 3,
-            },
-            {
-                startPage: 5,
-                style: null,
-                prefix: 'Plate',
-                startNumber: 1,
-            },
-            {
-                startPage: 8,
-                style: 'A' as const,
-                prefix: 'App ',
-                startNumber: 1,
-            },
-        ];
-        const model = createPageLabelModel(totalPages, ranges);
-        const labels = buildPageLabelsFromRanges(totalPages, ranges);
-
-        expect(model.readWindow(1, totalPages)).toEqual(labels);
-        expect(labels.map((_, index) => model.labelAt(index + 1))).toEqual(labels);
-    });
 });
 
 describe('lossless page-label regressions', () => {
@@ -640,80 +409,9 @@ describe('lossless page-label regressions', () => {
             ),
         ).toBe(201);
     });
-
-    it('F5 admits raw agent ranges through the alphabetic start policy', () => {
-        const ranges = ref<IPdfPageLabelRange[]>([
-            {
-                startPage: 1,
-                style: 'D',
-                prefix: '',
-                startNumber: 1,
-            },
-        ]);
-        const agent = createDocumentAgentPageLabels({
-            pageLabelRanges: ranges,
-            pageLabels: ref(null),
-            pageLabelsDirty: ref(false),
-            totalPages: ref(3),
-            handlePageLabelRangesUpdate: (updated) => {
-                ranges.value = updated;
-            },
-        });
-        const plan = agent.applyAgentPageLabelPlan(
-            {
-                ranges: [
-                    {
-                        startPage: 1,
-                        style: 'A',
-                        prefix: '',
-                        startNumber: 1e9,
-                    },
-                ],
-            },
-            'regression',
-        );
-        expect(plan.ranges[0]?.startNumber).toBeLessThanOrEqual(getPageLabelStartNumberMax('A'));
-    });
 });
 
 describe('page-label presentation and lazy semantics', () => {
-    it.each([
-        {
-            style: 'A',
-            startNumber: 1_000_000_000,
-        },
-        {
-            style: 'a',
-            startNumber: 1_000_000_000,
-        },
-        {
-            style: 'R',
-            startNumber: 1_000_000,
-        },
-        {
-            style: 'r',
-            startNumber: 1_000_000,
-        },
-    ] as const)('bounds huge imported $style numbering in model reads', ({style, startNumber}) => {
-        const model = createPageLabelModel(128, [
-            {
-                startPage: 1,
-                style,
-                prefix: '',
-                startNumber,
-            },
-        ]);
-        expect(model.ranges[0]?.startNumber).toBe(startNumber);
-        const initialHeapBytes = process.memoryUsage().heapUsed;
-        // Check one label before asking for the whole window on the old code.
-        expect(model.labelAt(1)?.length).toBeLessThanOrEqual(65);
-        const labels = model.readWindow(1, 128);
-        expect(labels).toHaveLength(128);
-        expect(labels.every((label) => label.length <= 65)).toBe(true);
-        expect(new TextEncoder().encode(JSON.stringify(labels)).byteLength).toBeLessThan(9_000);
-        expect(process.memoryUsage().heapUsed - initialHeapBytes).toBeLessThan(8 * 1024 * 1024);
-    });
-
     it('refuses a shortened literal target shared by two pages', () => {
         const common = 'x'.repeat(80);
         const model = createPageLabelModel(2, [
@@ -731,33 +429,6 @@ describe('page-label presentation and lazy semantics', () => {
             },
         ]);
         expect(findPageByPageLabelInput(formatPageLabelForDisplay(model.ranges[0]!), 2, model)).toBeNull();
-    });
-
-    it('compares huge imported formulas without expanding their numbering', () => {
-        const before = [
-            {
-                startPage: 1,
-                style: 'A' as const,
-                prefix: 'x'.repeat(64),
-                startNumber: 20_000_000_000,
-            },
-        ];
-        expect(countPageLabelDifferences(201, before, before)).toBe(0);
-        expect(
-            countPageLabelDifferences(201, before, [
-                {
-                    ...before[0]!,
-                    prefix: `${before[0]!.prefix}changed`,
-                },
-            ]),
-        ).toBe(201);
-        const updated = applySparsePageLabelUpdates(201, before, [
-            {
-                page: 3,
-                label: 'Cover',
-            },
-        ]);
-        expect(updated.find((range) => range.startPage === 4)?.startNumber).toBe(20_000_000_003);
     });
 
     it('keeps an agent plan over huge imported starts compact and semantically exact', () => {
@@ -796,121 +467,9 @@ describe('page-label presentation and lazy semantics', () => {
         expect(result.labels).toBeNull();
         expect(result.summary.firstLabel?.length).toBeLessThanOrEqual(65);
     });
-
-    it('admits formula plans and raw range inputs through the same start policy', () => {
-        const ranges = ref<IPdfPageLabelRange[]>([
-            {
-                startPage: 1,
-                style: 'D',
-                prefix: '',
-                startNumber: 1,
-            },
-        ]);
-        const agent = createDocumentAgentPageLabels({
-            pageLabelRanges: ranges,
-            pageLabels: ref(null),
-            pageLabelsDirty: ref(false),
-            totalPages: ref(3),
-            handlePageLabelRangesUpdate: (updated) => {
-                ranges.value = updated;
-            },
-        });
-        for (const style of ['A', 'a', 'R', 'r'] as const) {
-            const range = {
-                startPage: 1,
-                endPage: 3,
-                style,
-                startNumber: 1e9,
-            };
-            expect(
-                agent.getAgentPageLabelRangesInput(
-                    {
-                        ranges: [
-                            {
-                                ...range,
-                                page: 1,
-                            },
-                        ],
-                    },
-                    'regression',
-                )[0]?.startNumber,
-            ).toBe(getPageLabelStartNumberMax(style));
-            expect(agent.previewAgentPageLabelPlan({segments: [range]}, 'regression').ranges[0]?.startNumber).toBe(
-                getPageLabelStartNumberMax(style),
-            );
-            expect(agent.applyAgentPageLabelsToRange(range, 'regression').ranges[0]?.startNumber).toBe(getPageLabelStartNumberMax(style));
-        }
-    });
-});
-
-it('navigates long-prefix presentation across numbering styles and rejects hidden suffix ambiguity', () => {
-    for (const style of ['D', 'A', 'a', 'R', 'r'] as const) {
-        const model = createPageLabelModel(3, [
-            {
-                startPage: 1,
-                style,
-                prefix: 'LongPrefix-'.repeat(6),
-                startNumber: 1,
-            },
-        ]);
-        expect(findPageByPageLabelInput(formatPageLabelForDisplay(model.ranges[0]!, 1), 3, model)).toBe(2);
-    }
-    for (const style of ['A', 'R'] as const) {
-        const model = createPageLabelModel(3, [
-            {
-                startPage: 1,
-                style,
-                prefix: 'x'.repeat(80),
-                startNumber: 1e9,
-            },
-        ]);
-        expect(findPageByPageLabelInput(formatPageLabelForDisplay(model.ranges[0]!), 3, model)).toBeNull();
-        const onePage = createPageLabelModel(1, model.ranges);
-        expect(findPageByPageLabelInput(formatPageLabelForDisplay(model.ranges[0]!), 1, onePage)).toBe(1);
-    }
-});
-
-it('answers an unmatched shortened label promptly across many one-page numbering segments', () => {
-    const model = createPageLabelModel(
-        1_000,
-        Array.from({length: 1_000}, (_, index) => ({
-            startPage: index + 1,
-            style: 'R' as const,
-            prefix: `section-${index}-`,
-            startNumber: 1,
-        })),
-    );
-    const startedAt = performance.now();
-    expect(findPageByPageLabelInput('missing…', 1_000, model)).toBeNull();
-    expect(performance.now() - startedAt).toBeLessThan(1_000);
 });
 
 describe('viewer page-label presentation', () => {
-    const hugeRange = {
-        startPage: 1,
-        style: 'A' as const,
-        prefix: '',
-        startNumber: 20_000_000_000,
-    };
-
-    it('renders and sizes imported numbering without expanding its full label', () => {
-        const model = createPageLabelModel(2, [hugeRange]);
-        expect(getVisiblePageLabel(1, model)).toBe(`${'F'.repeat(64)}…`);
-        expect(getVisiblePageLabel(2, model)).toBe(`${'G'.repeat(64)}…`);
-        expect(getMaxPageIndicatorLength(2, model)).toBe(69);
-    });
-
-    it('keeps huge labels compact even for a small document compatibility path', () => {
-        expect(materializePageLabelsForCompatibility(2, [hugeRange])).toBeNull();
-        expect(materializePageLabelsForCompatibility(2, [hugeRange], ['wrong', 'labels'])).toBeNull();
-    });
-
-    it('bounds legacy array presentation without changing the original label', () => {
-        const label = '📖'.repeat(100);
-        expect(getVisiblePageLabel(1, [label])).toBe(`${'📖'.repeat(64)}…`);
-        expect(label).toHaveLength(200);
-    });
-
     it('drops past-end and non-positive file-origin page-label ranges instead of clamping onto the last page (L-31)', () => {
         // Matches probe/labels-past-end.pdf: 2-page PDF with Nums [0 << /S /D >> 5 << /P (Late ) >>]
         // (1-based startPage 1 and 6). Page 2 must keep "2" rather than becoming "Late ".

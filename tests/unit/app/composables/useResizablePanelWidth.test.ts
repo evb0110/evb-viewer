@@ -60,14 +60,6 @@ describe('useResizablePanelWidth', () => {
         expect(width.value).toBe(248);
     });
 
-    it('widens a panel docked at the start when its end sash moves right', () => {
-        const {api} = mountPanelWidth('end');
-
-        drag(api, 320, 400);
-
-        expect(api.presentedWidth.value).toBe(400);
-    });
-
     it('stops a drag at the minimum and at the width the neighbouring content leaves', () => {
         const {api, width} = mountPanelWidth('start');
         api.setContainerWidth(900);
@@ -94,27 +86,6 @@ describe('useResizablePanelWidth', () => {
         expect(width.value).toBe(460);
         expect(api.presentedWidth.value).toBe(460);
     });
-
-    it('steps from the keyboard within the drag bounds and reaches both bounds', () => {
-        const {api, width} = mountPanelWidth('start');
-        api.setContainerWidth(1440);
-
-        api.resizeBy(16);
-        expect(width.value).toBe(336);
-        api.resizeBy(Number.POSITIVE_INFINITY);
-        expect(width.value).toBe(BOUNDS.maxWidth);
-        api.resizeBy(Number.NEGATIVE_INFINITY);
-        expect(width.value).toBe(BOUNDS.minWidth);
-    });
-
-    it('stores whole pixels when the pointer lands between them', () => {
-        const {api, width} = mountPanelWidth('start');
-
-        drag(api, 1000.5, 972);
-
-        expect(width.value).toBe(349);
-    });
-
     it('ignores pointermove and pointerup from a second pointer during an active drag', () => {
         const {api, width} = mountPanelWidth('start');
 

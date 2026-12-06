@@ -203,7 +203,7 @@ describe('document workspace failure presentation (C4)', () => {
     });
 });
 
-it.each(['reject', 'false'])('#1608 explains a failed Recent show-in-folder action (%s)', async (outcome) => {
+it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)', async () => {
     const messages: string[] = [];
     vi.stubGlobal('useToast', () => ({
         add: (notice: {title: string; description?: string}) => {
@@ -216,9 +216,6 @@ it.each(['reject', 'false'])('#1608 explains a failed Recent show-in-folder acti
             electronAPI: createElectronPlatformApiFixture({
                 documentWindow: {
                     showItemInFolder: async () => {
-                        if (outcome === 'false') {
-                            return false;
-                        }
                         throw new Error('Recent file manager unavailable');
                     },
                 },

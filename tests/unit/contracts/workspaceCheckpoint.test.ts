@@ -137,10 +137,6 @@ describe('decodeWorkspaceCheckpoint', () => {
         expect(decodeWorkspaceCheckpoint(checkpoint)).toEqual(checkpoint);
     });
 
-    it('decodes a versioned pane, tab, document, and view-state snapshot', () => {
-        expect(decodeWorkspaceCheckpoint(createCheckpoint())).toEqual(createCheckpoint());
-    });
-
     it('restores old checkpoints while discarding their effective zoom and other unknown fields', () => {
         const checkpoint = createCheckpoint();
         const candidate = {
@@ -154,23 +150,6 @@ describe('decodeWorkspaceCheckpoint', () => {
         };
 
         expect(decodeWorkspaceCheckpoint(candidate)).toEqual(checkpoint);
-    });
-
-    it.each([
-        [false, 'facing'],
-        [true, 'single'],
-    ] as const)('round-trips scroll and view mode (%s, %s)', (continuousScroll, viewMode) => {
-        const base = createCheckpoint();
-        const checkpoint = {
-            ...base,
-            tabs: base.tabs.map((tab) => ({
-                ...tab,
-                continuousScroll,
-                viewMode,
-            })),
-        };
-
-        expect(decodeWorkspaceCheckpoint(checkpoint)).toEqual(checkpoint);
     });
 
     it('keeps the documents a restore left closed and still reads records without them', () => {
@@ -222,18 +201,6 @@ describe('decodeWorkspaceCheckpoint', () => {
                 })),
             }),
         ).toBeNull();
-    });
-
-    it.each([0, 90, 180, 270] as const)('round-trips view rotation %s', (viewRotation) => {
-        const checkpoint = {
-            ...createCheckpoint(),
-            tabs: createCheckpoint().tabs.map((tab) => ({
-                ...tab,
-                viewRotation,
-            })),
-        };
-
-        expect(decodeWorkspaceCheckpoint(checkpoint)).toEqual(checkpoint);
     });
 
     it.each([

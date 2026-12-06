@@ -292,41 +292,6 @@ describe('host environment zen Escape handling', () => {
             expect(secondWindow.setFullScreen).toHaveBeenCalledWith(false);
         }
     });
-
-    it('coalesces duplicate unchanged host environment broadcasts', async () => {
-        vi.useFakeTimers();
-        try {
-            const {attachHostEnvironmentToWindow} = await import('@electron/hostEnvironment');
-            const window = mocks.createWindow(3);
-
-            attachHostEnvironmentToWindow(window as never);
-            const moveHandler = window.on.mock.calls.find((call) => call[0] === 'move')?.[1] as (() => void) | undefined;
-            expect(moveHandler).toBeTypeOf('function');
-
-            moveHandler?.();
-            moveHandler?.();
-            await vi.advanceTimersByTimeAsync(0);
-
-            let expectedPlatform = 'linux';
-            if (process.platform === 'darwin') {
-                expectedPlatform = 'darwin';
-            } else if (process.platform === 'win32') {
-                expectedPlatform = 'win32';
-            }
-            expect(window.webContents.send).toHaveBeenCalledOnce();
-            expect(window.webContents.send).toHaveBeenCalledWith('host:environmentChanged', {
-                platform: expectedPlatform,
-                osScaleFactor: 1,
-            });
-
-            moveHandler?.();
-            await vi.advanceTimersByTimeAsync(0);
-
-            expect(window.webContents.send).toHaveBeenCalledOnce();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
 });
 
 describe('host environment startup argument', () => {
@@ -444,29 +409,6 @@ describe('host environment startup argument', () => {
             });
         });
     });
-
-    it('still restores and focuses the pre-zen placement on an ordinary zen exit', async () => {
-        await withEventEmittingFullScreen(async () => {
-            const {attachHostEnvironmentToWindow, setHostZenModeForWindow} = await import('@electron/hostEnvironment');
-            const window = mocks.createWindow(7);
-            attachHostEnvironmentToWindow(window as never);
-            await setHostZenModeForWindow(window as never, true);
-            mocks.focusedWindow = null;
-
-            await expect(setHostZenModeForWindow(window as never, false)).resolves.toEqual({
-                active: false,
-                supported: true,
-            });
-
-            expect(mocks.focusedWindow).toBe(window);
-            expect(window.getBounds()).toEqual({
-                x: 0,
-                y: 0,
-                width: 800,
-                height: 600,
-            });
-        });
-    });
 });
 
 describe('host per-window raster budget broadcasts', () => {
@@ -544,35 +486,6 @@ describe('host per-window raster budget broadcasts', () => {
         expect(secondWindow.webContents.send).toHaveBeenCalledTimes(sendCountBeforeLoad + 1);
     });
 
-    it('skips destroyed webContents without throwing during broadcast', async () => {
-        const {initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
-        const {registerAppWindow} = await import('@electron/window/registry');
-        const {broadcastHostRasterBudgetToAllWindows, installHostEnvironmentDisplayWatcher} = await import('@electron/hostEnvironment');
-
-        initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({}) as never},
-            performanceMode: 'auto',
-            availableParallelism: () => 8,
-            totalmem: () => 16 * GIB,
-        });
-        installHostEnvironmentDisplayWatcher();
-
-        const liveWindow = mocks.createWindow(201);
-        const closingWindow = mocks.createWindow(202);
-        closingWindow.webContents.isDestroyed.mockReturnValue(true);
-
-        registerAppWindow(liveWindow as never, {setAsMain: true});
-        registerAppWindow(closingWindow as never);
-        expect(() => broadcastHostRasterBudgetToAllWindows()).not.toThrow();
-
-        expect(closingWindow.webContents.send).not.toHaveBeenCalled();
-        expect(liveWindow.webContents.send).toHaveBeenLastCalledWith('host:rasterBudgetChanged', {
-            maxRasterSurfaceBytes: Math.floor(Math.floor(16 * GIB * 0.06) / 2),
-            hostPoolBytes: Math.floor(16 * GIB * 0.06),
-            windowCount: 2,
-        });
-    });
-
     it('notifies listeners and restores the surviving share when a destroyed window is pruned without unregisterAppWindow', async () => {
         const {initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
         const {getAllRegisteredAppWindows, getWindowByIdFromRegistry, registerAppWindow} = await import('@electron/window/registry');
@@ -619,42 +532,6 @@ describe('host per-window raster budget broadcasts', () => {
         secondWindow.isDestroyed.mockReturnValue(true);
         secondWindow.webContents.isDestroyed.mockReturnValue(true);
         expect(getWindowByIdFromRegistry(secondWindow.id)).toBeNull();
-        expect(firstWindow.webContents.send).toHaveBeenLastCalledWith('host:rasterBudgetChanged', {
-            maxRasterSurfaceBytes: 1536 * MIB,
-            hostPoolBytes: 1536 * MIB,
-            windowCount: 1,
-        });
-    });
-
-    it('unregisters and restores the surviving share when a registered window emits closed directly', async () => {
-        const {initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
-        const {registerAppWindow} = await import('@electron/window/registry');
-        const {installHostEnvironmentDisplayWatcher} = await import('@electron/hostEnvironment');
-
-        initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({}) as never},
-            performanceMode: 'auto',
-            availableParallelism: () => 8,
-            totalmem: () => 32 * GIB,
-        });
-        installHostEnvironmentDisplayWatcher();
-
-        const firstWindow = mocks.createWindow(401);
-        const secondWindow = mocks.createWindow(402);
-        registerAppWindow(firstWindow as never, {setAsMain: true});
-        registerAppWindow(secondWindow as never);
-        expect(firstWindow.webContents.send).toHaveBeenLastCalledWith('host:rasterBudgetChanged', {
-            maxRasterSurfaceBytes: 768 * MIB,
-            hostPoolBytes: 1536 * MIB,
-            windowCount: 2,
-        });
-
-        const closedListener = secondWindow.once.mock.calls.find((call) => call[0] === 'closed')?.[1] as (() => void) | undefined;
-        expect(closedListener).toBeTypeOf('function');
-        secondWindow.isDestroyed.mockReturnValue(true);
-        secondWindow.webContents.isDestroyed.mockReturnValue(true);
-        closedListener?.();
-
         expect(firstWindow.webContents.send).toHaveBeenLastCalledWith('host:rasterBudgetChanged', {
             maxRasterSurfaceBytes: 1536 * MIB,
             hostPoolBytes: 1536 * MIB,

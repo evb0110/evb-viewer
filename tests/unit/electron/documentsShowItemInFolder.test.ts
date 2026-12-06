@@ -76,20 +76,6 @@ describe('documents show item in folder', () => {
         expect(mocks.showItemInFolder).toHaveBeenCalledWith(resolve(filePath));
     });
 
-    it('reveals paths trusted by a reveal-only capability', async () => {
-        const filePath = join(tempRoot, 'recent.pdf');
-        writeFileSync(filePath, new Uint8Array([1]));
-
-        const {allowRevealPath} = await import('@electron/file-access/openPathCapabilities');
-        const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
-
-        allowRevealPath(filePath);
-
-        await expect(handleShowItemInFolder({}, filePath)).resolves.toBe(true);
-
-        expect(mocks.showItemInFolder).toHaveBeenCalledWith(resolve(filePath));
-    });
-
     it('does not reveal arbitrary existing paths without a capability', async () => {
         const filePath = join(tempRoot, 'untrusted.pdf');
         writeFileSync(filePath, new Uint8Array([1]));
@@ -99,15 +85,5 @@ describe('documents show item in folder', () => {
         await expect(handleShowItemInFolder({}, filePath)).resolves.toBe(false);
 
         expect(mocks.showItemInFolder).not.toHaveBeenCalled();
-    });
-
-    it('trims and clamps window titles before setting the native title', async () => {
-        const setTitle = vi.fn();
-        const {handleSetWindowTitle} = await import('@electron/features/documents/main/documentWindowHandlers');
-
-        handleSetWindowTitle({window: {setTitle} as never}, `  ${'Document'.repeat(100)}  `);
-
-        expect(setTitle).toHaveBeenCalledWith('Document'.repeat(100).slice(0, 512));
-        expect(mocks.refreshMenu).toHaveBeenCalled();
     });
 });

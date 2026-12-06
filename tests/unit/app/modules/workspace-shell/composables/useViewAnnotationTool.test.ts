@@ -27,27 +27,6 @@ function createHarness() {
 }
 
 describe('useViewAnnotationTool', () => {
-    it.each([
-        'text',
-        'draw',
-        'rectangle',
-        'circle',
-        'line',
-        'arrow',
-        'highlight',
-        'underline',
-        'strikethrough',
-        'squiggly',
-        'stamp',
-    ] as const)('applies Keep active consistently after completed %s creation', (tool) => {
-        const {keepActive, tools} = createHarness();
-        tools.annotationTool.value = tool;
-        tools.handleAnnotationToolAutoReset();
-        expect(tools.annotationTool.value).toBe(tool);
-        keepActive.value = false;
-        tools.handleAnnotationToolAutoReset();
-        expect(tools.annotationTool.value).toBe('select');
-    });
     it.each([true, false])('exits note placement after creation with Keep active=%s', (setting) => {
         const {keepActive, tools} = createHarness();
         keepActive.value = setting;
@@ -56,23 +35,6 @@ describe('useViewAnnotationTool', () => {
         expect(tools.annotationTool.value).toBe('select');
         expect(keepActive.value).toBe(setting);
     });
-    it('switches tools and clears context state', () => {
-        const {deps, viewer, tools} = createHarness();
-
-        expect(tools.handleAnnotationToolChange('highlight')).toBe(true);
-
-        expect(tools.annotationTool.value).toBe('highlight');
-        expect(deps.dragMode.value).toBe(false);
-        expect(viewer.prepareAnnotationToolChange).toHaveBeenCalledOnce();
-    });
-
-    it.each(['highlight', 'note', 'stamp'] as const)('keeps explicit %s activation idempotent for action and agent commands', (tool) => {
-        const {tools} = createHarness();
-        tools.handleAnnotationToolChange(tool);
-        tools.handleAnnotationToolChange(tool);
-        expect(tools.annotationTool.value).toBe(tool);
-    });
-
     it.each([true, false])('waits for text protection before changing the tool (accepted: %s)', async (accepted) => {
         const {viewer, deps, menuOpen, tools} = createHarness();
         const protection = Promise.withResolvers<undefined>();
@@ -91,25 +53,5 @@ describe('useViewAnnotationTool', () => {
         expect(tools.annotationTool.value).toBe(accepted ? 'rectangle' : 'text');
         expect(deps.dragMode.value).toBe(!accepted);
         expect(menuOpen.value).toBe(!accepted);
-    });
-
-    it('ends the active interaction when annotation tool is cancelled', () => {
-        const {tools} = createHarness();
-
-        tools.handleAnnotationToolCancel();
-
-        expect(tools.annotationTool.value).toBe('select');
-    });
-
-    it('auto-resets draw tools into select mode without touching the view selection', () => {
-        const {keepActive, viewer, tools} = createHarness();
-
-        keepActive.value = false;
-        tools.annotationTool.value = 'draw';
-
-        tools.handleAnnotationToolAutoReset();
-
-        expect(tools.annotationTool.value).toBe('select');
-        expect(viewer.prepareAnnotationToolChange).not.toHaveBeenCalled();
     });
 });

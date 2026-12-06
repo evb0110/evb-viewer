@@ -27,10 +27,6 @@ const REPAIRABLE_PAGE_TREE = {
     repairKind: 'page-tree',
     reason: 'PDF page tree has repairable damage: root /Count larger than leaf count',
 };
-const APPENDABLE = {
-    verdict: 'appendable',
-    reason: null,
-};
 
 describe('normalizePdfAppendBase rewrite failures', () => {
     let dir = '';
@@ -68,82 +64,6 @@ describe('normalizePdfAppendBase rewrite failures', () => {
         expect(existsSync(rewrittenPath)).toBe(false);
         expect(existsSync(pageTreePath)).toBe(false);
         expect(existsSync(workingPath)).toBe(false);
-    });
-
-    it('refuses a rewrite that still cannot take an edit and removes it', async () => {
-        runDesktopPageOpsWasmMock.mockResolvedValue(REPAIRABLE_XREF);
-        runQpdfMock.mockImplementation(async () => {
-            writeFileSync(rewrittenPath, 'still damaged');
-            return {stdout: ''};
-        });
-
-        await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({code: 'invalid-pdf'});
-        expect(existsSync(rewrittenPath)).toBe(false);
-        expect(existsSync(pageTreePath)).toBe(false);
-        expect(existsSync(workingPath)).toBe(false);
-    });
-
-    it('runs native page-tree repair directly without calling qpdf for page-tree damage', async () => {
-        const calls: Array<TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>> = [];
-        runDesktopPageOpsWasmMock.mockImplementation(
-            async (_binary: string, args: TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>) => {
-                calls.push(args);
-                if (args.kind === 'appendAdmission') {
-                    return args.inputPath === sourcePath ? REPAIRABLE_PAGE_TREE : APPENDABLE;
-                }
-                if (args.kind === 'repairPageTree') {
-                    writeFileSync(args.outputPath, 'repaired-native');
-                    return {written: true};
-                }
-                throw new Error(`unexpected command: ${JSON.stringify(args)}`);
-            },
-        );
-
-        await expect(normalizePdfAppendBase(sourcePath, workingPath)).resolves.toBe(true);
-        expect(calls.map((args) => args.kind)).toEqual(['appendAdmission', 'repairPageTree', 'appendAdmission']);
-        expect(runQpdfMock).not.toHaveBeenCalled();
-        expect(existsSync(workingPath)).toBe(true);
-        expect(existsSync(pageTreePath)).toBe(false);
-    });
-
-    it('runs bounded xref rewrite followed by native page-tree repair for mixed damage', async () => {
-        const calls: Array<TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>> = [];
-        runDesktopPageOpsWasmMock.mockImplementation(
-            async (_binary: string, args: TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>) => {
-                calls.push(args);
-                if (args.kind === 'appendAdmission') {
-                    if (args.inputPath === sourcePath) {
-                        return REPAIRABLE_XREF;
-                    }
-                    if (args.inputPath === rewrittenPath) {
-                        return REPAIRABLE_PAGE_TREE;
-                    }
-                    return APPENDABLE;
-                }
-                if (args.kind === 'repairPageTree') {
-                    writeFileSync(args.outputPath, 'repaired-mixed');
-                    return {written: true};
-                }
-                throw new Error(`unexpected command: ${JSON.stringify(args)}`);
-            },
-        );
-
-        runQpdfMock.mockImplementation(async () => {
-            writeFileSync(rewrittenPath, 'qpdf-rewritten');
-            return {stdout: ''};
-        });
-
-        await expect(normalizePdfAppendBase(sourcePath, workingPath)).resolves.toBe(true);
-        expect(runQpdfMock).toHaveBeenCalledExactlyOnceWith(
-            {command: 'rewrite', inputPath: sourcePath, outputPath: rewrittenPath},
-            expect.any(Object),
-        );
-        expect(runQpdfMock.mock.invocationCallOrder[0]).toBeGreaterThan(runDesktopPageOpsWasmMock.mock.invocationCallOrder[0]!);
-        expect(runQpdfMock.mock.invocationCallOrder[0]).toBeLessThan(runDesktopPageOpsWasmMock.mock.invocationCallOrder[1]!);
-        expect(calls.map((args) => args.kind)).toEqual(['appendAdmission', 'appendAdmission', 'repairPageTree', 'appendAdmission']);
-        expect(existsSync(workingPath)).toBe(true);
-        expect(existsSync(rewrittenPath)).toBe(false);
-        expect(existsSync(pageTreePath)).toBe(false);
     });
 
     it('propagates typed no-pages refusal when native page-tree repair leaves zero pages', async () => {

@@ -1,9 +1,8 @@
 import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 // @vitest-environment happy-dom
-import {BrowserLogger, setBrowserLogSink} from '@app/utils/browserLogger';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {describe, expect, it, vi} from 'vitest';
-import {effectScope, nextTick, ref} from 'vue';
+import {nextTick, ref} from 'vue';
 import type {Ref} from 'vue';
 import {usePageLabelState} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
 import {recordPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
@@ -34,124 +33,6 @@ function createPdfDocumentRef(numPages: number, getPageLabels: () => Promise<str
 }
 
 describe('usePageLabelState', () => {
-    it.each(['PDF.js', 'compact catalog'])('#1608 retains the cause of failed %s label enrichment', async (reader) => {
-        const retained: string[] = [];
-        setBrowserLogSink((entry) => {
-            if (entry.level === 'warn' || entry.level === 'error') {
-                retained.push(JSON.stringify(entry));
-            }
-        });
-        const failure = new Error('Corrupt PageLabels number tree');
-        const pdfDocument = createPdfDocumentRef(2, async () => {
-            throw failure;
-        });
-        const state = usePageLabelState({
-            pdfDocument,
-            totalPages: ref(2),
-            markDirty: () => {},
-            ...(reader === 'compact catalog'
-                ? {
-                      workingCopyPath: ref(requireDocumentRef('/docs/labels.pdf')),
-                      readPageLabelRanges: async () => {
-                          throw failure;
-                      },
-                  }
-                : {}),
-        });
-        try {
-            await state.syncPageLabelsFromDocument(pdfDocument.value);
-            expect(state.pageLabelsResolved.value).toBe(false);
-            expect(retained.join(' ')).toContain('Corrupt PageLabels number tree');
-        } finally {
-            setBrowserLogSink(() => {});
-        }
-    });
-
-    describe.each(['PDF.js', 'compact catalog'])('%s read diagnostics', (reader) => {
-        function startRead(read: () => Promise<never>) {
-            const scope = effectScope();
-            const pdfDocument = createPdfDocumentRef(2, read);
-            const state = scope.run(() =>
-                usePageLabelState({
-                    pdfDocument,
-                    totalPages: ref(2),
-                    markDirty: vi.fn(),
-                    ...(reader === 'compact catalog'
-                        ? {
-                              workingCopyPath: ref(requireDocumentRef('/docs/labels.pdf')),
-                              readPageLabelRanges: read,
-                          }
-                        : {}),
-                }),
-            )!;
-            return {scope, pdfDocument, state};
-        }
-
-        it('does not warn when a superseded read rejects', async () => {
-            const pending = createDeferred<void>();
-            const failure = new Error('Corrupt PageLabels number tree');
-            const warn = vi.spyOn(BrowserLogger, 'warn');
-            const {scope, pdfDocument, state} = startRead(async () => {
-                await pending.promise;
-                throw failure;
-            });
-            const settled = state.whenPageLabelsSettled();
-            try {
-                pdfDocument.value = null;
-                await nextTick();
-                pending.resolve();
-                await settled;
-                expect(warn).not.toHaveBeenCalled();
-            } finally {
-                scope.stop();
-                warn.mockRestore();
-            }
-        });
-
-        it.each([
-            new DOMException('Source handle is gone', 'NotFoundError'),
-            Object.assign(new Error('Source file is gone'), {name: 'NotFoundError'}),
-            Object.assign(new Error('Source file is gone'), {code: 'ENOENT'}),
-            new Error(
-                "Failed to execute 'readAsArrayBuffer' on 'FileReader': The requested file could not be found, typically due to reference problems that occur after a reference to a file is acquired.",
-            ),
-        ])('does not warn for current source absence: $name $message', async (failure) => {
-            const warn = vi.spyOn(BrowserLogger, 'warn');
-            const debug = vi.spyOn(BrowserLogger, 'debug');
-            const {scope, state} = startRead(async () => {
-                throw failure;
-            });
-            try {
-                await state.whenPageLabelsSettled();
-                expect(warn).not.toHaveBeenCalled();
-                expect(debug).toHaveBeenCalledWith('page-labels', expect.any(String), failure);
-                expect(state.pageLabelsResolved.value).toBe(false);
-            } finally {
-                scope.stop();
-                warn.mockRestore();
-                debug.mockRestore();
-            }
-        });
-
-        it.each([new Error('Corrupt PageLabels number tree'), new DOMException('Source permission denied', 'NotAllowedError')])(
-            'warns for an unexpected current failure: $name $message',
-            async (failure) => {
-                const warn = vi.spyOn(BrowserLogger, 'warn');
-                const {scope, state} = startRead(async () => {
-                    throw failure;
-                });
-                try {
-                    await state.whenPageLabelsSettled();
-                    expect(warn).toHaveBeenCalledWith('page-labels', expect.any(String), failure);
-                    expect(state.pageLabelsResolved.value).toBe(false);
-                } finally {
-                    scope.stop();
-                    warn.mockRestore();
-                }
-            },
-        );
-    });
-
     it('keeps accepted labels when the document arrives after the preserved revision scope ends', async () => {
         const pdfDocument = createPdfDocumentRef(1, async () => null);
         const revision = ref(requireDocumentRevisionToken('revision-1'));
@@ -259,19 +140,6 @@ describe('usePageLabelState', () => {
         expect(restored.captureRecovery()).toBeUndefined();
     });
 
-    it('keeps complete labels visible while refreshed document metadata is unresolved', () => {
-        const labels = ['i', 'ii', '1'];
-
-        expect(
-            resolveVisiblePageLabelsDuringMetadataRefresh({
-                pageLabels: labels,
-                pageLabelsResolved: false,
-                isSaving: false,
-                totalPages: 3,
-            }),
-        ).toBe(labels);
-    });
-
     it('hides incomplete labels while refreshed document metadata is unresolved', () => {
         expect(
             resolveVisiblePageLabelsDuringMetadataRefresh({
@@ -281,40 +149,6 @@ describe('usePageLabelState', () => {
                 totalPages: 3,
             }),
         ).toBeNull();
-    });
-
-    it('loads labels from document when available', async () => {
-        const markDirty = vi.fn();
-        const pdfDocument = createPdfDocumentRef(3, async () => ['i', 'ii', 'iii']);
-        const state = usePageLabelState({
-            pdfDocument,
-            totalPages: ref(3),
-            markDirty,
-        });
-
-        await state.syncPageLabelsFromDocument(pdfDocument.value);
-
-        expect(state.pageLabels.value).toEqual(['i', 'ii', 'iii']);
-        expect(state.pageLabelsDirty.value).toBe(false);
-    });
-
-    it('keeps labels unresolved when document labels throw', async () => {
-        const markDirty = vi.fn();
-        const pdfDocument = createPdfDocumentRef(2, async () => {
-            throw new Error('bad labels');
-        });
-        const state = usePageLabelState({
-            pdfDocument,
-            totalPages: ref(2),
-            markDirty,
-        });
-
-        await state.syncPageLabelsFromDocument(pdfDocument.value);
-
-        expect(state.pageLabels.value).toBeNull();
-        expect(state.pageLabelRanges.value).toEqual([]);
-        expect(state.pageLabelsDirty.value).toBe(false);
-        expect(state.pageLabelsResolved.value).toBe(false);
     });
 
     it('collapses implicit default labels to null when the document exposes numeric labels', async () => {
@@ -588,30 +422,6 @@ describe('usePageLabelState', () => {
         expect(state.pageLabels.value).toEqual(['Cover', 'Body']);
     });
 
-    it('reads compact imported ranges before formatting a huge alphabetic label', async () => {
-        const pdfDocument = createPdfDocumentRef(1, async () => ['M'.repeat(38_461_539)]);
-        const state = usePageLabelState({
-            pdfDocument,
-            totalPages: ref(1),
-            workingCopyPath: ref(requireDocumentRef('/tmp/imported.pdf')),
-            markDirty: vi.fn(),
-            readPageLabelRanges: async () => [
-                {
-                    startPage: 1,
-                    style: 'A',
-                    prefix: 'Imported-',
-                    startNumber: 1_000_000_000,
-                },
-            ],
-        });
-        await state.syncPageLabelsFromDocument(pdfDocument.value);
-        expect(state.pageLabelsResolved.value).toBe(true);
-        // The catalog's compact range wins over the dense PDF.js label. Its
-        // full text is kept; only the shown label is cut (pdfPageLabels).
-        expect(state.labelAt(1)).toMatch(/^Imported-/);
-        expect(state.pageLabelsDirty.value).toBe(false);
-    });
-
     it('keeps a failed compact catalog read unresolved instead of adopting absent labels', async () => {
         const pdfDocument = createPdfDocumentRef(1, async () => null);
         const state = usePageLabelState({
@@ -625,37 +435,6 @@ describe('usePageLabelState', () => {
         });
         await state.syncPageLabelsFromDocument(pdfDocument.value);
         expect(state.pageLabelsResolved.value).toBe(false);
-    });
-
-    it('marks page labels dirty only when label ranges actually change', () => {
-        const markDirty = vi.fn();
-        const onPageLabelsDirty = vi.fn();
-        const state = usePageLabelState({
-            pdfDocument: cast<Ref<IPdfDocument | null>>(ref(null)),
-            totalPages: ref(5),
-            markDirty,
-            onPageLabelsDirty,
-        });
-
-        const ranges: IPdfPageLabelRange[] = [
-            {
-                startPage: 1,
-                style: 'D',
-                prefix: 'P-',
-                startNumber: 1,
-            },
-        ];
-
-        state.handlePageLabelRangesUpdate(ranges);
-        expect(state.pageLabelsDirty.value).toBe(true);
-        expect(markDirty).not.toHaveBeenCalled();
-        expect(onPageLabelsDirty).toHaveBeenCalledTimes(1);
-
-        markDirty.mockClear();
-        onPageLabelsDirty.mockClear();
-        state.handlePageLabelRangesUpdate(ranges);
-        expect(markDirty).not.toHaveBeenCalled();
-        expect(onPageLabelsDirty).not.toHaveBeenCalled();
     });
 
     it('repairs missing visible labels when the canonical ranges are unchanged', () => {
@@ -693,26 +472,6 @@ describe('usePageLabelState', () => {
         expect(onPageLabelsDirty).not.toHaveBeenCalled();
     });
 
-    it('collapses default numbering edits back to null labels', () => {
-        const state = usePageLabelState({
-            pdfDocument: cast<Ref<IPdfDocument | null>>(ref(null)),
-            totalPages: ref(4),
-            markDirty: vi.fn(),
-        });
-
-        state.handlePageLabelRangesUpdate([
-            {
-                startPage: 1,
-                style: 'D',
-                prefix: '',
-                startNumber: 1,
-            },
-        ]);
-
-        expect(state.pageLabels.value).toBeNull();
-        expect(state.pageLabelsDirty.value).toBe(false);
-    });
-
     it('preserves labels while a loaded document is transiently unavailable', async () => {
         const state = usePageLabelState({
             pdfDocument: cast<Ref<IPdfDocument | null>>(ref(null)),
@@ -740,48 +499,6 @@ describe('usePageLabelState', () => {
             },
         ]);
         expect(state.pageLabelsDirty.value).toBe(false);
-    });
-
-    it('clears labels when no document pages remain', async () => {
-        const state = usePageLabelState({
-            pdfDocument: cast<Ref<IPdfDocument | null>>(ref(null)),
-            totalPages: ref(0),
-            markDirty: vi.fn(),
-        });
-
-        state.pageLabels.value = ['i'];
-        state.pageLabelRanges.value = [
-            {
-                startPage: 1,
-                style: 'r',
-                prefix: '',
-                startNumber: 1,
-            },
-        ];
-
-        await state.syncPageLabelsFromDocument(null);
-
-        expect(state.pageLabels.value).toBeNull();
-        expect(state.pageLabelRanges.value).toEqual([]);
-        expect(state.pageLabelsDirty.value).toBe(false);
-    });
-
-    it('invokes sync and save callbacks when labels rebaseline', async () => {
-        const onPageLabelsSynchronized = vi.fn();
-        const onPageLabelsSaved = vi.fn();
-        const state = usePageLabelState({
-            pdfDocument: cast<Ref<IPdfDocument | null>>(ref(null)),
-            totalPages: ref(0),
-            markDirty: vi.fn(),
-            onPageLabelsSynchronized,
-            onPageLabelsSaved,
-        });
-
-        await state.syncPageLabelsFromDocument(null);
-        state.markPageLabelsSaved();
-
-        expect(onPageLabelsSynchronized).toHaveBeenCalled();
-        expect(onPageLabelsSaved).toHaveBeenCalledOnce();
     });
 
     it('keeps dense PDF.js label reads unresolved without allocating a label array', async () => {

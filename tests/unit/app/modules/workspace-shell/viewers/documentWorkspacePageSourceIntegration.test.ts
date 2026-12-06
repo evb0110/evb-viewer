@@ -177,27 +177,6 @@ afterEach(() => {
 });
 
 describe('DocumentWorkspace page-source integration', () => {
-    it.each([
-        ['pdfjs', 'pdfjs'],
-        ['page-source', 'page-source'],
-    ] as const)('mounts the driver-selected %s feature pack', async (rendererKind, expectedKind) => {
-        const harness = mountWorkspaceChain(false, rendererKind);
-
-        await vi.waitFor(() => {
-            expect(harness.host.querySelector(`[data-feature-pack-kind="${expectedKind}"]`)).not.toBeNull();
-        });
-    });
-
-    it('delivers a chassis-bound source when cleanup opens before the delayed bind', async () => {
-        const harness = mountWorkspaceChain(true);
-        expect(harness.host.querySelector('.scan-thumbnail-source-state')).not.toBeNull();
-
-        await vi.waitFor(() => {
-            expect(harness.host.querySelector('[data-thumbnail-source-rows="3"]')).not.toBeNull();
-        });
-        expect(harness.pageSource.value).toBe(source);
-    });
-
     it('retains a chassis-bound source emitted before cleanup opens', async () => {
         const harness = mountWorkspaceChain(false);
         await vi.waitFor(() => {

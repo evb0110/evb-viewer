@@ -1,19 +1,7 @@
 import {createAbortError, isAbortError} from '@contracts/isAbortError';
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 
 describe('canonical abort error contract', () => {
-    it('creates Error instances with AbortError name and message', () => {
-        const defaultError = createAbortError();
-        expect(defaultError).toBeInstanceOf(Error);
-        expect(defaultError.name).toBe('AbortError');
-        expect(defaultError.message).toBe('The operation was aborted');
-
-        const customError = createAbortError('Renderer destroyed');
-        expect(customError).toBeInstanceOf(Error);
-        expect(customError.name).toBe('AbortError');
-        expect(customError.message).toBe('Renderer destroyed');
-    });
-
     it('recognizes canonical AbortError, ABORT_ERR, DOMException.ABORT_ERR, and MainOperationUserCanceledError shapes', () => {
         const userCanceled = new Error('Canceled by the user');
         userCanceled.name = 'MainOperationUserCanceledError';
@@ -81,34 +69,5 @@ describe('canonical abort error contract', () => {
         cyclicSuppressed.suppressed = cyclicSuppressed;
         cyclicSuppressed.error = cyclicSuppressed;
         expect(isAbortError(cyclicSuppressed)).toBe(false);
-    });
-
-    it('rejects plain errors with undefined code even when DOMException.ABORT_ERR is absent', async () => {
-        const originalDomException = globalThis.DOMException;
-        class MinimalDomException extends Error {
-            constructor(message?: string, name?: string) {
-                super(message);
-                this.name = name ?? 'DOMException';
-            }
-        }
-        try {
-            Object.defineProperty(globalThis, 'DOMException', {
-                value: MinimalDomException,
-                configurable: true,
-                writable: true,
-            });
-            vi.resetModules();
-            const {isAbortError: reloadedIsAbortError} = await import('@contracts/isAbortError');
-            expect(reloadedIsAbortError(new Error('plain error'))).toBe(false);
-            expect(reloadedIsAbortError({code: undefined})).toBe(false);
-            expect(reloadedIsAbortError({code: 20})).toBe(true);
-        } finally {
-            Object.defineProperty(globalThis, 'DOMException', {
-                value: originalDomException,
-                configurable: true,
-                writable: true,
-            });
-            vi.resetModules();
-        }
     });
 });

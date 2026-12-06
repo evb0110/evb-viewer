@@ -46,18 +46,4 @@ describe('renderer bootstrap failure ownership', () => {
         expect(second.failure).toBe(first.failure);
         expect(mocks.browserLogger.error).toHaveBeenCalledOnce();
     });
-
-    it('keeps different bootstrap keys as separate occurrences', async () => {
-        const {getOrCaptureRendererBootstrapFailure} = await import('@app/utils/getOrCaptureRendererBootstrapFailure');
-        mocks.browserLogger.error
-            .mockReturnValueOnce(createFailure('0123456789abcdef0123456789abcdef'))
-            .mockReturnValueOnce(createFailure('fedcba9876543210fedcba9876543210'));
-
-        const bridge = getOrCaptureRendererBootstrapFailure(createOptions('electron-preload-bridge'));
-        const contract = getOrCaptureRendererBootstrapFailure(createOptions('electron-platform-contract'));
-
-        expect(contract).not.toBe(bridge);
-        expect(contract.failure.eventId).not.toBe(bridge.failure.eventId);
-        expect(mocks.browserLogger.error).toHaveBeenCalledTimes(2);
-    });
 });

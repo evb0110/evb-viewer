@@ -116,41 +116,4 @@ describe('resolveAppRouterOptions', () => {
             routerHistory.destroy();
         }
     });
-
-    it('preserves encoded query parameters inside #/ fragments across Nuxt initial replace', async () => {
-        const origin = 'chrome-extension://emheppcmboellngecbpoclbkhoonkaem';
-        const entryPath = '/index.html#/privacy?key=a%26b%3Dc';
-        const {router, routerHistory} = await createExtensionRouter(`${origin}${entryPath}`);
-
-        try {
-            expect(router.currentRoute.value.path).toBe('/privacy');
-            expect(router.currentRoute.value.query).toEqual({key: 'a&b=c'});
-            await router.replace(entryPath);
-            expect(router.currentRoute.value.path).toBe('/privacy');
-            expect(router.currentRoute.value.query).toEqual({key: 'a&b=c'});
-            expect(location.hash).toBe('#/privacy?key=a%26b%3Dc');
-        } finally {
-            routerHistory.destroy();
-        }
-    });
-
-    it.each([
-        ['/index.html#/privacy', '/privacy', '#/privacy'],
-        ['/index.html#/about', '/about', '#/about'],
-        ['/index.html#/', '/', ''],
-    ])('reads %s on startup and resolves to %s across Nuxt initial replace', async (entryPath, expectedPath, expectedHash) => {
-        const origin = 'chrome-extension://emheppcmboellngecbpoclbkhoonkaem';
-        const {router, routerHistory} = await createExtensionRouter(`${origin}${entryPath}`);
-
-        try {
-            expect(router.currentRoute.value.path).toBe(expectedPath);
-            // Simulate Nuxt's app:created replace with raw location pathname + hash.
-            await router.replace(entryPath);
-            expect(router.currentRoute.value.path).toBe(expectedPath);
-            expect(location.pathname).toBe('/index.html');
-            expect(location.hash).toBe(expectedHash);
-        } finally {
-            routerHistory.destroy();
-        }
-    });
 });

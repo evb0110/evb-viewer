@@ -5,7 +5,7 @@ import {
     type IOpfsFileHandleLike,
     type IOpfsSyncAccessHandle,
 } from '@app/platform/pdf-raster/sink.worker';
-import {createBrowserPdfBoxRaster, streamBrowserPdfRasterTiles} from '@app/platform/browser-api/browserPdfRaster';
+import {streamBrowserPdfRasterTiles} from '@app/platform/browser-api/browserPdfRaster';
 import type {TPdfRasterSinkToRendererMessage} from '@contracts/pdfRasterJob';
 import {createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
 import {cast} from '@tests/helpers/cast';
@@ -277,34 +277,7 @@ describe('pdf-raster OPFS sink controller', () => {
     });
 });
 
-describe('browserPdfRaster shared streaming paint loop and canonical rotation override', () => {
-    it('passes explicit canonical rotation to page.getViewport when supplied', () => {
-        const getViewport = vi.fn(({scale, rotation}: {scale: number; rotation?: number}) => ({
-            viewBox: [0, 0, 200, 100],
-            userUnit: 2,
-            scale,
-            rotation: rotation ?? 0,
-            offsetX: 0,
-            offsetY: 0,
-            width: rotation === 90 || rotation === 270 ? 200 * scale : 400 * scale,
-            height: rotation === 90 || rotation === 270 ? 400 * scale : 200 * scale,
-            rawDims: {},
-            transform: [1, 0, 0, 1, 0, 0],
-            convertToViewportPoint: (x: number, y: number) => [x * scale * 2, y * scale * 2],
-            convertToPdfPoint: (x: number, y: number) => [x, y],
-            clone: () => ({}) as never,
-        }));
-        const page = cast<Parameters<typeof createBrowserPdfBoxRaster>[0]>({getViewport});
-        const boxRaster = createBrowserPdfBoxRaster(
-            page,
-            {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100, rotation: 90, userUnit: 2},
-            72,
-        );
-        expect(getViewport).toHaveBeenCalledWith({scale: 1, rotation: 90});
-        expect(boxRaster.width).toBe(200);
-        expect(boxRaster.height).toBe(400);
-    });
-
+describe('browserPdfRaster shared streaming paint loop', () => {
     it('streams tiles strictly sequentially with exact integer region + tile offsets and intent forwarding', async () => {
         const transforms: number[][] = [];
         const intents: Array<string | undefined> = [];

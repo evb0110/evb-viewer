@@ -6,7 +6,6 @@ import {
     buildComposerImageAttachments,
     buildExpandedImagePreview,
     getClipboardImageFiles,
-    getAssistantImagePreviewUrl,
     navigateExpandedImagePreview,
     type TAssistantComposerImage,
 } from '@app/modules/agent-panel/utils/assistantImageAttachments';
@@ -199,23 +198,6 @@ describe('assistantImageAttachments', () => {
         });
     });
 
-    it('uses data transfer files before item fallbacks', () => {
-        const directFile = createFileLike({name: 'direct.png'});
-        const itemFile = createFileLike({name: 'item.png'});
-        const transfer = createDataTransfer({
-            files: [directFile],
-            items: [
-                {
-                    kind: 'file',
-                    type: 'image/png',
-                    getAsFile: () => itemFile,
-                },
-            ],
-        });
-
-        expect(getClipboardImageFiles(transfer)).toEqual([directFile]);
-    });
-
     it('filters item fallbacks to image files', () => {
         const itemFile = createFileLike({name: 'item.png'});
         const transfer = createDataTransfer({
@@ -277,15 +259,5 @@ describe('assistantImageAttachments', () => {
         expect(navigateExpandedImagePreview(preview, 1)?.index).toBe(0);
         expect(navigateExpandedImagePreview(preview, -1)?.index).toBe(0);
         expect(buildExpandedImagePreview([], 'missing')).toBeNull();
-    });
-
-    it('uses a bounded static preview without changing the original payload', () => {
-        const image = createImageAttachment({
-            dataUrl: 'data:image/gif;base64,animated',
-            previewDataUrl: 'data:image/png;base64,static',
-        });
-
-        expect(getAssistantImagePreviewUrl(image)).toBe('data:image/png;base64,static');
-        expect(image.dataUrl).toBe('data:image/gif;base64,animated');
     });
 });

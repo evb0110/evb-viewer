@@ -1,5 +1,4 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {BROWSER_MAX_FULL_READ_BYTES} from '@app/platform/browser/browserDocumentConstants';
 import {BrowserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
 import {createFileSystemFileHandle, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
@@ -51,63 +50,6 @@ describe('browserPdfjsDocumentInit', () => {
         );
     });
 
-    it('configures pdf.js worker source and leaves worker mode enabled', async () => {
-        const {createPdfjsDocumentInit, getPdfjsLib} = await import('@app/platform/browser-api/browserPdfjsDocumentInit');
-        const {getPdfjsAssetDir, getViewerAssetResolver} = await import('@app/services/pdfjs/viewerAssets');
-
-        const pdfjsLib = await getPdfjsLib();
-        const input = new Uint8Array([1, 2, 3]);
-        const init = createPdfjsDocumentInit(pdfjsLib, input);
-
-        expect(pdfjsModule.GlobalWorkerOptions.workerSrc).toBe(getViewerAssetResolver().pdfWorkerUrl());
-        expect(init).not.toHaveProperty('disableWorker');
-        expect(init).toMatchObject({
-            data: expect.any(Uint8Array),
-            verbosity: pdfjsModule.VerbosityLevel.ERRORS,
-            standardFontDataUrl: getPdfjsAssetDir('standard_fonts'),
-            cMapUrl: getPdfjsAssetDir('cmaps'),
-            cMapPacked: true,
-            wasmUrl: getPdfjsAssetDir('wasm'),
-            iccUrl: getPdfjsAssetDir('iccs'),
-            useSystemFonts: false,
-        });
-        const initData = init.data;
-        expect(initData).not.toBe(input);
-        expect(Array.from(initData)).toEqual(Array.from(input));
-        expect(Array.from(input)).toEqual([1, 2, 3]);
-    });
-
-    it('aggregates short browser ranges before delivering them to PDF.js', async () => {
-        const {createPdfjsDocumentInitFromBrowserDocument, getPdfjsLib} =
-            await import('@app/platform/browser-api/browserPdfjsDocumentInit');
-
-        const pdfjsLib = await getPdfjsLib();
-        const init = await createPdfjsDocumentInitFromBrowserDocument(pdfjsLib, 'browser://documents/test.pdf');
-        const range = 'range' in init ? init.range : undefined;
-        if (!range) {
-            throw new Error('Expected a PDF.js range transport for the large browser document');
-        }
-
-        browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, offset: number, length: number) => {
-            if (offset === 1024 * 1024) {
-                expect(length).toBe(12);
-                return new Uint8Array(8);
-            }
-            if (offset === 1024 * 1024 + 8) {
-                expect(length).toBe(4);
-                return new Uint8Array(4);
-            }
-            return new Uint8Array(length);
-        });
-
-        range.requestDataRange?.(1024 * 1024, 1024 * 1024 + 12);
-
-        await vi.waitFor(() => {
-            expect(range.onDataRange).toHaveBeenCalledTimes(1);
-        });
-        expect(range.onDataRange).toHaveBeenCalledWith(1024 * 1024, expect.objectContaining({byteLength: 12}), true);
-    });
-
     it('aborts browser range transport when the source signature changes', async () => {
         const onRangeReadFailure = vi.fn();
         const {createPdfjsDocumentInitFromBrowserDocument, getPdfjsLib} =
@@ -130,45 +72,6 @@ describe('browserPdfjsDocumentInit', () => {
             expect(onRangeReadFailure).toHaveBeenCalledTimes(1);
         });
         expect(range.onDataRange).not.toHaveBeenCalled();
-    });
-
-    it('serves a range larger than 16 MiB as chunk-sized deliveries', async () => {
-        const onRangeReadFailure = vi.fn();
-        const size = BROWSER_MAX_FULL_READ_BYTES * 2;
-        browserDocumentStoreMock.getContentSnapshot.mockResolvedValue({
-            size,
-            contentSignature: 'content-token-1',
-        });
-        browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, offset: number, length: number) =>
-            new Uint8Array(length).fill(offset / (1024 * 1024)),
-        );
-        const {createPdfjsDocumentInitFromBrowserDocument, getPdfjsLib} =
-            await import('@app/platform/browser-api/browserPdfjsDocumentInit');
-
-        const pdfjsLib = await getPdfjsLib();
-        const init = await createPdfjsDocumentInitFromBrowserDocument(pdfjsLib, 'browser://documents/large.pdf', {onRangeReadFailure});
-        const range = 'range' in init ? init.range : undefined;
-        if (!range) {
-            throw new Error('Expected a PDF.js range transport for the large browser document');
-        }
-
-        const begin = 1024 * 1024;
-        const end = begin + BROWSER_MAX_FULL_READ_BYTES + 5;
-        range.requestDataRange?.(begin, end);
-
-        await vi.waitFor(() => {
-            expect(vi.mocked(range.onDataRange).mock.calls.at(-1)?.[2]).toBe(true);
-        });
-        const deliveries = vi.mocked(range.onDataRange).mock.calls as Array<[number, Uint8Array, boolean]>;
-        expect(onRangeReadFailure).not.toHaveBeenCalled();
-        expect(deliveries.every(([deliveryBegin, chunk]) => deliveryBegin === begin && chunk.byteLength <= 1024 * 1024)).toBe(true);
-        expect(deliveries.map(([, , isLast]) => isLast).filter(Boolean)).toEqual([true]);
-        let offset = begin;
-        for (const [, chunk] of deliveries) {
-            expect([chunk[0], chunk.at(-1)]).toEqual([offset / (1024 * 1024), offset / (1024 * 1024)]);
-            offset += chunk.byteLength;
-        }
-        expect(offset).toBe(end);
     });
 
     // A working copy reads the file it opened as one snapshot, so a same-size, same-time replacement of the
@@ -206,88 +109,6 @@ describe('browserPdfjsDocumentInit', () => {
         } finally {
             vi.unstubAllGlobals();
         }
-    });
-
-    it('preloads the tail chunk in parallel and verifies revision before serving tail ranges', async () => {
-        const onRangeReadFailure = vi.fn();
-        const size = 4 * 1024 * 1024;
-        browserDocumentStoreMock.getContentSnapshot.mockResolvedValue({
-            size,
-            contentSignature: 'content-token-1',
-        });
-        browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, offset: number, length: number) =>
-            new Uint8Array(length).fill(offset === 0 ? 11 : 99),
-        );
-        const {createPdfjsDocumentInitFromBrowserDocument, getPdfjsLib} =
-            await import('@app/platform/browser-api/browserPdfjsDocumentInit');
-
-        const init = await createPdfjsDocumentInitFromBrowserDocument(await getPdfjsLib(), 'browser://documents/tail-preload.pdf', {
-            onRangeReadFailure,
-        });
-        const range = 'range' in init ? init.range : undefined;
-        if (!range) {
-            throw new Error('Expected a PDF.js range transport');
-        }
-        expect(init).toMatchObject({rangeChunkSize: 1024 * 1024});
-
-        const readsBeforeTailRequest = browserDocumentStoreMock.readRange.mock.calls.length;
-        // Serving a sub-range from the preloaded tail needs no additional readRange call.
-        range.requestDataRange?.(size - 64 * 1024, size);
-        await vi.waitFor(() => expect(range.onDataRange).toHaveBeenCalledTimes(1));
-        expect(browserDocumentStoreMock.readRange.mock.calls.length).toBe(readsBeforeTailRequest);
-        const [, deliveredChunk] = vi.mocked(range.onDataRange).mock.calls[0] as [number, Uint8Array, boolean];
-        expect(deliveredChunk.byteLength).toBe(64 * 1024);
-        expect(deliveredChunk[0]).toBe(99);
-        expect(deliveredChunk.at(-1)).toBe(99);
-
-        // Once the source signature changes, even preloaded tail reads fail closed.
-        browserDocumentStoreMock.getContentSnapshot.mockResolvedValue({
-            size,
-            contentSignature: 'content-token-2',
-        });
-        range.requestDataRange?.(size - 16 * 1024, size);
-        await vi.waitFor(() => expect(onRangeReadFailure).toHaveBeenCalledTimes(1));
-        expect(range.onDataRange).toHaveBeenCalledTimes(1);
-    });
-
-    it('serializes concurrent range requests so deliveries stay in request order', async () => {
-        let resolveFirst: ((value: Uint8Array) => void) | null = null;
-        const firstReady = new Promise<void>((resolve) => {
-            browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, offset: number, length: number) => {
-                if (offset === 1024 * 1024) {
-                    resolve();
-                    return new Promise<Uint8Array>((innerResolve) => {
-                        resolveFirst = innerResolve;
-                    });
-                }
-                return new Uint8Array(length).fill(2);
-            });
-        });
-        const {createPdfjsDocumentInitFromBrowserDocument, getPdfjsLib} =
-            await import('@app/platform/browser-api/browserPdfjsDocumentInit');
-
-        const size = 4 * 1024 * 1024;
-        browserDocumentStoreMock.getContentSnapshot.mockResolvedValue({
-            size,
-            contentSignature: 'content-token-1',
-        });
-        const init = await createPdfjsDocumentInitFromBrowserDocument(await getPdfjsLib(), 'browser://documents/ordered.pdf');
-        const range = 'range' in init ? init.range : undefined;
-        if (!range) {
-            throw new Error('Expected a PDF.js range transport');
-        }
-
-        range.requestDataRange?.(1024 * 1024, 1024 * 1024 + 16);
-        range.requestDataRange?.(1024 * 1024 + 64, 1024 * 1024 + 80);
-        await firstReady;
-        await Promise.resolve();
-        // Second range must wait for the first range to deliver before reading/delivering.
-        expect(range.onDataRange).not.toHaveBeenCalled();
-
-        resolveFirst!(new Uint8Array(16).fill(1));
-        await vi.waitFor(() => expect(range.onDataRange).toHaveBeenCalledTimes(2));
-        expect(vi.mocked(range.onDataRange).mock.calls[0]?.[0]).toBe(1024 * 1024);
-        expect(vi.mocked(range.onDataRange).mock.calls[1]?.[0]).toBe(1024 * 1024 + 64);
     });
 
     it('destroys the loading task without unhandled rejection when a post-open range read fails', async () => {

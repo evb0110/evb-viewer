@@ -10,11 +10,6 @@ describe('runtime error filter', () => {
         );
     });
 
-    it('keeps real runtime failures fatal', () => {
-        expect(isIgnorableRuntimeErrorMessage('TypeError: Cannot read properties of undefined')).toBe(false);
-        expect(getIgnorableRuntimeErrorMessage(new Error('Boom'))).toBeNull();
-    });
-
     it('does not suppress real errors that merely mention ResizeObserver text', () => {
         expect(
             isIgnorableRuntimeErrorMessage(

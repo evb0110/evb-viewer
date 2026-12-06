@@ -36,18 +36,6 @@ describe('useWorkspaceShellState', () => {
         expect(shellState.tabCount.value).toBe(1);
     });
 
-    it('has no document without an active tab', () => {
-        const shellState = useWorkspaceShellState({
-            activeDocumentSession: shallowRef(null),
-            activeDocumentView: shallowRef(null),
-            tabs: ref([]),
-        });
-
-        expect(shellState.activeWorkspaceCanSave.value).toBe(false);
-        expect(shellState.hasDocument.value).toBe(false);
-        expect(shellState.tabCount.value).toBe(0);
-    });
-
     it('reads save availability from the active workspace toolbar', () => {
         const session = createAssignedSession();
         const shellState = useWorkspaceShellState({

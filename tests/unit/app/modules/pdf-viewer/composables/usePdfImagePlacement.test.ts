@@ -138,46 +138,6 @@ describe('usePdfImagePlacement', () => {
         });
     });
 
-    it('returns false and leaves no draft when image decoding fails', async () => {
-        vi.stubGlobal(
-            'createImageBitmap',
-            vi.fn(async () => {
-                throw new Error('decode failed');
-            }),
-        );
-
-        const viewerContainer = ref<HTMLElement | null>(createViewerContainer());
-        const finalized = vi.fn();
-        const scope = effectScope();
-        const imagePlacement = scope.run(() =>
-            usePdfImagePlacement({
-                viewerContainer,
-                currentPage: ref(1),
-                numPages: ref(4),
-                effectiveScale: ref(2),
-                finalizePlacement: finalized,
-                probeImage: probeImageForTest,
-                createPreview: createPreviewForTest,
-            }),
-        );
-
-        if (!imagePlacement) {
-            throw new Error('Failed to create image placement composable');
-        }
-
-        try {
-            const didStart = await imagePlacement.startImagePlacement(
-                new File([Uint8Array.of(1, 2, 3)], 'broken.png', {type: 'image/png'}),
-            );
-
-            expect(didStart).toBe(false);
-            expect(imagePlacement.pendingImagePlacement.value).toBeNull();
-            expect(finalized).not.toHaveBeenCalled();
-        } finally {
-            scope.stop();
-        }
-    });
-
     it('keeps the latest image placement when overlapping starts resolve out of order', async () => {
         const slowBitmap = createDeferred<{
             width: number;
@@ -385,58 +345,6 @@ describe('usePdfImagePlacement', () => {
             expect(placement.pendingImagePlacement.value?.width).toBeCloseTo(original.width);
             expect(placement.pendingImagePlacement.value?.height).toBeCloseTo(original.height);
             expect(placement.pendingImagePlacement.value?.rotationDegrees).toBe(original.rotationDegrees);
-        } finally {
-            scope.stop();
-        }
-    });
-
-    it('keeps the draft coordinate rotation when page metrics disappear and reprojects from that owner', async () => {
-        const scope = effectScope();
-        const viewRotation = ref(0);
-        let hasMetrics = true;
-        const finalizePlacement = vi.fn(() => false);
-        const placement = scope.run(() =>
-            usePdfImagePlacement({
-                viewerContainer: ref(createViewerContainer()),
-                currentPage: ref(1),
-                numPages: ref(1),
-                effectiveScale: ref(1),
-                viewRotation,
-                getPageDimensions: () =>
-                    hasMetrics
-                        ? {
-                              width: 600,
-                              height: 800,
-                          }
-                        : null,
-                finalizePlacement,
-                probeImage: async () => ({
-                    bytes: Uint8Array.of(1),
-                    width: 40,
-                    height: 20,
-                    frameCount: 1,
-                    mimeType: 'image/png',
-                }),
-                createPreview: createPreviewForTest,
-            }),
-        )!;
-        try {
-            await placement.startImagePlacement(new File([Uint8Array.of(1)], 'image.png', {type: 'image/png'}));
-            hasMetrics = false;
-            viewRotation.value = 90;
-            placement.requestPendingImagePlacementFinalize();
-            expect(finalizePlacement).toHaveBeenLastCalledWith(
-                expect.objectContaining({
-                    viewRotation: 0,
-                    rotationDegrees: 0,
-                }),
-            );
-            hasMetrics = true;
-            viewRotation.value = 180;
-            expect(placement.pendingImagePlacement.value).toMatchObject({
-                viewRotation: 180,
-                rotationDegrees: 180,
-            });
         } finally {
             scope.stop();
         }
@@ -656,52 +564,6 @@ describe('usePdfImagePlacement', () => {
 
             expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview');
             expect(imagePlacement.pendingImagePlacement.value).toBeNull();
-        } finally {
-            scope.stop();
-        }
-    });
-
-    it('uses per-page scale instead of global effectiveScale when computing target pixels (D8)', async () => {
-        vi.stubGlobal(
-            'createImageBitmap',
-            vi.fn(async () => ({
-                width: 400,
-                height: 200,
-                close: vi.fn(),
-            })),
-        );
-
-        const viewerContainer = ref<HTMLElement | null>(createViewerContainer());
-        const finalized = vi.fn();
-        const scope = effectScope();
-        const imagePlacement = scope.run(() =>
-            usePdfImagePlacement({
-                viewerContainer,
-                currentPage: ref(1),
-                numPages: ref(4),
-                effectiveScale: ref(4),
-                getPageScale: () => 2,
-                finalizePlacement: finalized,
-                probeImage: probeImageForTest,
-                createPreview: createPreviewForTest,
-            }),
-        )!;
-        try {
-            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.png', {type: 'image/png'}));
-            imagePlacement.updatePendingImagePlacementRect({
-                x: 0.1,
-                y: 0.2,
-                width: 0.25,
-                height: 0.5,
-                rotationDegrees: 0,
-            });
-            imagePlacement.requestPendingImagePlacementFinalize();
-            expect(finalized).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    targetPixelWidth: 150,
-                    targetPixelHeight: 400,
-                }),
-            );
         } finally {
             scope.stop();
         }

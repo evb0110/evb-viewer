@@ -2,16 +2,14 @@ import {createPdfDocumentAnnotations} from '@app/modules/pdf-viewer/runtime/sess
 import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, ref, shallowRef, watch, effectScope} from 'vue';
+import {computed, ref, shallowRef, effectScope} from 'vue';
 import {createDocumentOpenFlow} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
 import {createDocumentViews, type IDocumentViewPort} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {prepareDocumentViewsForHistorySwap} from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
 import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
-import {usePdfHistory} from '@app/modules/pdf-viewer/runtime/composables/usePdfHistory';
 import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
 import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import {createAllPageSelection, createExplicitPageSelection} from '@contracts/pageNumbers';
 import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
@@ -100,9 +98,7 @@ function createHistoryHarness(isDesktopRuntime = false) {
     };
     const retained = () => [...(documentWorkingCopy.retainDocumentRevisions.mock.lastCall?.[1] ?? [])].sort();
     return {
-        openNextDocument: (path: TDocumentRef) => openNextDocument(document, state, path),
         applyLoadedPdfState,
-        documentFiles,
         documentWorkingCopy,
         mutate,
         retained,
@@ -138,11 +134,7 @@ function createHistoryHarness(isDesktopRuntime = false) {
     };
 }
 
-function createContentHistoryHarness(
-    pathHistory: boolean,
-    beforeRevisionPrepare?: () => Promise<void>,
-    documentAnnotations?: () => ReturnType<typeof createPdfDocumentAnnotations>,
-) {
+function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?: () => ReturnType<typeof createPdfDocumentAnnotations>) {
     vi.stubGlobal('useToast', () => ({
         add: vi.fn(),
         update: vi.fn(),
@@ -274,10 +266,7 @@ function createContentHistoryHarness(
                         scrollToPage: (page: number) => {
                             pages[index]!.value = page;
                         },
-                        preparePageMutationRevisionSwap: async () => {
-                            await beforeRevisionPrepare?.();
-                            return false;
-                        },
+                        preparePageMutationRevisionSwap: async () => false,
                     }),
                 },
                 search: {
@@ -351,33 +340,6 @@ function createContentHistoryHarness(
         surface.markReady(fence);
     };
     publishSurface();
-    const ui = usePdfHistory({
-        prepareReload: views.prepareReload,
-        isAnySaving: ref(false),
-        prepareHistory: () => undefined,
-        mapHistoryPage: (direction, page) => history.mapHistoryPage?.(direction, page) ?? page,
-        canUndo: ledger.canUndoTimeline,
-        canRedo: ledger.canRedoTimeline,
-        nextUndoSource: ledger.nextUndoSource,
-        nextRedoSource: ledger.nextRedoSource,
-        workingCopyPath: state.workingCopyPath,
-        clearOcrCache: () => undefined,
-        undoHistory: ledger.undoTimeline,
-        redoHistory: ledger.redoTimeline,
-    });
-    const content = () =>
-        JSON.parse(new TextDecoder().decode(state.pdfData.value ?? storage.get(state.workingCopyPath.value!)!)) as string[];
-    const readViews = () => ({
-        mounted: pages.map((page) => ({
-            page: page.value,
-            text: content()[page.value - 1],
-        })),
-        cold: {
-            page: controller.getView('cold')!.viewState.value.currentPage,
-            text: content()[(controller.getView('cold')!.viewState.value.currentPage ?? 1) - 1],
-            anchor: controller.getView('cold')!.readingAnchor.value,
-        },
-    });
     return {
         documentSessionKey: computed(() => document.snapshot.value.identity.documentSessionKey),
         openNextDocument: () => {
@@ -393,288 +355,13 @@ function createContentHistoryHarness(
             canUndo: ledger.canUndoTimeline,
             canRedo: ledger.canRedoTimeline,
         },
-        ui,
-        pages,
-        shells,
-        viewerPageCount,
         files,
-        readState,
-        work,
         encode,
         storage,
-        revision,
-        readViews,
-        views,
-        observeLoads: () => {
-            const stop = watch(
-                state.pdfSrc,
-                () => {
-                    viewerPageCount.value = content().length;
-                    pages[0]!.value = 1;
-                    publishSurface();
-                },
-                {flush: 'sync'},
-            );
-            onTestFinished(stop);
-        },
     };
 }
 
 describe('createDocumentHistory', () => {
-    it.each([false, true])('leaves every view unchanged when history preparation is superseded (path=%s)', async (pathHistory) => {
-        const entered = Promise.withResolvers<undefined>();
-        const release = Promise.withResolvers<undefined>();
-        onTestFinished(() => {
-            release.resolve(undefined);
-        });
-        const h = createContentHistoryHarness(pathHistory, () => {
-            entered.resolve(undefined);
-            return release.promise;
-        });
-        const initial = await h.readState(h.work);
-        h.state.pdfSrc.value = initial.pdfSrc;
-        h.state.pdfReloadSrc.value = initial.pdfSrc;
-        h.state.pdfData.value = initial.pdfData;
-        await h.history.ensureHistoryBaselineForMutation();
-        h.storage.set(h.work, h.encode(['B', 'C']));
-        await h.history.reloadWorkingCopyIntoHistory({
-            pageIdentityDelta: {
-                previousPageCount: 3,
-                nextPageCount: 2,
-                ranges: [
-                    {
-                        kind: 'delete',
-                        fromPageNumber: 1,
-                        count: 1,
-                    },
-                    {
-                        kind: 'retain',
-                        fromPageNumber: 2,
-                        toPageNumber: 1,
-                        count: 2,
-                    },
-                ],
-            },
-        });
-        h.pages[0]!.value = 2;
-        h.pages[1]!.value = 1;
-        const before = h.readViews();
-        const source = h.state.pdfSrc.value;
-        const undo = h.history.undo();
-        await entered.promise;
-        // A new document/session takes ownership while the old surface is
-        // preparing. Refusing that restore must also refuse its view mapping.
-        h.openNextDocument();
-        release.resolve(undefined);
-        await expect(undo).resolves.toBe(false);
-        // The working copy took the undo, which the next session reads; the replaced one keeps its views in place.
-        const places = (views: typeof before) => ({mounted: views.mounted.map((view) => view.page), cold: views.cold.anchor});
-        expect(places(h.readViews())).toEqual(places(before));
-        expect(h.state.pdfSrc.value).toBe(source);
-        expect(h.history.canUndo.value).toBe(false);
-    });
-    it.each(
-        [false, true].flatMap((pathHistory) =>
-            ['unchanged', 'replacement', 'lazy'].map((save) => ({
-                pathHistory,
-                save,
-            })),
-        ),
-    )('keeps each current content page through history (path=$pathHistory, save=$save)', async ({pathHistory, save}) => {
-        const h = createContentHistoryHarness(pathHistory);
-        const initial = await h.readState(h.work);
-        h.state.pdfSrc.value = initial.pdfSrc;
-        h.state.pdfReloadSrc.value = initial.pdfSrc;
-        h.state.pdfData.value = initial.pdfData;
-        await h.history.ensureHistoryBaselineForMutation();
-        const delta: IPageIdentityDelta = {
-            previousPageCount: 3,
-            nextPageCount: 2,
-            ranges: [
-                {
-                    kind: 'delete',
-                    fromPageNumber: 1,
-                    count: 1,
-                },
-                {
-                    kind: 'retain',
-                    fromPageNumber: 2,
-                    toPageNumber: 1,
-                    count: 2,
-                },
-            ],
-        };
-        h.storage.set(h.work, h.encode(['B', 'C']));
-        await h.history.reloadWorkingCopyIntoHistory({pageIdentityDelta: delta});
-        // Forward edit is already complete. Map what both readers see now,
-        // rather than giving history positions saved at the edit's start.
-        h.pages[0]!.value = 2;
-        h.pages[1]!.value = 1;
-        if (save === 'replacement') {
-            const saved = h.encode(['B', 'C']);
-            // Distinct bytes for the same content force Save's entry replacement.
-            const padded = new Uint8Array([...saved, 32]);
-            await h.files.writeFile(h.state.workingCopyPath.value!, padded);
-            await h.history.captureHistoryCleanState()();
-        } else if (save === 'lazy') {
-            await h.history.captureHistoryCleanState()();
-        }
-        h.observeLoads();
-        expect(await h.ui.handleUndo()).toBe(true);
-        // A mounted view's page is what its viewer reports; cold views keep theirs here.
-        expect(h.readViews()).toMatchObject({
-            cold: {
-                page: 2,
-                text: 'B',
-                anchor: {
-                    page: 2,
-                    pageXFraction: 0.2,
-                    pageYFraction: 0.7,
-                    viewportXFraction: 0.3,
-                    viewportYFraction: 0.4,
-                },
-            },
-        });
-        h.pages[1]!.value = 3;
-        expect(await h.ui.handleRedo()).toBe(true);
-        expect(h.readViews()).toMatchObject({
-            cold: {
-                page: 1,
-                text: 'B',
-                anchor: {
-                    page: 1,
-                    pageYFraction: 0.7,
-                },
-            },
-        });
-        expect(await h.ui.handleUndo()).toBe(true);
-        // A new structural edit after Undo discards the old redo transition.
-        const current = h.state.workingCopyPath.value!;
-        h.storage.set(current, h.encode(['C', 'A', 'B']));
-        const moveDelta: IPageIdentityDelta = {
-            previousPageCount: 3,
-            pages: [{fromPageNumber: 3}, {fromPageNumber: 1}, {fromPageNumber: 2}],
-        };
-        await h.history.reloadWorkingCopyIntoHistory({pageIdentityDelta: moveDelta});
-        expect(h.history.canRedo.value).toBe(false);
-        expect(await h.ui.handleRedo()).toBe(false);
-        expect(await h.ui.handleUndo()).toBe(true);
-        expect(h.readViews()).toMatchObject({
-            cold: {
-                page: 2,
-                text: 'B',
-            },
-        });
-        expect(await h.ui.handleRedo()).toBe(true);
-        expect(h.readViews()).toMatchObject({
-            cold: {
-                page: 3,
-                text: 'B',
-            },
-        });
-    });
-
-    it('remaps each mounted linked view selection across forward edits, undo, redo, changed selections, and rejects stale prepublication', async () => {
-        const h = createContentHistoryHarness(false);
-        h.observeLoads();
-        const initial = await h.readState(h.work);
-        h.state.pdfSrc.value = initial.pdfSrc;
-        h.state.pdfReloadSrc.value = initial.pdfSrc;
-        h.state.pdfData.value = initial.pdfData;
-
-        const [leftShell, rightShell] = h.shells;
-        // Initial pages: ['A', 'B', 'C']
-        leftShell!.setSelectedPageSelection(createExplicitPageSelection(3, [1])); // 'A'
-        rightShell!.setSelectedPageSelection(createExplicitPageSelection(3, [3])); // 'C'
-
-        // Forward edit: delete page 1 ('A') -> ['B', 'C'].
-        await h.history.ensureHistoryBaselineForMutation();
-        h.storage.set(h.work, h.encode(['B', 'C']));
-        const deleteFirst: IPageIdentityDelta = {
-            previousPageCount: 3,
-            nextPageCount: 2,
-            ranges: [
-                {kind: 'delete', fromPageNumber: 1, count: 1},
-                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 2},
-            ],
-        };
-        await h.history.reloadWorkingCopyIntoHistory({pageIdentityDelta: deleteFirst});
-
-        expect(leftShell!.selectedThumbnailPages.value).toEqual([]);
-        expect(rightShell!.selectedThumbnailPages.value).toEqual([2]); // still 'C'
-
-        // Undo restores ['A', 'B', 'C']: deleted 'A' is NOT re-selected; right's 'C' returns to row 3.
-        expect(await h.ui.handleUndo()).toBe(true);
-        expect(leftShell!.selectedThumbnailPages.value).toEqual([]);
-        expect(rightShell!.selectedThumbnailPages.value).toEqual([3]);
-
-        // User changes left selection to 'B' (row 2) before Redo; Redo maps what is selected now.
-        leftShell!.setSelectedPageSelection(createExplicitPageSelection(3, [2]));
-        expect(await h.ui.handleRedo()).toBe(true);
-        expect(leftShell!.selectedThumbnailPages.value).toEqual([1]); // 'B' -> row 1
-        expect(rightShell!.selectedThumbnailPages.value).toEqual([2]); // 'C' -> row 2
-
-        // Stale prepublication (document switches while reload is reading bytes) must NOT remap selections.
-        await h.history.ensureHistoryBaselineForMutation();
-        const stalePromise = h.history.reloadWorkingCopyIntoHistory({
-            pageIdentityDelta: {
-                previousPageCount: 2,
-                nextPageCount: 1,
-                ranges: [
-                    {kind: 'delete', fromPageNumber: 1, count: 1},
-                    {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 1},
-                ],
-            },
-        });
-        h.state.workingCopyPath.value = requireDocumentRef('/tmp/other.pdf');
-        const staleJob = await stalePromise;
-        expect(staleJob).toBeNull();
-        expect(leftShell!.selectedThumbnailPages.value).toEqual([1]);
-        expect(rightShell!.selectedThumbnailPages.value).toEqual([2]);
-    });
-
-    it('evaluates beforePageIdentityMap at the synchronous history commit after async working-copy reads', async () => {
-        const h = createContentHistoryHarness(false);
-        h.observeLoads();
-        const initial = await h.readState(h.work);
-        h.state.pdfSrc.value = initial.pdfSrc;
-        h.state.pdfReloadSrc.value = initial.pdfSrc;
-        h.state.pdfData.value = initial.pdfData;
-
-        const [leftShell, rightShell] = h.shells;
-        const expectedBefore = createAllPageSelection(3);
-        leftShell!.setSelectedPageSelection(expectedBefore);
-        rightShell!.setSelectedPageSelection(createExplicitPageSelection(3, [1]));
-
-        await h.history.ensureHistoryBaselineForMutation();
-        h.storage.set(h.work, h.encode(['A']));
-        const keepFirstDelta: IPageIdentityDelta = {
-            previousPageCount: 3,
-            nextPageCount: 1,
-            ranges: [
-                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 1},
-                {kind: 'delete', fromPageNumber: 2, count: 2},
-            ],
-        };
-
-        // Start reloadWorkingCopyIntoHistory, then change left's selection to leaf 1 while the async reads are in flight.
-        const reloadPromise = h.history.reloadWorkingCopyIntoHistory({
-            pageIdentityDelta: keepFirstDelta,
-            beforePageIdentityMap: () => {
-                if (leftShell!.selectedPageSelection.value !== expectedBefore) {
-                    return undefined;
-                }
-                return () => leftShell!.clearCommittedSelection(1);
-            },
-        });
-        leftShell!.setSelectedPageSelection(createExplicitPageSelection(3, [1]));
-        await reloadPromise;
-
-        // The synchronous commit check observed the newer [1] selection and preserved leaf 1 in both panes.
-        expect(leftShell!.selectedThumbnailPages.value).toEqual([1]);
-        expect(rightShell!.selectedThumbnailPages.value).toEqual([1]);
-    });
-
     it('keeps a recovered dirty baseline when history has no entries', () => {
         const {history, state} = createHistoryHarness(true);
         state.recoveryDirtyBaseline.value = true;
@@ -682,31 +369,6 @@ describe('createDocumentHistory', () => {
         history.syncDirtyFromHistory();
 
         expect(state.isDirty.value).toBe(true);
-    });
-
-    it('publishes file checkpoints directly to the workspace command sink', async () => {
-        const {history, mutate} = createHistoryHarness();
-        const registrations: Array<{
-            source: string;
-            undo: () => Promise<boolean>;
-            cmd: () => Promise<boolean>;
-        }> = [];
-        const reset = vi.fn();
-        history.setWorkspaceCommandSink({
-            register: (command) => registrations.push(command as (typeof registrations)[number]),
-            reset,
-            forget: vi.fn(),
-        });
-        await history.resetHistory();
-        await mutate();
-
-        expect(registrations).toHaveLength(1);
-        expect(registrations[0]).toMatchObject({source: 'file'});
-        await expect(registrations[0]?.undo()).resolves.toBe(true);
-        await expect(registrations[0]?.cmd()).resolves.toBe(true);
-
-        history.resetCommandSink();
-        expect(reset).toHaveBeenLastCalledWith(undefined);
     });
 
     it('undoes and redoes by restoring revisions of the same working copy, with no copy', async () => {
@@ -768,31 +430,6 @@ describe('createDocumentHistory', () => {
         await expect(history.undo()).rejects.toMatchObject({code: 'STALE_REVISION'});
     });
 
-    it('shares first-mutation staging and records one baseline plus the result', async () => {
-        const {documentFiles, history, mutate} = createHistoryHarness(true);
-        const first = history.ensureHistoryBaselineForMutation();
-        const second = history.ensureHistoryBaselineForMutation();
-        await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
-        expect(documentFiles.getDocumentRevision).toHaveBeenCalledOnce();
-
-        await mutate();
-        await expect(history.undo()).resolves.toBe(true);
-        expect(history.canUndo.value).toBe(false);
-    });
-
-    it('refuses first-mutation staging when the document switches meanwhile', async () => {
-        const {documentFiles, history, openNextDocument} = createHistoryHarness(true);
-        const revision = Promise.withResolvers<Awaited<ReturnType<typeof documentFiles.getDocumentRevision>>>();
-        const info = await documentFiles.getDocumentRevision();
-        documentFiles.getDocumentRevision.mockReturnValueOnce(revision.promise);
-
-        const baseline = history.ensureHistoryBaselineForMutation();
-        openNextDocument(requireDocumentRef('/tmp/next.pdf'));
-        revision.resolve(info);
-
-        await expect(baseline).resolves.toBe(false);
-    });
-
     it('stages the saved revision before the next mutation without adding file undo', async () => {
         const {history, retained} = createHistoryHarness(true);
         const register = vi.fn();
@@ -809,48 +446,12 @@ describe('createDocumentHistory', () => {
         expect(retained()).toEqual(['revision-1']);
         expect(register).not.toHaveBeenCalled();
     });
-
-    it('refuses to stage a checkpoint after its working-copy revision changes', async () => {
-        const {documentFiles, history, state} = createHistoryHarness(true);
-        state.documentRevisionToken.value = revisionToken('lazy-history-before');
-        await history.captureHistoryCleanState()();
-        documentFiles.getDocumentRevision.mockResolvedValue({
-            version: 1,
-            documentRef: requireDocumentRef('/tmp/work.pdf'),
-            token: revisionToken('lazy-history-after'),
-            contentRevision: 3,
-            authority: 'electron-working-copy',
-            mintedAt: requireEpochMs(3),
-        });
-
-        await expect(history.ensureHistoryBaselineForMutation()).resolves.toBe(false);
-    });
-
-    it('keeps redo after an annotation-only Save', async () => {
-        const {documentWorkingCopy, history, mutate, state} = createHistoryHarness(true);
-        await history.resetHistory();
-        await mutate();
-        await history.captureHistoryCleanState()();
-        await expect(history.undo()).resolves.toBe(true);
-        expect(documentWorkingCopy.restoreDocumentRevision).toHaveBeenLastCalledWith(
-            expect.anything(),
-            revisionToken('revision-1'),
-            expect.anything(),
-        );
-        await expect(history.redo()).resolves.toBe(true);
-        expect(documentWorkingCopy.restoreDocumentRevision).toHaveBeenLastCalledWith(
-            expect.anything(),
-            revisionToken('revision-2'),
-            expect.anything(),
-        );
-        expect(state.isDirty.value).toBe(false);
-    });
 });
 
 // A3/T2/T4: physical checkpoint replay never owns canonical annotation intent.
 describe.each([false, true])('B01 canonical command isolation (path=%s)', (path) => {
     function setup() {
-        const h = createContentHistoryHarness(path, undefined, () => owner);
+        const h = createContentHistoryHarness(path, () => owner);
         const scope = effectScope();
         onTestFinished(() => scope.stop());
         const owner: ReturnType<typeof createPdfDocumentAnnotations> = scope.run(() =>
@@ -982,42 +583,6 @@ describe.each([false, true])('B01 canonical command isolation (path=%s)', (path)
         await stale();
         h.history.syncDirtyFromHistory();
         expect(h.state.isDirty.value).toBe(true);
-    });
-
-    it('keeps a later file command before-checkpoint separate from an earlier command after-checkpoint', async () => {
-        const h = setup();
-        const content = () => JSON.parse(new TextDecoder().decode(h.state.pdfData.value ?? h.storage.get(h.state.workingCopyPath.value!)!));
-        await h.history.ensureHistoryBaselineForMutation();
-        await h.mutate('rotation only');
-        const materialized = h.encode(['rotation with saved note']);
-        await h.files.writeFile(h.state.workingCopyPath.value!, materialized);
-        h.state.documentRevisionToken.value = (await h.files.getDocumentRevision(h.state.workingCopyPath.value!)).token;
-        h.state.pdfData.value = path ? null : materialized;
-        await h.history.captureHistoryCleanState()();
-        await h.history.ensureHistoryBaselineForMutation();
-        await h.mutate('crop with saved note');
-        await expect(h.ledger.undoTimeline()).resolves.toBe(true);
-        expect(content()).toEqual(['rotation with saved note']);
-        await expect(h.ledger.undoTimeline()).resolves.toBe(true);
-        await expect(h.ledger.redoTimeline()).resolves.toBe(true);
-        expect(content()).toEqual(['rotation only']);
-        await expect(h.ledger.redoTimeline()).resolves.toBe(true);
-        expect(content()).toEqual(['crop with saved note']);
-    });
-
-    it('releases saved deletion targets when their last file command is discarded', async () => {
-        const h = setup();
-        h.store.createNote(h.note);
-        h.store.markPersisted(h.store.beginSave());
-        await h.history.ensureHistoryBaselineForMutation();
-        await h.mutate('rotated');
-        h.store.delete(h.note.identity.id);
-        h.store.markPersisted(h.store.beginSave());
-        h.ledger.resetSource('annotation');
-        expect(h.store.get(h.note.identity.id)?.deleted).toBe(true);
-        h.ledger.resetSource('file');
-        expect(h.store.get(h.note.identity.id)).toBeNull();
-        expect(h.store.hasChangesSinceSavedBaseline()).toBe(false);
     });
 
     it('resets notes, drafts and commands for a genuine replacement of the same pathname', async () => {

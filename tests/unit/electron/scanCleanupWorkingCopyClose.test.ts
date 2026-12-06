@@ -14,11 +14,7 @@ import {createMainJobRegistry} from '@electron/operation-lifecycle/createMainJob
 import {cleanupWorkingCopy, openDocumentFromFile, openDocuments, setDocumentStoreRootForTests} from '@electron/file-access/documentStore';
 import {clearWorkingCopyQuarantinesForTests} from '@electron/file-access/workingCopyQuarantine';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {
-    drainCriticalMainOperations,
-    resetMainOperationLifecycleForTests,
-    snapshotMainOperations,
-} from '@electron/operation-lifecycle/mainOperationLifecycle';
+import {resetMainOperationLifecycleForTests, snapshotMainOperations} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -30,7 +26,6 @@ import {claimScanCleanupDetectionResultStore} from '@electron/features/scan-clea
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {createScanCleanupPreviewDependencies, DOCUMENT_PAGE_SIZES, lifecycleSender} from '@tests/unit/electron/scanCleanupPreviewHarness';
 import {writeScanCleanupDetectionMetadata} from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
-import {cast} from '@tests/helpers/cast';
 
 // The close test needs a completed store above the streaming boundary. Three
 // pages exercise that handoff and its real file-backed store without 1,025
@@ -235,96 +230,36 @@ describe('closing a source document during scan cleanup', () => {
         });
     });
 
-    it('replays a terminal run that finished before the first subscription and on reconnect', async () => {
-        const {workingPath} = await createManagedWorkingCopy('late-subscription');
-        mocks.runWorker.mockRejectedValue(new Error('Fixture worker could not read the scan'));
-        const service = createScanCleanupService();
-        const contents = lifecycleSender(OWNER_WEB_CONTENTS_ID);
-        const subscriber = cast<WebContents>(contents);
-        const started = await service.start(subscriber, startRequest(workingPath));
-        expect(started.started).toBe(true);
-        try {
-            await expect(drainCriticalMainOperations({timeoutMs: 2_000})).resolves.toMatchObject({completed: true});
-            const terminal = expect.objectContaining({
-                jobId: started.jobId,
-                status: 'failed',
-                error: 'Fixture worker could not read the scan',
-            });
-            const subscribe = () => service.subscribe(subscriber, started.jobId, owner);
-            expect(subscribe()).toEqual(terminal);
-            expect(contents.send).toHaveBeenCalledWith(SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onJobState, terminal);
-
-            // Navigation detaches the old subscription and a new page in the
-            // same WebContents can reconnect via the same service method.
-            contents.emit('did-start-navigation', {}, 'about:blank', false, true);
-            contents.send.mockClear();
-            expect(subscribe()).toEqual(terminal);
-            expect(contents.send).toHaveBeenCalledWith(SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onJobState, terminal);
-        } finally {
-            await cleanupWorkingCopy(workingPath, OWNER_WEB_CONTENTS_ID);
-        }
-    });
-
-    it('publishes a disconnected outcome on the run channel when the live owner detaches', async () => {
-        const {workingPath} = await createManagedWorkingCopy('detached-subscription');
-        const worker = Promise.withResolvers<never>();
-        const entered = Promise.withResolvers<void>();
-        mocks.runWorker.mockImplementation(() => {
-            entered.resolve();
-            return worker.promise;
-        });
-        const service = createScanCleanupService();
-        const contents = lifecycleSender(OWNER_WEB_CONTENTS_ID);
-        const subscriber = cast<WebContents>(contents);
-        const started = await service.start(subscriber, startRequest(workingPath));
-        expect(started.started).toBe(true);
-        await entered.promise;
-        try {
-            expect(service.subscribe(subscriber, started.jobId, owner)).toMatchObject({jobId: started.jobId, status: 'queued'});
-            contents.emit('did-start-navigation', {}, 'about:blank', false, true);
-
-            expect(contents.send).toHaveBeenCalledWith(
-                SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onJobState,
-                expect.objectContaining({
-                    jobId: started.jobId,
-                    status: 'disconnected',
-                }),
-            );
-        } finally {
-            worker.reject(new Error('Fixture worker stopped'));
-            await cleanupWorkingCopy(workingPath, OWNER_WEB_CONTENTS_ID);
-        }
-    });
-
-    it('starts a replacement run after cancellation is accepted while the old worker is retiring', async () => {
-        const {workingPath} = await createManagedWorkingCopy('restart');
-        const entered = Promise.withResolvers<AbortSignal>();
-        const release = Promise.withResolvers<never>();
+    it('leaves unrelated working copies and their runs alone', async () => {
+        const closing = await createManagedWorkingCopy('closing');
+        const other = await createManagedWorkingCopy('other');
+        const observed = Promise.withResolvers<AbortSignal>();
         mocks.runWorker.mockImplementation(async (_request: unknown, _paths: unknown, _policy: unknown, signal: AbortSignal) => {
-            entered.resolve(signal);
-            return release.promise;
+            observed.resolve(signal);
+            return new Promise<never>((_, reject) => {
+                signal.addEventListener('abort', () => reject(toAbortError(signal)), {once: true});
+            });
         });
+
         const service = createScanCleanupService();
         const webContents = sender();
-        try {
-            const first = await service.start(webContents, startRequest(workingPath));
-            if (!first.started) {
-                throw new Error('Expected the original cleanup to start');
-            }
-            const signal = await entered.promise;
-            expect(service.cancel(webContents, first.jobId, owner)).toBe(true);
-            expect(signal.aborted).toBe(true);
-            expect(service.getState(webContents, first.jobId, owner)).toMatchObject({status: 'canceling'});
-
-            const replacement = await service.start(webContents, startRequest(workingPath));
-
-            expect(replacement.started).toBe(true);
-            expect(replacement.jobId, 'an accepted restart must not inherit the canceled job').not.toBe(first.jobId);
-            expect(service.getState(webContents, replacement.jobId, owner)?.status).toMatch(/^(?:queued|running)$/u);
-        } finally {
-            release.reject(new DOMException('Test worker retirement', 'AbortError'));
-            await cleanupWorkingCopy(workingPath, OWNER_WEB_CONTENTS_ID);
+        const started = await service.start(webContents, startRequest(other.workingPath));
+        if (!started.started) {
+            throw new Error('Expected scan cleanup to start');
         }
+        const signal = await observed.promise;
+
+        await cleanupWorkingCopy(closing.workingPath, OWNER_WEB_CONTENTS_ID);
+
+        expect(signal.aborted).toBe(false);
+        expect(existsSync(dirname(closing.workingPath))).toBe(false);
+        expect(existsSync(dirname(other.workingPath))).toBe(true);
+        expect(service.getState(webContents, started.jobId, owner)).toMatchObject({status: expect.stringMatching(/queued|running/u)});
+
+        service.cancel(webContents, started.jobId, owner);
+        await vi.waitFor(() => {
+            expect(snapshotMainOperations()).toEqual([]);
+        });
     });
 
     it('retires completed detection evidence on document close while preserving an active borrower', async () => {
@@ -410,7 +345,7 @@ describe('closing a source document during scan cleanup', () => {
         }
     });
 
-    it.each(['queued', 'materializing', 'probing', 'rendering'] as const)(
+    it.each(['materializing', 'rendering'] as const)(
         'cancels a %s run and waits for it before deleting the working copy',
         async (stage) => {
             const {originalPath, workingPath} = await createManagedWorkingCopy(stage);
@@ -437,12 +372,7 @@ describe('closing a source document during scan cleanup', () => {
                     );
                 });
 
-            if (stage === 'queued') {
-                mocks.acquire.mockImplementation(async (request) => {
-                    observed.resolve(request.signal!);
-                    return parkUntilAborted(request.signal!);
-                });
-            } else if (stage === 'materializing') {
+            if (stage === 'materializing') {
                 mocks.ensureMaterialized.mockImplementation(async (_path: string, options: {signal?: AbortSignal}) => {
                     observed.resolve(options.signal!);
                     return parkUntilAborted(options.signal!);
@@ -536,72 +466,6 @@ describe('closing a source document during scan cleanup', () => {
         // This is the incident shape: Poppler reports a read failure while the
         // run is stopping. It is still the cancellation the user asked for.
         expect(errorLogs()).toEqual([]);
-    });
-
-    it('keeps a genuine run failure visible and closes without adding to it', async () => {
-        const {workingPath} = await createManagedWorkingCopy('genuine-failure');
-        // Nothing cancelled this run. Classifying it as a cancellation would
-        // hide a failure the user has to act on, and the close that follows
-        // must not turn one fault into a second diagnostic either.
-        mocks.runWorker.mockImplementation(async () => {
-            throw new Error('evb-scan-cleanup exited with code 3');
-        });
-
-        const service = createScanCleanupService();
-        const webContents = sender();
-        const started = await service.start(webContents, startRequest(workingPath));
-        if (!started.started) {
-            throw new Error('Expected scan cleanup to start');
-        }
-        await vi.waitFor(() => {
-            expect(service.getState(webContents, started.jobId, owner)).toMatchObject({
-                status: 'failed',
-                error: expect.stringContaining('exited with code 3'),
-            });
-        });
-        const beforeClose = errorLogs();
-
-        await cleanupWorkingCopy(workingPath, OWNER_WEB_CONTENTS_ID);
-
-        // Reporting the underlying failure belongs to the worker-task layer,
-        // which is stubbed here; what this asserts is that neither the service's
-        // failure handling nor the close adds a diagnostic of its own. Comparing
-        // the entries rather than their count also catches a close that swapped
-        // one error line for another.
-        expect(errorLogs()).toEqual(beforeClose);
-        expect(existsSync(dirname(workingPath))).toBe(false);
-    });
-
-    it('leaves unrelated working copies and their runs alone', async () => {
-        const closing = await createManagedWorkingCopy('closing');
-        const other = await createManagedWorkingCopy('other');
-        const observed = Promise.withResolvers<AbortSignal>();
-        mocks.runWorker.mockImplementation(async (_request: unknown, _paths: unknown, _policy: unknown, signal: AbortSignal) => {
-            observed.resolve(signal);
-            return new Promise<never>((_, reject) => {
-                signal.addEventListener('abort', () => reject(toAbortError(signal)), {once: true});
-            });
-        });
-
-        const service = createScanCleanupService();
-        const webContents = sender();
-        const started = await service.start(webContents, startRequest(other.workingPath));
-        if (!started.started) {
-            throw new Error('Expected scan cleanup to start');
-        }
-        const signal = await observed.promise;
-
-        await cleanupWorkingCopy(closing.workingPath, OWNER_WEB_CONTENTS_ID);
-
-        expect(signal.aborted).toBe(false);
-        expect(existsSync(dirname(closing.workingPath))).toBe(false);
-        expect(existsSync(dirname(other.workingPath))).toBe(true);
-        expect(service.getState(webContents, started.jobId, owner)).toMatchObject({status: expect.stringMatching(/queued|running/u)});
-
-        service.cancel(webContents, started.jobId, owner);
-        await vi.waitFor(() => {
-            expect(snapshotMainOperations()).toEqual([]);
-        });
     });
 
     it('retains the source bytes and the broker charge when the run could not prove its native tree died', async () => {

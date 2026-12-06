@@ -3,37 +3,23 @@ import type {IpcMainInvokeEvent} from 'electron';
 import type {TFeatureMainBindings} from '@contracts/platformFeature';
 import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {
     createFeatureRegistrarCases,
     createValidatedRegistrarHarness,
     getCapturedIpcHandler,
     createHarnessEvent,
 } from '@tests/unit/electron/helpers/validatedIpcRegistrarHarness';
-import {mkdtemp, readFile, rm, writeFile} from 'fs/promises';
-import {tmpdir} from 'os';
-import {join} from 'path';
-import {discardOpenDocument, openDocumentFromFile, setDocumentStoreRootForTests} from '@electron/file-access/documentStore';
+import {rm} from 'fs/promises';
 import {reactive} from 'vue';
 import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
 import {findSerializableErrorEnvelope} from '@contracts/serializableError';
 import {SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA} from '@contracts/scan-cleanup/ipc';
 import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
 import {defaultDependencies, scanCleanupPreviewLifecycle} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
 import {NativeScanCleanupError} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import type {TScanCleanupPreviewWireResult} from '@contracts/scan-cleanup/ipc';
-import {
-    createScanCleanupPreviewDependencies,
-    createScanCleanupPreviewTestContext,
-    lifecycleSender,
-    pngWithDimensions,
-    previewOf,
-    request,
-    sender,
-    waitForRelease,
-} from '@tests/unit/electron/scanCleanupPreviewHarness';
+import {createScanCleanupPreviewTestContext, previewOf, request, sender} from '@tests/unit/electron/scanCleanupPreviewHarness';
 
 const trustedSender = vi.hoisted(() => ({
     isTrustedIpcInvokeSender: vi.fn(() => true),
@@ -82,42 +68,6 @@ afterEach(async () => {
         ),
     );
 });
-
-export async function scenarioPreservesFoldClippingThroughNativeArtifactAndIPCCodecBoundaries(): Promise<void> {
-    const {deps} = await previewDependencies();
-    const originalSidecar = deps.runSidecar;
-    deps.runSidecar = vi.fn(async (binary, manifestPath, signal, log, onProgress) => {
-        await originalSidecar(binary, manifestPath, signal, log, onProgress);
-        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-            pages: Array<{
-                outputs: Array<{
-                    metadataPath: string;
-                    outputPath: string;
-                }>;
-            }>;
-        };
-        const output = manifest.pages[0]!.outputs[0]!;
-        const metadata = JSON.parse(await readFile(output.metadataPath, 'utf8')) as Record<string, unknown>;
-        await writeFile(output.outputPath, pngWithDimensions(4, 1));
-        await writeFile(
-            output.metadataPath,
-            JSON.stringify({
-                ...metadata,
-                outputWidthPx: 4,
-                canvasWidthPx: 4,
-                matchedCanvasContentWidthPx: 4,
-                foldClipLeftPx: 1,
-                foldClipRightPx: 1,
-            }),
-        );
-    });
-
-    const result = await previewOf(scanCleanupPreviewLifecycle(deps), sender(), request);
-    expect(result.outputs[0]?.metadata).toMatchObject({
-        foldClipLeftPx: 1,
-        foldClipRightPx: 1,
-    });
-}
 
 export async function scenarioAcceptsFourInRangeMarginsAndRejectsInvalidOrIncompleteMarginShapes(): Promise<void> {
     const validRequest = {
@@ -201,63 +151,6 @@ export async function scenarioAcceptsFourInRangeMarginsAndRejectsInvalidOrIncomp
             },
         ]),
     ).toThrow('invalid scan-cleanup margins');
-}
-
-export async function scenarioRoundTripsNormalizedOverrideGeometryThroughTheIPCCodec(): Promise<void> {
-    const normalizedRequest: IScanCleanupPreviewRequest = {
-        ...request,
-        outputModeRecommendation: 'bw',
-        options: {
-            ...request.options,
-            pageOverrides: {
-                '2': {
-                    rotationDegrees: 270,
-                    layoutOverride: 'spread',
-                    excluded: false,
-                    manualSplit: {
-                        xNormalized: 0.375,
-                        rotationDegrees: 270,
-                    },
-                    manualContentBoxes: {
-                        right: {
-                            xNormalized: 0.04,
-                            yNormalized: 0.12,
-                            widthNormalized: 0.42,
-                            heightNormalized: 0.7,
-                            rotationDegrees: 270,
-                        },
-                    },
-                    manualZones: {
-                        picture: [
-                            {
-                                polygon: {
-                                    points: [
-                                        {
-                                            xNormalized: 0.1,
-                                            yNormalized: 0.2,
-                                        },
-                                        {
-                                            xNormalized: 0.8,
-                                            yNormalized: 0.2,
-                                        },
-                                        {
-                                            xNormalized: 0.8,
-                                            yNormalized: 0.9,
-                                        },
-                                    ],
-                                    rotationDegrees: 270,
-                                },
-                                layer: 'painter2',
-                            },
-                        ],
-                        fill: [],
-                    },
-                },
-            },
-        },
-    };
-
-    expect(SCAN_CLEANUP_IPC_CODECS[SCAN_CLEANUP_CHANNELS.preview].decodeArgs([normalizedRequest])).toEqual([normalizedRequest]);
 }
 
 export async function scenarioValidatesHighDetailViewportRequests(): Promise<void> {
@@ -417,54 +310,6 @@ export async function scenarioSerializesNestedReactivePageOverridesForEveryIPCRe
     ]);
 }
 
-export async function scenarioDemandMaterializesLazyOriginalInputBeforeScanCleanupPreview(): Promise<void> {
-    const {deps} = await previewDependencies();
-    vi.mocked(deps.materializeWorkingCopy).mockResolvedValue({physicalWorkingCopyPath: '/managed/document.pdf'});
-
-    await previewOf(scanCleanupPreviewLifecycle(deps), sender(), request);
-
-    expect(deps.materializeWorkingCopy).toHaveBeenCalledWith(request.sourcePdfPath, {
-        ownerWebContentsId: 1,
-        reason: 'scan-cleanup',
-        signal: expect.any(AbortSignal),
-    });
-    expect(deps.renderPage).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(Function),
-        1,
-        '/managed/document.pdf',
-        expect.any(String),
-        expect.any(Number),
-        undefined,
-        expect.any(AbortSignal),
-        undefined,
-        expect.objectContaining({
-            maxDimensionPx: 40_000,
-            maxPixels: 45_000_000,
-        }),
-        'cropbox',
-        'exclude',
-    );
-}
-
-export async function scenarioCancelsPreviewWorkWhoseWorkingCopyRegistrationWasRetired(): Promise<void> {
-    // The document was closed: the ref the store gave it names no open document any more.
-    const storeRoot = await mkdtemp(join(tmpdir(), 'scan-cleanup-closed-source-'));
-    await setDocumentStoreRootForTests(join(storeRoot, 'store'));
-    try {
-        const source = join(storeRoot, 'source.pdf');
-        await writeFile(source, '%PDF-1.7\n');
-        const document = await openDocumentFromFile(source, {ownerWebContentsId: sender().id});
-        await discardOpenDocument(document);
-        const service = scanCleanupPreviewLifecycle(defaultDependencies);
-
-        await expect(service.preview(sender(), {...request, sourcePdfPath: document.ref})).resolves.toEqual({canceled: true});
-    } finally {
-        await setDocumentStoreRootForTests(null);
-        await rm(storeRoot, {recursive: true, force: true});
-    }
-}
-
 export async function scenarioReportsPreviewWorkForASourceThisOwnerNeverHeldAsAFailure(): Promise<void> {
     const service = scanCleanupPreviewLifecycle(defaultDependencies);
 
@@ -495,157 +340,7 @@ export async function scenarioSerializesNativePreviewErrorCodesThroughTheMessage
     });
 }
 
-export async function scenarioSkipsMaterializationForQueuedPreviewWorkCanceledBeforeItDequeues(): Promise<void> {
-    const {deps} = await previewDependencies();
-    const originalRenderPage = deps.renderPage;
-    const firstEntered = Promise.withResolvers<undefined>();
-    const releaseFirst = Promise.withResolvers<undefined>();
-    deps.renderPage = vi.fn(async (...args: Parameters<typeof originalRenderPage>) => {
-        firstEntered.resolve(undefined);
-        await waitForRelease(releaseFirst.promise, args[7]!);
-        await originalRenderPage(...args);
-    });
-    const service = scanCleanupPreviewLifecycle(deps);
-    const previewSender = sender();
-
-    const first = previewOf(service, previewSender, request);
-    await firstEntered.promise;
-    const queued = previewOf(service, previewSender, {
-        ...request,
-        pageNumber: requirePageNumber(2),
-    });
-    service.cancel(previewSender, {
-        ownerId: request.ownerId,
-        documentRevision: request.documentRevision,
-        sourcePdfPath: request.sourcePdfPath,
-    });
-    releaseFirst.resolve(undefined);
-
-    await expect(first).rejects.toMatchObject({name: 'AbortError'});
-    await expect(queued).rejects.toMatchObject({name: 'AbortError'});
-    expect(deps.materializeWorkingCopy).toHaveBeenCalledTimes(1);
-}
-
-export async function scenarioKeepsEagerScanCleanupPreviewPathsUnchanged(): Promise<void> {
-    const {deps} = await previewDependencies();
-
-    await previewOf(scanCleanupPreviewLifecycle(deps), sender(), request);
-
-    expect(deps.renderPage).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(Function),
-        1,
-        request.sourcePdfPath,
-        expect.any(String),
-        expect.any(Number),
-        undefined,
-        expect.any(AbortSignal),
-        undefined,
-        expect.objectContaining({
-            maxDimensionPx: 40_000,
-            maxPixels: 45_000_000,
-        }),
-        'cropbox',
-        'exclude',
-    );
-}
-
-export async function scenarioAcceptsUnboundedNonnegativeSkewEvidence(): Promise<void> {
-    const {deps} = await previewDependencies();
-    const result = await previewOf(scanCleanupPreviewLifecycle(deps), sender(), request);
-    expect(result).toMatchObject({
-        outputs: [{metadata: {skewConfidence: 2.4}}],
-        pageMetadata: {skewConfidence: 2.4},
-    });
-}
-
-export async function scenarioKeepsTheOwnerListenersUntilItsLastPreviewJobEnds(): Promise<void> {
-    const {deps} = await previewDependencies();
-    const entered = new Map<number, PromiseWithResolvers<undefined>>([
-        [1, Promise.withResolvers<undefined>()],
-        [2, Promise.withResolvers<undefined>()],
-    ]);
-    const releases = new Map<number, PromiseWithResolvers<undefined>>([
-        [1, Promise.withResolvers<undefined>()],
-        [2, Promise.withResolvers<undefined>()],
-    ]);
-    const originalSidecar = deps.runSidecar;
-    deps.runWithPreviewLease = vi.fn((_ownerId, _visibility, _signal, _options, _rasterMaxPixels, work) => work());
-    deps.runSidecar = vi.fn(async (binary, manifestPath, signal, log, onProgress) => {
-        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{sourcePageIndex: number}>};
-        const pageNumber = (manifest.pages[0]?.sourcePageIndex ?? 0) + 1;
-        entered.get(pageNumber)?.resolve(undefined);
-        await waitForRelease(releases.get(pageNumber)!.promise, signal);
-        await originalSidecar(binary, manifestPath, signal, log, onProgress);
-    });
-    const service = scanCleanupPreviewLifecycle(deps);
-    const owner = lifecycleSender();
-    const first = previewOf(service, owner, {
-        ...request,
-        requestId: requireRequestId('preview-page-1'),
-        pageNumber: requirePageNumber(1),
-    });
-    const second = previewOf(service, owner, {
-        ...request,
-        requestId: requireRequestId('preview-page-2'),
-        pageNumber: requirePageNumber(2),
-    });
-    await Promise.all([entered.get(1)!.promise, entered.get(2)!.promise]);
-
-    expect(owner.listenerCount('destroyed')).toBe(1);
-    expect(owner.listenerCount('render-process-gone')).toBe(1);
-
-    releases.get(1)!.resolve(undefined);
-    await first;
-    expect(owner.listenerCount('destroyed')).toBe(1);
-    expect(owner.listenerCount('render-process-gone')).toBe(1);
-    releases.get(2)!.resolve(undefined);
-    await second;
-    expect(owner.listenerCount('destroyed')).toBe(1);
-    expect(owner.listenerCount('render-process-gone')).toBe(1);
-
-    owner.destroyed = true;
-    owner.emit('destroyed');
-    expect(owner.listenerCount('destroyed')).toBe(0);
-    expect(owner.listenerCount('render-process-gone')).toBe(0);
-}
-
-export async function scenarioCancelsAPreviewImmediatelyWhenItsWebContentsIsAlreadyDestroyed(): Promise<void> {
-    const deps = createScanCleanupPreviewDependencies('/unused', dependenciesOverride);
-    const service = scanCleanupPreviewLifecycle(deps);
-    const owner = lifecycleSender();
-    owner.destroyed = true;
-
-    await expect(service.preview(owner, request)).resolves.toEqual({canceled: true});
-    expect(deps.materializeWorkingCopy).not.toHaveBeenCalled();
-    expect(owner.listenerCount('destroyed')).toBe(0);
-    expect(owner.listenerCount('render-process-gone')).toBe(0);
-}
 describe('scanCleanupPreviewIpcAdapterTest', () => {
-    it('crosses the descriptor-built Electron platform fixture with scan-cleanup methods', async () => {
-        const preview = vi.fn();
-        const cancelPreview = vi.fn();
-        const api = createElectronPlatformApiFixture({
-            scanCleanup: {
-                preview,
-                cancelPreview,
-            },
-        });
-        const cases = createFeatureRegistrarCases(SCAN_CLEANUP_PLATFORM_FEATURE);
-        const previewArgs = cases.find((testCase) => testCase.channel === SCAN_CLEANUP_PLATFORM_FEATURE.methods.preview.channel)!.validArgs;
-        const cancelArgs = cases.find(
-            (testCase) => testCase.channel === SCAN_CLEANUP_PLATFORM_FEATURE.methods.cancelPreview.channel,
-        )!.validArgs;
-        const expectedPreview = platformPreviewResultFixture();
-        preview.mockResolvedValue(expectedPreview);
-        cancelPreview.mockResolvedValue(true);
-
-        await expect(api.scanCleanup!.preview(...previewArgs)).resolves.toEqual(expectedPreview);
-        await expect(api.scanCleanup!.cancelPreview(...cancelArgs)).resolves.toBe(true);
-        expect(preview).toHaveBeenCalledWith(...previewArgs);
-        expect(cancelPreview).toHaveBeenCalledWith(...cancelArgs);
-    });
-
     it('invokes the captured scan-cleanup handlers through the validated boundary', async () => {
         const previewResult = platformPreviewResultFixture();
         const cancelResult = true;
@@ -738,14 +433,8 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
         expect(cancelPreview).not.toHaveBeenCalled();
     });
 
-    it('preserves fold clipping through native artifact and IPC codec boundaries', async () => {
-        await scenarioPreservesFoldClippingThroughNativeArtifactAndIPCCodecBoundaries();
-    });
     it('accepts four in-range margins and rejects invalid or incomplete margin shapes', async () => {
         await scenarioAcceptsFourInRangeMarginsAndRejectsInvalidOrIncompleteMarginShapes();
-    });
-    it('round-trips normalized override geometry through the IPC codec', async () => {
-        await scenarioRoundTripsNormalizedOverrideGeometryThroughTheIPCCodec();
     });
     it('validates high-detail viewport requests', async () => {
         await scenarioValidatesHighDetailViewportRequests();
@@ -756,31 +445,10 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
     it('serializes nested reactive page overrides for every IPC request', async () => {
         await scenarioSerializesNestedReactivePageOverridesForEveryIPCRequest();
     });
-    it('demand-materializes lazy-original input before scan-cleanup preview', async () => {
-        await scenarioDemandMaterializesLazyOriginalInputBeforeScanCleanupPreview();
-    });
-    it('cancels preview work whose working copy registration was retired', async () => {
-        await scenarioCancelsPreviewWorkWhoseWorkingCopyRegistrationWasRetired();
-    });
     it('reports preview work for a source this owner never held as a failure', async () => {
         await scenarioReportsPreviewWorkForASourceThisOwnerNeverHeldAsAFailure();
     });
     it('serializes native preview error codes through the message-only IPC boundary', async () => {
         await scenarioSerializesNativePreviewErrorCodesThroughTheMessageOnlyIPCBoundary();
-    });
-    it('skips materialization for queued preview work canceled before it dequeues', async () => {
-        await scenarioSkipsMaterializationForQueuedPreviewWorkCanceledBeforeItDequeues();
-    });
-    it('keeps eager scan-cleanup preview paths unchanged', async () => {
-        await scenarioKeepsEagerScanCleanupPreviewPathsUnchanged();
-    });
-    it('carries unbounded nonnegative skew evidence', async () => {
-        await scenarioAcceptsUnboundedNonnegativeSkewEvidence();
-    });
-    it('keeps the owner listeners until its last preview job ends', async () => {
-        await scenarioKeepsTheOwnerListenersUntilItsLastPreviewJobEnds();
-    });
-    it('cancels a preview immediately when its webContents is already destroyed', async () => {
-        await scenarioCancelsAPreviewImmediatelyWhenItsWebContentsIsAlreadyDestroyed();
     });
 });

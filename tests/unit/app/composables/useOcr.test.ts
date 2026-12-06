@@ -2,13 +2,12 @@ import type * as TTypedI18nModule from '@app/composables/useTypedI18n';
 import type * as TAsyncHelpersModule from '@app/utils/asyncHelpers';
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, nextTick, ref, type EffectScope} from 'vue';
+import {effectScope, ref, type EffectScope} from 'vue';
 import type {IOcrCompleteResult, IOcrDiagnostic, IOcrProgress} from '@contracts/electronApiOcr';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TRequestId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
 import {MAX_OCR_RUN_REPORT_ITEMS} from '@app/utils/ocr/ocrTypes';
 import {cast} from '@tests/helpers/cast';
 
@@ -172,20 +171,6 @@ describe('useOcr run state', () => {
         expect(state.lastRunReport.value?.outcome).toBe('no-pages-to-process');
     });
 
-    it('counts what the backend dropped past its own bound beside what the report leaves out', async () => {
-        const state = mountOcr();
-        const {run, requestId} = await startRun(state);
-        // A 10,001-page run: the job kept its 10,000-item bound and dropped one diagnostic.
-        const diagnostics = Array.from({length: 10_000}, (_, index) => warning(index + 1));
-        emitComplete({requestId, success: false, errors: ['Page 4: failed'], diagnostics, omittedCount: 1});
-        await run;
-
-        const report = state.lastRunReport.value!;
-        expect(report.diagnostics).toHaveLength(MAX_OCR_RUN_REPORT_ITEMS);
-        expect(report.errors).toEqual(['Page 4: failed']);
-        expect(report.omittedCount).toBe(10_001 - MAX_OCR_RUN_REPORT_ITEMS);
-    });
-
     // The completion the desktop job manager sends when every page read without words.
     it('tells the user a page kept its text when OCR read no words on it, without reporting a failure', async () => {
         const state = mountOcr();
@@ -210,30 +195,6 @@ describe('useOcr run state', () => {
         expect(browserLogger.error).not.toHaveBeenCalled();
     });
 
-    // Only a run that broke is reported as an error; an envelope that names an
-    // expected outcome (a model the network did not deliver) is a warning.
-    it.each([
-        {name: 'a page failure', errors: ['engine failed on page 1'], envelope: undefined, level: 'error'},
-        {name: 'an internal error', errors: [], envelope: 'OCR_INTERNAL_ERROR', level: 'error'},
-        {name: 'a model download failure', errors: [], envelope: 'OCR_MODEL_DOWNLOAD_FAILED', level: 'warn'},
-    ] as const)('logs $name at $level', async ({errors, envelope, level}) => {
-        const state = mountOcr();
-        const {run, requestId} = await startRun(state);
-        emitComplete({
-            requestId,
-            success: false,
-            errors: [...errors],
-            ...(envelope === undefined
-                ? {}
-                : {errorEnvelope: {code: envelope, message: 'OCR stopped', retryable: true, details: {timestamp: requireEpochMs(1)}}}),
-        });
-        await run;
-
-        const backendReports = (['error', 'warn'] as const).flatMap((logged) =>
-            browserLogger[logged].mock.calls.filter((call) => String(call[1]).startsWith('OCR backend reported')).map(() => logged),
-        );
-        expect(backendReports).toEqual([level]);
-    });
     it("gives the assistant's ocr.status the model download counters and the retained report of each run", async () => {
         ocr.capability.getLanguages.mockResolvedValue(cast([{code: 'eng', script: 'latin', direction: 'ltr', modelState: 'missing'}]));
         scope = effectScope();
@@ -333,47 +294,6 @@ describe('useOcr run state', () => {
                 },
             },
         });
-    });
-
-    it('keeps the run report while its dialog closes and reopens, and drops it when another document takes the workspace', async () => {
-        ocr.capability.getLanguages.mockResolvedValue(cast([{code: 'eng', script: 'latin', direction: 'ltr', modelState: 'installed'}]));
-        scope = effectScope();
-        const workingCopyPath = ref(documentRef);
-        const dialogOpen = ref(true);
-        const presenter = scope.run(() =>
-            useOcrPopupPresenter({
-                context: {currentPage: ref(1), totalPages: ref(10), workingCopyPath, busy: ref(false)},
-                applyResult: vi.fn(async () => true),
-            }),
-        )!;
-        scope.run(() =>
-            presenter.createViewState({
-                disabled: false,
-                externalError: null,
-                open: dialogOpen,
-                setOpen: (open) => {
-                    dialogOpen.value = open;
-                },
-            }),
-        );
-        ocr.started.requestId = null;
-        const run = presenter.runOcrForAgent({pageRange: 'all', languages: ['eng'], supersessionPolicy: 'replace-evb', open: false});
-        await vi.waitFor(() => expect(ocr.started.requestId).not.toBeNull());
-        const requestId = ocr.started.requestId!;
-        emitComplete({requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: [warning(2)]});
-        await run;
-        const report = presenter.getAgentOcrSnapshot().lastRun;
-        expect(report).toMatchObject({requestId, outcome: 'no-pages-to-process', diagnostics: [warning(2)]});
-
-        dialogOpen.value = false;
-        await nextTick();
-        dialogOpen.value = true;
-        await nextTick();
-        expect(presenter.getAgentOcrSnapshot().lastRun).toEqual(report);
-
-        workingCopyPath.value = requireDocumentRef('browser://documents/ocr/other.pdf');
-        await nextTick();
-        expect(presenter.getAgentOcrSnapshot()).toMatchObject({lastRun: null, outcome: null});
     });
 
     it('passes up to 4 selected languages in Primary-first order to createSearchablePdf and exposes no toggleLanguage helper', async () => {

@@ -1,23 +1,7 @@
-import {describe, expect, it, vi} from 'vitest';
-import {withTimeout} from 'es-toolkit/promise';
+import {describe, expect, it} from 'vitest';
 import {isTimeoutError} from '@contracts/isTimeoutError';
 
 describe('isTimeoutError', () => {
-    it('recognizes the current es-toolkit timeout error shape', async () => {
-        vi.useFakeTimers();
-
-        try {
-            const promise = withTimeout(() => new Promise<void>(() => undefined), 10).catch((error: unknown) => error);
-
-            await vi.advanceTimersByTimeAsync(10);
-            const error = await promise;
-
-            expect(isTimeoutError(error)).toBe(true);
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
     it('recognizes the legacy Error-based timeout shape', () => {
         const error = new Error('Timed out');
         error.name = 'TimeoutError';

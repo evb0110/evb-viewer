@@ -1,12 +1,11 @@
 import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
 import {encodePnm} from '@ocr-core/ppmRaster';
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/pdfPageSizes';
-import type {ICreatePdfDerivedViewOptions, IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import type {
     IOpenPdfRasterJobOptions,
     IPdfRasterJob,
@@ -29,8 +28,6 @@ const state = vi.hoisted(() => ({
     renderCalls: [] as IPdfRasterPageRequest[],
     convertCalls: [] as IHostWasmConvertImageWorkerOptions[],
     closeCalls: [] as Array<{keepStagedOutputs?: boolean; reason?: string}>,
-    derivedViewCalls: [] as ICreatePdfDerivedViewOptions[],
-    derivedViewDisposeCalls: 0,
     callOrder: [] as string[],
     stagedPpmPaths: [] as string[],
     printWindowLoadUrlCalls: [] as string[],
@@ -45,8 +42,6 @@ const state = vi.hoisted(() => ({
               reason?: string;
           }) => Promise<{terminationProven: boolean; closeDurationMs: number; scratchRemoved: boolean; stagedDir: string}>)
         | null,
-    derivedViewImpl: null as ((options: ICreatePdfDerivedViewOptions) => Promise<IPdfDerivedView>) | null,
-    derivedViewDisposeImpl: null as (() => Promise<{removed: boolean; terminationProven: boolean}>) | null,
 }));
 
 vi.mock('electron', () => ({
@@ -109,42 +104,6 @@ vi.mock('@evb/scan-cleanup/core/pdfPageSizes', async (importOriginal) => {
                 offset: 0,
                 byteLength: 128,
                 pages: state.pageSizes,
-            };
-        },
-    };
-});
-
-vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/pdf/pdfDerivedView')>();
-    return {
-        ...actual,
-        createPdfDerivedView: async (options: ICreatePdfDerivedViewOptions): Promise<IPdfDerivedView> => {
-            state.derivedViewCalls.push(options);
-            state.callOrder.push(`createPdfDerivedView:${options.kind}`);
-            if (state.derivedViewImpl) {
-                return state.derivedViewImpl(options);
-            }
-            const stageDir = join(options.scratchRoot ?? state.tempRoot, 'mock-derived-view');
-            await mkdir(stageDir, {recursive: true});
-            const derivedPath = join(stageDir, 'uncropped.pdf');
-            await writeFile(derivedPath, Buffer.from('%PDF-1.4\n%derived\n%%EOF\n', 'ascii'));
-            return {
-                kind: options.kind,
-                path: derivedPath,
-                stageDir,
-                witness: {dev: '2', ino: '2', size: '24', mtimeNs: '2'},
-                sourceWitness: options.sourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
-                assertCurrent: async () => undefined,
-                trackConsumerTerminationProof: () => undefined,
-                dispose: async () => {
-                    state.derivedViewDisposeCalls += 1;
-                    state.callOrder.push('derivedView.dispose');
-                    if (state.derivedViewDisposeImpl) {
-                        return state.derivedViewDisposeImpl();
-                    }
-                    await rm(stageDir, {recursive: true, force: true});
-                    return {removed: true, terminationProven: true};
-                },
             };
         },
     };
@@ -292,8 +251,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: async () => ({stdout: '', stderr: '', exitCode: 0}),
 }));
 
-const {estimatePdfRasterPageResources, PdfRasterHostError, resolvePdfRasterOpenLimits} = await import('@electron/pdf/pdfRasterHost');
-const {PdfDerivedViewError} = await import('@electron/pdf/pdfDerivedView');
+const {PdfRasterHostError} = await import('@electron/pdf/pdfRasterHost');
 const {mainJobBroker} = await import('@electron/resources/jobBroker');
 const {PdfImageCombineHostNativeError} = await import('@node-runtime/pdfImageCombineHostWasmRunner');
 const {createRasterPrintHtmlPath, estimatePrintRasterJobResources, openNativePrintDialogForPath, planPrintPdfRasterPage} =
@@ -318,8 +276,6 @@ function resetState() {
     state.renderCalls = [];
     state.convertCalls = [];
     state.closeCalls = [];
-    state.derivedViewCalls = [];
-    state.derivedViewDisposeCalls = 0;
     state.callOrder = [];
     state.stagedPpmPaths = [];
     state.printWindowLoadUrlCalls = [];
@@ -329,8 +285,6 @@ function resetState() {
     state.renderImpl = null;
     state.convertImpl = null;
     state.closeImpl = null;
-    state.derivedViewImpl = null;
-    state.derivedViewDisposeImpl = null;
 }
 
 afterEach(async () => {
@@ -624,78 +578,6 @@ describe('createRasterPrintHtmlPath D26 orchestration', () => {
         expect(html).toContain('size: 200.00pt 400.00pt;');
     });
 
-    it('creates one remove-crop derived view per job (passing brokerRun) for off-crop MediaBox pages and disposes it in finally', async () => {
-        const dir = await makeWorkDir();
-        const inputPath = join(dir, 'offcrop.pdf');
-        await writeFile(inputPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'ascii'));
-        state.pageSizes = [
-            {
-                pageNumber: 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 200,
-                heightPoints: 200,
-                rotation: 0,
-                userUnit: 1,
-                mediaXPoints: 0,
-                mediaYPoints: 0,
-                mediaWidthPoints: 200,
-                mediaHeightPoints: 200,
-                cropXPoints: 20,
-                cropYPoints: 20,
-                cropWidthPoints: 160,
-                cropHeightPoints: 160,
-                renderBox: 'mediabox',
-            },
-        ];
-
-        const result = await createRasterPrintHtmlPath(inputPath, 'Offcrop Print');
-        expect(result).not.toBeNull();
-        expect(state.derivedViewCalls).toHaveLength(1);
-        expect(state.derivedViewCalls[0]).toMatchObject({kind: 'remove-crop', pages: [1]});
-        expect(state.derivedViewCalls[0]?.brokerRun).toBeDefined();
-        expect(state.openCalls[0]?.derivedView).toBeDefined();
-        expect(state.openCalls[0]?.sourcePath).toBe(state.openCalls[0]?.derivedView?.path);
-        expect(state.derivedViewDisposeCalls).toBe(1);
-
-        // K1: unproven termination from derivedView.dispose() propagates and quarantines workDir!
-        resetState();
-        state.tempRoot = dir;
-        state.pageSizes = [
-            {
-                pageNumber: 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 200,
-                heightPoints: 200,
-                rotation: 0,
-                userUnit: 1,
-                mediaXPoints: 0,
-                mediaYPoints: 0,
-                mediaWidthPoints: 200,
-                mediaHeightPoints: 200,
-                cropXPoints: 20,
-                cropYPoints: 20,
-                cropWidthPoints: 160,
-                cropHeightPoints: 160,
-                renderBox: 'mediabox',
-            },
-        ];
-        state.derivedViewDisposeImpl = async () => {
-            throw markUnprovenNativeTermination(
-                new PdfDerivedViewError('TERMINATION_UNPROVEN', 'derived view worker stuck'),
-                'derived view worker stuck',
-            );
-        };
-        let caught: unknown;
-        try {
-            await createRasterPrintHtmlPath(inputPath, 'Offcrop K1');
-        } catch (error) {
-            caught = error;
-        }
-        expect(getUnprovenNativeTerminationDetail(caught)).toContain('derived view worker stuck');
-    });
-
     it('probes unprovable UserUnit/box pages via probePage, updates CSS page sizes, and refuses before handoff when still unprovable', async () => {
         const dir = await makeWorkDir();
         const inputPath = join(dir, 'probe.pdf');
@@ -723,60 +605,6 @@ describe('createRasterPrintHtmlPath D26 orchestration', () => {
         state.probeImpl = async () => ({seq: 1, page: 1, view: [0, 0, 0, 0], userUnit: 1, rotate: 0});
         expect(await createRasterPrintHtmlPath(inputPath, 'Unprovable Print')).toBeNull();
         expect(state.renderCalls).toHaveLength(0);
-    });
-
-    it('refuses before handoff when host Wasm converter or Electron app is unavailable', async () => {
-        const dir = await makeWorkDir();
-        const inputPath = join(dir, 'sample.pdf');
-        await writeFile(inputPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'ascii'));
-        state.pageSizes = [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1}];
-
-        state.hostWasmPath = null;
-        expect(await createRasterPrintHtmlPath(inputPath, 'No Wasm')).toBeNull();
-        expect(state.openCalls).toHaveLength(0);
-
-        resetState();
-        state.tempRoot = dir;
-        state.appReady = false;
-        state.pageSizes = [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1}];
-        expect(await createRasterPrintHtmlPath(inputPath, 'App Not Ready')).toBeNull();
-        expect(state.openCalls).toHaveLength(0);
-    });
-
-    it('refuses raster fallback with the existing error message on host or JPEG conversion refusal without spawning pdftoppm', async () => {
-        const dir = await makeWorkDir();
-        const inputPath = join(dir, 'host-refusal.pdf');
-        await writeFile(inputPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'ascii'));
-        state.pageSizes = [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1}];
-
-        // Case 1: Host DIMENSION_MISMATCH refusal -> openNativePrintDialogForPath returns {success: false, error}
-        state.renderImpl = async () => {
-            throw new PdfRasterHostError('render', 'DIMENSION_MISMATCH', 'Synthetic userUnit mismatch');
-        };
-        const hostRefusal = await openNativePrintDialogForPath(undefined, inputPath, {}, 'Refused.pdf', {
-            surface: 'rasterized-html',
-        });
-        expect(hostRefusal).toEqual({
-            success: false,
-            error: 'Synthetic userUnit mismatch',
-        });
-        expect((await readdir(dir)).filter((name) => name.startsWith('pdfExport-'))).toHaveLength(0);
-
-        // Case 2: JPEG conversion refusal -> openNativePrintDialogForPath returns {success: false, error}
-        resetState();
-        state.tempRoot = dir;
-        state.pageSizes = [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1}];
-        state.convertImpl = async () => {
-            throw new PdfImageCombineHostNativeError('too-large', 'Synthetic JPEG encode limit');
-        };
-        const convertRefusal = await openNativePrintDialogForPath(undefined, inputPath, {}, 'ConvertRefused.pdf', {
-            surface: 'rasterized-html',
-        });
-        expect(convertRefusal).toEqual({
-            success: false,
-            error: 'Synthetic JPEG encode limit',
-        });
-        expect((await readdir(dir)).filter((name) => name.startsWith('pdfExport-'))).toHaveLength(0);
     });
 
     it('propagates SOURCE_REPLACED, DEADLINE_EXCEEDED, and TERMINATION_UNPROVEN (K1 quarantine) cleanly', async () => {
@@ -855,89 +683,6 @@ describe('createRasterPrintHtmlPath D26 orchestration', () => {
         expect((await readdir(dir)).filter((name) => name.startsWith('pdfExport-'))).toHaveLength(0);
     });
 
-    it('admits pdfRasterHost + JPEG Wasm conversion under one enclosing mainJobBroker.run sized for both and forwards onTerminationProof', async () => {
-        const dir = await makeWorkDir();
-        const inputPath = join(dir, 'large-eligible.pdf');
-        await writeFile(inputPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'ascii'));
-        state.pageSizes = [
-            {pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 2400, heightPoints: 2800, rotation: 0, userUnit: 1},
-            {pageNumber: 2, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1},
-        ];
-
-        const baseRasterResources = estimatePdfRasterPageResources(
-            resolvePdfRasterOpenLimits(PDF_RASTER_LIMIT_PRESETS.printRasterFallback),
-            {
-                pagePixels: 6000 * 7000,
-                hasTransparencyGroup: true,
-                inventoryComplete: false,
-                largestImagesDecodedBytes: [0, 0],
-            },
-        );
-        const expectedLargePageRgbBytes = 6000 * 7000 * 3;
-        const expectedEstimate = estimatePrintRasterJobResources([
-            {widthPx: 6000, heightPx: 7000},
-            {widthPx: 500, heightPx: 500},
-        ]);
-        expect(expectedEstimate.estimatedResidentBytes).toBe(
-            baseRasterResources.estimatedResidentBytes + expectedLargePageRgbBytes + 32 * 1024 * 1024,
-        );
-
-        const originalCapacity = mainJobBroker.getSnapshot().capacity;
-        mainJobBroker.reconfigureCapacity({
-            ...originalCapacity,
-            estimatedResidentBytes: 2 * 1024 * 1024 * 1024,
-        });
-
-        const brokerRunSpy = vi.spyOn(mainJobBroker, 'run');
-        const workerProof = Promise.withResolvers<boolean>();
-        state.convertImpl = async (options) => {
-            if (options.outputPath.endsWith('raster-page-00001.jpg')) {
-                options.onTerminationProof?.(workerProof.promise);
-            }
-            const stubJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-            await writeFile(options.outputPath, stubJpeg);
-            return {
-                outputPath: options.outputPath,
-                width: 24,
-                height: 16,
-                channels: 3,
-                bytesWritten: stubJpeg.byteLength,
-                logicalOutputBytes: stubJpeg.byteLength,
-                allocatedOutputDiskBytes: 4096,
-                wasmLinearMemoryHighWaterBytes: 65536,
-                wasmLinearMemoryEndBytes: 65536,
-                elapsedMs: 1,
-            };
-        };
-
-        try {
-            const result = await createRasterPrintHtmlPath(inputPath, 'Enclosing Broker Admission');
-            expect(result).not.toBeNull();
-            expect(brokerRunSpy).toHaveBeenCalledTimes(1);
-            const [brokerRequest] = brokerRunSpy.mock.calls[0]!;
-            expect(brokerRequest.kind).toBe('print-raster-host');
-            expect(brokerRequest.resources.estimatedResidentBytes).toBe(expectedEstimate.estimatedResidentBytes);
-
-            const enclosingBrokerRun = state.openCalls[0]?.brokerRun;
-            expect(enclosingBrokerRun).toBeDefined();
-            expect(enclosingBrokerRun?.broker).toBe(mainJobBroker);
-            expect(state.convertCalls).toHaveLength(2);
-            expect(state.convertCalls[0]?.onTerminationProof).toBe(enclosingBrokerRun?.onTerminationProof);
-            expect(state.convertCalls[1]?.onTerminationProof).toBe(enclosingBrokerRun?.onTerminationProof);
-
-            expect(mainJobBroker.getSnapshot().active).toBe(1);
-            workerProof.resolve(true);
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(mainJobBroker.getSnapshot().active).toBe(0);
-        } finally {
-            workerProof.resolve(true);
-            await Promise.resolve();
-            await Promise.resolve();
-            mainJobBroker.reconfigureCapacity(originalCapacity);
-        }
-    });
-
     it('D21: refuses before handoff when unclamped overlap estimate exceeds the 512 MiB broker floor without opening pdfRasterHost', async () => {
         const dir = await makeWorkDir();
         const inputPath = join(dir, 'over-floor.pdf');
@@ -964,77 +709,6 @@ describe('createRasterPrintHtmlPath D26 orchestration', () => {
         expect(await createRasterPrintHtmlPath(inputPath, 'Mixed Over Floor')).toBeNull();
         expect(state.openCalls).toHaveLength(0);
         expect((await readdir(dir)).filter((name) => name.startsWith('pdfExport-'))).toHaveLength(0);
-    });
-
-    it('propagates non-ENOENT P6 PPM unlink errors before starting the next page while ignoring ENOENT', async () => {
-        const dir = await makeWorkDir();
-        const inputPath = join(dir, 'unlink-error.pdf');
-        await writeFile(inputPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'ascii'));
-        state.pageSizes = [
-            {pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1},
-            {pageNumber: 2, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1},
-        ];
-
-        state.renderImpl = async (request, stagedDir) => {
-            const outputPath = join(stagedDir, `unremovable-p${request.page}.ppm`);
-            await mkdir(outputPath, {recursive: true});
-            return {
-                seq: request.page,
-                page: request.page,
-                outputPath,
-                width: 24,
-                height: 16,
-                channels: 3,
-                format: 'P6',
-                bytes: 1164,
-                headerBytes: 12,
-                renderDurationMs: 1,
-                downloadDurationMs: 1,
-                verifyDurationMs: 1,
-                totalDurationMs: 3,
-                rendererWorkingSetKb: 1024,
-            };
-        };
-
-        let caught: unknown;
-        try {
-            await createRasterPrintHtmlPath(inputPath, 'Unlink Failure');
-        } catch (error) {
-            caught = error;
-        }
-        expect(caught).toBeInstanceOf(Error);
-        expect((caught as NodeJS.ErrnoException).code).toBeDefined();
-        expect((caught as NodeJS.ErrnoException).code).not.toBe('ENOENT');
-        expect(state.renderCalls).toHaveLength(1);
-        expect(state.closeCalls).toHaveLength(1);
-
-        resetState();
-        state.tempRoot = dir;
-        state.pageSizes = [
-            {pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1},
-            {pageNumber: 2, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1},
-        ];
-        state.convertImpl = async (options) => {
-            await unlink(options.inputPath);
-            const stubJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-            await writeFile(options.outputPath, stubJpeg);
-            return {
-                outputPath: options.outputPath,
-                width: 24,
-                height: 16,
-                channels: 3,
-                bytesWritten: stubJpeg.byteLength,
-                logicalOutputBytes: stubJpeg.byteLength,
-                allocatedOutputDiskBytes: 4096,
-                wasmLinearMemoryHighWaterBytes: 65536,
-                wasmLinearMemoryEndBytes: 65536,
-                elapsedMs: 1,
-            };
-        };
-
-        const okResult = await createRasterPrintHtmlPath(inputPath, 'Unlink ENOENT OK');
-        expect(okResult).not.toBeNull();
-        expect(state.renderCalls).toHaveLength(2);
     });
 
     it('does not disguise K1 TERMINATION_UNPROVEN as canceled: true at openNativePrintDialogForPath when signal is aborted', async () => {

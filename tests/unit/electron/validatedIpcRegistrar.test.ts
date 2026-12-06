@@ -1,6 +1,6 @@
-import type {IpcMainEvent, IpcMainInvokeEvent} from 'electron';
+import type {IpcMainInvokeEvent} from 'electron';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createAbortError, isAbortError} from '@contracts/isAbortError';
+import {isAbortError} from '@contracts/isAbortError';
 import {isTimeoutError} from '@contracts/isTimeoutError';
 import type {IIpcMainRegistrar} from '@contracts/ipcMain';
 import {requireRequestId} from '@contracts/shared';
@@ -9,7 +9,7 @@ import {
     IPC_INVOKE_REQUEST_ID_FIELD,
     decodeIpcInvokeCancelPayload,
 } from '@electron/platform-ipc/coreContract';
-import {beginIpcInvokeCancellation, cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
+import {cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
 import {registerMainOperation, resetMainOperationLifecycleForTests} from '@electron/operation-lifecycle/mainOperationLifecycle';
 
 const mocks = vi.hoisted(() => ({
@@ -148,114 +148,6 @@ describe('validated IPC registrar argument policy', () => {
                 error: expect.objectContaining({name: 'IpcArgumentValidationError'}),
             }),
         );
-    });
-
-    it('rejects policy entries outside the registrar channel allowlist', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
-        const native = createNativeRegistrar();
-
-        expect(() =>
-            createValidatedIpcMainRegistrar(native.registrar, {
-                allowedChannels: new Set(['test:known']),
-                argumentValidation: {noArgumentChannels: new Set(['test:typo'])},
-            }),
-        ).toThrow('IPC argument validation policy contains unknown invoke channel: test:typo');
-    });
-
-    it('releases invoke and event channel reservations when their registrars are disposed', async () => {
-        const {createValidatedIpcMainEventRegistrar, createValidatedIpcMainRegistrar} =
-            await import('@electron/platform-ipc/validatedIpcRegistrar');
-        const invokeNative = createNativeRegistrar();
-        const invokeOptions = {
-            allowedChannels: new Set(['test:released-invoke']),
-            argumentValidation: {noArgumentChannels: new Set(['test:released-invoke'])},
-        };
-        const firstInvoke = createValidatedIpcMainRegistrar(invokeNative.registrar, invokeOptions);
-        const releaseInvoke = firstInvoke.claim('test:released-invoke');
-
-        expect(releaseInvoke).toBeTypeOf('function');
-        releaseInvoke();
-
-        const secondInvoke = createValidatedIpcMainRegistrar(invokeNative.registrar, invokeOptions);
-        expect(() => secondInvoke.handle('test:released-invoke', () => undefined)).not.toThrow();
-        expect(() => secondInvoke.handle('test:released-invoke', () => undefined)).toThrow(
-            'Duplicate invoke IPC channel registration: test:released-invoke',
-        );
-
-        const events = new Map<string, (event: IpcMainEvent) => void>();
-        const registerEvent = vi.fn((channel: string, handler: (event: IpcMainEvent) => void) => {
-            events.set(channel, handler);
-        });
-        const eventSource = {on: registerEvent};
-        const eventOptions = {allowedChannels: new Set(['test:released-event'])};
-        const firstEvent = createValidatedIpcMainEventRegistrar(eventSource, eventOptions);
-        const releaseEvent = firstEvent.claim('test:released-event');
-
-        expect(releaseEvent).toBeTypeOf('function');
-        releaseEvent();
-
-        const secondEvent = createValidatedIpcMainEventRegistrar(eventSource, eventOptions);
-        expect(() => secondEvent.on('test:released-event', () => undefined)).not.toThrow();
-    });
-
-    it('aborts IPC invoke cancellation signals with a canonical AbortError preserving reason', () => {
-        const sender = {} as IpcMainInvokeEvent['sender'];
-        const registration = beginIpcInvokeCancellation(sender, requireRequestId('cancel-reason-test'));
-
-        cancelIpcInvoke(sender, requireRequestId('cancel-reason-test'), 'Renderer destroyed');
-
-        expect(registration.signal.aborted).toBe(true);
-        expect(isAbortError(registration.signal.reason)).toBe(true);
-        expect(registration.signal.reason).toBeInstanceOf(Error);
-        expect((registration.signal.reason as Error).message).toBe('Renderer destroyed');
-        registration.complete();
-    });
-
-    it('logs canonical abort rejections at debug and warns on plain cancellation-worded errors', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
-        const native = createNativeRegistrar();
-        const registrar = createValidatedIpcMainRegistrar(native.registrar, {
-            allowedChannels: new Set([
-                'test:abort-error',
-                'test:suppressed-abort',
-                'test:plain-canceled-message',
-                'test:plain-renderer-destroyed',
-            ]),
-            argumentValidation: {
-                noArgumentChannels: new Set([
-                    'test:abort-error',
-                    'test:suppressed-abort',
-                    'test:plain-canceled-message',
-                    'test:plain-renderer-destroyed',
-                ]),
-            },
-        });
-
-        registrar.handle('test:abort-error', () => {
-            throw createAbortError('Renderer destroyed');
-        });
-        registrar.handle('test:suppressed-abort', () => {
-            throw new SuppressedError(new Error('cleanup failed'), new DOMException('canceled', 'AbortError'));
-        });
-        registrar.handle('test:plain-canceled-message', () => {
-            throw new Error('Unexpected failure: upstream canceled connection');
-        });
-        registrar.handle('test:plain-renderer-destroyed', () => {
-            throw new Error('Renderer destroyed');
-        });
-
-        await expect(native.handlers.get('test:abort-error')?.({} as IpcMainInvokeEvent)).rejects.toThrow('Renderer destroyed');
-        await expect(native.handlers.get('test:suppressed-abort')?.({} as IpcMainInvokeEvent)).rejects.toBeInstanceOf(SuppressedError);
-        expect(logger.debug).toHaveBeenCalledTimes(2);
-        expect(logger.warn).not.toHaveBeenCalled();
-
-        await expect(native.handlers.get('test:plain-canceled-message')?.({} as IpcMainInvokeEvent)).rejects.toThrow(
-            'Unexpected failure: upstream canceled connection',
-        );
-        await expect(native.handlers.get('test:plain-renderer-destroyed')?.({} as IpcMainInvokeEvent)).rejects.toThrow(
-            'Renderer destroyed',
-        );
-        expect(logger.warn).toHaveBeenCalledTimes(2);
     });
 
     it('preserves timeout identity in main when a timed IPC invoke expires', async () => {

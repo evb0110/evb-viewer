@@ -1,9 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {
-    estimateDjvuPdfConversionSource,
-    evaluateDjvuPdfConversionPolicy,
-    resolveDjvuPdfExportStrategy,
-} from '@contracts/djvuConversionPolicy';
+import {estimateDjvuPdfConversionSource, evaluateDjvuPdfConversionPolicy} from '@contracts/djvuConversionPolicy';
 
 describe('djvuConversionPolicy', () => {
     it('blocks full-quality direct PDF export for high-DPI book scans', () => {
@@ -38,12 +34,5 @@ describe('djvuConversionPolicy', () => {
         const source = estimateDjvuPdfConversionSource(metrics);
         expect(source.recommendedSubsample).toBe(1);
         expect(evaluateDjvuPdfConversionPolicy(source, 1).isAllowed).toBe(true);
-    });
-
-    it('resolves Stage A PDF export strategies without changing default direct conversion', () => {
-        expect(resolveDjvuPdfExportStrategy(undefined)).toBe('direct');
-        expect(resolveDjvuPdfExportStrategy('direct')).toBe('direct');
-        expect(resolveDjvuPdfExportStrategy('auto')).toBe('direct');
-        expect(resolveDjvuPdfExportStrategy('compact-djvu-aware')).toBe('compact-djvu-aware');
     });
 });

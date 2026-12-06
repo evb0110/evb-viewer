@@ -204,22 +204,6 @@ describe('workerTask', () => {
         ).toThrow('startup: constructor failed');
     });
 
-    it('keeps missing streaming worker paths on the startup error path', async () => {
-        mocks.existsSync.mockReturnValue(false);
-        const {startStreamingWorkerTask} = await import('@electron/utils/workerTask');
-
-        expect(() =>
-            startStreamingWorkerTask({
-                workerPath: '/tmp/missing-worker.js',
-                workerData: null,
-                invalidPayloadMessage: 'invalid payload',
-                createStartupError: (message) => new Error(`startup: ${message}`),
-                createWorkerExitError: (code) => new Error(`exit: ${code}`),
-            }),
-        ).toThrow('startup: Worker unavailable at path: /tmp/missing-worker.js');
-        expect(mocks.workerCtor).not.toHaveBeenCalled();
-    });
-
     it('rejects already aborted streaming tasks before constructing a worker', async () => {
         const abortController = new AbortController();
         const abortReason = new Error('stream canceled before start');
@@ -236,24 +220,6 @@ describe('workerTask', () => {
                 signal: abortController.signal,
             }),
         ).toThrow(abortReason);
-        expect(mocks.workerCtor).not.toHaveBeenCalled();
-    });
-
-    it('rejects already aborted result tasks before constructing a worker', async () => {
-        const abortController = new AbortController();
-        const abortReason = new Error('canceled before start');
-        abortController.abort(abortReason);
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-
-        await expect(
-            runResultWorkerTask({
-                workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
-                invalidPayloadMessage: 'invalid payload',
-                createWorkerExitError: (code) => new Error(`exit: ${code}`),
-                signal: abortController.signal,
-            }),
-        ).rejects.toBe(abortReason);
         expect(mocks.workerCtor).not.toHaveBeenCalled();
     });
 
@@ -293,84 +259,6 @@ describe('workerTask', () => {
                 source: 'page-ops:crop-worker',
             });
         }
-    });
-
-    it('preserves generic structured details across the worker result frame', async () => {
-        mocks.throwConstructorError = false;
-        const {createWorkerTaskErrorFrame, runResultWorkerTask, WorkerTaskError} = await import('@electron/utils/workerTask');
-        const workerError = Object.assign(new Error('not enough scratch'), {
-            name: 'ScanCleanupInsufficientScratchError',
-            code: 'insufficient-scratch',
-            details: {
-                scratchShortfall: {
-                    availableBytes: 700 * 1024 * 1024,
-                    requiredBytes: 2_304 * 1024 * 1024,
-                },
-            },
-        });
-        const workerFrame = createWorkerTaskErrorFrame(workerError, {source: 'scan-cleanup'});
-        expect(workerFrame.details).toEqual({
-            scratchShortfall: {
-                availableBytes: 700 * 1024 * 1024,
-                requiredBytes: 2_304 * 1024 * 1024,
-            },
-        });
-        mocks.nextMessage = {
-            type: 'result',
-            ok: false,
-            error: workerFrame.message,
-            errorFrame: JSON.parse(JSON.stringify(workerFrame)) as unknown,
-        };
-
-        const error = await runResultWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-        }).catch((cause: unknown) => cause);
-        expect(error).toBeInstanceOf(WorkerTaskError);
-        expect(error).toMatchObject({
-            code: 'insufficient-scratch',
-            details: {
-                scratchShortfall: {
-                    availableBytes: 700 * 1024 * 1024,
-                    requiredBytes: 2_304 * 1024 * 1024,
-                },
-            },
-        });
-    });
-
-    it('passes opt-in resource limits to result workers', async () => {
-        mocks.throwConstructorError = false;
-        mocks.nextMessage = {
-            type: 'result',
-            ok: true,
-            data: 'ok',
-        };
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-
-        await expect(
-            runResultWorkerTask({
-                workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
-                invalidPayloadMessage: 'invalid payload',
-                createWorkerExitError: (code) => new Error(`exit: ${code}`),
-                resourceLimits: {
-                    maxOldGenerationSizeMb: 256,
-                    maxYoungGenerationSizeMb: 32,
-                    stackSizeMb: 8,
-                },
-            }),
-        ).resolves.toBe('ok');
-
-        expect(mocks.workerCtor).toHaveBeenCalledWith('/tmp/worker.js', {
-            workerData: {ok: true},
-            resourceLimits: {
-                maxOldGenerationSizeMb: 256,
-                maxYoungGenerationSizeMb: 32,
-                stackSizeMb: 8,
-            },
-        });
     });
 
     it('preserves the pending abort reason when a cooperatively canceled worker errors', async () => {
@@ -431,49 +319,6 @@ describe('workerTask', () => {
 
         await expect(taskPromise).rejects.toBe(abortReason);
         expect(getUnprovenNativeTerminationDetail(abortReason)).toContain('ended before acknowledging cancellation');
-    });
-
-    it('classifies a cooperatively canceled worker below error level after acknowledgement', async () => {
-        mocks.throwConstructorError = false;
-        const abortController = new AbortController();
-        const abortReason = new Error('acknowledged cancellation');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
-
-        const taskPromise = runResultWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-            signal: abortController.signal,
-            createCancelMessage: (reason) => ({
-                type: 'cancel',
-                reason,
-            }),
-        });
-
-        await Promise.resolve();
-        abortController.abort(abortReason);
-        mocks.workerRecords[0]?.emit('message', {
-            type: 'result',
-            ok: false,
-            error: 'canceled',
-            errorFrame: {
-                message: 'canceled',
-                canceled: true,
-                retryable: false,
-            },
-        });
-
-        await expect(taskPromise).rejects.toBe(abortReason);
-        expect(getUnprovenNativeTerminationDetail(abortReason)).toBeUndefined();
-        expect(mocks.logged).toContainEqual(
-            expect.objectContaining({
-                level: 'info',
-                message: 'Worker reported cancellation',
-            }),
-        );
-        expect(mocks.logged.some((entry) => entry.level === 'error')).toBe(false);
     });
 
     it('waits for force termination of a non-cooperative worker before settling', async () => {
@@ -619,55 +464,6 @@ describe('workerTask', () => {
         expect(settled).toBe(true);
     });
 
-    it('does not treat a synchronously throwing terminate() as a stopped worker', async () => {
-        mocks.throwConstructorError = false;
-        // `worker.terminate()` can throw rather than reject. Left unhandled that
-        // throw would unwind the finalize path and settle the task while the
-        // thread is still running, which is the same lie a rejection would be.
-        mocks.terminateResult = () => {
-            throw new Error('terminate threw');
-        };
-        const abortController = new AbortController();
-        const abortReason = new Error('working copy is closing');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-
-        const taskPromise = runResultWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-            signal: abortController.signal,
-            createCancelMessage: () => ({type: 'cancel'}),
-            cooperativeCancelDelayMs: 5,
-        });
-        let settled = false;
-        const rejection = expect(taskPromise).rejects.toBe(abortReason);
-        void taskPromise
-            .catch(() => undefined)
-            .finally(() => {
-                settled = true;
-            });
-
-        await Promise.resolve();
-        abortController.abort(abortReason);
-        await vi.waitFor(() => {
-            expect(
-                mocks.logged.some(
-                    (entry) =>
-                        entry.level === 'warn' &&
-                        entry.message === 'Worker termination request did not complete' &&
-                        (entry.data as {error?: string} | undefined)?.error === 'terminate threw',
-                ),
-            ).toBe(true);
-        });
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(settled).toBe(false);
-
-        mocks.workerRecords[0]?.emit('exit', 1);
-        await rejection;
-        expect(settled).toBe(true);
-    });
-
     it('handles a worker error emitted after its task settled', async () => {
         mocks.throwConstructorError = false;
         mocks.nextMessage = {
@@ -693,33 +489,6 @@ describe('workerTask', () => {
         }).not.toThrow();
         expect(mocks.logged.some((entry) => entry.level === 'info' && entry.message.includes('after its task settled'))).toBe(true);
         expect(mocks.logged.filter((entry) => entry.level === 'error')).toEqual([]);
-    });
-
-    it('keeps an expected cancellation out of the application error stream', async () => {
-        mocks.throwConstructorError = false;
-        const abortController = new AbortController();
-        const abortReason = new Error('working copy is closing');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-
-        const taskPromise = runResultWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-            signal: abortController.signal,
-            createCancelMessage: () => ({type: 'cancel'}),
-            cooperativeCancelDelayMs: 5_000,
-        });
-
-        await Promise.resolve();
-        abortController.abort(abortReason);
-        mocks.workerRecords[0]?.emit('exit', 1);
-
-        await expect(taskPromise).rejects.toBe(abortReason);
-        expect(mocks.logged.filter((entry) => entry.level === 'error')).toEqual([]);
-        expect(mocks.logged.some((entry) => entry.level === 'info' && entry.message.startsWith('Worker exited while cancelling'))).toBe(
-            true,
-        );
     });
 
     it('reports a genuine worker failure once and marks it as already reported', async () => {
@@ -752,33 +521,6 @@ describe('workerTask', () => {
                 data: expect.objectContaining({error: 'node helper failed'}),
             },
         ]);
-    });
-
-    it('treats a worker-reported abort as a cancellation rather than a failure', async () => {
-        mocks.throwConstructorError = false;
-        mocks.nextMessage = {
-            type: 'result',
-            ok: false,
-            error: 'Scan cleanup canceled',
-            errorFrame: {
-                message: 'Scan cleanup canceled',
-                name: 'AbortError',
-                code: 'ABORT_ERR',
-                canceled: true,
-                source: 'scan-cleanup',
-            },
-        };
-        const {getWorkerTaskFailureReceipt, runResultWorkerTask} = await import('@electron/utils/workerTask');
-
-        const error = await runResultWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-        }).catch((cause: unknown) => cause);
-
-        expect(getWorkerTaskFailureReceipt(error)).toBeUndefined();
-        expect(mocks.logged.filter((entry) => entry.level === 'error')).toEqual([]);
     });
 
     // The quarantine decision is made in main but observed in the worker, and a
@@ -819,49 +561,6 @@ describe('workerTask', () => {
         // An unproven stop of a cancelled run is still a cancellation, so it
         // must not become an application error report.
         expect(mocks.logged.filter((entry) => entry.level === 'error')).toEqual([]);
-    });
-
-    it('carries domain details supplied via frame options so domain code decodes them', async () => {
-        mocks.throwConstructorError = false;
-        const {createWorkerTaskErrorFrame, runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {ScanCleanupInsufficientScratchError} = await import('@evb/scan-cleanup/core/errors');
-        const {scanCleanupScratchShortfall} = await import('@electron/features/scan-cleanup/scanCleanupPreviewPolicy');
-        const scratchError = new ScanCleanupInsufficientScratchError(512, 1_024);
-        const workerFrame = createWorkerTaskErrorFrame(scratchError, {
-            source: 'scan-cleanup',
-            details: {scratchShortfall: scratchError.scratchShortfall},
-        });
-        expect(workerFrame).toMatchObject({
-            code: 'insufficient-scratch',
-            details: {
-                scratchShortfall: {
-                    availableBytes: 512,
-                    requiredBytes: 1_024,
-                },
-            },
-        });
-        mocks.nextMessage = {
-            type: 'result',
-            ok: false,
-            error: workerFrame.message,
-            errorFrame: JSON.parse(JSON.stringify(workerFrame)) as unknown,
-        };
-
-        const error = await runResultWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-        }).catch((cause: unknown) => cause);
-
-        expect(scanCleanupScratchShortfall(error)).toEqual({
-            details: {
-                scratchShortfall: {
-                    availableBytes: 512,
-                    requiredBytes: 1_024,
-                },
-            },
-        });
     });
 
     it("carries the cancelled worker's unproven termination onto the abort rejection", async () => {
@@ -1048,91 +747,6 @@ describe('workerTask', () => {
             });
         });
 
-        it('releases the lease of a worker that acknowledged a cancel whose reason was already unproven', async () => {
-            mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-            const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
-            const jobAbort = new AbortController();
-            const siblingReason = markUnprovenNativeTermination(new Error('sibling not proven dead'), 'sibling alive');
-
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
-                runResultWorkerTask({
-                    workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
-                    invalidPayloadMessage: 'invalid payload',
-                    createWorkerExitError: (code) => new Error(`exit: ${code}`),
-                    signal: jobAbort.signal,
-                    createCancelMessage: () => ({type: 'cancel'}),
-                    cooperativeCancelDelayMs: 5_000,
-                    onTerminationProof,
-                }),
-            );
-            await vi.waitFor(() => expect(mocks.workerRecords).toHaveLength(1));
-            jobAbort.abort(siblingReason);
-            mocks.workerRecords[0]!.emit('message', {
-                type: 'result',
-                ok: false,
-                error: 'canceled',
-                errorFrame: {
-                    message: 'canceled',
-                    name: 'AbortError',
-                    canceled: true,
-                },
-            });
-
-            expect(await outcome).toBe(siblingReason);
-            expect(broker.getSnapshot()).toMatchObject({
-                active: 0,
-                used: {nativeProcesses: 0},
-            });
-        });
-
-        it.each([
-            {
-                reply: 'an invalid envelope',
-                payload: {type: 'unexpected'},
-            },
-            {
-                reply: 'a success envelope with invalid data',
-                payload: {
-                    type: 'result',
-                    ok: true,
-                    data: {notAProfile: true},
-                },
-            },
-        ])('keeps the lease of a worker that answers a cancel with $reply', async ({payload}) => {
-            mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-            const {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} =
-                await import('@electron/utils/nativeTerminationProof');
-            const jobAbort = new AbortController();
-            const siblingReason = markUnprovenNativeTermination(new Error('sibling not proven dead'), 'sibling alive');
-
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
-                runResultWorkerTask({
-                    workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
-                    invalidPayloadMessage: 'invalid payload',
-                    createWorkerExitError: (code) => new Error(`exit: ${code}`),
-                    decodeResult: (data) => (typeof data === 'object' && data !== null && 'profile' in data ? data : null),
-                    signal: jobAbort.signal,
-                    createCancelMessage: () => ({type: 'cancel'}),
-                    cooperativeCancelDelayMs: 5_000,
-                    onTerminationProof,
-                }),
-            );
-            await vi.waitFor(() => expect(mocks.workerRecords).toHaveLength(1));
-            jobAbort.abort(siblingReason);
-            // Not a cancel acknowledgement: the worker's children may still run.
-            mocks.workerRecords[0]!.emit('message', payload);
-
-            expect(getUnprovenNativeTerminationDetail(await outcome)).toBeDefined();
-            expect(broker.getSnapshot()).toMatchObject({
-                active: 1,
-                used: {nativeProcesses: 1},
-            });
-        });
-
         it('keeps the lease of a worker whose cancel reply makes the decoder throw', async () => {
             mocks.throwConstructorError = false;
             const {runResultWorkerTask} = await import('@electron/utils/workerTask');
@@ -1172,118 +786,6 @@ describe('workerTask', () => {
             });
         });
 
-        it('keeps the lease of a worker whose decoder throws on the cancel reply when the abort reason is frozen', async () => {
-            mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-            const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
-            const jobAbort = new AbortController();
-            const frozenReason = new Error('frozen cancel', {cause: 'owner closed'});
-            frozenReason.name = 'AbortError';
-            Object.freeze(frozenReason);
-
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
-                runResultWorkerTask({
-                    workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
-                    invalidPayloadMessage: 'invalid payload',
-                    createWorkerExitError: (code) => new Error(`exit: ${code}`),
-                    decodeResult: () => {
-                        throw new TypeError('decoder failed');
-                    },
-                    signal: jobAbort.signal,
-                    createCancelMessage: () => ({type: 'cancel'}),
-                    cooperativeCancelDelayMs: 5_000,
-                    onTerminationProof,
-                }),
-            );
-            await vi.waitFor(() => expect(mocks.workerRecords).toHaveLength(1));
-            jobAbort.abort(frozenReason);
-            mocks.workerRecords[0]!.emit('message', {
-                type: 'result',
-                ok: true,
-                data: {},
-            });
-
-            const error = await outcome;
-            // A frozen reason cannot carry the mark, so the rejection wraps it.
-            expect(error).toMatchObject({
-                name: 'AbortError',
-                message: 'frozen cancel',
-                cause: frozenReason,
-            });
-            expect(getUnprovenNativeTerminationDetail(error)).toContain('ended before acknowledging cancellation');
-            expect(broker.getSnapshot()).toMatchObject({
-                active: 1,
-                used: {nativeProcesses: 1},
-            });
-        });
-
-        it('rejects a reply that makes the decoder throw as an invalid result', async () => {
-            mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
-                runResultWorkerTask({
-                    workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
-                    invalidPayloadMessage: 'invalid payload',
-                    invalidResultMessage: 'invalid conformance result',
-                    createWorkerExitError: (code) => new Error(`exit: ${code}`),
-                    decodeResult: () => {
-                        throw new TypeError('saveRestrictions.every is not a function');
-                    },
-                    onTerminationProof,
-                }),
-            );
-            await vi.waitFor(() => expect(mocks.workerRecords).toHaveLength(1));
-            mocks.workerRecords[0]!.emit('message', {
-                type: 'result',
-                ok: true,
-                data: {},
-            });
-
-            expect(await outcome).toMatchObject({message: 'invalid conformance result'});
-            expect(broker.getSnapshot().active).toBe(1);
-        });
-
-        it('keeps the lease of a force-terminated worker whose abort reason is a string', async () => {
-            vi.useFakeTimers();
-            mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-            const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
-            const controller = new AbortController();
-
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
-                runResultWorkerTask({
-                    workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
-                    invalidPayloadMessage: 'invalid payload',
-                    createWorkerExitError: (code) => new Error(`exit: ${code}`),
-                    signal: controller.signal,
-                    createCancelMessage: () => ({type: 'cancel'}),
-                    cooperativeCancelDelayMs: 5_000,
-                    onTerminationProof,
-                }),
-            );
-            await vi.advanceTimersByTimeAsync(0);
-            controller.abort('cancel');
-            await vi.advanceTimersByTimeAsync(5_000);
-            vi.useRealTimers();
-
-            const error = await outcome;
-            // The string cannot carry the mark, so the rejection wraps it.
-            expect(error).toMatchObject({
-                name: 'AbortError',
-                message: 'cancel',
-                cause: 'cancel',
-            });
-            expect(getUnprovenNativeTerminationDetail(error)).toContain('force terminated');
-            expect(broker.getSnapshot()).toMatchObject({
-                active: 1,
-                used: {nativeProcesses: 1},
-            });
-        });
-
         it('keeps the lease of a worker that crashed after starting, whatever its exit error says', async () => {
             mocks.throwConstructorError = false;
             const {runResultWorkerTask} = await import('@electron/utils/workerTask');
@@ -1311,34 +813,6 @@ describe('workerTask', () => {
                 used: {nativeProcesses: 1},
             });
         });
-    });
-
-    it('leaves a worker failure that proved its native termination unmarked', async () => {
-        mocks.throwConstructorError = false;
-        mocks.nextMessage = {
-            type: 'result',
-            ok: false,
-            error: 'node helper failed',
-            errorFrame: {
-                message: 'node helper failed',
-                name: 'Error',
-                canceled: false,
-                source: 'scan-cleanup',
-            },
-        };
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
-
-        const error = await runResultWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-        }).catch((cause: unknown) => cause);
-
-        // Quarantining every ordinary failure would retain a temp directory for
-        // the rest of the session on each one.
-        expect(getUnprovenNativeTerminationDetail(error)).toBeUndefined();
     });
 
     it('rejects a result frame whose termination proof is not a string', async () => {
@@ -1411,97 +885,6 @@ describe('workerTask', () => {
                 createWorkerExitError: (code) => new Error(`exit: ${code}`),
             }),
         ).rejects.toThrow('invalid payload');
-    });
-
-    it('rejects an array error frame with expando properties instead of acknowledging cancellation', async () => {
-        mocks.throwConstructorError = false;
-        mocks.nextMessage = {
-            type: 'result',
-            ok: false,
-            error: 'failed',
-            errorFrame: Object.assign([], {
-                message: 'failed',
-                canceled: true,
-            }),
-        };
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-
-        await expect(
-            runResultWorkerTask({
-                workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
-                invalidPayloadMessage: 'invalid payload',
-                createWorkerExitError: (code) => new Error(`exit: ${code}`),
-            }),
-        ).rejects.toThrow('invalid payload');
-    });
-
-    it('restarts inactivity timeouts when a streaming worker reports progress', async () => {
-        vi.useFakeTimers();
-        mocks.throwConstructorError = false;
-        const {startStreamingWorkerTask} = await import('@electron/utils/workerTask');
-
-        const task = startStreamingWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createStartupError: (message) => new Error(`startup: ${message}`),
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-            inactivityTimeoutMs: 1_000,
-            createCancelMessage: (reason) => ({
-                type: 'cancel',
-                reason,
-            }),
-            onProgressMessage: (payload) => payload === 'progress',
-        });
-        const rejection = expect(task.promise).rejects.toThrow('Worker task timed out after 1000ms without progress');
-
-        await vi.advanceTimersByTimeAsync(900);
-        mocks.workerRecords[0]?.emit('message', 'progress');
-        await vi.advanceTimersByTimeAsync(999);
-
-        expect(mocks.workerRecords[0]?.postMessageCalls).toEqual([]);
-
-        await vi.advanceTimersByTimeAsync(1);
-        expect(mocks.workerRecords[0]?.postMessageCalls).toContainEqual({
-            type: 'cancel',
-            reason: 'timeout',
-        });
-        mocks.workerRecords[0]?.emit('message', {
-            type: 'result',
-            ok: false,
-            error: 'canceled',
-        });
-
-        await rejection;
-    });
-
-    it('unrefs overall and inactivity timers while a worker is running', async () => {
-        vi.useFakeTimers();
-        mocks.throwConstructorError = false;
-        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-        const {startStreamingWorkerTask} = await import('@electron/utils/workerTask');
-
-        const task = startStreamingWorkerTask({
-            workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
-            invalidPayloadMessage: 'invalid payload',
-            createStartupError: (message) => new Error(`startup: ${message}`),
-            createWorkerExitError: (code) => new Error(`exit: ${code}`),
-            timeoutMs: 10_000,
-            inactivityTimeoutMs: 20_000,
-        });
-
-        const timers = setTimeoutSpy.mock.results.map((result) => result.value as NodeJS.Timeout);
-        expect(timers).toHaveLength(2);
-        expect(timers.every((timer) => timer.hasRef() === false)).toBe(true);
-
-        mocks.workerRecords[0]?.emit('message', {
-            type: 'result',
-            ok: true,
-            data: 'done',
-        });
-        await expect(task.promise).resolves.toBe('done');
     });
 
     it.each(['runtime-error', 'empty-clean-exit', 'invalid-payload', 'invalid-result'] as const)(

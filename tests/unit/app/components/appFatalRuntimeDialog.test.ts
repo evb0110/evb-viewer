@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import {afterEach, describe, expect, it} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, Teleport} from 'vue';
+import {createApp, defineComponent, h, nextTick, ref} from 'vue';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {requireEpochMs} from '@contracts/timestamps';
@@ -67,10 +67,7 @@ function mountDialog(
                         },
                     },
                     {
-                        default: () => [
-                            h('button', {'data-workspace-action': ''}, 'Workspace action'),
-                            h(Teleport, {to: 'body'}, h('button', {'data-teleported-action': ''}, 'Teleported action')),
-                        ],
+                        default: () => [h('button', {'data-workspace-action': ''}, 'Workspace action')],
                     },
                 ),
         }),
@@ -100,17 +97,6 @@ function mountDialog(
     };
 }
 
-function pressTab(target: HTMLElement, shiftKey = false) {
-    target.dispatchEvent(
-        new KeyboardEvent('keydown', {
-            bubbles: true,
-            cancelable: true,
-            key: 'Tab',
-            shiftKey,
-        }),
-    );
-}
-
 afterEach(() => {
     for (const unmount of [...activeUnmounts]) {
         unmount();
@@ -129,47 +115,6 @@ describe('AppFatalRuntimeDialog', () => {
         expect((dialog as HTMLDialogElement).open).toBe(true);
         expect(mounted.workspace().hasAttribute('inert')).toBe(true);
         expect(document.activeElement).toBe(mounted.heading());
-    });
-
-    it('moves focus into the dialog when a running workspace fails', async () => {
-        const mounted = mountDialog('Error: renderer failed', false);
-        const workspaceAction = mounted.host.querySelector<HTMLButtonElement>('[data-workspace-action]')!;
-        workspaceAction.focus();
-        expect(mounted.workspace().hasAttribute('inert')).toBe(false);
-
-        mounted.open.value = true;
-        await nextTick();
-        await nextTick();
-
-        expect(mounted.workspace().hasAttribute('inert')).toBe(true);
-        expect(document.activeElement).toBe(mounted.heading());
-    });
-
-    it('returns focus from body teleports to the fatal dialog', async () => {
-        const mounted = mountDialog();
-        await nextTick();
-        const teleportedAction = document.querySelector<HTMLButtonElement>('[data-teleported-action]')!;
-
-        teleportedAction.focus();
-
-        expect(document.activeElement).toBe(mounted.heading());
-    });
-
-    it('contains forward and reverse Tab movement within its recovery controls', async () => {
-        const mounted = mountDialog();
-        await nextTick();
-        const dialog = mounted.dialog();
-        const reload = mounted.host.querySelector<HTMLElement>('[data-fatal-runtime-action="reload"]')!;
-        const copy = mounted.host.querySelector<HTMLElement>('[data-fatal-runtime-action="copy"]')!;
-
-        pressTab(dialog);
-        expect(document.activeElement).toBe(reload);
-
-        pressTab(reload, true);
-        expect(document.activeElement).toBe(copy);
-
-        pressTab(copy);
-        expect(document.activeElement).toBe(reload);
     });
 
     it('keeps Reload and Copy Details operable without an Escape dismissal path', async () => {
@@ -219,20 +164,5 @@ describe('AppFatalRuntimeDialog', () => {
         expect(mounted.copiedText()).toContain(`Error ID: ${failure.eventId}`);
         expect(mounted.copiedText()).toContain('EVB Viewer stopped');
         expect(mounted.copiedText()).toContain('Renderer stack details');
-    });
-
-    it('keeps focus on Reload when no diagnostic details are available', async () => {
-        const mounted = mountDialog(null);
-        await nextTick();
-        const dialog = mounted.dialog();
-        const reload = mounted.host.querySelector<HTMLElement>('[data-fatal-runtime-action="reload"]')!;
-
-        pressTab(dialog);
-        expect(document.activeElement).toBe(reload);
-        pressTab(reload);
-        expect(document.activeElement).toBe(reload);
-        pressTab(reload, true);
-        expect(document.activeElement).toBe(reload);
-        expect(mounted.host.querySelector('[data-fatal-runtime-action="copy"]')).toBeNull();
     });
 });

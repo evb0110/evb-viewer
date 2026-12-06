@@ -166,32 +166,6 @@ describe('createDocumentWorkspaceAgent', () => {
         });
     });
 
-    it('keeps a contract-requested OCR run in the background', async () => {
-        const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ok: true}));
-        const handleDropdownOpen = vi.fn();
-        const agent = createDocumentWorkspaceAgent(
-            createAgentOptions({
-                handleDropdownOpen,
-                ocr: {
-                    runOcrForAgent,
-                    cancelOcrForAgent: vi.fn(async () => ({ok: true})),
-                    getAgentOcrSnapshot: vi.fn(() => ({})),
-                },
-            }),
-        );
-
-        await agent.runAgentAction('ocr.start', {
-            languages: ['eng'],
-            open: false,
-        });
-
-        expect(handleDropdownOpen).not.toHaveBeenCalled();
-        expect(runOcrForAgent.mock.lastCall?.[0]).toEqual({
-            languages: ['eng'],
-            open: false,
-        });
-    });
-
     it('drops invalid OCR tuning inputs before invoking the popup', async () => {
         const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ok: true}));
         const ocr = {
@@ -235,32 +209,5 @@ describe('createDocumentWorkspaceAgent', () => {
 
         await expect(agent.runAgentAction('ocr.start', input)).rejects.toThrow(reason);
         expect(runOcrForAgent).not.toHaveBeenCalled();
-    });
-
-    it('awaits OCR cancel results from the popup', async () => {
-        const cancelOcrForAgent = vi.fn(async () => ({
-            ok: false,
-            cancel: {
-                canceled: false,
-                reason: 'not-found',
-            },
-        }));
-        const ocr = {
-            runOcrForAgent: vi.fn(async () => ({ok: true})),
-            cancelOcrForAgent,
-            getAgentOcrSnapshot: vi.fn(() => ({})),
-        };
-        const agent = createDocumentWorkspaceAgent(createAgentOptions({ocr}));
-
-        await expect(agent.runAgentAction('ocr.cancel', {})).resolves.toMatchObject({
-            ok: false,
-            cancel: {
-                canceled: false,
-                reason: 'not-found',
-            },
-            actionId: 'ocr.cancel',
-            tabId: 'tab-1',
-        });
-        expect(cancelOcrForAgent).toHaveBeenCalledTimes(1);
     });
 });

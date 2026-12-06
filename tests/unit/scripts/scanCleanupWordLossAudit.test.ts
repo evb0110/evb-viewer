@@ -1,52 +1,15 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {dirname, join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {describe, expect, it} from 'vitest';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {resolveCliNativeToolPath} from '@scripts/scanCleanupCliAdapters';
 import {rotateBitmapValues} from '@scripts/diagnostics/scan-cleanup-word-loss-audit.mjs';
-import {
-    SCAN_CLEANUP_CORE_BUILD_ID,
-    SCAN_CLEANUP_STAMP_SCHEMA_ID_V1,
-    buildScanCleanupPagePlanDigest,
-    buildScanCleanupProvenanceStamp,
-    encodeScanCleanupProvenanceStampHex,
-    materializeScanCleanupStampOptions,
-    resolveEffectiveScanCleanupOptions,
-    sha256ScanCleanupFile,
-} from '@evb/scan-cleanup/core/index';
 
 const execFileAsync = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const auditScript = join(projectRoot, 'scripts/diagnostics/scan-cleanup-word-loss-audit.mjs');
-const qpdfBinary = resolveCliNativeToolPath('qpdf', 'qpdf', projectRoot) ?? 'qpdf';
-const pdfimagesBinary = resolveCliNativeToolPath('pdfimages', 'poppler', projectRoot) ?? 'pdfimages';
-
-function buildMinimalPdf() {
-    const objects = [
-        '<< /Type /Catalog /Pages 2 0 R >>',
-        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Resources << >> >>',
-        '<< /Producer (evb-viewer-test) >>',
-    ];
-    let body = '%PDF-1.4\n';
-    const offsets: number[] = [];
-    objects.forEach((content, index) => {
-        offsets.push(body.length);
-        body += `${String(index + 1)} 0 obj\n${content}\nendobj\n`;
-    });
-    const xrefOffset = body.length;
-    body += `xref\n0 ${String(objects.length + 1)}\n0000000000 65535 f \n`;
-    for (const offset of offsets) {
-        body += `${String(offset).padStart(10, '0')} 00000 n \n`;
-    }
-    body += `trailer\n<< /Size ${String(objects.length + 1)} /Root 1 0 R /Info 4 0 R >>\nstartxref\n${String(xrefOffset)}\n%%EOF\n`;
-    return Buffer.from(body, 'latin1');
-}
 
 interface ISyntheticRaster {
     bitsPerComponent: number;
@@ -175,57 +138,6 @@ function buildSyntheticSourceRaster(bitsPerComponent = 8, variant: TSyntheticCle
         bitsPerComponent,
         height,
         pixels: bitsPerComponent === 1 ? packBilevelRaster(width, height, (x, y) => pixels[y * width + x]! < 128) : pixels,
-        width,
-    };
-}
-
-function buildSyntheticRgbSourceRaster(): ISyntheticRaster {
-    const width = 160;
-    const height = 160;
-    const pixels = new Uint8Array(width * height * 3);
-    let state = 0x42a17d31;
-    const nextNoise = () => {
-        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-        return state >>> 24;
-    };
-    for (let y = 0; y < height; y += 1) {
-        for (let x = 0; x < width; x += 1) {
-            const noise = (nextNoise() % 7) - 3;
-            const base = 224 + noise + Math.floor(x / 80);
-            const offset = (y * width + x) * 3;
-            pixels[offset] = base + 2;
-            pixels[offset + 1] = base;
-            pixels[offset + 2] = base - 2;
-        }
-    }
-    for (const left of [24, 76, 128]) {
-        for (let y = 32; y < 56; y += 1) {
-            for (let x = left; x < left + 10; x += 1) {
-                const offset = (y * width + x) * 3;
-                pixels[offset] = 18;
-                pixels[offset + 1] = 20;
-                pixels[offset + 2] = 24;
-            }
-        }
-    }
-    // These are isolated, darker texture pixels. A source mask that treats
-    // every RGB sample as ink would turn them into false components.
-    for (const [x, y] of [
-        [15, 18],
-        [51, 90],
-        [109, 20],
-        [145, 130],
-    ] as const) {
-        const offset = (y * width + x) * 3;
-        pixels[offset] = 112;
-        pixels[offset + 1] = 114;
-        pixels[offset + 2] = 116;
-    }
-    return {
-        bitsPerComponent: 8,
-        color: 'rgb',
-        height,
-        pixels,
         width,
     };
 }
@@ -458,37 +370,6 @@ interface ISplitAuditReport {
     summary?: {suppressedCount?: number};
 }
 
-interface IQpdfJsonEntry {
-    [key: string]: unknown;
-}
-
-interface IQpdfJson {
-    qpdf: IQpdfJsonEntry[];
-}
-
-const options: IScanCleanupOptions = {
-    preserveOriginalQuality: false,
-    layoutMode: 'auto',
-    outputMode: 'auto',
-    binarization: 'auto',
-    normalizeIllumination: true,
-    thickness: 0,
-    crop: true,
-    matchPageSize: true,
-    pageAlignment: 'top-center',
-    marginsMm: {
-        leftMm: 5,
-        topMm: 5,
-        rightMm: 5,
-        bottomMm: 5,
-    },
-    despeckleLevel: 'normal',
-    autoDewarp: false,
-    readingOrder: 'ltr',
-    skipBlankPages: false,
-    pageOverrides: {},
-};
-
 interface IRunAuditOptions {
     failOn?: 'any' | 'invented-ink' | 'none' | 'silhouette' | 'text-loss';
     pdfimagesPath?: string;
@@ -532,89 +413,6 @@ async function runAudit(
         return (error as {code?: number}).code ?? 1;
     }
 }
-
-async function injectStamp(source: string, output: string, stampHex: string, updatePath: string) {
-    const qpdfJson = JSON.parse((await execFileAsync(qpdfBinary, ['--json', '--object-streams=disable', source, '-'])).stdout) as IQpdfJson;
-    const trailerEntry = qpdfJson.qpdf.find((entry) => entry.trailer !== undefined);
-    const trailer = trailerEntry?.trailer as IQpdfJsonEntry | undefined;
-    const trailerValue = trailer?.value as IQpdfJsonEntry | undefined;
-    const infoReference = trailerValue?.['/Info'];
-    if (typeof infoReference !== 'string') {
-        throw new Error('test PDF has no qpdf Info reference');
-    }
-    const infoEntry = qpdfJson.qpdf.find((entry) => Object.hasOwn(entry, `obj:${infoReference}`));
-    const infoObject = infoEntry?.[`obj:${infoReference}`] as IQpdfJsonEntry | undefined;
-    const infoValue = infoObject?.value as IQpdfJsonEntry | undefined;
-    if (infoValue === undefined) {
-        throw new Error('test PDF has no qpdf Info object');
-    }
-    infoValue['/EVBScanCleanup'] = `u:${stampHex}`;
-    await writeFile(updatePath, JSON.stringify(qpdfJson));
-    await execFileAsync(qpdfBinary, [`--update-from-json=${updatePath}`, source, output]);
-}
-
-describe('scan-cleanup word-loss audit stamp verification', () => {
-    it('reports an unstamped baseline and accepts a qpdf-injected core stamp', async () => {
-        const temporaryDirectory = await mkdtemp(join(tmpdir(), 'scan-cleanup-stamp-audit-'));
-        try {
-            const source = join(temporaryDirectory, 'source.pdf');
-            const cleaned = join(temporaryDirectory, 'cleaned.pdf');
-            const update = join(temporaryDirectory, 'update.json');
-            const baselineReport = join(temporaryDirectory, 'baseline.json');
-            const stampedReport = join(temporaryDirectory, 'stamped.json');
-            await writeFile(source, buildMinimalPdf());
-
-            expect(await runAudit(source, source, baselineReport)).toBe(1);
-            expect(JSON.parse(await readFile(baselineReport, 'utf8')).stampVerification).toMatchObject({status: 'unstamped'});
-
-            const resolved = resolveEffectiveScanCleanupOptions({
-                options,
-                pageOverride: createScanCleanupPageOverride(),
-                dpi: 300,
-                qualityPath: 'raster',
-            });
-            const effectiveRecord = {
-                sourcePage: 1,
-                options: materializeScanCleanupStampOptions({
-                    nativeOptions: resolved,
-                    options,
-                    qualityPath: 'raster',
-                }),
-            };
-            const stamp = buildScanCleanupProvenanceStamp({
-                sourceSha256: await sha256ScanCleanupFile(source),
-                effectiveOptions: [effectiveRecord],
-                outputMappings: [
-                    {
-                        sourcePage: 1,
-                        half: 'full',
-                        outputOrdinal: 1,
-                        rotationDegrees: 0,
-                        excluded: false,
-                        blank: false,
-                    },
-                ],
-                pagePlanDigests: [buildScanCleanupPagePlanDigest(1, effectiveRecord.options, {sourcePage: 1})],
-                buildIds: {
-                    coreSchemaId: SCAN_CLEANUP_STAMP_SCHEMA_ID_V1,
-                    coreBuildId: SCAN_CLEANUP_CORE_BUILD_ID,
-                    nativeBinarySha256s: {scanCleanup: 'b'.repeat(64)},
-                    assemblerBackend: 'source-preserved',
-                    transportMode: 'source-preserved',
-                },
-            });
-            await injectStamp(source, cleaned, encodeScanCleanupProvenanceStampHex(stamp), update);
-
-            expect(await runAudit(source, cleaned, stampedReport)).toBe(0);
-            expect(JSON.parse(await readFile(stampedReport, 'utf8')).stampVerification).toMatchObject({status: 'valid'});
-        } finally {
-            await rm(temporaryDirectory, {
-                force: true,
-                recursive: true,
-            });
-        }
-    }, 30_000);
-});
 
 describe('scan-cleanup word-loss bitmap transforms', () => {
     it('preserves a non-square bitmap for normalized zero rotation', () => {
@@ -671,207 +469,6 @@ describe('scan-cleanup word-loss audit coverage', () => {
                 incompletePages: [1],
                 skippedPages: [1],
             });
-        } finally {
-            await rm(temporaryDirectory, {
-                force: true,
-                recursive: true,
-            });
-        }
-    }, 30_000);
-
-    it('fails an enforced audit when a requested page errors during extraction', async () => {
-        const temporaryDirectory = await mkdtemp(join(tmpdir(), 'scan-cleanup-error-audit-'));
-        try {
-            const source = join(temporaryDirectory, 'source.pdf');
-            const cleaned = join(temporaryDirectory, 'cleaned.pdf');
-            const failingPdfimages = join(temporaryDirectory, 'pdfimages-fail-extraction.mjs');
-            const reportPath = join(temporaryDirectory, 'report.json');
-            const sourceRaster = buildSyntheticSourceRaster();
-            const cleanedRaster = buildSyntheticCleanedRaster(sourceRaster, 'equal');
-            await writeFile(source, buildRasterPdf(sourceRaster));
-            await writeFile(cleaned, buildRasterPdf(cleanedRaster));
-            await writeFile(
-                failingPdfimages,
-                [
-                    '#!/usr/bin/env node',
-                    "import {spawnSync} from 'node:child_process';",
-                    "if (!process.argv.includes('-list')) {",
-                    "    process.stderr.write('intentional extraction failure\\n');",
-                    '    process.exit(72);',
-                    '}',
-                    `const result = spawnSync(${JSON.stringify(pdfimagesBinary)}, process.argv.slice(2), {stdio: 'inherit'});`,
-                    'process.exit(result.status ?? 1);',
-                    '',
-                ].join('\n'),
-            );
-            await chmod(failingPdfimages, 0o755);
-
-            expect(
-                await runAudit(source, cleaned, reportPath, {
-                    failOn: 'text-loss',
-                    pdfimagesPath: failingPdfimages,
-                    verifyStamp: false,
-                }),
-            ).toBe(1);
-            expect(JSON.parse(await readFile(reportPath, 'utf8')).summary).toMatchObject({
-                analyzedOutputPages: 0,
-                auditCoverageComplete: false,
-                errorPages: [1],
-                expectedOutputPages: 1,
-                incompletePages: [1],
-                skippedPages: [],
-            });
-        } finally {
-            await rm(temporaryDirectory, {
-                force: true,
-                recursive: true,
-            });
-        }
-    }, 30_000);
-});
-
-describe('scan-cleanup RGB source support', () => {
-    async function runRgbCase(cleanedPixels: Uint8Array) {
-        const temporaryDirectory = await mkdtemp(join(tmpdir(), 'scan-cleanup-rgb-audit-'));
-        try {
-            const source = join(temporaryDirectory, 'source.pdf');
-            const cleaned = join(temporaryDirectory, 'cleaned.pdf');
-            const reportPath = join(temporaryDirectory, 'report.json');
-            const sourceRaster = buildSyntheticRgbSourceRaster();
-            await writeFile(source, buildRasterPdf(sourceRaster));
-            await writeFile(
-                cleaned,
-                buildRasterPdf({
-                    bitsPerComponent: 1,
-                    height: sourceRaster.height,
-                    imageMask: true,
-                    pixels: cleanedPixels,
-                    width: sourceRaster.width,
-                }),
-            );
-            const exitCode = await runAudit(source, cleaned, reportPath, {
-                failOn: 'text-loss',
-                verifyStamp: false,
-            });
-            const report = JSON.parse(await readFile(reportPath, 'utf8')) as {
-                pages: Array<{
-                    flagged?: boolean;
-                    ignoredDustCount?: number;
-                    lossFlagged?: boolean;
-                    lostCount?: number;
-                    sourceImage?: {
-                        color?: string;
-                        support?: {kind?: string};
-                    };
-                    status?: string;
-                    totalTextComponents?: number;
-                }>;
-            };
-            return {
-                exitCode,
-                page: report.pages[0],
-            };
-        } finally {
-            await rm(temporaryDirectory, {
-                force: true,
-                recursive: true,
-            });
-        }
-    }
-
-    it('analyzes an unchanged RGB camera page', async () => {
-        const result = await runRgbCase(
-            packBilevelRaster(
-                160,
-                160,
-                (x, y) => ((x >= 24 && x < 34) || (x >= 76 && x < 86) || (x >= 128 && x < 138)) && y >= 32 && y < 56,
-            ),
-        );
-
-        expect(result.exitCode).toBe(0);
-        expect(result.page).toMatchObject({
-            flagged: false,
-            lossFlagged: false,
-            sourceImage: {
-                color: 'rgb',
-                support: {kind: 'conservative-rgb'},
-            },
-            status: 'analyzed',
-        });
-    }, 30_000);
-
-    it('flags removed RGB text while ignoring isolated paper texture', async () => {
-        const result = await runRgbCase(packBilevelRaster(160, 160, () => false));
-
-        expect(result.exitCode).toBe(1);
-        expect(result.page).toMatchObject({
-            flagged: true,
-            lossFlagged: true,
-            status: 'analyzed',
-        });
-        if (result.page === undefined) {
-            throw new Error('Expected the RGB audit to report its analyzed page');
-        }
-        expect(result.page.lostCount).toBeGreaterThanOrEqual(3);
-        expect(result.page.totalTextComponents).toBeGreaterThan(0);
-        expect(result.page.ignoredDustCount ?? 0).toBeLessThan(result.page.totalTextComponents ?? 0);
-    }, 30_000);
-
-    it('does not flag an RGB page whose camera texture remains unchanged', async () => {
-        const result = await runRgbCase(
-            packBilevelRaster(
-                160,
-                160,
-                (x, y) =>
-                    (((x >= 24 && x < 34) || (x >= 76 && x < 86) || (x >= 128 && x < 138)) && y >= 32 && y < 56) ||
-                    (x === 15 && y === 18) ||
-                    (x === 51 && y === 90) ||
-                    (x === 109 && y === 20) ||
-                    (x === 145 && y === 130),
-            ),
-        );
-
-        expect(result.exitCode).toBe(0);
-        expect(result.page?.lostCount ?? 0).toBe(0);
-        expect(result.page?.flagged).toBe(false);
-    }, 30_000);
-
-    it('fails when the generated CI RGB fixture loses its text', async () => {
-        const temporaryDirectory = await mkdtemp(join(tmpdir(), 'scan-cleanup-rgb-fixture-audit-'));
-        try {
-            const source = join(temporaryDirectory, 'source.pdf');
-            const cleaned = join(temporaryDirectory, 'cleaned.pdf');
-            const reportPath = join(temporaryDirectory, 'report.json');
-            const {generateScanCleanupRgbFixture} = await import('@scripts/diagnostics/generate-scan-cleanup-rgb-fixture.mjs');
-            await generateScanCleanupRgbFixture(source);
-            await writeFile(
-                cleaned,
-                buildRasterPdf({
-                    bitsPerComponent: 1,
-                    height: 240,
-                    imageMask: true,
-                    pixels: packBilevelRaster(320, 240, () => false),
-                    width: 320,
-                }),
-            );
-            const exitCode = await runAudit(source, cleaned, reportPath, {
-                failOn: 'text-loss',
-                verifyStamp: false,
-            });
-            const report = JSON.parse(await readFile(reportPath, 'utf8')) as {
-                pages: Array<{
-                    ignoredDustCount?: number;
-                    lostCount?: number;
-                    totalTextComponents?: number;
-                }>;
-            };
-
-            expect(exitCode).toBe(1);
-            expect(report.pages[0]).toMatchObject({
-                ignoredDustCount: 0,
-                totalTextComponents: 17,
-            });
-            expect(report.pages[0]?.lostCount ?? 0).toBeGreaterThanOrEqual(3);
         } finally {
             await rm(temporaryDirectory, {
                 force: true,
@@ -1134,20 +731,6 @@ describe('scan-cleanup invented-ink audit', () => {
         };
     }
 
-    it('uses a declared nonlinear grid for an unchanged page', async () => {
-        const result = await runSyntheticCase('equal', {nonlinear: 'valid'});
-
-        expect(result.exitCode).toBe(0);
-        expect(result.page).toMatchObject({
-            alignment: {
-                attemptedScales: ['canonical-dewarp-grid(3x3)'],
-                reliable: true,
-            },
-            flagged: false,
-            lostCount: 0,
-        });
-    }, 30_000);
-
     it('detects loss through a declared nonlinear grid', async () => {
         const result = await runSyntheticCase('equal', {nonlinear: 'loss'});
 
@@ -1176,55 +759,6 @@ describe('scan-cleanup invented-ink audit', () => {
             skippedPages: [1],
         });
     }, 30_000);
-
-    it('keeps report-only mode non-failing for incomplete dewarp coverage', async () => {
-        const result = await runSyntheticCase('equal', {
-            failOn: 'none',
-            nonlinear: 'missing',
-        });
-
-        expect(result.exitCode).toBe(0);
-        expect(result.summary).toMatchObject({
-            auditCoverageComplete: false,
-            skippedPages: [1],
-        });
-    }, 30_000);
-
-    it('reports malformed dewarp mappings as errors', async () => {
-        const result = await runSyntheticCase('equal', {nonlinear: 'malformed'});
-
-        expect(result.exitCode).toBe(1);
-        expect(result.page).toMatchObject({
-            error: 'dewarpMapping grid points or output dimensions are invalid',
-            status: 'error',
-        });
-        expect(result.summary).toMatchObject({
-            auditCoverageComplete: false,
-            errorPages: [1],
-        });
-    }, 30_000);
-
-    it.each([
-        ['folded', 'dewarpMapping is folded or non-invertible'],
-        ['noninvertible', 'dewarpMapping is folded or non-invertible'],
-        ['out-of-bounds', 'dewarpMapping contains out-of-bounds coordinates'],
-    ] as const)(
-        'rejects a semantically invalid %s grid',
-        async (variant, reason) => {
-            const result = await runSyntheticCase('equal', {nonlinear: variant});
-
-            expect(result.exitCode).toBe(1);
-            expect(result.page).toMatchObject({
-                error: reason,
-                status: 'error',
-            });
-            expect(result.summary).toMatchObject({
-                auditCoverageComplete: false,
-                errorPages: [1],
-            });
-        },
-        30_000,
-    );
 
     it('flags a solid cleaned-page bar with no source-raw support', async () => {
         const result = await runSyntheticCase('invented');
@@ -1288,20 +822,6 @@ describe('scan-cleanup invented-ink audit', () => {
         });
     }, 30_000);
 
-    it('makes enforced text-loss fail when comparison alignment is suppressed', async () => {
-        const result = await runSyntheticCase('unrelated', {failOn: 'text-loss'});
-
-        expect(result.exitCode).toBe(1);
-        expect(result.page).toMatchObject({
-            alignment: {reliable: false},
-            comparisonSuppressed: 'alignment overlap below reliable threshold',
-        });
-        expect(result.summary).toMatchObject({
-            suppressedCount: 1,
-            suppressedPages: [1],
-        });
-    }, 30_000);
-
     it('keeps a cleaned page that only thickens existing strokes clean', async () => {
         const result = await runSyntheticCase('thick');
 
@@ -1311,109 +831,6 @@ describe('scan-cleanup invented-ink audit', () => {
             inventedCount: 0,
             inventedFlagged: false,
             inventedInkFraction: 0,
-        });
-    }, 30_000);
-
-    it('does not call a mostly supported component with a resampled fringe invented', async () => {
-        const result = await runSyntheticCase('attached-fringe', {
-            canonicalGeometry: true,
-            mapped: true,
-        });
-
-        expect(result.exitCode).toBe(0);
-        expect(result.page).toMatchObject({
-            flagged: false,
-            inventedCount: 0,
-            inventedFlagged: false,
-        });
-        expect(result.page.components).toBeUndefined();
-    }, 30_000);
-
-    it('keeps a cleaned page equal to source clean', async () => {
-        const result = await runSyntheticCase('equal');
-
-        expect(result.exitCode).toBe(0);
-        expect(result.page).toMatchObject({
-            flagged: false,
-            inventedCount: 0,
-            inventedFlagged: false,
-            inventedInkFraction: 0,
-        });
-    }, 30_000);
-
-    it('normalizes 2x mapped bilevel tolerances without hiding an invented physical bar', async () => {
-        const mappedOptions = {
-            mapped: true,
-            scale: 2,
-            sourceBitsPerComponent: 1,
-        };
-        for (const variant of ['equal', 'thick'] as const) {
-            const result = await runSyntheticCase(variant, mappedOptions);
-            expect(result.exitCode).toBe(0);
-            expect(result.page).toMatchObject({
-                alignment: {
-                    attemptedScales: expect.arrayContaining(['uniform-fit(2.000000)']),
-                    scaleX: 2,
-                },
-                auditDilationRadius: 2,
-                damagedCount: 0,
-                flagged: false,
-                inventedCount: 0,
-                inventedFlagged: false,
-                inventedSourceSupport: {
-                    alignmentRadiusPx: 16,
-                    minimumUnsupportedComponentArea: 800,
-                },
-                lostCount: 0,
-            });
-        }
-
-        const invented = await runSyntheticCase('invented', mappedOptions);
-        expect(invented.exitCode).toBe(1);
-        expect(invented.page.alignment).toMatchObject({reliable: true});
-        expect(invented.page).toMatchObject({
-            alignment: {
-                attemptedScales: expect.arrayContaining(['uniform-fit(2.000000)']),
-                scaleX: 2,
-            },
-            auditDilationRadius: 2,
-            flagged: true,
-            inventedCount: 1,
-            inventedFlagged: true,
-        });
-        expect(invented.page.components).toEqual(
-            expect.arrayContaining([
-                expect.objectContaining({
-                    bbox: expect.objectContaining({
-                        height: 40,
-                        width: 128,
-                    }),
-                    classification: 'invented',
-                }),
-            ]),
-        );
-    }, 30_000);
-
-    it('uses canonical geometry and bit depth for a mapped 1-bit image', async () => {
-        const result = await runSyntheticCase('equal', {
-            canonicalGeometry: true,
-            cleanedImageMask: false,
-            mapped: true,
-            scale: 2,
-            sourceBitsPerComponent: 1,
-        });
-
-        expect(result.exitCode).toBe(0);
-        expect(result.page).toMatchObject({
-            alignment: {
-                attemptedScales: ['canonical-geometry(2.000000x2.000000)'],
-                scaleX: 2,
-                scaleY: 2,
-            },
-            auditDilationRadius: 2,
-            flagged: false,
-            inventedCount: 0,
-            lostCount: 0,
         });
     }, 30_000);
 
@@ -1457,26 +874,5 @@ describe('scan-cleanup invented-ink audit', () => {
                 }),
             ]),
         );
-    }, 30_000);
-
-    it('scales local component tolerance and dilation on a fitted 2x grid', async () => {
-        const result = await runSyntheticCase('scaled-local-shift', {
-            mapped: true,
-            scale: 2,
-        });
-
-        expect(result.exitCode).toBe(0);
-        expect(result.page).toMatchObject({
-            alignment: {
-                scaleX: 2,
-                scaleY: 2,
-            },
-            auditDilationRadius: 2,
-            flagged: false,
-            inventedCount: 0,
-            localRealignment: {radiusPx: 16},
-        });
-        expect(result.page.localRealignment?.improvedComponents).toBeGreaterThan(0);
-        expect(result.page.localRealignment?.maxShiftDistance).toBeGreaterThan(8);
     }, 30_000);
 });

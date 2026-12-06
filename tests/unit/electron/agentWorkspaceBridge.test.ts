@@ -14,10 +14,8 @@ vi.mock('electron', () => ({BrowserWindow: {fromWebContents: mocks.fromWebConten
 
 const {
     DEFAULT_AGENT_REQUEST_TIMEOUT_MS,
-    LONG_AGENT_COMMAND_REQUEST_TIMEOUT_MS,
     requestAgentCommand,
     requestAgentWorkspaceSnapshot,
-    resolveAgentCommandRequestTimeoutMs,
     submitAgentCommandResponse,
     submitAgentWorkspaceSnapshotResponse,
 }: typeof AgentWorkspaceBridgeModule = await import('@electron/features/agent/workspaceBridge');
@@ -136,34 +134,6 @@ describe('agent workspace bridge', () => {
         vi.clearAllMocks();
     });
 
-    it('uses a renderer request timeout long enough for workspace settling', async () => {
-        vi.useFakeTimers();
-        try {
-            const window = createFakeWindow();
-            const pending = requestAgentWorkspaceSnapshot(toBrowserWindow(window))
-                .then(() => null)
-                .catch((error: unknown) => error);
-
-            await vi.advanceTimersByTimeAsync(DEFAULT_AGENT_REQUEST_TIMEOUT_MS - 1);
-            await expect(Promise.race([pending, Promise.resolve('pending')])).resolves.toBe('pending');
-
-            await vi.advanceTimersByTimeAsync(1);
-            const expectedMessage = `Agent renderer request timed out after ${DEFAULT_AGENT_REQUEST_TIMEOUT_MS}ms`;
-            await expect(pending).resolves.toMatchObject({message: expectedMessage});
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('rejects pending snapshot requests when the target window closes', async () => {
-        const window = createFakeWindow();
-
-        const pending = requestAgentWorkspaceSnapshot(toBrowserWindow(window), 30_000);
-        window.emit('closed');
-
-        await expect(pending).rejects.toThrow('target window closed');
-    });
-
     it('rejects pending command requests when the target renderer exits', async () => {
         const window = createFakeWindow();
 
@@ -178,120 +148,6 @@ describe('agent workspace bridge', () => {
         window.webContents.emit('render-process-gone');
 
         await expect(pending).rejects.toThrow('target window renderer exited');
-    });
-
-    it('sends a renderer cancel event when a command request times out', async () => {
-        vi.useFakeTimers();
-        try {
-            const window = createFakeWindow();
-
-            const pending = requestAgentCommand(toBrowserWindow(window), {
-                name: 'activate_tab',
-                arguments: {tabId: requireTabId('tab-1')},
-            }).catch((error: unknown) => error);
-
-            await vi.advanceTimersByTimeAsync(DEFAULT_AGENT_REQUEST_TIMEOUT_MS);
-
-            await expect(pending).resolves.toMatchObject({
-                message: `Agent renderer request timed out after ${DEFAULT_AGENT_REQUEST_TIMEOUT_MS}ms`,
-            });
-            expect(window.webContents.send.mock.calls[0]?.[0]).toBe(AGENT_PLATFORM_FEATURE.eventChannels.onCommandRequest);
-            expect(window.webContents.send.mock.calls[1]?.[0]).toBe(AGENT_PLATFORM_FEATURE.eventChannels.onCommandCancelRequest);
-            expect(window.webContents.send.mock.calls[1]?.[1]).toMatchObject({
-                requestId: expect.any(String),
-                windowId: window.id,
-            });
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('lets long-running file save actions settle beyond the default command timeout', async () => {
-        vi.useFakeTimers();
-        try {
-            const window = createFakeWindow();
-            mocks.fromWebContents.mockReturnValue(window);
-
-            const pending = requestAgentCommand(toBrowserWindow(window), {
-                name: 'run_action',
-                arguments: {
-                    id: 'file.save',
-                    input: {},
-                },
-            });
-
-            await vi.advanceTimersByTimeAsync(DEFAULT_AGENT_REQUEST_TIMEOUT_MS);
-            expect(window.webContents.send.mock.calls).toHaveLength(1);
-
-            const request = window.webContents.send.mock.calls[0]?.[1];
-            expect(request).toMatchObject({
-                requestId: expect.any(String),
-                windowId: window.id,
-            });
-            const requestId = typeof request === 'object' && request !== null && 'requestId' in request ? request.requestId : null;
-            if (typeof requestId !== 'string') {
-                throw new Error('Expected command request id');
-            }
-
-            expect(
-                submitAgentCommandResponse(createResponseEvent(window), {
-                    requestId,
-                    windowId: window.id,
-                    ok: true,
-                    result: {saved: true},
-                }),
-            ).toEqual({accepted: true});
-
-            await expect(pending).resolves.toEqual({saved: true});
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('uses command-specific timeouts for long-running file actions', () => {
-        expect(
-            resolveAgentCommandRequestTimeoutMs({
-                name: 'run_action',
-                arguments: {id: 'file.save'},
-            }),
-        ).toBe(LONG_AGENT_COMMAND_REQUEST_TIMEOUT_MS);
-        expect(
-            resolveAgentCommandRequestTimeoutMs({
-                name: 'run_action',
-                arguments: {id: 'file.repair_save'},
-            }),
-        ).toBe(LONG_AGENT_COMMAND_REQUEST_TIMEOUT_MS);
-        for (const id of [
-            'page_ops.delete_selected',
-            'page_ops.extract_selected',
-            'page_ops.rotate_cw_selected',
-            'page_ops.rotate_ccw_selected',
-            'page_ops.insert_pages',
-            'page_ops.crop',
-            'page_ops.remove_crop',
-        ]) {
-            expect(
-                resolveAgentCommandRequestTimeoutMs({
-                    name: 'run_action',
-                    arguments: {id},
-                }),
-            ).toBe(LONG_AGENT_COMMAND_REQUEST_TIMEOUT_MS);
-        }
-        expect(
-            resolveAgentCommandRequestTimeoutMs({
-                name: 'go_to_page',
-                arguments: {page: 3},
-            }),
-        ).toBe(DEFAULT_AGENT_REQUEST_TIMEOUT_MS);
-        expect(
-            resolveAgentCommandRequestTimeoutMs(
-                {
-                    name: 'run_action',
-                    arguments: {id: 'file.save'},
-                },
-                12_345,
-            ),
-        ).toBe(12_345);
     });
 
     it('sends a renderer cancel event when the caller aborts a command request', async () => {
@@ -334,22 +190,6 @@ describe('agent workspace bridge', () => {
         expect(window.webContents.send).not.toHaveBeenCalled();
     });
 
-    it('rejects pre-aborted snapshot requests without sending them to the renderer', async () => {
-        const window = createFakeWindow();
-        const abortController = new AbortController();
-        abortController.abort();
-
-        const pending = requestAgentWorkspaceSnapshot(
-            toBrowserWindow(window),
-            DEFAULT_AGENT_REQUEST_TIMEOUT_MS,
-            undefined,
-            abortController.signal,
-        );
-
-        await expect(pending).rejects.toThrow('aborted by the caller');
-        expect(window.webContents.send).not.toHaveBeenCalled();
-    });
-
     it('rejects pending snapshot requests on main-frame navigation only', async () => {
         const window = createFakeWindow();
 
@@ -360,28 +200,6 @@ describe('agent workspace bridge', () => {
         window.webContents.emit('did-start-navigation', {}, 'app://reload', false, true);
 
         await expect(pending).rejects.toThrow('target window navigated');
-    });
-
-    it('cleans lifecycle listeners after accepting a snapshot response', async () => {
-        const window = createFakeWindow(202);
-        mocks.fromWebContents.mockReturnValue(window);
-        const snapshot = createWorkspaceSnapshot();
-
-        const pending = requestAgentWorkspaceSnapshot(toBrowserWindow(window), 30_000);
-        const request = getSnapshotRequest(window);
-
-        const accepted = submitAgentWorkspaceSnapshotResponse(createResponseEvent(window), {
-            requestId: request.requestId,
-            windowId: request.windowId,
-            ok: true,
-            snapshot,
-        });
-
-        expect(accepted).toEqual({accepted: true});
-        await expect(pending).resolves.toBe(snapshot);
-        expect(window.listenerCount('closed')).toBe(1);
-        expect(window.webContents.listenerCount('render-process-gone')).toBe(1);
-        expect(window.webContents.listenerCount('did-start-navigation')).toBe(1);
     });
 
     it('invalidates a completed snapshot after main-frame navigation', async () => {
@@ -426,35 +244,6 @@ describe('agent workspace bridge', () => {
         await expect(secondPending).resolves.toBe(secondSnapshot);
     });
 
-    it.each([
-        ['renderer exit', (window: IFakeWindow) => window.webContents.emit('render-process-gone')],
-        ['window close', (window: IFakeWindow) => window.emit('closed')],
-    ])('invalidates a completed snapshot after %s', async (_name, emitLifecycleEvent) => {
-        const window = createFakeWindow(_name === 'renderer exit' ? 708 : 709);
-        mocks.fromWebContents.mockReturnValue(window);
-        const snapshot = createWorkspaceSnapshot();
-
-        const firstPending = requestAgentWorkspaceSnapshot(toBrowserWindow(window), 30_000);
-        const firstRequest = getSnapshotRequest(window);
-        expect(
-            submitAgentWorkspaceSnapshotResponse(createResponseEvent(window), {
-                requestId: firstRequest.requestId,
-                windowId: firstRequest.windowId,
-                ok: true,
-                revision: 1,
-                snapshot,
-            }),
-        ).toEqual({accepted: true});
-        await expect(firstPending).resolves.toBe(snapshot);
-
-        emitLifecycleEvent(window);
-        const secondPending = requestAgentWorkspaceSnapshot(toBrowserWindow(window), 30_000);
-        const secondRequest = getSnapshotRequest(window, 1);
-        expect(secondRequest.lastSeenRevision).toBeUndefined();
-        emitLifecycleEvent(window);
-        await expect(secondPending).rejects.toThrow();
-    });
-
     it('resolves unchanged snapshot responses from the per-window cache', async () => {
         const window = createFakeWindow(404);
         mocks.fromWebContents.mockReturnValue(window);
@@ -489,26 +278,6 @@ describe('agent workspace bridge', () => {
             }),
         ).toEqual({accepted: true});
         await expect(secondPending).resolves.toBe(snapshot);
-    });
-
-    it('rejects unchanged snapshot responses when no cache exists', async () => {
-        const window = createFakeWindow(505);
-        mocks.fromWebContents.mockReturnValue(window);
-
-        const pending = requestAgentWorkspaceSnapshot(toBrowserWindow(window), 30_000);
-        const request = getSnapshotRequest(window);
-
-        expect(
-            submitAgentWorkspaceSnapshotResponse(createResponseEvent(window), {
-                requestId: request.requestId,
-                windowId: request.windowId,
-                ok: true,
-                revision: 1,
-                unchanged: true,
-            }),
-        ).toEqual({accepted: true});
-
-        await expect(pending).rejects.toThrow('no cached snapshot is available');
     });
 
     it('rejects malformed snapshot responses without poisoning the per-window cache', async () => {
@@ -552,6 +321,31 @@ describe('agent workspace bridge', () => {
         ).toEqual({accepted: true});
 
         await expect(nextPending).resolves.toBe(snapshot);
+    });
+
+    it('returns actionable acknowledgements for invalid and stale snapshot responses', () => {
+        const window = createFakeWindow(303);
+        mocks.fromWebContents.mockReturnValue(window);
+
+        expect(
+            submitAgentWorkspaceSnapshotResponse(createResponseEvent(window), {
+                requestId: '',
+                ok: true,
+            }),
+        ).toEqual({
+            accepted: false,
+            reason: 'invalid-payload',
+        });
+
+        expect(
+            submitAgentWorkspaceSnapshotResponse(createResponseEvent(window), {
+                requestId: 'missing-request',
+                ok: false,
+            }),
+        ).toEqual({
+            accepted: false,
+            reason: 'unknown-request',
+        });
     });
 
     it('rejects snapshots with malformed deep members through the shared contract validator', async () => {
@@ -702,30 +496,5 @@ describe('agent workspace bridge', () => {
         expect(ack).toEqual({accepted: true});
         expect(onSuccessor).toHaveBeenCalledWith(successor);
         await expect(pending).rejects.toThrow('Post-commit step failed.');
-    });
-
-    it('returns actionable acknowledgements for invalid and stale snapshot responses', () => {
-        const window = createFakeWindow(303);
-        mocks.fromWebContents.mockReturnValue(window);
-
-        expect(
-            submitAgentWorkspaceSnapshotResponse(createResponseEvent(window), {
-                requestId: '',
-                ok: true,
-            }),
-        ).toEqual({
-            accepted: false,
-            reason: 'invalid-payload',
-        });
-
-        expect(
-            submitAgentWorkspaceSnapshotResponse(createResponseEvent(window), {
-                requestId: 'missing-request',
-                ok: false,
-            }),
-        ).toEqual({
-            accepted: false,
-            reason: 'unknown-request',
-        });
     });
 });

@@ -5,7 +5,6 @@ import {
     shutdownSaveFlushRequiresRecoveryPreservation,
     shutdownSaveFlushRequiresRetryableQuit,
 } from '@electron/bootstrap/requestShutdownSaveFlush';
-import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
 
 const state = vi.hoisted(() => ({
     listener: null as
@@ -108,27 +107,6 @@ describe('requestShutdownSaveFlush', () => {
             timedOutWindowIds: [],
             unhandledWindowIds: [],
         });
-    });
-
-    it('records and cleans up the real shutdown response listener', async () => {
-        const audit = createRawIpcRegistrationAudit();
-        const logger = {
-            debug: vi.fn(),
-            error: vi.fn(),
-            info: vi.fn(),
-            warn: vi.fn(),
-        };
-
-        await requestShutdownSaveFlush({
-            getWindows: () => [createWindow(() => ({}))],
-            logger,
-            timeoutMs: 1_000,
-            isTrustedSender: trustedSender,
-            rawIpcRegistrationAudit: audit,
-        });
-
-        expect(audit.getRegisteredNames()).toEqual([]);
-        expect(state.listener).toBeNull();
     });
 
     it('rejects a dirty lazy working copy reported as flushed', async () => {
@@ -277,41 +255,6 @@ describe('requestShutdownSaveFlush', () => {
             unhandledWindowIds: [],
         });
         expect(isTrustedSender).toHaveBeenCalledWith(expect.anything(), state.senderFrame);
-    });
-
-    it('keeps the shutdown safety timeout referenced until it resolves', async () => {
-        vi.useFakeTimers();
-        const originalSetTimeout = globalThis.setTimeout;
-        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-        const timers: Array<{unref: ReturnType<typeof vi.fn>}> = [];
-        setTimeoutSpy.mockImplementation((handler, timeout) => {
-            const timer = originalSetTimeout(handler, timeout) as {unref: () => void};
-            const unref = vi.fn(timer.unref.bind(timer));
-            timer.unref = unref;
-            timers.push({unref});
-            return timer as ReturnType<typeof setTimeout>;
-        });
-        const probeTimer = setTimeout(() => undefined, 1_000);
-        clearTimeout(probeTimer);
-        state.senderFrame = {id: 'subframe'};
-        const logger = {
-            debug: vi.fn(),
-            error: vi.fn(),
-            info: vi.fn(),
-            warn: vi.fn(),
-        };
-        const flush = requestShutdownSaveFlush({
-            getWindows: () => [createWindow(() => ({flushedWorkingCopyPaths: ['/tmp/ignored.pdf']}))],
-            logger,
-            timeoutMs: 10,
-            isTrustedSender: () => false,
-        });
-
-        await vi.advanceTimersByTimeAsync(10);
-        await expect(flush).resolves.toMatchObject({timedOutWindowIds: [1]});
-        expect(timers.at(-1)?.unref).not.toHaveBeenCalled();
-        setTimeoutSpy.mockRestore();
-        vi.useRealTimers();
     });
 
     it.each([

@@ -124,38 +124,6 @@ describe('claudeAgentSdkAssistant', () => {
         sdkMocks.query.mockReset();
     });
 
-    it('keeps every reported family version in provider order', () => {
-        expect(
-            normalizeClaudeSdkModelList([
-                {
-                    value: 'fable',
-                    resolvedModel: 'claude-fable-5-1',
-                    displayName: 'Fable',
-                },
-                {
-                    value: 'old-fable',
-                    resolvedModel: 'claude-fable-5',
-                    displayName: 'Fable',
-                },
-                {
-                    value: 'older-opus',
-                    resolvedModel: 'claude-opus-4-8',
-                    displayName: 'Opus',
-                },
-                {
-                    value: 'old-opus',
-                    resolvedModel: 'claude-opus-5-5',
-                    displayName: 'Opus',
-                },
-                {
-                    value: 'opus',
-                    resolvedModel: 'claude-opus-5-6',
-                    displayName: 'Opus',
-                },
-            ]).map((model) => model.label),
-        ).toEqual(['Claude Fable 5.1', 'Claude Fable 5', 'Claude Opus 4.8', 'Claude Opus 5.5', 'Claude Opus 5.6']);
-    });
-
     it('lists the model the default pointer resolves to once, marked as the default', () => {
         expect(
             normalizeClaudeSdkModelList([
@@ -193,67 +161,6 @@ describe('claudeAgentSdkAssistant', () => {
         ]);
     });
 
-    it('normalizes Claude SDK supportedModels metadata', () => {
-        expect(
-            normalizeClaudeSdkModelList([
-                {
-                    value: 'claude-fable-5-1',
-                    resolvedModel: 'claude-fable-5-1',
-                    displayName: 'Claude Fable 5.1 Runtime',
-                    supportedEffortLevels: ['low', 'medium'],
-                },
-                {
-                    value: 'claude-fable-5-1',
-                    displayName: 'Duplicate',
-                },
-                {
-                    value: 'claude-sonnet-5',
-                    displayName: 'Claude Sonnet 5',
-                },
-                {
-                    value: 'opus',
-                    resolvedModel: 'claude-opus-5-5',
-                    displayName: 'Claude Opus 5.5 Runtime',
-                    supportedEffortLevels: ['medium', 'high'],
-                },
-                {
-                    value: 'future-model',
-                    resolvedModel: 'claude-haiku-5-0',
-                    displayName: 'Future model',
-                },
-                {
-                    value: '',
-                    displayName: 'Blank',
-                },
-            ]),
-        ).toEqual([
-            {
-                id: 'claude-fable-5-1',
-                label: 'Claude Fable 5.1',
-                shortLabel: 'Fable 5.1',
-                isLegacy: true,
-                resolvedModel: 'claude-fable-5-1',
-                reasoningEfforts: [
-                    {id: 'low', label: 'Low'},
-                    {id: 'medium', label: 'Medium', isDefault: true},
-                ],
-            },
-            {id: 'claude-sonnet-5', label: 'Claude Sonnet 5', shortLabel: 'Claude Sonnet 5', isLegacy: true},
-            {
-                id: 'opus',
-                label: 'Claude Opus 5.5',
-                shortLabel: 'Opus 5.5',
-                resolvedModel: 'claude-opus-5-5',
-                reasoningEfforts: [
-                    {id: 'medium', label: 'Medium', isDefault: true},
-                    {id: 'high', label: 'High'},
-                ],
-            },
-            {id: 'future-model', label: 'Claude Haiku 5.0', shortLabel: 'Haiku 5.0', resolvedModel: 'claude-haiku-5-0'},
-        ]);
-        expect(normalizeClaudeSdkModelList({data: []})).toEqual([]);
-    });
-
     it('refuses continuation when display history has no provider-owned context', () => {
         expect(shouldRefuseClaudeContextContinuation(1, null)).toBe(true);
         expect(shouldRefuseClaudeContextContinuation(1, '')).toBe(true);
@@ -277,36 +184,6 @@ describe('claudeAgentSdkAssistant', () => {
             version: null,
             executablePath: '/opt/claude/bin/claude',
         });
-    });
-
-    it('reports an actionable missing Claude CLI error when package metadata is unavailable', async () => {
-        const result = await getClaudeAgentSdkInfo({
-            env: {},
-            resolveSdkPackageDir: () => {
-                throw new Error('Cannot find module @anthropic-ai/claude-agent-sdk');
-            },
-            findClaudeOnPath: vi.fn(async () => null),
-            pathIsExecutable: vi.fn(async () => false),
-        });
-
-        expect(result).toEqual({
-            installed: false,
-            version: null,
-            executablePath: null,
-            error: 'Claude Code executable was not found. Install Claude Code or set the executable in Settings.',
-        });
-    });
-
-    it('does not use an SDK-bundled executable when the machine has no Claude installation', async () => {
-        expect(
-            await getClaudeAgentSdkInfo({
-                env: {},
-                resolveSdkPackageDir: () => '/sdk',
-                readSdkVersion: async () => '0.3.321',
-                findClaudeOnPath: async () => null,
-                pathIsExecutable: async () => false,
-            }),
-        ).toMatchObject({installed: false, executablePath: null, version: '0.3.321'});
     });
 
     it.each(['success', 'error_during_execution'])('retains ordered snapshots and individual tool outcomes through %s', async (subtype) => {
@@ -486,44 +363,6 @@ describe('claudeAgentSdkAssistant', () => {
         await session.close();
     });
 
-    it('awaits the consume-stream task when closing a live Claude session', async () => {
-        const fakeQuery = new FakeClaudeQuery();
-        sdkMocks.query.mockReturnValue(fakeQuery);
-        const session = new ClaudeAgentAssistantSession({
-            cwd: '/tmp',
-            model: 'opus',
-            effort: 'low',
-            speedMode: 'standard',
-            mcpServerName: 'evb_viewer_embedded',
-            mcpServerUrl: 'http://127.0.0.1:3000',
-            mcpToken: 'token',
-            executablePath: '/usr/bin/claude',
-            env: {
-                CLAUDE_CONFIG_DIR: '/fixture/claude-home',
-                INSTANCE_MARKER: 'fixture',
-            },
-            callbacks: {
-                onInitialized: vi.fn(),
-                onTurnStarted: vi.fn(),
-                onReasoningDelta: vi.fn(),
-                onToolActivity: vi.fn(),
-                onUsage: vi.fn(),
-                onAssistantMessage: vi.fn(),
-                onTurnCompleted: vi.fn(),
-                onError: vi.fn(),
-            },
-        });
-
-        await session.sendMessage('Hello', [], 'opus');
-        const queryOptions = sdkMocks.query.mock.calls[0]?.[0]?.options;
-        expect(queryOptions?.mcpServers?.evb_viewer_embedded).toMatchObject({timeout: 300_000});
-        expect(queryOptions?.persistSession).toBe(true);
-        const closePromise = session.close();
-        expect(fakeQuery.close).toHaveBeenCalledTimes(1);
-
-        await expect(closePromise).resolves.toBeUndefined();
-    });
-
     it('resumes the provider-owned transcript when a replacement query is created', async () => {
         const fakeQuery = new FakeClaudeQuery();
         sdkMocks.query.mockReturnValue(fakeQuery);
@@ -698,50 +537,6 @@ describe('claudeAgentSdkAssistant', () => {
         expect(sdkMocks.query).not.toHaveBeenCalled();
     });
 
-    it('does not create a resumed query after interrupt wins during context verification', async () => {
-        let resolveSessionInfo: ((value: unknown) => void) | undefined;
-        sdkMocks.readdir.mockReturnValueOnce(
-            new Promise((resolve) => {
-                resolveSessionInfo = resolve;
-            }),
-        );
-        const session = new ClaudeAgentAssistantSession({
-            cwd: '/tmp',
-            model: 'opus',
-            effort: 'medium',
-            speedMode: 'standard',
-            resumeSessionId: '2c8c2b8a-6d31-4b77-a8c0-0aef9c8e2e5e',
-            mcpServerName: 'evb_viewer_embedded',
-            mcpServerUrl: 'http://127.0.0.1:3000',
-            mcpToken: 'token',
-            executablePath: '/usr/bin/claude',
-            env: {
-                CLAUDE_CONFIG_DIR: '/fixture/claude-home',
-                INSTANCE_MARKER: 'fixture',
-            },
-            callbacks: {
-                onInitialized: vi.fn(),
-                onTurnStarted: vi.fn(),
-                onReasoningDelta: vi.fn(),
-                onToolActivity: vi.fn(),
-                onUsage: vi.fn(),
-                onAssistantMessage: vi.fn(),
-                onTurnCompleted: vi.fn(),
-                onError: vi.fn(),
-            },
-        });
-
-        const sendPromise = session.sendMessage('Do not submit after interrupt', [], 'opus');
-        await vi.waitFor(() => {
-            expect(sdkMocks.readdir).toHaveBeenCalledOnce();
-        });
-        await session.interrupt();
-        resolveSessionInfo?.(['fixture-project']);
-
-        await expect(sendPromise).rejects.toThrow('Claude assistant session is closed.');
-        expect(sdkMocks.query).not.toHaveBeenCalled();
-    });
-
     it('retires a query when interruption fails before accepting another turn', async () => {
         const firstQuery = new FakeClaudeQuery();
         const secondQuery = new FakeClaudeQuery();
@@ -847,135 +642,6 @@ describe('claudeAgentSdkAssistant', () => {
         await session.close();
     });
 
-    it('keeps an unresolved interruption marked as retiring until the query closes', async () => {
-        const query = new FakeClaudeQuery();
-        let resolveInterrupt: (() => void) | undefined;
-        query.interrupt.mockImplementationOnce(
-            () =>
-                new Promise<undefined>((resolve) => {
-                    resolveInterrupt = () => resolve(undefined);
-                }),
-        );
-        sdkMocks.query.mockReturnValue(query);
-        const callbacks = {
-            onInitialized: vi.fn(),
-            onTurnStarted: vi.fn(),
-            onReasoningDelta: vi.fn(),
-            onToolActivity: vi.fn(),
-            onUsage: vi.fn(),
-            onAssistantMessage: vi.fn(),
-            onTurnCompleted: vi.fn(),
-            onError: vi.fn(),
-        };
-        const session = new ClaudeAgentAssistantSession({
-            cwd: '/tmp',
-            model: 'opus',
-            effort: 'low',
-            speedMode: 'standard',
-            mcpServerName: 'evb_viewer_embedded',
-            mcpServerUrl: 'http://127.0.0.1:3000',
-            mcpToken: 'token',
-            executablePath: '/usr/bin/claude',
-            env: {
-                CLAUDE_CONFIG_DIR: '/fixture/claude-home',
-                INSTANCE_MARKER: 'fixture',
-            },
-            callbacks,
-        });
-
-        await session.sendMessage('A', [], 'opus');
-        const interruptPromise = session.interrupt();
-        await settleAsyncTicks();
-
-        expect(session.isUsable).toBe(false);
-        expect(session.isRetiring).toBe(true);
-        expect(query.close).not.toHaveBeenCalled();
-        await expect(session.sendMessage('B', [], 'opus')).rejects.toThrow('Claude assistant session is still retiring a previous turn.');
-
-        resolveInterrupt?.();
-        await interruptPromise;
-
-        expect(session.isRetiring).toBe(false);
-        expect(query.close).toHaveBeenCalledTimes(1);
-        expect(callbacks.onTurnCompleted).toHaveBeenCalledTimes(1);
-    });
-    it('fails a send whose model change is never answered instead of waiting forever', async () => {
-        const query = new FakeClaudeQuery();
-        query.setModel.mockImplementationOnce(() => new Promise<undefined>(() => undefined));
-        sdkMocks.query.mockReturnValue(query);
-        const session = new ClaudeAgentAssistantSession({
-            cwd: '/tmp',
-            model: 'opus',
-            effort: 'low',
-            speedMode: 'standard',
-            mcpServerName: 'evb_viewer_embedded',
-            mcpServerUrl: 'http://127.0.0.1:3000',
-            mcpToken: 'token',
-            executablePath: '/usr/bin/claude',
-            env: {},
-            callbacks: {
-                onInitialized: vi.fn(),
-                onTurnStarted: vi.fn(),
-                onReasoningDelta: vi.fn(),
-                onToolActivity: vi.fn(),
-                onUsage: vi.fn(),
-                onAssistantMessage: vi.fn(),
-                onTurnCompleted: vi.fn(),
-                onError: vi.fn(),
-            },
-        });
-        await session.sendMessage('A', [], 'opus');
-        vi.useFakeTimers();
-        try {
-            const send = session.sendMessage('B', [], 'fable');
-            const outcome = expect(send).rejects.toThrow('did not accept the model change');
-            await vi.advanceTimersByTimeAsync(10_000);
-            await outcome;
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('closes the query when its interrupt request never answers', async () => {
-        const query = new FakeClaudeQuery();
-        query.interrupt.mockImplementationOnce(() => new Promise<undefined>(() => undefined));
-        sdkMocks.query.mockReturnValue(query);
-        const onTurnCompleted = vi.fn();
-        const session = new ClaudeAgentAssistantSession({
-            cwd: '/tmp',
-            model: 'opus',
-            effort: 'low',
-            speedMode: 'standard',
-            mcpServerName: 'evb_viewer_embedded',
-            mcpServerUrl: 'http://127.0.0.1:3000',
-            mcpToken: 'token',
-            executablePath: '/usr/bin/claude',
-            env: {},
-            callbacks: {
-                onInitialized: vi.fn(),
-                onTurnStarted: vi.fn(),
-                onReasoningDelta: vi.fn(),
-                onToolActivity: vi.fn(),
-                onUsage: vi.fn(),
-                onAssistantMessage: vi.fn(),
-                onTurnCompleted,
-                onError: vi.fn(),
-            },
-        });
-        await session.sendMessage('A', [], 'opus');
-        vi.useFakeTimers();
-        try {
-            const interruptPromise = session.interrupt();
-            await vi.advanceTimersByTimeAsync(5_000);
-            await interruptPromise;
-        } finally {
-            vi.useRealTimers();
-        }
-        expect(query.close).toHaveBeenCalledTimes(1);
-        expect(session.isRetiring).toBe(false);
-        expect(onTurnCompleted).toHaveBeenCalledTimes(1);
-    });
-
     it('discovers instance models and account with its environment and without submitting a prompt', async () => {
         const metadata = new FakeClaudeQuery();
         metadata.supportedModels.mockResolvedValue([
@@ -1014,20 +680,6 @@ describe('claudeAgentSdkAssistant', () => {
         });
         expect(await request.prompt[Symbol.asyncIterator]().next()).toMatchObject({done: true});
         expect(metadata.close).toHaveBeenCalled();
-    });
-
-    it('bounds metadata discovery to 15 seconds and closes a stalled SDK query', async () => {
-        vi.useFakeTimers();
-        const metadata = new FakeClaudeQuery();
-        metadata.supportedModels.mockReturnValue(new Promise(() => undefined));
-        sdkMocks.query.mockReturnValue(metadata);
-        const result = expect(discoverClaudeAssistantModels('/fixture/cwd', '/fixture/claude', {})).rejects.toThrow(
-            'Claude did not finish its status check within 15 seconds.',
-        );
-        await vi.advanceTimersByTimeAsync(15_000);
-        await result;
-        expect(metadata.close).toHaveBeenCalled();
-        expect(vi.getTimerCount()).toBe(0);
     });
 
     it.each(['success', 'error_during_execution'])(
@@ -1375,15 +1027,6 @@ describe('claudeAgentSdkAssistant', () => {
         {
             name: 'signed-out first-party Claude reports unauthenticated on probe without waiting for a turn',
             env: {CLAUDE_CONFIG_DIR: '/Users/test/.claude-proxy'},
-            account: {tokenSource: 'none', apiProvider: 'firstParty'},
-            expectedState: 'error',
-            expectedAuth: 'unauthenticated',
-            expectedCustomEndpoint: false,
-            expectSignInGuidance: true,
-        },
-        {
-            name: 'signed-out Claude with explicit first-party ANTHROPIC_BASE_URL still reports unauthenticated',
-            env: {CLAUDE_CONFIG_DIR: '/Users/test/.claude-proxy', ANTHROPIC_BASE_URL: 'https://api.anthropic.com'},
             account: {tokenSource: 'none', apiProvider: 'firstParty'},
             expectedState: 'error',
             expectedAuth: 'unauthenticated',

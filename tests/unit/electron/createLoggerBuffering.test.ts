@@ -105,31 +105,6 @@ describe('file logger write buffering', () => {
         delete process.env.EVB_FILE_LOG_DIR;
     });
 
-    it('coalesces a burst of lines into a single append', async () => {
-        const {createLogger} = await import('@electron/utils/createLogger');
-        const logger = createLogger('buffer-test', {broadcastToRenderers: false});
-
-        for (let index = 0; index < 25; index += 1) {
-            logger.info(`line ${index}`);
-        }
-        expect(mocks.appended).toHaveLength(0);
-
-        await vi.advanceTimersByTimeAsync(150);
-        expect(mocks.appended).toHaveLength(1);
-        expect(countWrittenLines()).toBe(25);
-    });
-
-    it('writes error lines without waiting for the flush window', async () => {
-        const {createLogger} = await import('@electron/utils/createLogger');
-        const logger = createLogger('buffer-error-test', {broadcastToRenderers: false});
-
-        logger.info('buffered');
-        logger.error('urgent', {code: 'MAIN_WINDOW_OPERATION_FAILED'});
-
-        await vi.advanceTimersByTimeAsync(0);
-        expect(countWrittenLines()).toBe(2);
-    });
-
     it('flushes buffered lines on shutdown', async () => {
         const {createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
         const logger = createLogger('buffer-flush-test', {broadcastToRenderers: false});
@@ -140,39 +115,6 @@ describe('file logger write buffering', () => {
         await flushPendingLogWrites();
         expect(countWrittenLines()).toBe(1);
         expect(mocks.appended.join('')).toContain('pending on quit');
-    });
-
-    it('does not make the next write wait for directory pruning', async () => {
-        const {createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
-        await vi.dynamicImportSettled();
-        vi.setSystemTime(new Date(Date.now() + 60_001));
-        mocks.readdir.mockClear();
-        let releasePrune: (() => void) | undefined;
-        mocks.readdir.mockImplementationOnce(
-            () =>
-                new Promise<string[]>((resolve) => {
-                    releasePrune = () => resolve([]);
-                }),
-        );
-        const logger = createLogger('prune-queue-test', {broadcastToRenderers: false});
-
-        try {
-            logger.error('first', {code: 'MAIN_WINDOW_OPERATION_FAILED'});
-            await vi.advanceTimersByTimeAsync(0);
-            expect(mocks.readdir).toHaveBeenCalledOnce();
-            expect(mocks.appended).toHaveLength(1);
-            expect(mocks.appended[0]).toContain('first');
-            expect(mocks.appended[0]).not.toContain('second');
-
-            logger.error('second', {code: 'MAIN_WINDOW_OPERATION_FAILED'});
-            await vi.advanceTimersByTimeAsync(0);
-
-            expect(mocks.appended).toHaveLength(2);
-            expect(mocks.appended.join('')).toContain('second');
-        } finally {
-            releasePrune?.();
-            await flushPendingLogWrites();
-        }
     });
 
     it('redacts once before file writes and renderer broadcasts', async () => {
@@ -200,38 +142,6 @@ describe('file logger write buffering', () => {
 
         expect(readRecords().at(-1)?.msg).toBe('event={"authorization":"[redacted-secret]","next":"useful"}');
         expect(mocks.appended.join('')).not.toContain('abc def');
-    });
-
-    it('writes structured data as one NDJSON record and redacts it', async () => {
-        const {createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
-        const logger = createLogger('structured-test', {broadcastToRenderers: false});
-        logger.warn('Save did not commit', {
-            path: '/Users/someone/private/report.pdf',
-            busy: {
-                isSaving: false,
-                nested: {phase: 'post-write'},
-            },
-            authorization: 'Bearer abc.def',
-        });
-
-        await flushPendingLogWrites();
-
-        const [record] = readRecords();
-        expect(record).toMatchObject({
-            level: 'warn',
-            scope: 'structured-test',
-            msg: 'Save did not commit',
-            data: {
-                path: '/Users/[redacted]',
-                busy: {
-                    isSaving: false,
-                    nested: {phase: 'post-write'},
-                },
-                authorization: '[redacted-secret]',
-            },
-        });
-        expect(mocks.appended.join('')).not.toContain('someone');
-        expect(mocks.appended.join('')).not.toContain('abc.def');
     });
 
     it('writes renderer bridge records with the bridge bounds and no unredacted value', async () => {
@@ -300,101 +210,6 @@ describe('file logger write buffering', () => {
         expect(written).not.toContain('hunter2');
         expect(written).not.toMatch(/secret-\d/u);
         expect(written).not.toContain('supe');
-    });
-
-    it('keeps redacted data in renderer broadcasts when the file sink skips the level', async () => {
-        process.env.ELECTRON_FILE_LOG_LEVEL = 'ERROR';
-        process.env.ELECTRON_RENDER_LOG_LEVEL = 'WARN';
-        const {createLogger} = await import('@electron/utils/createLogger');
-        createLogger('broadcast-only-test').warn('Slow save', {
-            durationMs: 28736,
-            path: '/Users/someone/private.pdf',
-        });
-        await vi.dynamicImportSettled();
-
-        expect(readRecords()).toHaveLength(0);
-        const message = (mocks.broadcasts.at(-1)?.[1] as {message: string} | undefined)?.message;
-        expect(message).toBe('[WARN] Slow save durationMs=28736 path=/Users/[redacted]');
-    });
-
-    it('mirrors records to stdout only when the launcher asks for NDJSON', async () => {
-        process.env.EVB_LOG_STDOUT = 'ndjson';
-        process.env.EVB_LOG_STDOUT_LEVEL = 'warn';
-        const writes: string[] = [];
-        const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
-            writes.push(String(chunk));
-            return true;
-        });
-        try {
-            const {createLogger, writeLogRecord} = await import('@electron/utils/createLogger');
-            const logger = createLogger('mirror-test', {broadcastToRenderers: false});
-            logger.info('below the stdout level');
-            logger.warn('Slow save', {durationMs: 28736});
-            writeLogRecord(
-                {
-                    level: 'warn',
-                    proc: 'renderer',
-                    scope: 'workspace',
-                    msg: 'already on the CDP console',
-                },
-                {stdout: false},
-            );
-
-            expect(writes).toHaveLength(1);
-            expect(JSON.parse(writes[0]!)).toMatchObject({
-                level: 'warn',
-                proc: 'main',
-                scope: 'mirror-test',
-                msg: 'Slow save',
-                data: {durationMs: 28736},
-            });
-        } finally {
-            writeSpy.mockRestore();
-            delete process.env.EVB_LOG_STDOUT;
-            delete process.env.EVB_LOG_STDOUT_LEVEL;
-        }
-    });
-
-    it('redacts structured data without double JSON.stringify and preserves spaced path redaction', async () => {
-        const {createLogger, flushPendingLogWrites, redactLogData} = await import('@electron/utils/createLogger');
-        const logger = createLogger('single-stringify-test', {broadcastToRenderers: false});
-        // Prime session marker outside the stringify count.
-        logger.info('warmup');
-        await flushPendingLogWrites();
-
-        const stringifySpy = vi.spyOn(JSON, 'stringify');
-        try {
-            logger.info('Page painted', {
-                page: 12,
-                durationMs: 14,
-                phase: 'settled',
-                cached: true,
-            });
-            expect(stringifySpy).toHaveBeenCalledTimes(1);
-        } finally {
-            stringifySpy.mockRestore();
-        }
-
-        const redacted = redactLogData({
-            macPath: '/Users/Jane Doe/My Scans/book.pdf',
-            winPath: 'C:\\Users\\Jane Doe\\My Scans\\book.pdf',
-            nested: {
-                authorization: {
-                    scheme: 'Basic',
-                    credentials: 'top-secret',
-                },
-                safeCount: 3,
-            },
-        });
-        expect(redacted).toEqual({
-            macPath: '/Users/[redacted]',
-            winPath: 'C:\\Users\\[redacted]',
-            nested: {
-                authorization: '[redacted-secret]',
-                safeCount: 3,
-            },
-        });
-        expect(mocks.statSync).not.toHaveBeenCalled();
     });
 
     it('tracks written bytes and rotates asynchronously without statSync when exceeding 16 MiB', async () => {

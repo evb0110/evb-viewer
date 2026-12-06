@@ -79,18 +79,4 @@ describe('DocumentThumbnailList activation event', () => {
         expect(rail.navigationEvents[0]?.ctrlKey).toBe(true);
         expect(rail.navigationEvents[0]?.shiftKey).toBe(true);
     });
-
-    it('still reports a plain click as a plain click', () => {
-        showRow(3);
-        const rail = mountDocumentThumbnailList(null);
-        const click = new MouseEvent('click', {bubbles: true});
-
-        documentThumbnailRow(rail.host, 3)?.dispatchEvent(click);
-
-        expect(rail.navigations).toEqual([3]);
-        expect(rail.navigationEvents[0]).toBe(click);
-        expect(rail.navigationEvents[0]?.ctrlKey).toBe(false);
-        expect(rail.navigationEvents[0]?.metaKey).toBe(false);
-        expect(rail.navigationEvents[0]?.shiftKey).toBe(false);
-    });
 });

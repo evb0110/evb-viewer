@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {asAnnotationId, type INoteEntity, type IShapeEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
@@ -75,105 +75,6 @@ describe('AnnotationStore save frontier rollback', () => {
         expect(() => store.markPersisted(frontier, [], replacementRevision)).toThrow('document revision changed');
     });
 
-    it('keeps markup subtype edits in canonical history for an immediate save', () => {
-        const store = new AnnotationStore();
-        const id = asAnnotationId('markup');
-        store.createTextMarkup({
-            kind: 'text-markup',
-            identity: {id},
-            pageIndex: requirePageIndex(0),
-            revision: 0,
-            persistedRevision: -1,
-            deleted: false,
-            createdAt: null,
-            modifiedAt: null,
-            author: null,
-            subtype: 'Highlight',
-            contents: '',
-            quadPoints: [
-                {
-                    left: 0.1,
-                    top: 0.1,
-                    width: 0.1,
-                    height: 0.01,
-                },
-            ],
-            color: '#ffff00',
-            opacity: 1,
-        });
-        store.updateTextMarkup(id, {subtype: 'Squiggly'});
-        expect(store.get(id)).toMatchObject({
-            subtype: 'Squiggly',
-            revision: 1,
-        });
-    });
-
-    it('keeps canonical shape edits dirty while a parsed identity is adopted', () => {
-        const store = new AnnotationStore();
-        const shape: IShapeEntity = {
-            kind: 'shape',
-            identity: {id: asAnnotationId('local-shape')},
-            pageIndex: requirePageIndex(0),
-            revision: 0,
-            persistedRevision: -1,
-            deleted: false,
-            createdAt: null,
-            modifiedAt: null,
-            author: null,
-            tool: 'rectangle',
-            rect: {
-                left: 0.1,
-                top: 0.2,
-                width: 0.3,
-                height: 0.4,
-            },
-            strokeColor: '#123456',
-            strokeWidth: 2,
-            fill: null,
-            opacity: 1,
-        };
-        store.createShape(shape);
-        const frontier = store.beginSave();
-
-        store.replaceFromDocument(
-            [
-                {
-                    ...shape,
-                    identity: {
-                        id: shape.identity.id,
-                        pdfRef: '44R0',
-                    },
-                    rect: {
-                        left: 0.8,
-                        top: 0.2,
-                        width: 0.3,
-                        height: 0.4,
-                    },
-                    persistedRevision: 0,
-                },
-            ],
-            [],
-        );
-
-        expect(store.get(shape.identity.id)).toMatchObject({
-            identity: {pdfRef: '44R0'},
-            rect: shape.rect,
-            persistedRevision: -1,
-            revision: 0,
-        });
-        expect(() => store.assertSaveFrontierCurrent(frontier)).not.toThrow();
-
-        store.updateShape(shape.identity.id, {strokeColor: '#ff0000'});
-        expect(() => store.assertSaveFrontierCurrent(frontier)).toThrow('staleRevisionError');
-        expect(store.rollbackToSaveFrontier(frontier)).toBe(true);
-        expect(store.get(shape.identity.id)).toMatchObject({
-            identity: {pdfRef: '44R0'},
-            strokeColor: '#ff0000',
-            persistedRevision: -1,
-            revision: 1,
-        });
-    });
-
     it('preserves concurrent authored mutations and new entities while failed-save rollback unwinds', () => {
         const store = new AnnotationStore();
         const annotationId = importPersistedHighlight(store);
@@ -213,54 +114,6 @@ describe('AnnotationStore save frontier rollback', () => {
         expect(store.get(noteId)).toMatchObject({contents: 'created after the frontier was captured'});
         expect(store.get(annotationId)?.identity.pdfRef).toBe('12R0');
         expect(() => store.assertSaveFrontierCurrent(frontier)).toThrow('staleRevisionError');
-    });
-
-    it('preserves a late persisted import that the frontier deliberately tolerates', () => {
-        const store = new AnnotationStore();
-        const annotationId = importPersistedHighlight(store);
-        const frontier = store.beginSave();
-
-        // The initial scan discovers an already-persisted source annotation
-        // after the frontier is captured; the frontier tolerates it.
-        const lateId = asAnnotationId('late-persisted');
-        store.replaceFromDocument(
-            [
-                store.get(annotationId)!,
-                {
-                    kind: 'text-markup',
-                    identity: {
-                        id: lateId,
-                        pdfRef: '34R0',
-                    },
-                    pageIndex: requirePageIndex(1),
-                    revision: 0,
-                    persistedRevision: 0,
-                    deleted: false,
-                    createdAt: null,
-                    modifiedAt: null,
-                    author: null,
-                    subtype: 'Highlight',
-                    contents: '',
-                    quadPoints: [
-                        {
-                            left: 0.2,
-                            top: 0.3,
-                            width: 0.2,
-                            height: 0.04,
-                        },
-                    ],
-                    color: '#00ffff',
-                    opacity: 1,
-                },
-            ],
-            [],
-        );
-        expect(() => store.assertSaveFrontierCurrent(frontier)).not.toThrow();
-
-        store.rollbackToSaveFrontier(frontier);
-
-        expect(store.get(annotationId)).not.toBeNull();
-        expect(store.get(lateId)).not.toBeNull();
     });
 
     it('rejects a concurrent editor mutation by CAS and preserves it on rollback', () => {

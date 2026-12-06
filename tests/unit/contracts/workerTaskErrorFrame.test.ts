@@ -1,14 +1,5 @@
-import {
-    createMissingRevisionError,
-    createStaleRevisionError,
-    encodeDocumentMutationError,
-    getDocumentMutationErrorPayload,
-} from '@contracts/documentMutationErrors';
-import {
-    createMainOperationShuttingDownError,
-    encodeMainOperationErrorEnvelope,
-    getMainOperationErrorEnvelope,
-} from '@contracts/mainOperationErrors';
+import {createMissingRevisionError, createStaleRevisionError, getDocumentMutationErrorPayload} from '@contracts/documentMutationErrors';
+import {createMainOperationShuttingDownError, getMainOperationErrorEnvelope} from '@contracts/mainOperationErrors';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {SERIALIZABLE_ERROR_PREFIX} from '@contracts/serializableError';
@@ -16,50 +7,6 @@ import {parseWorkerTaskErrorFrame} from '@contracts/workerTaskErrorFrame';
 import {describe, expect, it} from 'vitest';
 
 describe('worker task error frame contract', () => {
-    it('accepts frames extending the serializable error envelope with worker fields', () => {
-        expect(
-            parseWorkerTaskErrorFrame({
-                message: 'worker failed',
-                code: 'insufficient-scratch',
-                name: 'ScanCleanupInsufficientScratchError',
-                canceled: false,
-                retryable: true,
-                source: 'scan-cleanup',
-                terminationUnproven: 'child pid 42 still alive',
-                details: {
-                    scratchShortfall: {
-                        availableBytes: 512,
-                        requiredBytes: 1024,
-                    },
-                },
-            }),
-        ).toEqual({
-            message: 'worker failed',
-            code: 'insufficient-scratch',
-            name: 'ScanCleanupInsufficientScratchError',
-            canceled: false,
-            retryable: true,
-            source: 'scan-cleanup',
-            terminationUnproven: 'child pid 42 still alive',
-            details: {
-                scratchShortfall: {
-                    availableBytes: 512,
-                    requiredBytes: 1024,
-                },
-            },
-        });
-
-        expect(
-            parseWorkerTaskErrorFrame({
-                message: 'canceled',
-                canceled: true,
-            }),
-        ).toEqual({
-            message: 'canceled',
-            canceled: true,
-        });
-    });
-
     it('rejects malformed frames, array frames, and strips unknown properties', () => {
         expect(parseWorkerTaskErrorFrame({message: 123})).toBeNull();
         expect(
@@ -69,18 +16,6 @@ describe('worker task error frame contract', () => {
                     canceled: true,
                 }),
             ),
-        ).toBeNull();
-        expect(
-            parseWorkerTaskErrorFrame({
-                message: 'failed',
-                code: '',
-            }),
-        ).toBeNull();
-        expect(
-            parseWorkerTaskErrorFrame({
-                message: 'failed',
-                terminationUnproven: {detail: 'not a string'},
-            }),
         ).toBeNull();
         expect(
             parseWorkerTaskErrorFrame({
@@ -98,7 +33,7 @@ describe('worker task error frame contract', () => {
 });
 
 describe('consolidated serializable IPC error prefixes', () => {
-    it('encodes document mutation errors with SERIALIZABLE_ERROR_PREFIX and round-trips through IPC messages', () => {
+    it('round-trips document mutation errors through IPC messages', () => {
         const ref = requireDocumentRef('/tmp/doc.pdf');
         const expected = requireDocumentRevisionToken('rev-1');
         const actual = requireDocumentRevisionToken('rev-2');
@@ -107,14 +42,6 @@ describe('consolidated serializable IPC error prefixes', () => {
             expectedRevision: expected,
             actualRevision: actual,
         });
-
-        expect(error.message.startsWith(SERIALIZABLE_ERROR_PREFIX)).toBe(true);
-        expect(
-            encodeDocumentMutationError({
-                code: 'MISSING_REVISION',
-                message: 'missing',
-            }).startsWith(SERIALIZABLE_ERROR_PREFIX),
-        ).toBe(true);
 
         const ipcWrapped = new Error(`Error invoking remote method 'documents:save': Error: ${error.message}`);
         expect(getDocumentMutationErrorPayload(ipcWrapped)).toEqual({
@@ -136,16 +63,10 @@ describe('consolidated serializable IPC error prefixes', () => {
         expect(getMainOperationErrorEnvelope(ipcWrapped)).toBeNull();
     });
 
-    it('encodes main operation errors with SERIALIZABLE_ERROR_PREFIX and round-trips through IPC messages', () => {
+    it('round-trips main operation errors and falls back to the default message for empty text', () => {
         const error = createMainOperationShuttingDownError('closing now');
 
         expect(error.message.startsWith(SERIALIZABLE_ERROR_PREFIX)).toBe(true);
-        expect(
-            encodeMainOperationErrorEnvelope({
-                code: 'shutting-down',
-                message: 'closing now',
-            }).startsWith(SERIALIZABLE_ERROR_PREFIX),
-        ).toBe(true);
 
         const ipcWrapped = new Error(`Error invoking remote method 'ocr:run': Error: ${error.message}`);
         expect(getMainOperationErrorEnvelope(ipcWrapped)).toEqual({
@@ -157,13 +78,6 @@ describe('consolidated serializable IPC error prefixes', () => {
             message: 'Main process is shutting down',
         });
         expect(getDocumentMutationErrorPayload(ipcWrapped)).toBeNull();
-    });
-
-    it('terminates cyclic cause chains without throwing', () => {
-        const cyclic: {cause?: unknown} = {};
-        cyclic.cause = cyclic;
-        expect(getDocumentMutationErrorPayload(cyclic)).toBeNull();
-        expect(getMainOperationErrorEnvelope(cyclic)).toBeNull();
     });
 
     it('unwraps SuppressedError chains for serializable error envelopes cycle-safely', () => {

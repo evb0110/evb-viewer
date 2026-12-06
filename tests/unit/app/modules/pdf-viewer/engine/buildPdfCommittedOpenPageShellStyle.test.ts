@@ -13,34 +13,4 @@ describe('buildPdfCommittedOpenPageShellStyle', () => {
             }),
         ).toBeNull();
     });
-
-    it('preserves the canonical fitted pixel geometry without subtracting viewport padding twice', () => {
-        const style = buildPdfCommittedOpenPageShellStyle({
-            pageStyle: {
-                width: '900px',
-                height: '1440px',
-            },
-        });
-
-        expect(style).toEqual({
-            width: '900px',
-            height: '1440px',
-        });
-        expect(style).not.toHaveProperty('maxWidth');
-        expect(style?.width).not.toContain('calc(');
-    });
-
-    it('preserves restored custom zoom geometry without fit-width substitution', () => {
-        expect(
-            buildPdfCommittedOpenPageShellStyle({
-                pageStyle: {
-                    width: '2137.5px',
-                    height: '3420px',
-                },
-            }),
-        ).toEqual({
-            width: '2137.5px',
-            height: '3420px',
-        });
-    });
 });

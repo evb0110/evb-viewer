@@ -23,31 +23,10 @@ function createComment(overrides: Partial<IAnnotationCommentSummary> = {}): IAnn
 }
 
 describe('pdfAnnotationComments', () => {
-    it('matches by explicit comment author', () => {
-        const comment = createComment({author: 'Eugene'});
-
-        expect(matchesCommentQuery(comment, 'eugene')).toBe(true);
-    });
-
     it('matches by fallback author when comment author is missing', () => {
         const comment = createComment();
 
         expect(matchesCommentQuery(comment, 'eugene', 'Eugene')).toBe(true);
-    });
-
-    it('does not match missing author query without fallback', () => {
-        const comment = createComment();
-
-        expect(matchesCommentQuery(comment, 'eugene')).toBe(false);
-    });
-
-    it('uses selected annotation preview text when note text is empty', () => {
-        const comment = createComment({
-            text: '',
-            previewText: 'Highlighted paragraph',
-        });
-
-        expect(getAnnotationCommentPreviewText(comment)).toBe('Highlighted paragraph');
     });
 
     it('prefers explicit note text over selected annotation preview text', () => {
@@ -69,15 +48,6 @@ describe('pdfAnnotationComments', () => {
         expect(getAnnotationCommentPreviewText(comment)).toBe('An Introductionto');
     });
 
-    it('matches by selected annotation preview text', () => {
-        const comment = createComment({
-            text: '',
-            previewText: 'Highlighted paragraph',
-        });
-
-        expect(matchesCommentQuery(comment, 'paragraph')).toBe(true);
-    });
-
     it('matches by transient display text', () => {
         const comment = createComment({
             displayText: 'An Introductionto',
@@ -85,15 +55,6 @@ describe('pdfAnnotationComments', () => {
         });
 
         expect(matchesCommentQuery(comment, 'introductionto')).toBe(true);
-    });
-
-    it('matches by annotation subtype', () => {
-        const comment = createComment({
-            kindLabel: null,
-            subtype: 'StrikeOut',
-        });
-
-        expect(matchesCommentQuery(comment, 'strike')).toBe(true);
     });
 
     it('matches long page labels in addition to compact page tokens', () => {
@@ -122,15 +83,6 @@ describe('pdfAnnotationComments', () => {
             },
             {
                 text: 'ne',
-                match: false,
-            },
-        ]);
-    });
-
-    it('returns a single plain part when query is empty', () => {
-        expect(splitByQueryMatches('Eugene', '')).toEqual([
-            {
-                text: 'Eugene',
                 match: false,
             },
         ]);

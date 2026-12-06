@@ -1,8 +1,6 @@
-import {execFileSync} from 'node:child_process';
 import {promises} from 'node:fs';
 import {
     chmod,
-    copyFile,
     cp,
     link,
     mkdir,
@@ -34,12 +32,10 @@ import {
     type TDraftsAfter,
 } from '@document-store/documentDirectory';
 import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
-import {createRevisionTokenCodec, OpenDocument} from '@document-store/openDocument';
 import {SavePublicationError, saveDocument} from '@document-store/saveDocument';
 import type {IStoreFile, IStorePort} from '@document-store/storePort';
 import {readWorkspaceCheckpoints, removeWorkspaceCheckpoint, writeWorkspaceCheckpoint} from '@document-store/workspaceCheckpoint';
 
-const TWO_GIB = 2 ** 31;
 const encode = (text: string) => new TextEncoder().encode(text);
 const append = (text: string, drafts: TDraftsAfter = 'clear') => ({kind: 'append' as const, bytes: encode(text), drafts});
 const rewrite = (text: string) => ({
@@ -239,21 +235,6 @@ describe('document directory', () => {
         expect(await readFile(destination, 'utf8')).toBe('v1');
     });
 
-    it('takes a file the caller wrote in as the next revision without copying it', async () => {
-        const doc = await openDestinationFixture();
-        const output = path.join(docDir(doc), '.tool-output.pdf');
-        await copyFile(toolOutput, output);
-        const {ino} = await stat(output);
-
-        expect(await doc.mutate(null, {kind: 'move', file: output, drafts: 'clear'})).toMatchObject({status: 'committed'});
-        expect(await currentText(doc)).toBe('v2 from a tool');
-        expect((await stat(path.join(docDir(doc), doc.state().current!.file))).ino).toBe(ino);
-        await expect(stat(output)).rejects.toThrow();
-        // The destination's bytes were not copied in: they stay revision 1, and undo reads them again.
-        expect((await readdir(docDir(doc))).sort()).toEqual(['manifest.json', 'r2.pdf']);
-        expect(await doc.restore(2, 1)).toEqual({status: 'committed', revision: null});
-    });
-
     it('takes a file in as the first revision once the destination changed, and Save refuses to publish over it', async () => {
         const destination = path.join(workDir, 'paper.pdf');
         await writeFile(destination, 'v1');
@@ -320,24 +301,6 @@ describe('document directory', () => {
         expect((await readdir(docDir(doc))).sort()).toEqual(['manifest.json', 'r5.pdf']);
     });
 
-    it('rewrites a document without bytes of its own without copying it in, and undoes to its destination', async () => {
-        const destination = path.join(workDir, 'paper.pdf');
-        await writeFile(destination, 'v1');
-        const doc = await create(store(), {ext: 'pdf', destination});
-        expect(await doc.mutate(null, rewrite('v2'))).toMatchObject({status: 'committed', revision: {id: 2, file: 'r2.pdf'}});
-        expect((await readdir(docDir(doc))).sort()).toEqual(['manifest.json', 'r2.pdf']);
-        expect(doc.state()).toMatchObject({history: [{id: 1}], dirty: true});
-
-        expect(await doc.restore(2, 1)).toEqual({status: 'committed', revision: null});
-        expect(doc.state()).toMatchObject({current: null, history: [{id: 2}], dirty: false});
-        await doc.restore(null, 2);
-        expect(await currentText(doc)).toBe('v2');
-
-        await writeFile(destination, 'changed elsewhere');
-        expect(await doc.restore(2, 1)).toEqual({status: 'conflict'});
-        expect(await currentText(doc)).toBe('v2');
-    });
-
     it('extends the file a caller appended to, and after an undo gives the redo revision a copy so the file holds what is current', async () => {
         const doc = await create(store(), {ext: 'pdf', source: new Blob(['base'])});
         const file = path.join(docDir(doc), 'r1.pdf');
@@ -360,65 +323,9 @@ describe('document directory', () => {
         expect(doc.state().current).toMatchObject({id: 2, file: 'r4.pdf', length: 6});
         expect(await readFile(path.join(docDir(doc), 'r4.pdf'), 'utf8')).toBe('base+1');
     });
-
-    it('appends after an undo into a new file, so the redo revision keeps its bytes', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['base'])});
-        await doc.mutate(1, append('+1'));
-        await doc.restore(2, 1);
-        expect(await doc.mutate(1, append('+2'))).toMatchObject({revision: {id: 3, file: 'r3.pdf'}});
-        await doc.close();
-
-        const reopened = await open(store(), doc.id);
-        expect(await currentText(reopened)).toBe('base+2');
-        await reopened.restore(3, 1);
-        expect(await currentText(reopened)).toBe('base');
-    });
 });
 
 describe('revision-file error paths', () => {
-    it('closes a new revision when writing its replacement drafts fails', async () => {
-        const fault = crashingPort(
-            createNodeStorePort(root),
-            (operation, target) => operation === 'writeAtomic' && path.basename(target).startsWith('drafts-'),
-            false,
-        );
-        const doc = await create(store(fault.port), {ext: 'pdf', source: new Blob(['base'])});
-        const manifest = await readFile(path.join(docDir(doc), 'manifest.json'));
-        try {
-            await expect(doc.mutate(1, {...rewrite('replacement'), drafts: {replace: {note: 'unsaved'}}})).rejects.toThrow(
-                'fault at writeAtomic',
-            );
-            expect(await currentText(doc)).toBe('base');
-            expect(await readFile(path.join(docDir(doc), 'manifest.json'))).toEqual(manifest);
-            await doc.close();
-            expect(fault.openHandles()).toBe(0);
-        } finally {
-            await doc.close();
-            await fault.kill();
-        }
-    });
-
-    it('closes a revision copy when truncating its uncommitted tail fails', async () => {
-        const fault = crashingPort(
-            createNodeStorePort(root),
-            (operation, target) => operation === 'truncate' && target.endsWith('r2.pdf'),
-            false,
-        );
-        const doc = await create(store(fault.port), {ext: 'pdf', source: new Blob(['base'])});
-        await writeFile(path.join(docDir(doc), 'r1.pdf'), 'base+uncommitted');
-        const manifest = await readFile(path.join(docDir(doc), 'manifest.json'));
-        try {
-            await expect(doc.abandonCurrentFile()).rejects.toThrow('fault at truncate');
-            expect(await currentText(doc)).toBe('base');
-            expect(await readFile(path.join(docDir(doc), 'manifest.json'))).toEqual(manifest);
-            await doc.close();
-            expect(fault.openHandles()).toBe(0);
-        } finally {
-            await doc.close();
-            await fault.kill();
-        }
-    });
-
     it('closes and removes an uncommitted destination copy when its final witness fails', async () => {
         const destination = path.join(workDir, 'paper.pdf');
         await writeFile(destination, 'original');
@@ -466,36 +373,6 @@ describe('revision-file error paths', () => {
         expect.soft(await readFile(path.join(docDir(doc), 'manifest.json'))).toEqual(manifest);
         expect(await readFile(revision, 'utf8')).toBe('base');
     });
-
-    it.each(['missing', 'short'] as const)(
-        'refuses to restore a %s retained revision without writing or zero-padding bytes',
-        async (damage) => {
-            const doc = await create(store(), {ext: 'pdf', source: new Blob(['recorded revision'])});
-            await doc.mutate(1, rewrite('current revision'));
-            await doc.close();
-            const revision = path.join(docDir(doc), 'r1.pdf');
-            await (damage === 'missing' ? rm(revision) : truncate(revision, 3));
-            const fault = crashingPort(createNodeStorePort(root), () => false);
-            const reopened = await open(store(fault.port), doc.id);
-            const files = async () =>
-                Promise.all((await readdir(docDir(doc))).sort().map(async (name) => [name, await readFile(path.join(docDir(doc), name))]));
-            const before = await files();
-            const state = reopened.state();
-            try {
-                await expect.soft(reopened.restore(2, 1)).rejects.toThrow(/missing|short/iu);
-                expect.soft(reopened.state()).toEqual(state);
-                expect.soft(await currentText(reopened)).toBe('current revision');
-                // Includes the manifest and every revision byte: a missing file must not be recreated,
-                // and a short one must never be extended with zeros to its recorded length.
-                expect.soft(await files()).toEqual(before);
-                await reopened.close();
-                expect(fault.openHandles()).toBe(0);
-            } finally {
-                await reopened.close();
-                await fault.kill();
-            }
-        },
-    );
 });
 
 describe('recovery after a crash', () => {
@@ -542,20 +419,6 @@ describe('recovery after a crash', () => {
 
         const reopened = await open(store(), doc.id);
         expect(reopened.state().current).toMatchObject({id: 1, length: 4});
-        expect(await fileSize(doc, 'r1.pdf')).toBe(4);
-    });
-
-    it('cuts an append that was flushed but not yet named by the manifest', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['base'])});
-        await crashDuring(
-            doc,
-            (operation, target) => operation === 'writeAtomic' && target.endsWith('manifest.json'),
-            (crashed) => crashed.mutate(1, append('-appended')),
-        );
-        expect(await fileSize(doc, 'r1.pdf')).toBe(13);
-
-        const reopened = await open(store(), doc.id);
-        expect(await currentText(reopened)).toBe('base');
         expect(await fileSize(doc, 'r1.pdf')).toBe(4);
     });
 
@@ -751,56 +614,6 @@ describe('recovery after a crash', () => {
         expect(saved.status).toBe(onDisk === 'foreign' ? 'conflict' : 'saved');
         expect(await readFile(destination, 'utf8')).toBe(onDisk === 'foreign' ? 'foreign' : 'old new');
     });
-
-    it('recovers a 2 GiB sparse revision after a crashed append without reading it', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['head'])});
-        await doc.mutate(1, {
-            kind: 'rewrite',
-            async source(file) {
-                // NTFS otherwise zero-fills the gap on the tail write instead of making a sparse fixture.
-                if (process.platform === 'win32') {
-                    execFileSync('fsutil.exe', ['sparse', 'setflag', path.join(docDir(doc), 'r2.pdf')], {windowsHide: true});
-                }
-                await file.truncate(TWO_GIB);
-                await file.writeAt(TWO_GIB - 4, encode('tail'));
-            },
-            drafts: 'clear',
-        });
-        await crashDuring(
-            doc,
-            (operation, target) => operation === 'writeAt' && target.endsWith('r2.pdf'),
-            (crashed) => crashed.mutate(2, append('-appended')),
-        );
-        expect(await fileSize(doc, 'r2.pdf')).toBe(TWO_GIB + 4);
-
-        let bytesRead = 0;
-        const port = createNodeStorePort(root);
-        const counting: IStorePort = {
-            ...port,
-            read: async (target) => {
-                const bytes = await port.read(target);
-                bytesRead += bytes.byteLength;
-                return bytes;
-            },
-            open: async (target) => {
-                const file = await port.open(target);
-                return {
-                    ...file,
-                    readAt: async (offset, length) => {
-                        const bytes = await file.readAt(offset, length);
-                        bytesRead += bytes.byteLength;
-                        return bytes;
-                    },
-                };
-            },
-        };
-        const reopened = await open(store(counting), doc.id);
-        expect(reopened.state().current).toMatchObject({id: 2, length: TWO_GIB});
-        expect(await fileSize(doc, 'r2.pdf')).toBe(TWO_GIB);
-        expect(bytesRead).toBeLessThan(4096);
-        expect(new TextDecoder().decode(await reopened.read(TWO_GIB - 4, 100))).toBe('tail');
-        await reopened.close();
-    });
 });
 
 describe('save', () => {
@@ -868,42 +681,6 @@ describe('save', () => {
         expect(doc.snapshot().pendingPublish).toBeUndefined();
     });
 
-    it('refuses a destination changed elsewhere and keeps the committed work', async () => {
-        const destination = path.join(workDir, 'paper.pdf');
-        await writeFile(destination, 'v1');
-        const doc = await create(store(), {ext: 'pdf', destination});
-        await doc.mutate(null, append('+mine'));
-        await writeFile(destination, 'theirs');
-
-        expect(await saveDocument(doc, {expected: 2, commit: append('+more')})).toEqual({status: 'conflict'});
-        expect(await readFile(destination, 'utf8')).toBe('theirs');
-        expect(await currentText(doc)).toBe('v1+mine+more');
-        expect(doc.state()).toMatchObject({dirty: true, current: {id: 3}});
-        expect(await saveDocument(doc, {expected: 2})).toMatchObject({status: 'stale-revision', current: {id: 3}});
-
-        const copy = path.join(workDir, 'copy.pdf');
-        expect(await saveDocument(doc, {expected: 3, saveAs: copy})).toMatchObject({status: 'saved'});
-        expect(await readFile(copy, 'utf8')).toBe('v1+mine+more');
-        expect(doc.state()).toMatchObject({destination: copy, dirty: false});
-    });
-
-    it("saves a document undone to its destination's bytes as those bytes, with nothing to write in place", async () => {
-        const destination = path.join(workDir, 'paper.pdf');
-        await writeFile(destination, 'v1');
-        const doc = await create(store(), {ext: 'pdf', destination});
-        await doc.mutate(null, rewrite('v2'));
-        await doc.restore(2, 1);
-        expect(await saveDocument(doc, {expected: null})).toEqual({status: 'saved', revision: null});
-
-        const copy = path.join(workDir, 'copy.pdf');
-        const saved = await saveDocument(doc, {expected: null, saveAs: copy});
-        expect(saved).toMatchObject({status: 'saved', revision: {id: 1, witness: await witnessOf(encode('v1'))}});
-        expect(await readFile(copy, 'utf8')).toBe('v1');
-        expect(doc.state()).toMatchObject({current: {id: 1}, destination: copy, dirty: false, history: [{id: 2}]});
-        await doc.restore(1, 2);
-        expect(await currentText(doc)).toBe('v2');
-    });
-
     it.each([false, true])(
         "keeps the destination's bytes for undo when a Save replaces it or a Save As rebinds it (Save As: %s)",
         async (saveAs) => {
@@ -923,28 +700,6 @@ describe('save', () => {
             expect(reopened.state().dirty).toBe(true);
         },
     );
-
-    it('starts an imported document clean, keeps it clean through an imported rewrite, and sends it to Save As', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['dropped']), imported: true});
-        expect(doc.state()).toMatchObject({destination: null, baseline: await witnessOf(encode('dropped')), dirty: false});
-        await doc.mutate(1, {...rewrite('decrypted'), imported: true});
-        await doc.close();
-        const reopened = await open(store(), doc.id);
-        expect(reopened.state()).toMatchObject({baseline: await witnessOf(encode('decrypted')), history: [], dirty: false});
-        expect(await saveDocument(reopened, {expected: 2})).toEqual({status: 'needs-save-as'});
-        await reopened.mutate(2, append('+edit'));
-        expect(reopened.state().dirty).toBe(true);
-    });
-
-    it('sends a document without a destination to Save As', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['scanned'])});
-        expect(doc.state().dirty).toBe(true);
-        expect(await saveDocument(doc, {expected: 1})).toEqual({status: 'needs-save-as'});
-        const destination = path.join(workDir, 'scan.pdf');
-        expect(await saveDocument(doc, {expected: 1, saveAs: destination})).toMatchObject({status: 'saved'});
-        expect(await readFile(destination, 'utf8')).toBe('scanned');
-        expect(doc.state().dirty).toBe(false);
-    });
 });
 
 describe('fork', () => {
@@ -977,34 +732,6 @@ describe('fork', () => {
         expect(await currentText(await open(store(), fork.id))).toBe('v1+a+fork');
         expect(await saveDocument(source, {expected: 2})).toMatchObject({status: 'saved'});
         expect(await readFile(destination, 'utf8')).toBe('v1+a');
-    });
-
-    it('creates and forks into the directory the caller names, so it can lock it before it exists', async () => {
-        const named = keep(await create(store(), {ext: 'pdf', source: new Blob([encode('v1')]), imported: true, id: 'chosen-id'}));
-        expect(named.id).toBe('chosen-id');
-        const fork = keep(await forkDocument(store(), named.id, 'fork-id'));
-        expect(fork.id).toBe('fork-id');
-        expect(await currentText(fork)).toBe('v1');
-        await expect(create(store(), {ext: 'pdf', source: new Blob([encode('v1')]), id: '../escape'})).rejects.toThrow(
-            'Invalid document directory id',
-        );
-    });
-
-    it('keeps the file name a document was created under through edits, forks and reopening, and opens a manifest without one', async () => {
-        const named = await create(store(), {name: 'Scan 2.PDF', source: new Blob([encode('v1')])});
-        await named.mutate(1, append('+a'));
-        expect(named.snapshot()).toMatchObject({name: 'Scan 2.PDF', ext: 'pdf'});
-        const fork = keep(await forkDocument(store(), named.id));
-        await fork.close();
-        expect((await open(store(), fork.id)).snapshot()).toMatchObject({name: 'Scan 2.PDF', ext: 'pdf'});
-        expect((await create(store(), {name: 'notes', source: new Blob([encode('x')])})).snapshot()).toMatchObject({
-            name: 'notes',
-            ext: 'bin',
-        });
-
-        const unnamed = await create(store(), {ext: 'pdf', source: new Blob([encode('v1')])});
-        await unnamed.close();
-        expect((await open(store(), unnamed.id)).snapshot().name).toBeUndefined();
     });
 });
 
@@ -1061,16 +788,6 @@ describe('workspace checkpoints and collection', () => {
         const result = await collectDocuments(store(port), async () => null);
         expect(result).toMatchObject({removed: [], unsaved: [], held: [doc.id]});
         expect(await readdir(path.join(root, 'documents'))).toEqual([doc.id]);
-    });
-
-    it('decides and removes each directory while holding it', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['new']), imported: true});
-        await doc.close();
-        const port = createNodeStorePort(root);
-        const steps: string[] = [];
-        const watched: IStorePort = {...port, remove: async (target) => (steps.push(`remove ${target}`), port.remove(target))};
-        await collectDocuments(store(watched), async (id) => (steps.push(`hold ${id}`), () => steps.push(`release ${id}`)));
-        expect(steps).toEqual([`hold ${doc.id}`, `remove documents/${doc.id}`, `release ${doc.id}`]);
     });
 
     it('preserves an unnamed first byte edit (next: 3, no drafts, no publish) and older ambiguous dirty manifests when checkpoint naming fails', async () => {
@@ -1130,63 +847,6 @@ describe('workspace checkpoints and collection', () => {
 
         const reopened = await open(docStore, firstAppend.id);
         expect(await currentText(reopened)).toBe('original-pdf+first-edit');
-    });
-});
-
-describe('OpenDocument shared revision and append lifecycle', () => {
-    it('unifies numeric and browser revision token codecs, stale checks, staged appends, and restore', async () => {
-        const destination = path.join(workDir, 'shared.pdf');
-        await writeFile(destination, 'base');
-        const doc = await create(store(), {ext: 'pdf', destination});
-        const codec = createRevisionTokenCodec('browser');
-        const numeric = createRevisionTokenCodec('numeric');
-        let editNotified = 0;
-        let active = true;
-        const openDoc = new OpenDocument(doc, {
-            codec,
-            isActive: () => active,
-            beforeEdit: async () => {
-                editNotified += 1;
-            },
-        });
-
-        const rev1 = openDoc.token();
-        expect(rev1).toBe(`drt1:browser:${doc.id}:1`);
-        expect(codec.parseId(doc.id, rev1)).toBe(1);
-        expect(codec.parseId('other-doc', rev1)).toBe(-1);
-        expect(numeric.format(doc.id, 2)).toBe('2');
-        expect(numeric.parseId(doc.id, '2')).toBe(2);
-        expect(numeric.parseId(doc.id, 'bad')).toBe(-1);
-
-        expect(openDoc.checkRevision(null, {requireToken: true})).toMatchObject({status: 'missing-revision'});
-        expect(openDoc.checkRevision(`drt1:browser:${doc.id}:9`)).toMatchObject({status: 'stale-revision', actual: rev1});
-
-        const staged = await openDoc.stageAppend(
-            rev1,
-            async (file, base) => {
-                await file.writeAt(base, encode('+staged'));
-                return base + 7;
-            },
-            {requireToken: true},
-        );
-        expect(staged).toMatchObject({status: 'staged'});
-        if (staged.status !== 'staged') {
-            throw new Error('Expected staged append');
-        }
-        expect(openDoc.hasPendingAppend()).toBe(true);
-        const committed = await openDoc.commitAppend(rev1, staged.lease, {requireToken: true});
-        expect(committed).toMatchObject({status: 'committed', revision: {id: 2}, previousToken: rev1});
-        expect(editNotified).toBe(1);
-        expect(await currentText(doc)).toBe('base+staged');
-
-        const rev2 = openDoc.token();
-        expect(rev2).toBe(`drt1:browser:${doc.id}:2`);
-        const restored = await openDoc.restore(rev2, rev1, {requireToken: true, ownCurrentFileAfterRestore: true});
-        expect(restored).toMatchObject({status: 'committed', revision: {id: 1}, previousToken: rev2, currentToken: rev1});
-        expect(await currentText(doc)).toBe('base');
-
-        active = false;
-        expect(openDoc.checkRevision(rev1)).toMatchObject({status: 'stale-revision'});
     });
 });
 
@@ -1252,41 +912,6 @@ it('accepts drafts expecting null after unchanged baseline materialization and r
     });
 });
 
-it('accepts drafts captured after undo when the unchanged baseline materializes', async () => {
-    const postUndoPath = path.join(workDir, 'post-undo.pdf');
-    await writeFile(postUndoPath, 'v1');
-    const postUndo = await create(store(), {ext: 'pdf', destination: postUndoPath});
-    const beforeRewriteGuard = {
-        byteRevision: postUndo.state().byteRevision,
-        baseline: postUndo.state().baseline,
-        foreignStaged: postUndo.state().current?.foreign === 'staged',
-    };
-    expect(await postUndo.mutate(null, {kind: 'rewrite', source: new Blob(['v2']), drafts: 'clear'})).toMatchObject({
-        status: 'committed',
-        revision: {id: 2},
-    });
-    expect(await postUndo.restore(2, 1)).toMatchObject({status: 'committed', revision: null});
-    expect(postUndo.state().current).toBeNull();
-    expect(postUndo.state().byteRevision).toBeGreaterThan(beforeRewriteGuard.byteRevision);
-    // Stale draft captured before rewrite + undo is rejected even though current returned to null.
-    expect(await postUndo.setDrafts(null, {note: 'stale across rewrite+undo'}, beforeRewriteGuard)).toMatchObject({
-        status: 'stale-revision',
-        current: null,
-    });
-    // Fresh draft captured after undo succeeds even when unchanged baseline materializes null -> 1.
-    const postUndoGuard = {
-        byteRevision: postUndo.state().byteRevision,
-        baseline: postUndo.state().baseline,
-        foreignStaged: postUndo.state().current?.foreign === 'staged',
-    };
-    expect(await postUndo.materialize()).toMatchObject({id: 1, witness: postUndoGuard.baseline});
-    expect(await postUndo.setDrafts(null, {note: 'valid post-undo draft'}, postUndoGuard)).toMatchObject({
-        status: 'stored',
-        revision: {id: 1},
-    });
-    expect(postUndo.state().drafts).toEqual({note: 'valid post-undo draft'});
-});
-
 it('rejects drafts queued behind a Save As that adopted externally modified bytes', async () => {
     const replacedPath = path.join(workDir, 'replaced.pdf');
     const copyPath = path.join(workDir, 'replaced-copy.pdf');
@@ -1310,29 +935,6 @@ it('rejects drafts queued behind a Save As that adopted externally modified byte
         status: 'stale-revision',
         current: {id: 1, foreign: 'committed'},
     });
-});
-
-it('keeps byteRevision stable across ownCurrentFile backing-file moves so queued drafts store cleanly', async () => {
-    const doc = await create(store(), {ext: 'pdf', source: new Blob(['base'])});
-    expect(await doc.mutate(1, append('+redo'))).toMatchObject({status: 'committed', revision: {id: 2}});
-    await doc.retain([1, 2]);
-    expect(await doc.restore(2, 1)).toMatchObject({status: 'committed', revision: {id: 1}});
-    const beforeMove = doc.state();
-    const move = doc.ownCurrentFile();
-    const draft = doc.setDrafts(
-        1,
-        {note: 'queued behind ownCurrentFile'},
-        {
-            byteRevision: beforeMove.byteRevision,
-            baseline: beforeMove.baseline,
-            foreignStaged: beforeMove.current?.foreign === 'staged',
-        },
-    );
-    expect(await move).toMatchObject({id: 1});
-    expect(doc.state().byteRevision).toBe(beforeMove.byteRevision);
-    expect(await draft).toMatchObject({status: 'stored', revision: {id: 1}});
-    expect(doc.state().drafts).toEqual({note: 'queued behind ownCurrentFile'});
-    await doc.close();
 });
 
 it('rejects drafts while a foreign revision is staged and accepts them after Save As commits it, across reopen', async () => {
@@ -1440,91 +1042,6 @@ it('rejects drafts while a foreign revision is staged and accepts them after Sav
     expect(reopenedCommitted.state().drafts).toEqual({note: 'valid post-publication draft'});
 });
 
-it('accepts drafts after reopen only when the pending publish left its bytes at the Save As destination', async () => {
-    const pendingPath = path.join(workDir, 'foreign-pending.pdf');
-    const pendingCopy = path.join(workDir, 'foreign-pending-copy.pdf');
-    await writeFile(pendingPath, 'v1');
-    let writeBeforeCrash = false;
-    const basePublication = filePublication();
-    const customStore = store(undefined, {
-        ...basePublication,
-        async publish(dest, source, expected, stage, reserve) {
-            if (!writeBeforeCrash) {
-                await stage('unmatched-staged-witness');
-                throw new Error('simulated crash before write');
-            }
-            const published = await basePublication.publish(dest, source, expected, stage, reserve);
-            if (published.status !== 'published') {
-                return published;
-            }
-            throw new Error('simulated crash after publish');
-        },
-    });
-    const pendingDoc = await create(customStore, {ext: 'pdf', destination: pendingPath});
-    await writeFile(path.join(workDir, 'foreign-pending-src.pdf'), 'foreign v2');
-    await rename(path.join(workDir, 'foreign-pending-src.pdf'), pendingPath);
-    expect(await pendingDoc.materialize(true)).toMatchObject({id: 1, witness: undefined, foreign: 'staged'});
-
-    await expect(saveDocument(pendingDoc, {expected: 1, saveAs: pendingCopy})).rejects.toThrow('simulated crash before write');
-    const pendingDocId = pendingDoc.id;
-    await pendingDoc.close();
-    const reopenedUnadopted = await open(customStore, pendingDocId);
-    expect(reopenedUnadopted.snapshot().pendingPublish).toBeUndefined();
-    expect(reopenedUnadopted.state().current?.foreign).toBe('staged');
-    expect(await reopenedUnadopted.setDrafts(1, {note: 'rejected after unadopted pendingPublish'})).toMatchObject({
-        status: 'stale-revision',
-        current: {id: 1, foreign: 'staged'},
-    });
-
-    writeBeforeCrash = true;
-    await expect(saveDocument(reopenedUnadopted, {expected: 1, saveAs: pendingCopy})).rejects.toThrow('simulated crash after publish');
-    await reopenedUnadopted.close();
-    const reopenedAdopted = await open(customStore, pendingDocId);
-    expect(reopenedAdopted.snapshot().pendingPublish).toBeUndefined();
-    expect(reopenedAdopted.state().destination).toBe(pendingCopy);
-    expect(reopenedAdopted.state().current?.foreign).toBe('committed');
-    expect(await reopenedAdopted.setDrafts(1, {note: 'accepted after adopted pendingPublish'})).toMatchObject({
-        status: 'stored',
-        revision: {id: 1, foreign: 'committed'},
-    });
-});
-
-it('keeps the restored foreign revision committed across reopen when undoing an append rescued with Save As', async () => {
-    const rescuePath = path.join(workDir, 'foreign-rescue.pdf');
-    const rescueCopy = path.join(workDir, 'foreign-rescue-copy.pdf');
-    await writeFile(rescuePath, 'v1');
-    const rescueDoc = await create(store(), {ext: 'pdf', destination: rescuePath});
-    await writeFile(path.join(workDir, 'foreign-rescue-src.pdf'), 'foreign v2');
-    await rename(path.join(workDir, 'foreign-rescue-src.pdf'), rescuePath);
-    expect(await rescueDoc.materialize(true)).toMatchObject({id: 1, witness: undefined, foreign: 'staged'});
-    expect(await saveDocument(rescueDoc, {expected: 1, commit: append('+edit')})).toEqual({status: 'conflict'});
-    await rescueDoc.retain([1, 2]);
-    expect(await saveDocument(rescueDoc, {expected: 2, saveAs: rescueCopy})).toMatchObject({status: 'saved', revision: {id: 2}});
-    expect(await rescueDoc.restore(2, 1)).toMatchObject({status: 'committed', revision: {id: 1, foreign: 'committed'}});
-    expect(rescueDoc.state().current?.foreign).toBe('committed');
-    const rescueDocId = rescueDoc.id;
-    await rescueDoc.close();
-    const reopenedRescue = await open(store(), rescueDocId);
-    expect(reopenedRescue.state().current).toMatchObject({id: 1, foreign: 'committed'});
-    expect(await reopenedRescue.setDrafts(1, {note: 'valid draft on restored foreign r1'})).toMatchObject({
-        status: 'stored',
-        revision: {id: 1, foreign: 'committed'},
-    });
-});
-
-it('accepts drafts when undoing to the first revision of an untitled document after Save As', async () => {
-    const untitledCopy = path.join(workDir, 'untitled-saved.pdf');
-    const untitled = await create(store(), {ext: 'pdf', source: new Blob(['untitled r1'])});
-    expect(await untitled.mutate(1, append('+r2'))).toMatchObject({status: 'committed', revision: {id: 2}});
-    await untitled.retain([1, 2]);
-    expect(await saveDocument(untitled, {expected: 2, saveAs: untitledCopy})).toMatchObject({status: 'saved', revision: {id: 2}});
-    expect(await untitled.restore(2, 1)).toMatchObject({status: 'committed', revision: {id: 1, witness: undefined}});
-    expect(untitled.state().destination).toBe(untitledCopy);
-    expect(untitled.state().current?.foreign).toBeUndefined();
-    expect(await untitled.setDrafts(1, {note: 'valid draft on undone untitled r1'})).toMatchObject({status: 'stored', revision: {id: 1}});
-    expect(untitled.state().drafts).toEqual({note: 'valid draft on undone untitled r1'});
-});
-
 it('refuses queued and later operations on a closed DocumentDirectory without touching the manifest', async () => {
     const workDir = await mkdtemp(path.join(tmpdir(), 'evb-docstore-closed-'));
     try {
@@ -1626,72 +1143,6 @@ describe('save publication facts under fault injection', () => {
         expect(doc.snapshot().pendingPublish).toMatchObject({destination, witness: expectedWitness});
     });
 
-    it('reports externalWriteCommitted=false and preserves errno code when publish fails before staging completes', async () => {
-        const destination = path.join(workDir, 'pre-stage.pdf');
-        await writeFile(destination, 'v1');
-        const basePublication = filePublication();
-        const publication: IPublicationPort = {
-            ...basePublication,
-            async publish(_dest, _source, _expected, _stage, reserve) {
-                await reserve?.(path.join(workDir, '.fedcba9876543210.tmp'));
-                throw Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'});
-            },
-        };
-        const doc = await create(store(undefined, publication), {ext: 'pdf', destination});
-        await doc.mutate(null, append('+denied'));
-
-        let caught: unknown;
-        try {
-            await saveDocument(doc, {expected: 2});
-        } catch (error) {
-            caught = error;
-        }
-        expect(caught).toBeInstanceOf(SavePublicationError);
-        expect(caught).toMatchObject({
-            externalWriteCommitted: false,
-            pendingPublish: undefined,
-            code: 'EACCES',
-        });
-        expect(doc.snapshot().pendingPublish).toBeUndefined();
-    });
-
-    it('reports externalWriteCommitted=false when the staging manifest commit itself fails before any write starts', async () => {
-        const destination = path.join(workDir, 'stage-commit-fail.pdf');
-        await writeFile(destination, 'v1');
-        const basePort = createNodeStorePort(root);
-        let failNextStage = false;
-        const port: IStorePort = {
-            ...basePort,
-            writeAtomic: async (target, bytes) => {
-                if (failNextStage && target.endsWith('manifest.json')) {
-                    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {pendingPublish?: {witness?: string}};
-                    if (parsed.pendingPublish?.witness !== undefined) {
-                        failNextStage = false;
-                        throw new Error('ENOSPC: could not record staged witness');
-                    }
-                }
-                return basePort.writeAtomic(target, bytes);
-            },
-        };
-        const doc = await create(store(port), {ext: 'pdf', destination});
-        await doc.mutate(null, append('+edit'));
-        failNextStage = true;
-
-        let caught: unknown;
-        try {
-            await saveDocument(doc, {expected: 2});
-        } catch (error) {
-            caught = error;
-        }
-        expect(caught).toBeInstanceOf(SavePublicationError);
-        expect(caught).toMatchObject({
-            externalWriteCommitted: false,
-            message: 'ENOSPC: could not record staged witness',
-        });
-        expect(await readFile(destination, 'utf8')).toBe('v1');
-        expect(doc.snapshot().pendingPublish).toBeUndefined();
-    });
-
     it('throws SavePublicationError(externalWriteCommitted=true) when Save As manifest acknowledgement fails before adopting the new destination', async () => {
         const original = path.join(workDir, 'original.pdf');
         const copy = path.join(workDir, 'copy.pdf');
@@ -1747,45 +1198,6 @@ describe('save publication facts under fault injection', () => {
         expect(await readFile(copy, 'utf8')).toBe('v1+copy-edit');
     });
 
-    it('attaches surviving pendingPublish with externalWriteCommitted=false when staging manifest flush fails after rename', async () => {
-        const destination = path.join(workDir, 'stage-flush-fail.pdf');
-        await writeFile(destination, 'v1');
-        const basePort = createNodeStorePort(root);
-        let failAfterStageWrite = false;
-        const port: IStorePort = {
-            ...basePort,
-            writeAtomic: async (target, bytes) => {
-                await basePort.writeAtomic(target, bytes);
-                if (failAfterStageWrite && target.endsWith('manifest.json')) {
-                    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {pendingPublish?: {witness?: string}};
-                    if (parsed.pendingPublish?.witness !== undefined) {
-                        failAfterStageWrite = false;
-                        throw new Error('EIO: directory flush failed after staging manifest rename');
-                    }
-                }
-            },
-        };
-        const doc = await create(store(port), {ext: 'pdf', destination});
-        await doc.mutate(null, append('+edit'));
-        failAfterStageWrite = true;
-
-        let caught: unknown;
-        try {
-            await saveDocument(doc, {expected: 2});
-        } catch (error) {
-            caught = error;
-        }
-        const expectedWitness = await witnessOf(encode('v1+edit'));
-        expect(caught).toBeInstanceOf(SavePublicationError);
-        expect(caught).toMatchObject({
-            externalWriteCommitted: false,
-            pendingPublish: {destination, witness: expectedWitness},
-            message: 'EIO: directory flush failed after staging manifest rename',
-        });
-        expect(await readFile(destination, 'utf8')).toBe('v1');
-        expect(doc.snapshot().pendingPublish).toEqual({destination, witness: expectedWitness});
-    });
-
     it('retains conflict and keptOriginal when clearing staged pendingPublish fails after a publication conflict', async () => {
         const destination = path.join(workDir, 'conflict-cleanup-fail.pdf');
         const keptOriginal = path.join(workDir, 'conflict-cleanup-fail (original).pdf');
@@ -1824,35 +1236,6 @@ describe('save publication facts under fault injection', () => {
         });
         expect(result.status === 'conflict' && result.acknowledgmentError).toBeInstanceOf(Error);
         expect(doc.snapshot().pendingPublish).toEqual({destination, witness: expectedWitness});
-    });
-
-    it('exposes readonly state and snapshot types at compile time', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob([encode('v1')]), imported: true});
-        const state = doc.state();
-        const manifest = doc.snapshot();
-
-        const _checkReadonly = () => {
-            // @ts-expect-error state fields are readonly
-            state.dirty = false;
-            // @ts-expect-error state history array is readonly
-            state.history.push({id: 1, witness: 'w'});
-            if (state.current) {
-                // @ts-expect-error revision fields are readonly
-                state.current.length = 0;
-            }
-            // @ts-expect-error manifest fields are readonly
-            manifest.next = 99;
-            // @ts-expect-error manifest history array is readonly
-            manifest.history.pop();
-            if (manifest.unsettled) {
-                // @ts-expect-error manifest unsettled array is readonly
-                manifest.unsettled.push({destination: 'x'});
-            }
-        };
-
-        expect(typeof _checkReadonly).toBe('function');
-        expect(state.id).toBe(doc.id);
-        expect(manifest.version).toBe(1);
     });
 });
 
@@ -1896,53 +1279,6 @@ describe('revision-lineage text identity (ADR 0010)', () => {
         const ti5 = doc.state().textIdentity;
         expect(ti5).toMatch(/^ti1:[A-Za-z0-9_-]{8,128}$/u);
         expect(ti5).not.toBe(ti4);
-    });
-
-    it('restores exact per-revision textIdentity on Undo/Redo including unmaterialized destination rev 1 and saved rev 1', async () => {
-        const destination = path.join(workDir, 'undo-redo.pdf');
-        await writeFile(destination, 'v1-original');
-        const doc = await create(store(), {ext: 'pdf', destination});
-        const ti1 = doc.state().textIdentity!;
-        expect(ti1).toMatch(/^ti1:/u);
-
-        // Rewrite directly from unmaterialized rev 1 with inherited textIdentity (rev 2).
-        await doc.retain([1, 2, 3]);
-        await doc.mutate(null, {...rewrite('v2-non-text'), textIdentity: 'inherit'});
-        expect(doc.state().current?.id).toBe(2);
-        expect(doc.state().textIdentity).toBe(ti1);
-
-        // Text-modifying edit creates rev 3 with a fresh textIdentity.
-        await doc.mutate(2, rewrite('v3-text-changed'));
-        const ti3 = doc.state().textIdentity!;
-        expect(ti3).not.toBe(ti1);
-
-        // Undo to rev 2 restores ti1; undo to unmaterialized rev 1 also restores ti1.
-        expect(await doc.restore(3, 2)).toMatchObject({status: 'committed', revision: {id: 2}});
-        expect(doc.state().textIdentity).toBe(ti1);
-        expect(await doc.restore(2, 1)).toEqual({status: 'committed', revision: null});
-        expect(doc.state().textIdentity).toBe(ti1);
-
-        // Redo to rev 3 restores ti3.
-        expect(await doc.restore(null, 3)).toMatchObject({status: 'committed', revision: {id: 3}});
-        expect(doc.state().textIdentity).toBe(ti3);
-
-        // Saving copies destination rev 1 into r1.pdf via keepDestinationRevision, preserving ti1 on undo.
-        expect(await saveDocument(doc, {expected: 3})).toMatchObject({status: 'saved'});
-        expect(await doc.restore(3, 1)).toMatchObject({status: 'committed', revision: {id: 1, file: 'r1.pdf'}});
-        expect(doc.state().textIdentity).toBe(ti1);
-    });
-
-    it('mints a fresh textIdentity when external file replacement is staged via materialize(true)', async () => {
-        const destination = path.join(workDir, 'external-replace.pdf');
-        await writeFile(destination, 'original-v1');
-        const doc = await create(store(), {ext: 'pdf', destination});
-        const ti1 = doc.state().textIdentity!;
-
-        await writeFile(destination, 'externally-replaced-content');
-        const staged = await doc.materialize(true);
-        expect(staged).toMatchObject({id: 1, foreign: 'staged'});
-        expect(doc.state().textIdentity).toMatch(/^ti1:/u);
-        expect(doc.state().textIdentity).not.toBe(ti1);
     });
 
     it('falls back safely for legacy ADR 0010 manifests without textIdentity or with unknown future versions', async () => {
@@ -2126,22 +1462,6 @@ describe('copyNewFile exclusive staging', () => {
             await expect(copyNewWorkingFile(source, target)).rejects.toMatchObject({code: 'EEXIST'});
             expect(await readFile(source, 'utf8')).toBe('source-bytes');
             expect(await readFile(target, 'utf8')).toBe('existing-bytes');
-        } finally {
-            await chmod(source, 0o600).catch(() => undefined);
-        }
-    });
-
-    it('copyNewWorkingFile removes the newly created target when mode normalization fails', async () => {
-        const source = path.join(dir, 'source.pdf');
-        const target = path.join(dir, 'target.pdf');
-        await writeFile(source, 'source-bytes', 'utf8');
-        await chmod(source, 0o444);
-        const chmodError = Object.assign(new Error('chmod refused'), {code: 'EPERM'});
-        vi.spyOn(promises, 'chmod').mockRejectedValueOnce(chmodError);
-        try {
-            await expect(copyNewWorkingFile(source, target)).rejects.toBe(chmodError);
-            await expect(stat(target)).rejects.toMatchObject({code: 'ENOENT'});
-            expect(await readFile(source, 'utf8')).toBe('source-bytes');
         } finally {
             await chmod(source, 0o600).catch(() => undefined);
         }

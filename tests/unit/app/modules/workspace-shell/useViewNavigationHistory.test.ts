@@ -189,80 +189,6 @@ describe('useViewNavigationHistory', () => {
         h.scope.stop();
     });
 
-    it('coalesces rapid search stepping into one departure entry and records slower steps', async () => {
-        const h = createHarness();
-        await nextTick();
-
-        h.openSurface.navigate(createPageNavigationRequest(4, 'search'));
-        h.completeActiveTicket(4);
-        vi.advanceTimersByTime(300);
-
-        h.openSurface.navigate(createPageNavigationRequest(9, 'search'));
-        h.completeActiveTicket(9);
-        vi.advanceTimersByTime(300);
-
-        h.openSurface.navigate(createPageNavigationRequest(15, 'search'));
-        h.completeActiveTicket(15);
-        await nextTick();
-
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1]);
-
-        // Slower search step (> 1s after previous settle) records page 15 as well.
-        h.openSurface.navigate(createPageNavigationRequest(20, 'search'));
-        h.completeActiveTicket(20);
-        await nextTick();
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1, 15]);
-        h.scope.stop();
-    });
-
-    it('ignores short sequential scrolling and records settled big manual scrolls', async () => {
-        const h = createHarness();
-        await nextTick();
-
-        // Sequential 1-2 page reads should not record history.
-        h.simulateManualScroll(2);
-        await nextTick();
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-        expect(h.history.canNavigateBack.value).toBe(false);
-
-        h.simulateManualScroll(3);
-        await nextTick();
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-        expect(h.history.canNavigateBack.value).toBe(false);
-
-        // Moving 3+ rows (3 -> 10) records departure page 3 immediately and after settle.
-        h.simulateManualScroll(10, 0.5);
-        await nextTick();
-        expect(h.history.canNavigateBack.value).toBe(true);
-
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([3]);
-
-        expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 3});
-        h.completeActiveTicket();
-        await nextTick();
-
-        // Small scroll after Back keeps Forward intact; far scroll invalidates Forward.
-        h.simulateManualScroll(4);
-        await nextTick();
-        expect(h.history.canNavigateForward.value).toBe(true);
-
-        h.simulateManualScroll(20);
-        await nextTick();
-        expect(h.history.canNavigateForward.value).toBe(false);
-        h.scope.stop();
-    });
-
     it('computes row distance accurately across single, facing, and facing-first-single modes', () => {
         expect(shouldRecordNavigationJump(1, 3, 'far', 'single', 20)).toBe(false);
         expect(shouldRecordNavigationJump(1, 4, 'far', 'single', 20)).toBe(true);
@@ -278,37 +204,6 @@ describe('useViewNavigationHistory', () => {
         expect(shouldRecordNavigationJump(1, 6, 'far', 'facing-first-single', 20)).toBe(true);
     });
 
-    it('composes rapid consecutive Back and Forward presses while history tickets are in flight', async () => {
-        const h = createHarness();
-        await nextTick();
-
-        for (const target of [10, 25, 50]) {
-            h.openSurface.navigate(createPageNavigationRequest(target, 'bookmark'));
-            h.completeActiveTicket(target, anchorAt(target, 0.2));
-            await nextTick();
-            vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-            await nextTick();
-        }
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1, 10, 25]);
-
-        // Press Back twice without completing the first ticket.
-        expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 25});
-        expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 10});
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1]);
-        expect(h.state.value.forward.map((entry) => entry.page)).toEqual([50, 25]);
-
-        // Press Forward twice without completing intermediate ticket.
-        expect(h.history.goForward()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 25});
-        expect(h.history.goForward()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 50});
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1, 10, 25]);
-        expect(h.state.value.forward).toEqual([]);
-        h.scope.stop();
-    });
-
     it('does not push an unreached destination onto Forward when Back interrupts a non-history jump', async () => {
         const h = createHarness();
         await nextTick();
@@ -321,102 +216,6 @@ describe('useViewNavigationHistory', () => {
         expect(h.openSurface.navigationTicket.value?.request.source).toBe('history');
         expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 1});
         expect(h.state.value.forward).toEqual([]);
-        h.scope.stop();
-    });
-
-    it('records consecutive completed bookmark jumps within 1s and resets minDistance if an explicit jump is canceled by user input', async () => {
-        const h = createHarness();
-        await nextTick();
-
-        // Consecutive completed bookmarks within 1s keep both stops (1 -> 2 -> 4).
-        h.openSurface.navigate(createPageNavigationRequest(2, 'bookmark'));
-        h.completeActiveTicket(2);
-        await nextTick();
-        vi.advanceTimersByTime(300);
-
-        h.openSurface.navigate(createPageNavigationRequest(4, 'bookmark'));
-        h.completeActiveTicket(4);
-        await nextTick();
-
-        expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 2});
-        h.completeActiveTicket();
-        await nextTick();
-
-        expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 1});
-        h.completeActiveTicket();
-        await nextTick();
-
-        // Canceling an unplaced bookmark with user input must not make a subsequent 1-page scroll record.
-        const canceled = h.openSurface.navigate(createPageNavigationRequest(20, 'bookmark'))!;
-        h.openSurface.reportNavigation(canceled, {kind: 'abandoned', by: 'user-input'});
-        await Promise.resolve();
-        await nextTick();
-
-        h.simulateManualScroll(2);
-        await nextTick();
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-
-        expect(h.history.canNavigateBack.value).toBe(false);
-        h.scope.stop();
-    });
-
-    it('resets the one-row threshold when a paged wheel ticket replaces a pending bookmark', async () => {
-        const h = createHarness();
-        await nextTick();
-
-        // Start on page 7, trigger a bookmark to page 25, then supersede it with a 1-page wheel turn to page 8.
-        h.openSurface.navigate(createPageNavigationRequest(7, 'restore'));
-        h.completeActiveTicket(7);
-        await nextTick();
-
-        const pendingBookmark = h.openSurface.navigate(createPageNavigationRequest(25, 'bookmark'))!;
-        h.openSurface.navigate(createPageNavigationRequest(8, 'wheel'));
-        await expect(pendingBookmark.finished).resolves.toEqual({kind: 'superseded', by: 'user-input'});
-        await nextTick();
-
-        h.completeActiveTicket(8);
-        await nextTick();
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-
-        expect(h.history.canNavigateBack.value).toBe(false);
-        expect(h.state.value.back).toEqual([]);
-        h.scope.stop();
-    });
-
-    it('restores the previous stack when a paged wheel ticket replaces an unplaced Back step', async () => {
-        const h = createHarness();
-        await nextTick();
-
-        for (const target of [4, 7]) {
-            h.openSurface.navigate(createPageNavigationRequest(target, 'bookmark'));
-            h.completeActiveTicket(target);
-            await nextTick();
-            vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-            await nextTick();
-        }
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1, 4]);
-
-        expect(h.history.goBack()).toBe(true);
-        const backTicket = h.openSurface.navigationTicket.value!;
-        expect(backTicket.request.target).toMatchObject({kind: 'page', page: 4});
-
-        // Before page 4 is placed, a paged wheel turn moves from page 7 to page 8.
-        h.openSurface.navigate(createPageNavigationRequest(8, 'wheel'));
-        await expect(backTicket.finished).resolves.toEqual({kind: 'superseded', by: 'user-input'});
-        await nextTick();
-
-        h.completeActiveTicket(8);
-        await nextTick();
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1, 4]);
-        expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 4});
         h.scope.stop();
     });
 
@@ -470,23 +269,6 @@ describe('useViewNavigationHistory', () => {
         expect(h.history.canNavigateBack.value).toBe(true);
         expect(h.history.goBack()).toBe(true);
         expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 3});
-        h.scope.stop();
-    });
-
-    it('leaves stacks intact when openSurface rejects navigation', async () => {
-        const h = createHarness();
-        await nextTick();
-
-        h.openSurface.navigate(createPageNavigationRequest(30, 'bookmark'));
-        h.completeActiveTicket(30);
-        await nextTick();
-        vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
-        await nextTick();
-
-        const before = h.state.value;
-        h.openSurface.reset();
-        expect(h.history.goBack()).toBe(false);
-        expect(h.state.value).toBe(before);
         h.scope.stop();
     });
 

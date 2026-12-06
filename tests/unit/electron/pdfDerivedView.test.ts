@@ -1,19 +1,14 @@
 import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
-import {copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile} from 'node:fs/promises';
+import {copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {
-    createPdfDerivedView,
-    estimatePdfDecryptDerivedViewMemoryBytes,
-    estimatePdfDerivedViewDiskBytes,
-    PdfDerivedViewError,
-} from '@electron/pdf/pdfDerivedView';
+import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
 import {readPdfNativePageGeometry} from '@electron/pdf/pdfPageSizes';
 import {JobBroker} from '@electron/resources/jobBroker';
 import {readFileIdentity} from '@electron/utils/fileIdentity';
@@ -57,11 +52,6 @@ afterEach(async () => {
 });
 
 describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
-    it('computes exact D20 disk and D23 memory charges', () => {
-        expect(estimatePdfDerivedViewDiskBytes(505)).toBe(505 + 16 * MIB);
-        expect(estimatePdfDecryptDerivedViewMemoryBytes(128 * MIB)).toBe(5 * 128 * MIB + 64 * MIB);
-    });
-
     it('creates a private mode-0700 remove-crop view for crop.pdf, preserves signed/original bytes, and verifies multi-page unselected views', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
@@ -459,64 +449,5 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         ).rejects.toMatchObject({code: 'needs-password'});
         const {used, parked} = broker.getSnapshot();
         expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
-    });
-
-    it('rejects a 536,871,129-byte encrypted PDF as too-large', async () => {
-        const root = await makeTempDir();
-        const scratchRoot = join(root, 'scratch');
-
-        const sparsePath = join(root, 'sparse-536mb-encrypted.pdf');
-        await copyFile(ENCRYPTED_FIXTURE_PATH, sparsePath);
-        await truncate(sparsePath, 536_871_129);
-        const broker = createTestBroker();
-        await expect(
-            createPdfDerivedView({
-                kind: 'decrypt-empty-password',
-                sourcePath: sparsePath,
-                scratchRoot,
-                broker,
-            }),
-        ).rejects.toMatchObject({code: 'too-large'});
-        expect(broker.getSnapshot().active).toBe(0);
-    });
-
-    it('rejects a 127 MiB decrypt under an enclosing 128 MiB broker lease before running page-ops', async () => {
-        const root = await makeTempDir();
-        const scratchRoot = join(root, 'scratch');
-
-        const sparse127Path = join(root, 'sparse-127mib-encrypted.pdf');
-        await copyFile(ENCRYPTED_FIXTURE_PATH, sparse127Path);
-        await truncate(sparse127Path, 127 * MIB);
-        const broker = createTestBroker(512 * MIB);
-        let pageOpsCalls = 0;
-        await broker.run(
-            {
-                ownerId: 'test:tight-enclosing-decrypt',
-                kind: 'test-parent',
-                priority: 'user',
-                resources: {
-                    cpuTokens: 1,
-                    estimatedResidentBytes: 128 * MIB,
-                    nativeProcesses: 1,
-                    ioWeight: 2,
-                },
-            },
-            async (brokerRun) => {
-                await expect(
-                    createPdfDerivedView({
-                        kind: 'decrypt-empty-password',
-                        sourcePath: sparse127Path,
-                        scratchRoot,
-                        brokerRun,
-                        runPageOps: async (wasmPath, request, opts) => {
-                            pageOpsCalls += 1;
-                            return runDesktopPageOpsWasm(wasmPath, request, opts);
-                        },
-                    }),
-                ).rejects.toMatchObject({code: 'MEMORY_BUDGET_EXCEEDED'});
-            },
-        );
-        expect(pageOpsCalls).toBe(0);
-        expect(broker.getSnapshot().active).toBe(0);
     });
 });

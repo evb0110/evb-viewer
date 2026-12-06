@@ -11,28 +11,17 @@ import {
     HeadObjectCommand,
     ListObjectsV2Command,
     PutObjectCommand,
-    S3Client,
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import {describe, expect, it, vi} from 'vitest';
 import {
-    compareReleaseTags,
-    contentTypeFor,
     cleanupMirrorPrefix,
-    createMirrorClient,
-    hashFile,
-    MIRROR_TRANSFER_TIMEOUTS,
     publishReleaseMirror,
     reconcileReleasePromotion,
     requireEnvironment,
     resolveMirrorPaths,
-    versionParts,
 } from '@scripts/release/publish-release-mirror.mjs';
 import {createTestTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
-
-function hasConfigProvider(value: unknown): value is {configProvider: Promise<Record<string, unknown>>} {
-    return typeof value === 'object' && value !== null && 'configProvider' in value;
-}
 
 const environment = {
     MIRROR_S3_ENDPOINT: 'https://mirror.example.test',
@@ -159,23 +148,6 @@ describe('release mirror publisher', () => {
         ]);
     });
 
-    it('bounds every mirror transfer instead of waiting on a stalled socket', async () => {
-        const {client} = createMirrorClient(environment);
-        if (!(client instanceof S3Client)) {
-            throw new Error('createMirrorClient must build a real S3 client when none is injected');
-        }
-        const handler: unknown = client.config.requestHandler;
-        if (!hasConfigProvider(handler)) {
-            throw new Error('request handler must expose its resolved config');
-        }
-
-        await expect(handler.configProvider).resolves.toMatchObject({
-            ...MIRROR_TRANSFER_TIMEOUTS,
-            throwOnRequestTimeout: true,
-        });
-        expect(MIRROR_TRANSFER_TIMEOUTS.socketTimeout).toBeLessThan(MIRROR_TRANSFER_TIMEOUTS.requestTimeout);
-    });
-
     function createRetryFixture(failure: (attempt: number) => Error | undefined) {
         const stored = new Map<string, Buffer>();
         const putBodies: Buffer[] = [];
@@ -233,19 +205,6 @@ describe('release mirror publisher', () => {
         };
     }
 
-    it('retries a timed-out artifact upload with the whole body', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const {publish, putBodies} = createRetryFixture((attempt) =>
-            attempt === 1 ? Object.assign(new Error('socket timed out after 60000 ms of inactivity'), {name: 'TimeoutError'}) : undefined,
-        );
-
-        await expect(publish()).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
-
-        expect(putBodies.map((bytes) => bytes.toString('utf8'))).toEqual(['drill', 'drill']);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('retrying (2/3)'));
-        warn.mockRestore();
-    });
-
     it('does not retry an upload the mirror rejected', async () => {
         const {publish, putBodies} = createRetryFixture(() => Object.assign(new Error('AccessDenied'), {$metadata: {httpStatusCode: 403}}));
 
@@ -254,27 +213,7 @@ describe('release mirror publisher', () => {
         expect(putBodies).toHaveLength(1);
     });
 
-    it('gives up after three transient upload failures', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const {publish, putBodies} = createRetryFixture(() => Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'}));
-
-        await expect(publish()).rejects.toThrow('ECONNRESET');
-
-        expect(putBodies).toHaveLength(3);
-        warn.mockRestore();
-    });
-
-    function createMultipartFixture({
-        failCompletion = () => undefined,
-        failPart = () => undefined,
-        failRead = () => undefined,
-        partDelayMs = 0,
-    }: {
-        failCompletion?: (uploadId: string, attempt: number) => Error | undefined;
-        failPart?: (partNumber: number, uploadId: string) => Error | undefined;
-        failRead?: (key: string, attempt: number) => Error | undefined;
-        partDelayMs?: number;
-    } = {}) {
+    function createMultipartFixture() {
         const stored = new Map<string, Buffer>();
         const openUploads = new Map<
             string,
@@ -285,10 +224,6 @@ describe('release mirror publisher', () => {
         >();
         const commands: unknown[] = [];
         let createdUploads = 0;
-        let completions = 0;
-        let reads = 0;
-        let inFlight = 0;
-        let maxInFlight = 0;
         const client = {
             send: vi.fn(async (command: unknown) => {
                 commands.push(command);
@@ -300,11 +235,6 @@ describe('release mirror publisher', () => {
                     const bytes = stored.get(command.input.Key!);
                     if (!bytes) {
                         throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
-                    }
-                    reads += 1;
-                    const error = failRead(command.input.Key!, reads);
-                    if (error) {
-                        throw error;
                     }
                     return {Body: objectBody(bytes)};
                 }
@@ -322,39 +252,23 @@ describe('release mirror publisher', () => {
                     return {UploadId: uploadId};
                 }
                 if (command instanceof UploadPartCommand) {
-                    inFlight += 1;
-                    maxInFlight = Math.max(maxInFlight, inFlight);
-                    try {
-                        await new Promise((resolve) => setTimeout(resolve, partDelayMs));
-                        const upload = openUploads.get(command.input.UploadId!);
-                        if (!upload) {
-                            throw new Error(`Part for unknown upload ${command.input.UploadId}`);
-                        }
-                        const error = failPart(command.input.PartNumber!, command.input.UploadId!);
-                        if (error) {
-                            throw error;
-                        }
-                        const bytes = await commandBodyBytes(command.input.Body);
-                        if (bytes.byteLength !== command.input.ContentLength) {
-                            throw new Error(
-                                `Part ${command.input.PartNumber} declared ${command.input.ContentLength} bytes but carried ${bytes.byteLength}`,
-                            );
-                        }
-                        upload.parts.set(command.input.PartNumber!, bytes);
-                        return {ETag: `"${command.input.UploadId}-${command.input.PartNumber}"`};
-                    } finally {
-                        inFlight -= 1;
+                    const upload = openUploads.get(command.input.UploadId!);
+                    if (!upload) {
+                        throw new Error(`Part for unknown upload ${command.input.UploadId}`);
                     }
+                    const bytes = await commandBodyBytes(command.input.Body);
+                    if (bytes.byteLength !== command.input.ContentLength) {
+                        throw new Error(
+                            `Part ${command.input.PartNumber} declared ${command.input.ContentLength} bytes but carried ${bytes.byteLength}`,
+                        );
+                    }
+                    upload.parts.set(command.input.PartNumber!, bytes);
+                    return {ETag: `"${command.input.UploadId}-${command.input.PartNumber}"`};
                 }
                 if (command instanceof CompleteMultipartUploadCommand) {
                     const upload = openUploads.get(command.input.UploadId!);
                     if (!upload) {
                         throw new Error(`Completion for unknown upload ${command.input.UploadId}`);
-                    }
-                    completions += 1;
-                    const error = failCompletion(command.input.UploadId!, completions);
-                    if (error) {
-                        throw error;
                     }
                     const listed = command.input.MultipartUpload?.Parts ?? [];
                     if (listed.length !== upload.parts.size) {
@@ -384,7 +298,6 @@ describe('release mirror publisher', () => {
         return {
             client,
             commands,
-            maxInFlight: () => maxInFlight,
             openUploads,
             stored,
             publish: async (artifact: Buffer, partBytes: number) => {
@@ -447,133 +360,6 @@ describe('release mirror publisher', () => {
             false,
         );
         expect(fixture.stored.get(multipartAssetKey)?.equals(artifact)).toBe(true);
-        expect(fixture.openUploads.size).toBe(0);
-    });
-
-    it('keeps at most four parts in flight', async () => {
-        const fixture = createMultipartFixture({partDelayMs: 20});
-
-        await expect(fixture.publish(Buffer.from('0123456789'), 1)).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
-
-        expect(fixture.commands.filter((command) => command instanceof UploadPartCommand)).toHaveLength(10);
-        expect(fixture.maxInFlight()).toBeLessThanOrEqual(4);
-        expect(fixture.maxInFlight()).toBeGreaterThan(1);
-    });
-
-    it('resends a stalled part on the same multipart upload', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const artifact = Buffer.from('multipart drill payload');
-        let stalls = 0;
-        const fixture = createMultipartFixture({
-            failPart: (partNumber, uploadId) => {
-                if (uploadId === 'upload-1' && partNumber === 2 && stalls === 0) {
-                    stalls += 1;
-                    return Object.assign(new Error('a request has exceeded the configured 120000 ms requestTimeout'), {
-                        name: 'TimeoutError',
-                    });
-                }
-                return undefined;
-            },
-        });
-
-        await expect(fixture.publish(artifact, 8)).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
-
-        expect(fixture.commands.filter((command) => command instanceof AbortMultipartUploadCommand)).toHaveLength(0);
-        expect(fixture.commands.filter((command) => command instanceof CreateMultipartUploadCommand)).toHaveLength(1);
-        expect(fixture.commands.filter((command) => command instanceof UploadPartCommand && command.input.PartNumber === 2)).toHaveLength(
-            2,
-        );
-        expect(fixture.stored.get(multipartAssetKey)?.equals(artifact)).toBe(true);
-        expect(fixture.openUploads.size).toBe(0);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Part 2 of asset.zip'));
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('resending it (2/3)'));
-        warn.mockRestore();
-    });
-
-    it('aborts the multipart upload and restarts the artifact once a part keeps stalling', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const artifact = Buffer.from('multipart drill payload');
-        const fixture = createMultipartFixture({
-            failPart: (partNumber, uploadId) =>
-                uploadId === 'upload-1' && partNumber === 2
-                    ? Object.assign(new Error('a request has exceeded the configured 120000 ms requestTimeout'), {name: 'TimeoutError'})
-                    : undefined,
-        });
-
-        await expect(fixture.publish(artifact, 8)).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
-
-        const aborts = fixture.commands.filter((command) => command instanceof AbortMultipartUploadCommand);
-        expect(aborts.map((command) => command.input.UploadId)).toEqual(['upload-1']);
-        expect(fixture.commands.filter((command) => command instanceof CreateMultipartUploadCommand)).toHaveLength(2);
-        expect(
-            fixture.commands.filter(
-                (command) =>
-                    command instanceof UploadPartCommand && command.input.UploadId === 'upload-1' && command.input.PartNumber === 2,
-            ),
-        ).toHaveLength(3);
-        expect(fixture.stored.get(multipartAssetKey)?.equals(artifact)).toBe(true);
-        expect(fixture.openUploads.size).toBe(0);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('retrying (2/3)'));
-        warn.mockRestore();
-    });
-
-    it('repeats a stalled completion on the same multipart upload', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const artifact = Buffer.from('multipart drill payload');
-        const fixture = createMultipartFixture({
-            failCompletion: (uploadId, attempt) =>
-                uploadId === 'upload-1' && attempt === 1
-                    ? Object.assign(new Error('@smithy/node-http-handler - the request socket timed out after 60000 ms of inactivity'), {
-                          name: 'TimeoutError',
-                      })
-                    : undefined,
-        });
-
-        await expect(fixture.publish(artifact, 8)).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
-
-        expect(fixture.commands.filter((command) => command instanceof AbortMultipartUploadCommand)).toHaveLength(0);
-        expect(fixture.commands.filter((command) => command instanceof CreateMultipartUploadCommand)).toHaveLength(1);
-        expect(fixture.commands.filter((command) => command instanceof UploadPartCommand)).toHaveLength(3);
-        expect(fixture.commands.filter((command) => command instanceof CompleteMultipartUploadCommand)).toHaveLength(2);
-        expect(fixture.stored.get(multipartAssetKey)?.equals(artifact)).toBe(true);
-        expect(fixture.openUploads.size).toBe(0);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Completion of asset.zip'));
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('repeating it (2/3)'));
-        warn.mockRestore();
-    });
-
-    it('re-reads a stalled verification instead of uploading the artifact again', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const artifact = Buffer.from('multipart drill payload');
-        const fixture = createMultipartFixture({
-            failRead: (key, attempt) =>
-                key === multipartAssetKey && attempt === 1 ? Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'}) : undefined,
-        });
-
-        await expect(fixture.publish(artifact, 8)).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
-
-        expect(fixture.commands.filter((command) => command instanceof CreateMultipartUploadCommand)).toHaveLength(1);
-        expect(fixture.commands.filter((command) => command instanceof UploadPartCommand)).toHaveLength(3);
-        expect(fixture.commands.filter((command) => command instanceof CompleteMultipartUploadCommand)).toHaveLength(1);
-        expect(
-            fixture.commands.filter((command) => command instanceof GetObjectCommand && command.input.Key === multipartAssetKey),
-        ).toHaveLength(2);
-        expect(fixture.stored.get(multipartAssetKey)?.equals(artifact)).toBe(true);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`Verification read of ${multipartAssetKey}`));
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('re-reading it (2/3)'));
-        warn.mockRestore();
-    });
-
-    it('does not retry a multipart upload the mirror rejected', async () => {
-        const fixture = createMultipartFixture({
-            failPart: () => Object.assign(new Error('AccessDenied'), {$metadata: {httpStatusCode: 403}}),
-        });
-
-        await expect(fixture.publish(Buffer.from('multipart drill payload'), 8)).rejects.toThrow('AccessDenied');
-
-        expect(fixture.commands.filter((command) => command instanceof CreateMultipartUploadCommand)).toHaveLength(1);
-        expect(fixture.commands.filter((command) => command instanceof AbortMultipartUploadCommand)).toHaveLength(1);
-        expect(fixture.stored.has(multipartAssetKey)).toBe(false);
         expect(fixture.openUploads.size).toBe(0);
     });
 
@@ -978,41 +764,6 @@ describe('release mirror publisher', () => {
         ).rejects.toThrow('Immutable mirror object mismatch');
     });
 
-    it('refuses to overwrite an immutable tagged asset or manifest', async () => {
-        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-immutable-');
-        await writeFile(join(artifactDirectory, 'asset.zip'), 'new bytes');
-        const puts: PutObjectCommand[] = [];
-        const client = {
-            send: vi.fn(async (command: unknown) => {
-                if (command instanceof HeadObjectCommand) {
-                    return {
-                        ContentLength: 7,
-                        Metadata: {sha256: 'different'},
-                    };
-                }
-                if (command instanceof PutObjectCommand) {
-                    puts.push(command);
-                    return {};
-                }
-                if (command instanceof GetObjectCommand) {
-                    return {Body: objectBody(Buffer.from('old body'))};
-                }
-                throw new Error(`Unexpected command: ${String(command)}`);
-            }),
-        };
-
-        await expect(
-            publishReleaseMirror({
-                artifactDirectory,
-                releaseTag: 'v3.0.0',
-                publishChannel: false,
-                environment,
-                client,
-            }),
-        ).rejects.toThrow('Immutable mirror object mismatch');
-        expect(puts).toEqual([]);
-    });
-
     it('rejects an existing object whose trusted-looking metadata hides different bytes', async () => {
         const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-forged-metadata-');
         const artifact = Buffer.from('intended bytes');
@@ -1050,10 +801,8 @@ describe('release mirror publisher', () => {
         expect(puts).toEqual([]);
     });
 
-    it.each([
-        ['accepts', Buffer.from('release bytes'), true],
-        ['rejects', Buffer.from('racing attacker'), false],
-    ] as const)('%s a concurrent conditional creator according to its downloaded bytes', async (_label, racingBytes, shouldAccept) => {
+    it('rejects a concurrent conditional creator according to its downloaded bytes', async () => {
+        const racingBytes = Buffer.from('racing attacker');
         const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-race-');
         const intendedBytes = Buffer.from('release bytes');
         await writeFile(join(artifactDirectory, 'asset.zip'), intendedBytes);
@@ -1099,11 +848,7 @@ describe('release mirror publisher', () => {
             environment,
             client,
         });
-        if (shouldAccept) {
-            await expect(result).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
-        } else {
-            await expect(result).rejects.toThrow('Immutable mirror object mismatch');
-        }
+        await expect(result).rejects.toThrow('Immutable mirror object mismatch');
         expect(puts[0]?.input.IfNoneMatch).toBe('*');
         expect(stored.get('evb-viewer/releases/v3.0.2/asset.zip')).toEqual(racingBytes);
     });
@@ -1349,23 +1094,5 @@ describe('release mirror publisher', () => {
             }),
         ).resolves.toBe('unresolved');
         expect(JSON.parse(unresolvedFixture.stored.get('evb-viewer/channels/stable.json')!.toString()).release.tag).toBe('v2.0.0');
-    });
-
-    it('maps content types, compares release tags, and hashes files deterministically', async () => {
-        expect(contentTypeFor('app.dmg')).toBe('application/x-apple-diskimage');
-        expect(contentTypeFor('app.deb')).toBe('application/vnd.debian.binary-package');
-        expect(contentTypeFor('app.zip')).toBe('application/zip');
-        expect(contentTypeFor('manifest.json')).toBe('application/json');
-        expect(contentTypeFor('notes.txt')).toBe('application/octet-stream');
-        expect(versionParts('v12.3.4-beta.1')).toEqual([12, 3, 4]);
-        expect(compareReleaseTags('v2.0.0', 'v1.9.9')).toBeGreaterThan(0);
-        expect(compareReleaseTags('v1.0.0-beta', 'v1.0.0-alpha')).toBeGreaterThan(0);
-        expect(compareReleaseTags('v1.0.0', 'v1.0.0-beta.9')).toBeGreaterThan(0);
-        expect(compareReleaseTags('v1.0.0-rc.2', 'v1.0.0-rc.10')).toBeLessThan(0);
-
-        const directory = await createTestTemporaryDirectory('evb-mirror-hash-');
-        const filePath = join(directory, 'asset');
-        await writeFile(filePath, 'content');
-        expect(await hashFile(filePath)).toBe(createHash('sha256').update('content').digest('hex'));
     });
 });

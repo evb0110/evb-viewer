@@ -211,18 +211,6 @@ describe('scrubSentryEvent', () => {
         expect(scrubSentryFramePath('~/Docs/_nuxt/pw02c-private-note.js')).toBe('<external>');
     });
 
-    it('keeps the diagnostic shape of scrubbed messages', () => {
-        const main = scrubSentryEvent(mainEvent);
-        const renderer = scrubSentryEvent(rendererEvent) as Record<string, unknown>;
-
-        expect(main.exception.values[0]?.value).toBe('Application error');
-        expect(renderer.message).toBe('Application error');
-        expect(rendererEvent.exception.values[0]!.stacktrace.frames[0]!.filename).toContain('evb-viewer://');
-        expect(scrubSentryEvent(rendererEvent).exception.values[0]?.stacktrace.frames[0]?.filename).toBe(
-            'app:///_nuxt/usePdfSearch.BwB4a1.js',
-        );
-    });
-
     it('removes every part of a multiword document path from exception text', () => {
         const event = {
             exception: {

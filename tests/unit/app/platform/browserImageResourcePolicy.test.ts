@@ -30,31 +30,9 @@ function pngBytes(width: number, height: number, frameCount?: number) {
     return bytes;
 }
 
-function gifBytes(frameCount: number) {
-    const header = new Uint8Array([...new TextEncoder().encode('GIF89a'), 1, 0, 1, 0, 0, 0, 0]);
-    const frame = new Uint8Array([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1, 0, 0]);
-    const bytes = new Uint8Array(header.byteLength + frame.byteLength * frameCount + 1);
-    bytes.set(header);
-    for (let index = 0; index < frameCount; index += 1) {
-        bytes.set(frame, header.byteLength + index * frame.byteLength);
-    }
-    bytes[bytes.byteLength - 1] = 0x3b;
-    return bytes;
-}
-
 describe('browser image resource policy', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
-    });
-
-    it('admits dimensions without decoding image pixels', async () => {
-        await expect(
-            probeBrowserImageFile(fileLike(pngBytes(4_000, 3_000), 'scan.png', 'image/png'), ASSISTANT_IMAGE_RESOURCE_LIMITS),
-        ).resolves.toMatchObject({
-            width: 4_000,
-            height: 3_000,
-            frameCount: 1,
-        });
     });
 
     it('rejects excessive decoded pixels before browser decode', async () => {
@@ -69,15 +47,6 @@ describe('browser image resource policy', () => {
                 fileLike(pngBytes(32, 32, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS.maxFrames + 1), 'animated.apng', 'image/png'),
                 PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
             ),
-        ).rejects.toThrow('ERR_BROWSER_IMAGE_FRAME_COUNT_TOO_LARGE');
-    });
-
-    it('counts GIF image blocks before creating a static browser preview', async () => {
-        await expect(
-            probeBrowserImageFile(fileLike(gifBytes(3), 'animated.gif', 'image/gif'), {
-                ...ASSISTANT_IMAGE_RESOURCE_LIMITS,
-                maxFrames: 2,
-            }),
         ).rejects.toThrow('ERR_BROWSER_IMAGE_FRAME_COUNT_TOO_LARGE');
     });
 

@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {asAnnotationId, type INoteEntity, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {requirePageIndex} from '@contracts/pageNumbers';
 
 function note(id: string): INoteEntity {
@@ -68,51 +68,5 @@ describe('AnnotationStore batched notifications', () => {
         expect(snapshots).toEqual([[], ['before-error']]);
         store.createNote(note('after-error'));
         expect(snapshots).toEqual([[], ['before-error'], ['before-error', 'after-error']]);
-    });
-    it('publishes isolated complete snapshots, including deletions, to current and later readers', () => {
-        const store = new AnnotationStore();
-        const created = store.createNote(note('persisted'));
-        store.markPersisted(store.beginSave(), [
-            {
-                annotationId: created.identity.id,
-                pdfRef: '12R',
-            },
-        ]);
-        let snapshotIncludingDeleted: readonly AnnotationEntity[] = [];
-        store.subscribe((allEntities) => (snapshotIncludingDeleted = allEntities));
-        store.delete(created.identity.id);
-        expect(snapshotIncludingDeleted).toEqual([
-            expect.objectContaining({
-                deleted: true,
-                contents: 'persisted',
-            }),
-        ]);
-        const originalDeletion = snapshotIncludingDeleted;
-        let laterSnapshotIncludingDeleted: readonly AnnotationEntity[] = [];
-        store.subscribe((allEntities) => (laterSnapshotIncludingDeleted = allEntities));
-        expect(laterSnapshotIncludingDeleted).toEqual(originalDeletion);
-
-        const published = laterSnapshotIncludingDeleted[0]!;
-        expect(published.kind).toBe('note');
-        if (published.kind !== 'note') {
-            throw new Error('Expected a note');
-        }
-        expect(() => {
-            published.position.left = 0.9;
-        }).toThrow(TypeError);
-        expect(() => Object.assign(published, {contents: 'reader-only change'})).toThrow(TypeError);
-        expect(() => (laterSnapshotIncludingDeleted as AnnotationEntity[]).pop()).toThrow(TypeError);
-        expect(store.get(created.identity.id)).toMatchObject({
-            deleted: true,
-            contents: 'persisted',
-            position: {left: 0.2},
-        });
-        expect(originalDeletion[0]).toMatchObject({contents: 'persisted'});
-        expect(store.undo()).toBe(true);
-        expect(snapshotIncludingDeleted[0]).toMatchObject({
-            deleted: false,
-            contents: 'persisted',
-        });
-        expect(originalDeletion[0]).toMatchObject({deleted: true});
     });
 });

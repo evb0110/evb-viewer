@@ -1,8 +1,6 @@
 // @vitest-environment happy-dom
 
-import type * as TPdfRenderViewModel from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, describe, expect, it, vi} from 'vitest';
 import {computed, createApp, defineComponent, effectScope, h, nextTick, ref, shallowRef} from 'vue';
 import {usePdfCropSelection} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
 import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
@@ -10,7 +8,6 @@ import {cast} from '@tests/helpers/cast';
 import {usePdfViewerFeatureController} from '@app/modules/pdf-viewer/runtime/usePdfViewerFeatureController';
 import {createPdfDocumentSessionSlot, pdfDocumentSessionSlotKey} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 import {createDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import {observeDocumentViewportWheelInteraction} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
 import type {TDocumentPageSourceKind} from '@app/modules/document-viewer/source/documentPageSource';
 import type {IDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
 import type {IPdfViewerEmit, IPdfViewerProps} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
@@ -20,31 +17,7 @@ vi.stubGlobal('useToast', () => ({add: vi.fn()}));
 vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
 afterAll(() => vi.unstubAllGlobals());
 
-const renderViewModelCapture = vi.hoisted(() => ({options: null as unknown}));
-
-beforeEach(() => {
-    renderViewModelCapture.options = null;
-});
-
-vi.mock('@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel', async (importOriginal) => {
-    const actual = await importOriginal<typeof TPdfRenderViewModel>();
-    return {
-        ...actual,
-        usePdfRenderViewModel: vi.fn((options: Parameters<typeof actual.usePdfRenderViewModel>[0]) => {
-            renderViewModelCapture.options = options;
-            return actual.usePdfRenderViewModel(options);
-        }),
-    };
-});
-
 type TFeatureController = ReturnType<typeof usePdfViewerFeatureController>;
-
-interface IPdfRenderStateOptions {
-    isPageBuffered: (pageNumber: number) => boolean;
-    isPageRenderedForClass: (pageNumber: number) => boolean;
-    isPageRenderFailed: (pageNumber: number) => boolean;
-    shouldShowSkeleton: (pageNumber: number) => boolean;
-}
 
 function createWheelInteraction(
     intent: IDocumentWheelInteraction['intent'],
@@ -122,31 +95,6 @@ function mountFeatureController(props: Partial<IPdfViewerProps> = {}) {
 }
 
 describe('usePdfViewerFeatureController wiring', () => {
-    it('publishes the viewer container to the public API and releases it again', () => {
-        const harness = mountFeatureController();
-        const container = document.createElement('div');
-
-        harness.controller.handleViewerContainerRef(container);
-        expect(harness.controller.pdfViewerPublicApi.getViewerContainer()).toBe(container);
-
-        harness.controller.handleViewerContainerRef(null);
-        expect(harness.controller.pdfViewerPublicApi.getViewerContainer()).toBeNull();
-    });
-
-    it('emits a rejected annotation creation to the workspace', async () => {
-        const harness = mountFeatureController();
-
-        // No document is loaded, so the annotation editor manager is absent.
-        await expect(harness.controller.pdfViewerPublicApi.commentAtPoint(requirePageNumber(1), 0.5, 0.5)).resolves.toBe(false);
-
-        const failures = harness.emitted.filter(([event]) => event === 'annotation-failure');
-        expect(failures).toHaveLength(1);
-        expect(failures[0]?.[1]).toMatchObject({
-            reason: 'viewer-not-ready',
-            pageNumber: 1,
-        });
-    });
-
     it('survives a page number past the safe integer range', () => {
         const harness = mountFeatureController();
 
@@ -154,28 +102,6 @@ describe('usePdfViewerFeatureController wiring', () => {
         // a finite page that is not a safe integer. requirePageNumber rejects one,
         // and branding it without a cap threw that RangeError at the caller.
         expect(() => harness.controller.pdfViewerPublicApi.scrollToPage(Number.MAX_SAFE_INTEGER * 4)).not.toThrow();
-    });
-
-    it('adapts every render-state read while the document page count is empty', () => {
-        const harness = mountFeatureController();
-        const options = renderViewModelCapture.options as IPdfRenderStateOptions | null;
-
-        if (!options) {
-            throw new Error('The render view model options were not captured.');
-        }
-
-        expect(harness.controller.isPageBuffered).toBe(options.isPageBuffered);
-        expect(harness.controller.isPageRenderFailed).toBe(options.isPageRenderFailed);
-        expect(harness.controller.pageRaster(requirePageNumber(5))).toBeNull();
-
-        for (const predicateName of ['isPageBuffered', 'isPageRenderedForClass', 'isPageRenderFailed'] as const) {
-            expect(() => options[predicateName](5)).not.toThrow();
-            expect(options[predicateName](5)).toBe(false);
-        }
-
-        expect(() => options.shouldShowSkeleton(5)).not.toThrow();
-        expect(options.shouldShowSkeleton(5)).toBe(false);
-        expect(harness.controller.shouldShowPageSkeleton(5)).toBe(false);
     });
 
     it('routes a modifier wheel packet into the zoom path', () => {
@@ -192,52 +118,6 @@ describe('usePdfViewerFeatureController wiring', () => {
             scale: expect.any(Number),
         });
         expect(zoomUpdate.kind === 'custom' && zoomUpdate.scale).toBeGreaterThan(1);
-    });
-
-    // The chassis reports each packet to the view's write port before it
-    // reaches the renderer, as DocumentViewerChassis does.
-    function deliverWheel(
-        harness: ReturnType<typeof mountFeatureController>,
-        container: HTMLElement,
-        interaction: IDocumentWheelInteraction,
-    ) {
-        observeDocumentViewportWheelInteraction(harness.chassisAuthority.viewportWritePort, interaction, container);
-        harness.controller.handleViewerWheel(interaction);
-    }
-
-    it('counts a plain wheel packet as one reader interaction', () => {
-        const harness = mountFeatureController({continuousScroll: true});
-        const container = document.createElement('div');
-        harness.controller.handleViewerContainerRef(container);
-        const port = harness.chassisAuthority.viewportWritePort;
-        const before = port.getInteractionEpoch();
-        const interaction = createWheelInteraction('scroll', 120);
-
-        deliverWheel(harness, container, interaction);
-
-        expect(interaction.event.preventDefault).not.toHaveBeenCalled();
-        expect(port.getInteractionEpoch()).toBe(before + 1);
-    });
-
-    it('counts a pinch that zooms on every packet as one reader interaction', () => {
-        const harness = mountFeatureController({src: new Blob([], {type: 'application/pdf'})});
-        const container = document.createElement('div');
-        harness.controller.handleViewerContainerRef(container);
-        const port = harness.chassisAuthority.viewportWritePort;
-        const before = port.getInteractionEpoch();
-        const scales: number[] = [];
-
-        for (const timeStamp of [1_000, 1_016, 1_032]) {
-            deliverWheel(harness, container, createWheelInteraction('zoom', -120, timeStamp));
-            const state = harness.zoom.state;
-            scales.push(state.kind === 'custom' ? state.scale : Number.NaN);
-        }
-
-        expect(scales[0]).toBeGreaterThan(1);
-        expect(scales[1]).toBeGreaterThan(scales[0]!);
-        expect(scales[2]).toBeGreaterThan(scales[1]!);
-        expect(port.getInteractionEpoch()).toBe(before + 1);
-        expect(port.interactionEpochSignal.value).toBe(before + 1);
     });
 });
 

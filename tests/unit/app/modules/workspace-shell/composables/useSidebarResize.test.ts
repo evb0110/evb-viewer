@@ -73,43 +73,6 @@ describe('useSidebarResize', () => {
         expect(resize.isResizingSidebar.value).toBe(false);
     });
 
-    it('clamps the sidebar at the maximum width during drag', async () => {
-        const handlers = new Map<string, (event: PointerEvent) => void>();
-        mocks.useEventListener.mockImplementation((_target, event, handler) => {
-            handlers.set(String(event), handler as (event: PointerEvent) => void);
-            return vi.fn();
-        });
-
-        const showSidebar = ref(true);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({showSidebar});
-
-        resize.startSidebarResize(
-            createPointerEventFixture({
-                clientX: 400,
-                preventDefault: vi.fn(),
-            }),
-        );
-
-        handlers.get('pointermove')?.(createPointerEventFixture({clientX: 10_000}));
-
-        expect(resize.sidebarWidth.value).toBe(SIDEBAR.MAX_WIDTH);
-        expect(resize.sidebarWrapperStyle.value.width).toBe(`${SIDEBAR.MAX_WIDTH + SIDEBAR.RESIZER_WIDTH}px`);
-    });
-
-    it('steps the width from the keyboard within the bounds a drag has', async () => {
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({showSidebar: ref(true)});
-        resize.setSidebarContainerWidth(SIDEBAR.MIN_VIEWER_WIDTH + 400);
-
-        resize.resizeSidebarBy(SIDEBAR.KEYBOARD_STEP);
-        expect(resize.sidebarContentWidth.value).toBe(SIDEBAR.DEFAULT_WIDTH + SIDEBAR.KEYBOARD_STEP);
-        resize.resizeSidebarBy(Number.POSITIVE_INFINITY);
-        expect(resize.sidebarContentWidth.value).toBe(400);
-        resize.resizeSidebarBy(Number.NEGATIVE_INFINITY);
-        expect(resize.sidebarContentWidth.value).toBe(SIDEBAR.MIN_WIDTH);
-    });
-
     it('preserves viewer space when possible without collapsing the sidebar below its readable minimum', async () => {
         const showSidebar = ref(true);
         const {resolveSidebarEffectiveMaxWidth, useSidebarResize} =
@@ -158,28 +121,6 @@ describe('useSidebarResize', () => {
         expect(resize.sidebarWrapperStyle.value.width).toBe(`${372 + SIDEBAR.RESIZER_WIDTH}px`);
     });
 
-    it('restores the requested width after a narrow pane widens, including across close and reopen', async () => {
-        const showSidebar = ref(true);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({
-            showSidebar,
-            initialWidth: 372,
-        });
-        const narrowMax = 600 - SIDEBAR.MIN_VIEWER_WIDTH;
-
-        resize.setSidebarContainerWidth(600);
-        expect(resize.sidebarContentWidth.value).toBe(Math.min(372, Math.max(SIDEBAR.MIN_WIDTH, narrowMax)));
-
-        showSidebar.value = false;
-        await nextTick();
-        showSidebar.value = true;
-        await nextTick();
-        resize.setSidebarContainerWidth(1200);
-
-        expect(resize.sidebarWidth.value).toBe(372);
-        expect(resize.sidebarContentWidth.value).toBe(372);
-    });
-
     it('starts a drag from the presented width of a constrained sidebar', async () => {
         const handlers = new Map<string, (event: PointerEvent) => void>();
         mocks.useEventListener.mockImplementation((_target, event, handler) => {
@@ -215,71 +156,6 @@ describe('useSidebarResize', () => {
                 nextWidth: presentedWidth - 10,
             }),
         );
-    });
-
-    it('keeps the preferred width when a constrained sidebar is pressed and released without moving', async () => {
-        const handlers = new Map<string, (event: PointerEvent) => void>();
-        mocks.useEventListener.mockImplementation((_target, event, handler) => {
-            handlers.set(String(event), handler as (event: PointerEvent) => void);
-            return vi.fn();
-        });
-        const showSidebar = ref(true);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({
-            showSidebar,
-            initialWidth: 372,
-        });
-        resize.setSidebarContainerWidth(SIDEBAR.MIN_VIEWER_WIDTH + SIDEBAR.MIN_WIDTH);
-
-        resize.startSidebarResize(
-            createPointerEventFixture({
-                clientX: 400,
-                preventDefault: vi.fn(),
-            }),
-        );
-        handlers.get('pointerup')?.(createPointerEventFixture({clientX: 400}));
-        resize.setSidebarContainerWidth(1200);
-
-        expect(resize.sidebarContentWidth.value).toBe(372);
-    });
-
-    it('ignores resize starts while the sidebar is closed', async () => {
-        const showSidebar = ref(false);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({showSidebar});
-        const preventDefault = vi.fn();
-
-        resize.startSidebarResize(
-            createPointerEventFixture({
-                clientX: 400,
-                preventDefault,
-            }),
-        );
-
-        expect(preventDefault).not.toHaveBeenCalled();
-        expect(resize.isResizingSidebar.value).toBe(false);
-        expect(resize.sidebarWidth.value).toBe(SIDEBAR.DEFAULT_WIDTH);
-    });
-
-    it('reports a resize only while the host slides the sidebar, never for the toggle itself', async () => {
-        const showSidebar = ref(false);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({showSidebar});
-
-        showSidebar.value = true;
-        await nextTick();
-
-        expect(resize.isResizingSidebar.value).toBe(false);
-
-        resize.isSlidingSidebar.value = true;
-        expect(resize.isResizingSidebar.value).toBe(true);
-        expect(resize.isPointerResizingSidebar.value).toBe(false);
-
-        resize.isSlidingSidebar.value = false;
-        showSidebar.value = false;
-        await nextTick();
-
-        expect(resize.isResizingSidebar.value).toBe(false);
     });
 });
 

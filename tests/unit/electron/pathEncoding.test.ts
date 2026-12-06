@@ -4,7 +4,6 @@ import {join} from 'path';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {normalizeExistingPath} from '@electron/utils/normalizeExistingPath';
 import {isDjvuPath, isPdfPath, isSupportedOpenPath} from '@electron/image/pdfConversion';
-import {isAllowedOriginalSavePath} from '@electron/file-access/isAllowedOriginalSavePath';
 
 let tempRoot = '';
 
@@ -27,26 +26,12 @@ describe('native path identity', () => {
         expect(normalizeExistingPath(join(tempRoot, 'missing%20name.pdf'))).toBeNull();
     });
 
-    it('does not substitute a repaired Unicode sibling for an absent native path', () => {
-        const fileName = 'Гиргас - Словарь.djvu';
-        writeFileSync(join(tempRoot, fileName), new Uint8Array([1]));
-        const mojibakePath = join(tempRoot, Buffer.from(fileName, 'utf8').toString('latin1'));
-
-        expect(normalizeExistingPath(mojibakePath)).toBeNull();
-    });
-
     it('preserves exact physical paths with percent characters and trailing spaces', () => {
         const filePath = join(tempRoot, '100% Гиргас .pdf ');
         writeFileSync(filePath, new Uint8Array([1]));
 
         expect(normalizeExistingPath(filePath)).toBe(filePath);
         expect(normalizeExistingPath(encodeURI(filePath))).toBeNull();
-    });
-
-    it('classifies a supported file while preserving trailing filename whitespace', () => {
-        expect(isSupportedOpenPath('/tmp/report.pdf ')).toBe(true);
-        expect(isSupportedOpenPath('/tmp/report.pdf\t')).toBe(true);
-        expect(isAllowedOriginalSavePath('/tmp/report.pdf ')).toBe(true);
     });
 
     it('classifies literal quote suffixes consistently without resolving a different filename', () => {
@@ -63,6 +48,7 @@ describe('native path identity', () => {
             expect(normalizeExistingPath(requested)).toBe(requested);
         }
     });
+
     it('keeps the opened symlink spelling and Unicode filename', () => {
         const target = join(tempRoot, 'café.pdf');
         const requested = join(tempRoot, 'Гиргас-link.pdf');

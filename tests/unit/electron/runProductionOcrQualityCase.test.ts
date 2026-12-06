@@ -64,17 +64,8 @@ describe('runProductionOcrQualityCase', () => {
         expect(layer?.blocks[0]?.lines[0]?.words.map((word) => word.text)).toEqual(['Quality', 'page']);
     });
 
-    it('hands production OCR a PNG corpus page as the same pixels in PNM', async () => {
-        const pixels = new Uint8Array(WIDTH * HEIGHT * 3).fill(255);
-        pixels.set([10, 20, 30]);
-        inputPath = join(root, 'page.png');
-        await writeFile(inputPath, encodePng({width: WIDTH, height: HEIGHT, data: pixels, channels: 3, depth: 8}));
-        const images: Uint8Array[] = [];
-        const result = await run(tesseractHocrLine(WIDTH, HEIGHT, ['Quality']), (request) => images.push(request.image));
-        expect(result).toMatchObject({text: 'Quality', imageWidth: WIDTH, imageHeight: HEIGHT});
-        const header = Buffer.from(`P6\n${WIDTH} ${HEIGHT}\n255\n`);
-        expect(images.length).toBeGreaterThan(0);
-        expect(Buffer.from(images[0]!)).toEqual(Buffer.concat([header, pixels]));
+    it('fails a page recognition could not read', async () => {
+        await expect(run(new Error('engine crashed'))).rejects.toThrow('engine crashed');
     });
 
     it('expands a grayscale PNG corpus page to RGB PPM so Scan Cleanup preprocessing accepts it', async () => {
@@ -90,9 +81,5 @@ describe('runProductionOcrQualityCase', () => {
         expectedRgb.set([42, 42, 42]);
         expect(images.length).toBeGreaterThan(0);
         expect(Buffer.from(images[0]!)).toEqual(Buffer.concat([header, expectedRgb]));
-    });
-
-    it('fails a page recognition could not read', async () => {
-        await expect(run(new Error('engine crashed'))).rejects.toThrow('engine crashed');
     });
 });

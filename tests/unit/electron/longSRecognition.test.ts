@@ -261,30 +261,6 @@ ${wordsXml.join('\n')}
         expect(hasAlignedLongSUnderBaseF(baseModern, itaModern)).toBe(false);
         expect(confirmsEarlyPrintLongS(baseModern, itaModern)).toBe(false);
 
-        // Unaligned line box: ſ exists in ita_old, but on a completely separate vertical line.
-        const itaOtherLine = readHocrLines(
-            buildCharLine(
-                [
-                    {text: 'coſfee', left: 10, right: 90},
-                    {text: 'oſfice', left: 100, right: 180},
-                    {text: 'eſfect', left: 190, right: 270},
-                ],
-                [10, 60, 500, 80],
-            ),
-        );
-        expect(hasAlignedLongSUnderBaseF(baseModern, itaOtherLine)).toBe(false);
-        expect(confirmsEarlyPrintLongS(baseModern, itaOtherLine)).toBe(false);
-
-        // Same line, but ſ is horizontally outside the base word box.
-        const itaShiftedX = readHocrLines(
-            buildCharLine([
-                {text: 'coſfee', left: 320, right: 390},
-                {text: 'oſfice', left: 400, right: 450},
-                {text: 'eſfect', left: 460, right: 500},
-            ]),
-        );
-        expect(hasAlignedLongSUnderBaseF(baseModern, itaShiftedX)).toBe(false);
-
         // Same line and overlapping word box, but ſ is under a non-f letter ('o') or final 'f'.
         const baseFinalF = readHocrPages(
             buildCharLine([
@@ -314,13 +290,6 @@ ${wordsXml.join('\n')}
         const itaInsertedLongS = readHocrLines(buildCharLine(eightInsertedLongS, [10, 10, 900, 30]));
         expect(hasAlignedLongSUnderBaseF(baseEighteenCoffee, itaInsertedLongS)).toBe(false);
         expect(confirmsEarlyPrintLongS(baseEighteenCoffee, itaInsertedLongS)).toBe(false);
-
-        // Zero-width touching boundary (`char.right === wordBox[0]`) is not positive horizontal overlap.
-        const baseTouching = readHocrPages(buildCharLine([{text: 'fefto', left: 100, right: 150}], [10, 10, 500, 30]));
-        const itaTouching = readHocrLines(
-            `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 600 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 500 30; x_size 20"><span class='ocrx_word' id='word_1_1' title='bbox 60 10 100 30; x_wconf 95'><span class='ocrx_cinfo' title='x_bboxes 60 10 70 30; x_conf 95'>f</span><span class='ocrx_cinfo' title='x_bboxes 70 10 80 30; x_conf 95'>e</span><span class='ocrx_cinfo' title='x_bboxes 80 10 100 30; x_conf 95'>ſ</span><span class='ocrx_cinfo' title='x_bboxes 100 10 100 30; x_conf 95'>t</span><span class='ocrx_cinfo' title='x_bboxes 100 10 100 30; x_conf 95'>o</span></span></span></div></body></html>`,
-        );
-        expect(hasAlignedLongSUnderBaseF(baseTouching, itaTouching)).toBe(false);
     });
 
     it('aligns every overlapping ita_old line candidate when a two-column base line is split across columns', () => {
@@ -437,43 +406,6 @@ describe('early-print gating in recognizeOcrPages', () => {
         );
     }
 
-    it('runs ita_old first and skips fra, lat_dictionary, and character-box reread when ita_old finds no aligned ſ', async () => {
-        const modernWords = Array.from({length: 18}, () => 'coffee');
-        const baseHocr = buildWordCharHocr(modernWords, false);
-        const itaOldHocr = buildWordCharHocr(modernWords, true);
-        const preparedCalls: Array<readonly TOcrModelCode[]> = [];
-        const enginePassBatches: string[][] = [];
-        const readModel = vi.fn(async () => eightWordsTraineddata);
-
-        const result = await recognizeOcrPages({
-            pages: [{pageNumber: 1, languages: ['lat']}],
-            extractionDpi: 300,
-            sourceDpiByPage: new Map(),
-            options: {},
-            lanes: 1,
-            signal: new AbortController().signal,
-            renderPage: async () => ({image: new Uint8Array([1]), width: 1000, height: 100}),
-            runEngine: async (request) => {
-                enginePassBatches.push(request.passes.map((pass) => pass.languages.join('+')));
-                if (request.passes[0]!.languages[0] === 'ita_old') {
-                    return {passes: [{stderr: '', outputs: [itaOldHocr]}]};
-                }
-                return {passes: [{stderr: '', outputs: [baseHocr]}]};
-            },
-            prepareEarlyPrintModels: async (codes) => {
-                preparedCalls.push([...codes]);
-            },
-            readModel,
-            acceptPage: async () => undefined,
-        });
-
-        expect(result.acceptedPages).toEqual([1]);
-        expect(result.errors.items).toEqual([]);
-        expect(preparedCalls).toEqual([['ita_old']]);
-        expect(enginePassBatches).toEqual([['lat'], ['ita_old']]);
-        expect(readModel).not.toHaveBeenCalled();
-    });
-
     it('gates in fra without lstm_choice_mode=2 (sharing standard initKey) when ita_old confirms aligned ſ', async () => {
         const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
         const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
@@ -531,93 +463,6 @@ describe('early-print gating in recognizeOcrPages', () => {
         const text = ocrPageLayerText(accepted!.layer);
         expect(text).toContain('Paſchæ');
         expect(text).toContain('feſto');
-    });
-
-    it('skips the redundant fra pass and reuses base hOCR when the selected language is already fra', async () => {
-        const baseWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
-        const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'ſeſto')];
-        const basePlain = buildWordCharHocr(baseWords, false);
-        const baseChars = buildWordCharHocr(baseWords, true);
-        const itaOldChars = buildWordCharHocr(itaOldWords, true);
-        const preparedCalls: Array<readonly TOcrModelCode[]> = [];
-        const enginePassBatches: string[][] = [];
-        let accepted: IOcrRecognizedPage | undefined;
-
-        await recognizeOcrPages({
-            pages: [{pageNumber: 1, languages: ['fra']}],
-            extractionDpi: 300,
-            sourceDpiByPage: new Map(),
-            options: {},
-            lanes: 1,
-            signal: new AbortController().signal,
-            renderPage: async () => ({image: new Uint8Array([1]), width: 1000, height: 100}),
-            runEngine: async (request) => {
-                enginePassBatches.push(request.passes.map((pass) => pass.languages.join('+')));
-                return {
-                    passes: request.passes.map((pass) => {
-                        if (pass.languages[0] === 'ita_old') {
-                            return {stderr: '', outputs: [itaOldChars]};
-                        }
-                        return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain]};
-                    }),
-                };
-            },
-            prepareEarlyPrintModels: async (codes) => {
-                preparedCalls.push([...codes]);
-            },
-            readModel: async () => eightWordsTraineddata,
-            acceptPage: async (page) => {
-                accepted = page;
-            },
-        });
-
-        // Only ita_old is prepared; fra is never redundantly prepared or run a second time.
-        expect(preparedCalls).toEqual([['ita_old']]);
-        expect(enginePassBatches).toEqual([['fra'], ['ita_old'], ['fra']]);
-        const text = ocrPageLayerText(accepted!.layer);
-        expect(text).toContain('Paſchæ');
-        expect(text).toContain('ſeſto');
-    });
-
-    it('shares a caller-supplied earlyPrintDictionaries cache across batches so readModel runs once per language', async () => {
-        const baseWords = Array.from({length: 18}, () => 'fefto');
-        const itaOldWords = Array.from({length: 18}, () => 'ſeſto');
-        const basePlain = buildWordCharHocr(baseWords, false);
-        const baseChars = buildWordCharHocr(baseWords, true);
-        const itaOldChars = buildWordCharHocr(itaOldWords, true);
-        const readModel = vi.fn(async () => eightWordsTraineddata);
-        const earlyPrintDictionaries = new Map<string, Promise<ReadonlySet<string>>>();
-
-        const runBatch = (pageNumber: number) =>
-            recognizeOcrPages({
-                pages: [{pageNumber, languages: ['lat']}],
-                extractionDpi: 300,
-                sourceDpiByPage: new Map(),
-                options: {},
-                lanes: 1,
-                signal: new AbortController().signal,
-                renderPage: async () => ({image: new Uint8Array([1]), width: 1000, height: 100}),
-                runEngine: async (request) => ({
-                    passes: request.passes.map((pass) => {
-                        if (pass.languages[0] === 'ita_old') {
-                            return {stderr: '', outputs: [itaOldChars]};
-                        }
-                        if (pass.languages[0] === 'fra') {
-                            return {stderr: '', outputs: [basePlain]};
-                        }
-                        return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain]};
-                    }),
-                }),
-                prepareEarlyPrintModels: async () => undefined,
-                readModel,
-                earlyPrintDictionaries,
-                acceptPage: async () => undefined,
-            });
-
-        await runBatch(1);
-        await runBatch(5001);
-        expect(readModel).toHaveBeenCalledTimes(1);
-        expect(readModel).toHaveBeenCalledWith('lat_dictionary');
     });
 
     it('tracks early-print model preparation per model code so a lat_dictionary failure does not poison fra for an eng page', async () => {

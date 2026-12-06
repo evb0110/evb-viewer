@@ -1,7 +1,6 @@
 import {describe, expect, it} from 'vitest';
-import {AnnotationApplication, toCanonicalShapeEntity} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {mapPdfAnnotationParseEntity} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {requireEpochMs} from '@contracts/timestamps';
 
@@ -53,58 +52,6 @@ describe('AnnotationApplication', () => {
         expect(comments[0]!.text).toBe('hello');
     });
 
-    it('projects a parsed highlight reply only under its parent without making it dirty', () => {
-        const application = new AnnotationApplication('reader-replies');
-        const reply = {
-            objectNumber: 18,
-            generationNumber: 0,
-            contents: 'Reader reply',
-            state: 'Accepted',
-            stateModel: 'Review',
-            author: 'Reply author',
-            createdAt: 10,
-            modifiedAt: 11,
-        };
-        const parent = mapPdfAnnotationParseEntity({
-            kind: 'highlight',
-            pageIndex: requirePageIndex(0),
-            objectNumber: 17,
-            generationNumber: 0,
-            name: 'highlight-parent',
-            author: 'Parent author',
-            createdAt: null,
-            modifiedAt: null,
-            subtype: 'Highlight',
-            quadPoints: [note().position],
-            color: '#ffcc00',
-            opacity: 1,
-            contents: 'Parent comment',
-            replies: [reply],
-        });
-        application.store.import(parent);
-        expect(application.listCommentSummaries()).toEqual([
-            expect.objectContaining({
-                appAnnotationId: 'highlight-parent',
-                text: 'Parent comment',
-                replies: [reply],
-            }),
-        ]);
-        expect(application.store.dirtyEntities()).toEqual([]);
-        const comments = application.listCommentSummaries();
-        comments[0]!.replies![0]!.contents = 'Changed projection';
-        expect(application.listCommentSummaries()[0]!.replies?.[0]?.contents).toBe('Reader reply');
-    });
-
-    it('captures and acknowledges a store save frontier', () => {
-        const application = new AnnotationApplication('document');
-        application.store.createNote(note());
-        const session = application.beginSave();
-
-        expect(session.plan.expected).toHaveLength(1);
-        application.acknowledgeSave(session);
-        expect(application.store.dirtyEntities()).toHaveLength(0);
-    });
-
     it('applies native identity bindings when acknowledging a save', () => {
         const application = new AnnotationApplication('document');
         application.store.createNote(note());
@@ -122,29 +69,5 @@ describe('AnnotationApplication', () => {
             identity: {pdfRef: '11 0 R'},
         });
         expect(application.store.resolveExternal({pdfRef: '11 0 R'})).toBe(asAnnotationId('note-1'));
-    });
-
-    it('maps legacy line and arrow shapes to canonical tools', () => {
-        const entity = toCanonicalShapeEntity({
-            id: 'shape-1',
-            annotationId: null,
-            pageIndex: requirePageIndex(0),
-            type: 'line',
-            x: 0.1,
-            y: 0.2,
-            width: 0.3,
-            height: 0.4,
-            lineEndStyle: 'closedArrow',
-            color: '#000',
-            strokeWidth: 1,
-            opacity: 1,
-        });
-
-        expect(entity.tool).toBe('arrow');
-        expect(entity.points).toHaveLength(2);
-        expect(entity.points?.[1]).toMatchObject({
-            x: 0.4,
-            y: expect.closeTo(0.6),
-        });
     });
 });

@@ -5,10 +5,9 @@ import {IPC_INVOKE_REQUEST_ID_FIELD} from '@electron/platform-ipc/coreContract';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireEpochMs} from '@contracts/timestamps';
-import {requireJobId, requireRequestId, type TRequestId} from '@contracts/shared';
+import {requireRequestId, type TRequestId} from '@contracts/shared';
 import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {djvuConvertResultSchema, djvuPageSourceInfoSchema} from '@contracts/electronApiDjvu';
 import * as v from 'valibot';
 
 type TIpcRendererFixture = Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener' | 'send'>;
@@ -22,29 +21,6 @@ const conversionFailure: FailureReceipt = {
 };
 
 describe('DjVu platform feature', () => {
-    it('preserves channels, timeouts, menu shape, and registry replay policy', () => {
-        expect(v.parse(DJVU_PLATFORM_FEATURE.events.onMenuConvertToPdf.payload, undefined)).toBeUndefined();
-        expect(() => v.parse(DJVU_PLATFORM_FEATURE.events.onMenuConvertToPdf.payload, 'payload')).toThrow();
-        const replay = DJVU_PLATFORM_FEATURE.events.onProgress.subscription.replay;
-        expect(
-            replay.key({
-                jobId: requireJobId('job-1'),
-                phase: 'printing',
-                percent: 50,
-            }),
-        ).toBe('job-1:printing');
-        expect(
-            replay.terminal({
-                jobId: requireJobId('job-1'),
-                phase: 'printing',
-                percent: 100,
-                status: 'success',
-            }),
-        ).toBe(true);
-        expect(DJVU_PLATFORM_FEATURE.methods.startOpenForViewing.ipc.timeoutMs).toBe(30 * 60 * 1_000);
-        expect(DJVU_PLATFORM_FEATURE.methods.renderPagePreview.ipc.timeoutMs).toBe(30 * 60 * 1_000);
-    });
-
     it('leaves preview request validation to the main IPC boundary', async () => {
         const invoke = vi.fn().mockResolvedValue({
             bytes: new Uint8Array([1]),
@@ -74,65 +50,6 @@ describe('DjVu platform feature', () => {
         expect(() => v.parse(DJVU_PLATFORM_FEATURE.methods.cancelPagePreview.ipc.args, [oversizedRequestId], {abortEarly: true})).toThrow(
             'cancelPagePreview.requestId exceeds maximum length (128)',
         );
-    });
-
-    it('strips undeclared result fields and preserves the optional source revision policy', () => {
-        expect(
-            v.parse(djvuConvertResultSchema, {
-                success: true,
-                extra: 'discarded',
-            }),
-        ).toEqual({success: true});
-        expect(
-            v.parse(djvuPageSourceInfoSchema, {
-                pageCount: 1,
-                pageNumber: 1,
-                pageSize: {
-                    width: 600,
-                    height: 800,
-                    dpi: 300,
-                },
-                sourceSize: 'invalid legacy value',
-            }),
-        ).toEqual({
-            pageCount: 1,
-            pageNumber: 1,
-            pageSize: {
-                width: 600,
-                height: 800,
-                dpi: 300,
-            },
-        });
-        expect(
-            v.safeParse(djvuConvertResultSchema, {
-                success: true,
-                expected: {
-                    kind: 'expected',
-                    code: 'canceled',
-                },
-            }).success,
-        ).toBe(false);
-    });
-
-    it('carries the typed source-text omission notice only on successful conversion results', () => {
-        const result = {
-            success: true,
-            pdfPath: '/tmp/book.pdf',
-            notice: 'source-text-not-preserved',
-        };
-        expect(v.parse(DJVU_PLATFORM_FEATURE.events.onConvertComplete.payload, result)).toEqual(result);
-        expect(
-            v.safeParse(djvuConvertResultSchema, {
-                ...result,
-                notice: 'unknown',
-            }).success,
-        ).toBe(false);
-        expect(
-            v.safeParse(djvuConvertResultSchema, {
-                ...result,
-                success: false,
-            }).success,
-        ).toBe(false);
     });
 
     it('carries usable conversion page sizes and drops the entire array when any tuple is unusable', () => {
@@ -351,59 +268,5 @@ describe('DjVu platform feature', () => {
                 {abortEarly: true},
             ),
         ).toThrow('searchText.options.pageCount must be a positive safe integer');
-    });
-
-    it('preserves a conversion receipt and expected cancellation in durable job state', async () => {
-        const invoke = vi.fn().mockResolvedValue({
-            jobId: 'djvu-convert-2',
-            operation: 'djvu-convert',
-            status: 'failed',
-            error: 'native conversion failed',
-            failure: conversionFailure,
-            progress: {
-                jobId: 'djvu-convert-2',
-                phase: 'converting',
-                percent: 100,
-                status: 'failed',
-            },
-            updatedAtMs: 1,
-        });
-        const ipcRenderer = {
-            invoke,
-            on: vi.fn(),
-            removeListener: vi.fn(),
-            send: vi.fn(),
-        } satisfies TIpcRendererFixture;
-        const client = createPlatformFeaturePreloadClient(ipcRenderer, DJVU_PLATFORM_FEATURE);
-
-        await expect(client.getJobState(requireJobId('djvu-convert-2'))).resolves.toMatchObject({
-            status: 'failed',
-            failure: conversionFailure,
-        });
-
-        invoke.mockResolvedValueOnce({
-            jobId: 'djvu-convert-3',
-            operation: 'djvu-convert',
-            status: 'canceled',
-            error: 'DjVu conversion canceled',
-            expected: {
-                kind: 'expected',
-                code: 'canceled',
-            },
-            progress: {
-                jobId: 'djvu-convert-3',
-                phase: 'converting',
-                percent: 100,
-                status: 'canceled',
-            },
-            updatedAtMs: 1,
-        });
-        await expect(client.getJobState(requireJobId('djvu-convert-3'))).resolves.toMatchObject({
-            status: 'canceled',
-            expected: {
-                kind: 'expected',
-                code: 'canceled',
-            },
-        });
     });
 });

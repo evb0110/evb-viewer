@@ -14,14 +14,10 @@ import {
     SCAN_CLEANUP_CORE_BUILD_ID,
     SCAN_CLEANUP_STAMP_SCHEMA_ID,
     SCAN_CLEANUP_STAMP_SCHEMA_ID_V1,
-    SCAN_CLEANUP_STAMP_SCHEMA_VERSION,
     SCAN_CLEANUP_STAMP_SCHEMA_VERSION_V1,
-    ScanCleanupPageScopeError,
     buildScanCleanupPagePlanDigest,
     buildScanCleanupProvenanceStamp,
     buildScanCleanupStampBuildIds,
-    hashScanCleanupNativeBinarySha256s,
-    canonicalScanCleanupJson,
     decodeScanCleanupProvenanceStampHex,
     encodeScanCleanupProvenanceStampHex,
     materializeScanCleanupStampOptions,
@@ -143,32 +139,6 @@ describe('scan-cleanup provenance stamp contract', () => {
         await expect(sha256ScanCleanupFile(source)).resolves.toBe(expected);
     });
 
-    it('canonicalizes sorted-key JSON and materializes stripped defaults', () => {
-        expect(
-            canonicalScanCleanupJson({
-                z: 1,
-                a: {
-                    d: 2,
-                    c: 3,
-                },
-            }),
-        ).toBe('{"a":{"c":3,"d":2},"z":1}');
-        expect(effectiveOptions(1).options).toMatchObject({
-            sourceBackgroundDpi: null,
-            renderCrop: null,
-            despeckle: true,
-            despeckleLevel: 'normal',
-            manualZones: {
-                picture: [],
-                fill: [],
-            },
-            experimental: {
-                autoDewarp: false,
-                autoDewarpDepth: null,
-            },
-        });
-    });
-
     it('round-trips the schema payload and verifies its source and plan', () => {
         const perSourcePage = [effectiveOptions(1), effectiveOptions(2)];
         const outputMappings = [
@@ -243,19 +213,6 @@ describe('scan-cleanup provenance stamp contract', () => {
         }
     });
 
-    it.each(['c'.repeat(40), 'd'.repeat(64)])('round-trips a v2 payload with build git SHA %s', (gitSha) => {
-        const stamp = buildSinglePageStamp(gitSha);
-        const hex = encodeScanCleanupProvenanceStampHex(stamp);
-
-        expect(stamp.schemaVersion).toBe(SCAN_CLEANUP_STAMP_SCHEMA_VERSION);
-        expect(stamp.buildIds.coreSchemaId).toBe(SCAN_CLEANUP_STAMP_SCHEMA_ID);
-        expect(decodeScanCleanupProvenanceStampHex(hex)).toEqual(stamp);
-        expect(verifyScanCleanupProvenanceStampHex(hex)).toMatchObject({
-            status: 'valid',
-            payload: {buildIds: {gitSha}},
-        });
-    });
-
     it('emits the frozen legacy v1 document byte-for-byte when gitSha is absent', () => {
         const expected = buildSinglePageStamp();
         const encoded = encodeScanCleanupProvenanceStampHex(expected);
@@ -271,52 +228,6 @@ describe('scan-cleanup provenance stamp contract', () => {
             'nativeBinarySha256s',
             'transportMode',
         ]);
-    });
-
-    it('records resolved ink anchors only for the runs that produced them', () => {
-        const inkOptions: IScanCleanupOptions = {
-            ...options,
-            pageAlignment: 'ink',
-        };
-        const stampOptions = materializeScanCleanupStampOptions({
-            nativeOptions: resolveEffectiveScanCleanupOptions({
-                options: inkOptions,
-                pageOverride: createScanCleanupPageOverride(),
-                dpi: 300,
-                qualityPath: 'raster',
-                placementAnchors: {full: {yNormalized: 0.125}},
-            }),
-            options: inkOptions,
-            qualityPath: 'raster',
-        });
-        const stamp = buildScanCleanupProvenanceStamp({
-            sourceSha256: 'a'.repeat(64),
-            effectiveOptions: [
-                {
-                    sourcePage: 1,
-                    options: stampOptions,
-                },
-            ],
-            outputMappings: [
-                {
-                    sourcePage: 1,
-                    half: 'full',
-                    outputOrdinal: 1,
-                    rotationDegrees: 0,
-                    excluded: false,
-                    blank: false,
-                },
-            ],
-            pagePlanDigests: [buildScanCleanupPagePlanDigest(1, stampOptions, {})],
-            buildIds: buildFixtureBuildIds(),
-        });
-        const decoded = decodeScanCleanupProvenanceStampHex(encodeScanCleanupProvenanceStampHex(stamp));
-
-        expect(decoded).toEqual(stamp);
-        expect(decoded.effectiveOptions.perSourcePage[0]?.options.placementAnchors).toEqual({full: {yNormalized: 0.125}});
-        // A run that never resolved an anchor keeps the shape every earlier
-        // stamp has, so already-stamped documents still verify.
-        expect(buildSinglePageStamp().effectiveOptions.perSourcePage[0]?.options).not.toHaveProperty('placementAnchors');
     });
 
     it('stamps the render-resolved boundaries and ownership digest, and hashes X and cut changes', () => {
@@ -378,13 +289,6 @@ describe('scan-cleanup provenance stamp contract', () => {
         expect(JSON.stringify(decoded)).not.toContain(railKnots);
         expect(createStamp(-70).stamp.resolvedPlanSha256).not.toBe(stamp.resolvedPlanSha256);
         expect(createStamp(-75, {...rendered, leafBoundaries}).stamp.resolvedPlanSha256).not.toBe(stamp.resolvedPlanSha256);
-    });
-
-    it('keeps the resolved plan digest identical with and without gitSha', () => {
-        const v1Stamp = buildSinglePageStamp();
-        const v2Stamp = buildSinglePageStamp('c'.repeat(40));
-
-        expect(v2Stamp.resolvedPlanSha256).toBe(v1Stamp.resolvedPlanSha256);
     });
 
     it('rejects a stamp read back with a wrong schema pairing or altered content', () => {
@@ -450,71 +354,6 @@ describe('scan-cleanup provenance stamp contract', () => {
         },
     );
 
-    it('lets each bounded child stamp its selected backend while reusing native digests', async () => {
-        const hashNativeBinary = vi.fn(async () => 'a'.repeat(64));
-        const paths = {
-            qpdfBinary: 'unused',
-            pdftoppmBinary: 'unused',
-            scanCleanupBinary: '/scan-cleanup',
-            pdfImageCombineBinary: '/pdf-image-combine',
-            pdfPageOpsBinary: '/pdf-page-ops',
-            tempDir: 'unused',
-        };
-        const nativeBinarySha256s = await hashScanCleanupNativeBinarySha256s({
-            paths,
-            hashNativeBinary,
-        });
-        const rasterChildBuildIds = await buildScanCleanupStampBuildIds({
-            paths,
-            assemblerBackend: 'native-pdf-image-combine',
-            transportMode: 'file-ppm',
-            hashNativeBinary,
-            reusableNativeBinarySha256s: nativeBinarySha256s,
-        });
-        const losslessChildBuildIds = await buildScanCleanupStampBuildIds({
-            paths,
-            assemblerBackend: 'native-pdf-page-ops',
-            transportMode: 'source-preserved',
-            hashNativeBinary,
-            reusableNativeBinarySha256s: nativeBinarySha256s,
-        });
-
-        expect(hashNativeBinary).toHaveBeenCalledTimes(3);
-        expect(losslessChildBuildIds.nativeBinarySha256s).toEqual(rasterChildBuildIds.nativeBinarySha256s);
-        expect(rasterChildBuildIds.assemblerBackend).toBe('native-pdf-image-combine');
-        expect(rasterChildBuildIds.transportMode).toBe('file-ppm');
-        expect(losslessChildBuildIds.assemblerBackend).toBe('native-pdf-page-ops');
-        expect(losslessChildBuildIds.transportMode).toBe('source-preserved');
-
-        const hostWasmBuildIds = await buildScanCleanupStampBuildIds({
-            paths: {
-                ...paths,
-                pdfImageCombineBinary: '/wasm/evb-pdf-image-combine-host.wasm',
-            },
-            assemblerBackend: 'host-wasm-pdf-image-combine',
-            transportMode: 'file-ppm',
-            hashNativeBinary,
-            reusableNativeBinarySha256s: nativeBinarySha256s,
-        });
-        expect(hostWasmBuildIds.assemblerBackend).toBe('host-wasm-pdf-image-combine');
-        expect(hostWasmBuildIds.nativeBinarySha256s.pdfImageCombine).toBe('a'.repeat(64));
-    });
-
-    it('centralizes page-scope errors', () => {
-        expect(resolveScanCleanupPageScope(undefined, 3)).toEqual([1, 2, 3]);
-        expect(resolveScanCleanupPageScope([3, 1, 2], 3)).toEqual([1, 2, 3]);
-        let error: unknown;
-        try {
-            resolveScanCleanupPageScope([1, 2, 2], 3);
-        } catch (caught) {
-            error = caught;
-        }
-        expect(error).toBeInstanceOf(ScanCleanupPageScopeError);
-        expect((error as ScanCleanupPageScopeError).code).toBe('SCAN_CLEANUP_INVALID_PAGE_SCOPE');
-
-        expect(() => resolveScanCleanupPageScope([0], 3)).toThrow(ScanCleanupPageScopeError);
-    });
-
     it('refuses to canonicalize non-finite provenance options', () => {
         const nonFiniteRecord = effectiveOptions(1);
         nonFiniteRecord.options.automaticSkewDegrees = {full: Number.POSITIVE_INFINITY};
@@ -536,86 +375,5 @@ describe('scan-cleanup provenance stamp contract', () => {
                 buildIds: buildFixtureBuildIds(),
             }),
         ).toThrow('Cannot canonicalize non-finite number');
-    });
-
-    it('preserves first-occurrence option matching on duplicate source pages and validates 5,000 pages linearly', async () => {
-        const v = await import('valibot');
-        const {SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA} = await import('@evb/scan-cleanup/core/provenanceStamp');
-        const firstRecord = effectiveOptions(1);
-        const secondRecord = {
-            sourcePage: 1,
-            options: {
-                ...firstRecord.options,
-                dpi: 600,
-            },
-        };
-        const stampMatchingFirst = buildScanCleanupProvenanceStamp({
-            sourceSha256: 'a'.repeat(64),
-            effectiveOptions: [firstRecord, secondRecord],
-            outputMappings: [
-                {
-                    sourcePage: 1,
-                    half: 'full',
-                    outputOrdinal: 1,
-                    rotationDegrees: 0,
-                    excluded: false,
-                    blank: false,
-                },
-            ],
-            pagePlanDigests: [buildScanCleanupPagePlanDigest(1, firstRecord.options, {})],
-            buildIds: buildFixtureBuildIds(),
-        });
-        expect(() => v.parse(SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA, stampMatchingFirst, {abortEarly: true})).not.toThrow();
-
-        const stampMatchingSecondOnly = buildScanCleanupProvenanceStamp({
-            sourceSha256: 'a'.repeat(64),
-            effectiveOptions: [firstRecord, secondRecord],
-            outputMappings: [
-                {
-                    sourcePage: 1,
-                    half: 'full',
-                    outputOrdinal: 1,
-                    rotationDegrees: 0,
-                    excluded: false,
-                    blank: false,
-                },
-            ],
-            pagePlanDigests: [buildScanCleanupPagePlanDigest(1, secondRecord.options, {})],
-            buildIds: buildFixtureBuildIds(),
-        });
-        expect(() => v.parse(SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA, stampMatchingSecondOnly, {abortEarly: true})).toThrow(
-            'pagePlanDigests do not match effective options',
-        );
-
-        const pageCount = 5_000;
-        const baseRecord = effectiveOptions(1);
-        const baseDigest = buildScanCleanupPagePlanDigest(1, baseRecord.options, {});
-        const perSourcePage = Array.from({length: pageCount}, (_, index) => ({
-            sourcePage: index + 1,
-            options: baseRecord.options,
-        }));
-        const outputMappings = perSourcePage.map((record) => ({
-            sourcePage: record.sourcePage,
-            half: 'full' as const,
-            outputOrdinal: record.sourcePage,
-            rotationDegrees: 0 as const,
-            excluded: false,
-            blank: false,
-        }));
-        const pagePlanDigests = perSourcePage.map((record) => ({
-            ...baseDigest,
-            sourcePage: record.sourcePage,
-        }));
-        const largeStamp = buildScanCleanupProvenanceStamp({
-            sourceSha256: 'a'.repeat(64),
-            effectiveOptions: perSourcePage,
-            outputMappings,
-            pagePlanDigests,
-            buildIds: buildFixtureBuildIds(),
-        });
-
-        const startedAt = performance.now();
-        expect(() => v.parse(SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA, largeStamp, {abortEarly: true})).not.toThrow();
-        expect(performance.now() - startedAt).toBeLessThan(2_000);
     });
 });

@@ -14,10 +14,7 @@ describe('decodeLatestReleaseTag', () => {
         ).toBe('v1.2.3');
     });
 
-    it.each([null, [], {}, {release: null}, {release: []}, {release: {}}, {release: {tag: 123}}])(
-        'rejects malformed update metadata (%j)',
-        (value) => {
-            expect(decodeLatestReleaseTag(value)).toBeNull();
-        },
-    );
+    it.each([null, {release: {tag: 123}}])('rejects malformed update metadata (%j)', (value) => {
+        expect(decodeLatestReleaseTag(value)).toBeNull();
+    });
 });

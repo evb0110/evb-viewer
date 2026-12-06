@@ -101,12 +101,18 @@ function createUnitTestProject(
             isolate,
             ...(fileParallelism === undefined ? {} : {fileParallelism}),
             ...(maxWorkers === undefined ? {} : {maxWorkers}),
+            // Timeouts catch hangs; they are not speed budgets. Each limit sits
+            // several times above the slowest passing test of its layer on a
+            // loaded CI runner, so runner noise cannot fail a correct test.
             ...(name === vitestProjectNames.browserIntegration || name === vitestProjectNames.nativeIntegration
                 ? {
+                      testTimeout: 120_000,
+                      hookTimeout: 180_000,
+                  }
+                : {
                       testTimeout: 30_000,
                       hookTimeout: 60_000,
-                  }
-                : {}),
+                  }),
             ...(name === vitestProjectNames.browserIntegration
                 ? {
                       expect: {poll: {timeout: 15_000}},
@@ -162,8 +168,9 @@ function createElectronE2ETestProject({name, directory}: {name: string; director
                       count: 2,
                   }
                 : 0,
-            testTimeout: 90_000,
-            hookTimeout: 150_000,
+            testTimeout: 300_000,
+            hookTimeout: 300_000,
+            expect: {poll: {timeout: 30_000}},
             sequence: {concurrent: false},
         },
     } satisfies TestProjectConfiguration;

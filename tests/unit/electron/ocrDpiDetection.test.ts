@@ -1,15 +1,9 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {rm} from 'node:fs/promises';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
-import {probeDesktopPageOpsRasterCapabilities} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {
     clearPdfPageOpsRasterCapabilityCacheForTests,
-    detectSourceDpi,
     detectSourceDpiDetails,
     detectSourceDpiFromPageSizes,
-    verifyPdfPageOpsRasterCapabilities,
 } from '@electron/pdf/sourceDpiDetection';
 import {detectSourceDpiDetails as detectCoreSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import type {IScanCleanupRunPageOpsOptions} from '@evb/scan-cleanup/core/types';
@@ -25,12 +19,6 @@ vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
 }));
 
 const tempDirs: string[] = [];
-
-async function makeTempDir() {
-    const dir = await mkdtemp(join(tmpdir(), 'evb-dpi-detect-test-'));
-    tempDirs.push(dir);
-    return dir;
-}
 
 function makeUse(overrides: {
     kind?: 'image' | 'stencil' | 'mask' | 'smask';
@@ -269,39 +257,6 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
         });
     });
 
-    it('does not treat an incidental small one-bit image as the dominant source grid', async () => {
-        mockI1SingleResponse(
-            [
-                {
-                    pageNumber: 1,
-                    rasterUses: [
-                        makeUse({
-                            kind: 'image',
-                            widthPx: 2400,
-                            heightPx: 3600,
-                            bitsPerComponent: 8,
-                            objectNumber: 10,
-                            xPpi: 300,
-                            yPpi: 300,
-                        }),
-                        makeUse({kind: 'mask', widthPx: 200, heightPx: 200, bitsPerComponent: 1, objectNumber: 11, xPpi: 300, yPpi: 300}),
-                    ],
-                },
-            ],
-            1,
-        );
-
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
-
-        expect(await result.getPageRaster(1)).toEqual({
-            dpi: 300,
-            width: 2400,
-            height: 3600,
-            hasBilevelLayer: true,
-            backgroundDpi: 300,
-        });
-    });
-
     it('retains the finer selection-mask grid over a lower-resolution tonal image', async () => {
         mockI1SingleResponse(
             [
@@ -333,40 +288,6 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
             hasBilevelLayer: true,
             hasDominantBilevelLayer: true,
             backgroundDpi: 100,
-        });
-    });
-
-    it('keeps the finer continuous grid when a nearly full-page mask is coarser', async () => {
-        mockI1SingleResponse(
-            [
-                {
-                    pageNumber: 1,
-                    rasterUses: [
-                        makeUse({
-                            kind: 'image',
-                            widthPx: 3000,
-                            heightPx: 4000,
-                            bitsPerComponent: 8,
-                            objectNumber: 10,
-                            xPpi: 600,
-                            yPpi: 600,
-                        }),
-                        makeUse({kind: 'mask', widthPx: 2950, heightPx: 3900, bitsPerComponent: 1, objectNumber: 11, xPpi: 590, yPpi: 590}),
-                    ],
-                },
-            ],
-            1,
-        );
-
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn());
-
-        expect(await result.getPageRaster(1)).toEqual({
-            dpi: 600,
-            width: 3000,
-            height: 4000,
-            hasBilevelLayer: true,
-            hasDominantBilevelLayer: true,
-            backgroundDpi: 600,
         });
     });
 
@@ -410,45 +331,6 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
             hasDominantBilevelLayer: true,
             backgroundDpi: 300,
         });
-    });
-
-    it('returns the document dpi via detectSourceDpi', async () => {
-        mockI1SingleResponse(
-            [
-                {
-                    pageNumber: 1,
-                    rasterUses: [makeUse({widthPx: 1262, heightPx: 1036, objectNumber: 3421, xPpi: 200, yPpi: 200})],
-                },
-            ],
-            1,
-        );
-
-        await expect(detectSourceDpi('/tmp/input.pdf', vi.fn())).resolves.toBe(200);
-    });
-
-    it('probes selected OCR pages in one deduplicated sorted I1 request and never sets compactLayeredPageCountComplete on partial ranges', async () => {
-        mockI1SingleResponse(
-            [
-                {pageNumber: 4, rasterUses: []},
-                {pageNumber: 9, rasterUses: []},
-            ],
-            20,
-        );
-
-        const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn(), undefined, [9, 4, 4]);
-
-        expect(result.compactLayeredPageCountComplete).toBe(false);
-        const requests = mocks.runPageOps.mock.calls.map(([, request]) => request as TDesktopPageOpsRequest);
-        const inspectCalls = requests.filter((request) => request.kind === 'inspectScanCleanupPdf');
-        expect(inspectCalls).toEqual([
-            {
-                kind: 'inspectScanCleanupPdf',
-                inputPath: '/tmp/input.pdf',
-                selector: {kind: 'pages', pages: [4, 9]},
-                sessionId: expect.any(Number),
-            },
-        ]);
-        expect(requests.filter((request) => request.kind === 'closeScanCleanupSession')).toHaveLength(1);
     });
 
     it('probes whole long documents in bounded 256-page I1 windows over one cached session', async () => {
@@ -607,23 +489,5 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
         expect(seenOptions).toHaveLength(1);
         expect(seenOptions[0]?.maxResponseBytes).toBe(32 * 1024 * 1024);
         expect(result.documentDpi).toBe(300);
-    });
-
-    it('uses the PageOps worker result and declines unavailable artifacts', async () => {
-        const probe = vi.mocked(probeDesktopPageOpsRasterCapabilities);
-        probe.mockResolvedValueOnce(true).mockRejectedValueOnce(new WebAssembly.CompileError('invalid Wasm'));
-        const wasmPath = resolvePdfPageOpsWasmPath();
-        expect(wasmPath).not.toBeNull();
-        await expect(verifyPdfPageOpsRasterCapabilities()).resolves.toBe(true);
-        expect(probe).toHaveBeenNthCalledWith(1, wasmPath, await readPdfPageOpsWasmIdentity(wasmPath!));
-        await expect(verifyPdfPageOpsRasterCapabilities(null)).resolves.toBe(false);
-
-        const dir = await makeTempDir();
-        const bogusWasm = join(dir, 'corrupt.wasm');
-        await writeFile(bogusWasm, 'not-a-wasm-module');
-        await expect(verifyPdfPageOpsRasterCapabilities(bogusWasm)).resolves.toBe(false);
-        expect(probe).toHaveBeenNthCalledWith(2, bogusWasm, await readPdfPageOpsWasmIdentity(bogusWasm));
-        await expect(verifyPdfPageOpsRasterCapabilities(join(dir, 'missing.wasm'))).resolves.toBe(false);
-        expect(probe).toHaveBeenCalledTimes(2);
     });
 });

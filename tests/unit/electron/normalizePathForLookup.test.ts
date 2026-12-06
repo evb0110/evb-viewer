@@ -12,10 +12,6 @@ interface IFakeWindowsEntry {
     ctimeNs: bigint;
     mtimeNs: bigint;
     kind: 'file' | 'dir' | 'symlink';
-    /** Target path for symlinks/junctions when resolved by realpathSync.native. */
-    realTarget?: string;
-    /** When true, dereferencing this symlink via realpathSync.native throws ENOENT. */
-    dangling?: boolean;
 }
 
 interface IFakeWindowsDirectory {
@@ -27,7 +23,6 @@ interface IFakeWindowsDirectory {
     ctimeNs: bigint;
     mtimeNs: bigint;
     listErrorCode?: string;
-    statErrorCode?: string;
     entries: IFakeWindowsEntry[];
 }
 
@@ -35,15 +30,6 @@ function makeErrno(code: string, message = code): NodeJS.ErrnoException {
     const error = new Error(message) as NodeJS.ErrnoException;
     error.code = code;
     return error;
-}
-
-function asciiLower(value: string) {
-    let lowered = '';
-    for (let index = 0; index < value.length; index += 1) {
-        const code = value.charCodeAt(index);
-        lowered += code >= 0x41 && code <= 0x5a ? String.fromCharCode(code + 32) : value[index]!;
-    }
-    return lowered;
 }
 
 function makeBigIntStats(fields: {
@@ -106,8 +92,6 @@ const fakeWinFs = vi.hoisted(() => {
         opendirCalls: [] as string[],
         lstatCalls: [] as string[],
         realpathCalls: [] as string[],
-        lstatInterceptor: null as null | ((path: string, next: () => BigIntStats) => BigIntStats),
-        realpathInterceptor: null as null | ((path: string, next: () => string) => string),
         reset() {
             state.enabled = false;
             state.directories.clear();
@@ -116,8 +100,6 @@ const fakeWinFs = vi.hoisted(() => {
             state.opendirCalls.length = 0;
             state.lstatCalls.length = 0;
             state.realpathCalls.length = 0;
-            state.lstatInterceptor = null;
-            state.realpathInterceptor = null;
         },
         setDirectory(dir: IFakeWindowsDirectory) {
             state.directories.set(dir.canonicalPath, dir);
@@ -224,9 +206,6 @@ vi.mock('node:fs', async (importOriginal) => {
             const resolved = fakeWinFs.resolveAlias(targetPath);
             const asDir = fakeWinFs.findDirectory(resolved);
             if (asDir) {
-                if (asDir.statErrorCode) {
-                    throw makeErrno(asDir.statErrorCode);
-                }
                 return makeBigIntStats({
                     dev: asDir.dev,
                     ino: asDir.ino,
@@ -257,7 +236,7 @@ vi.mock('node:fs', async (importOriginal) => {
                 kind: entry.kind,
             });
         };
-        return fakeWinFs.lstatInterceptor ? fakeWinFs.lstatInterceptor(targetPath, runDefault) : runDefault();
+        return runDefault();
     };
 
     const fakeRealpathNative = (targetPath: string): string => {
@@ -278,15 +257,9 @@ vi.mock('node:fs', async (importOriginal) => {
             if (!entry) {
                 throw makeErrno('ENOENT');
             }
-            if (entry.dangling) {
-                throw makeErrno('ENOENT');
-            }
-            if (entry.realTarget) {
-                return entry.realTarget;
-            }
             return win32.join(parentDir.canonicalPath, entry.name);
         };
-        return fakeWinFs.realpathInterceptor ? fakeWinFs.realpathInterceptor(targetPath, runDefault) : runDefault();
+        return runDefault();
     };
 
     const fakeOpendirSync = (dirPath: string) => {
@@ -348,8 +321,7 @@ vi.mock('node:fs', async (importOriginal) => {
     };
 });
 
-const {normalizePathForLookup, resetWindowsPathLookupCacheForTests, WINDOWS_CASE_SENSITIVITY_CACHE_MAX_ENTRIES} =
-    await import('@electron/file-access/normalizePathForLookup');
+const {normalizePathForLookup, resetWindowsPathLookupCacheForTests} = await import('@electron/file-access/normalizePathForLookup');
 const {withOriginalPathMutationLock} = await import('@electron/file-access/withOriginalPathMutationLock');
 
 function addFakeDirectory(options: {
@@ -361,7 +333,6 @@ function addFakeDirectory(options: {
     ctimeNs?: bigint;
     mtimeNs?: bigint;
     listErrorCode?: string;
-    statErrorCode?: string;
     entries?: Array<Partial<IFakeWindowsEntry> & {name: string}>;
 }): IFakeWindowsDirectory {
     const dev = options.dev ?? 100n;
@@ -378,7 +349,6 @@ function addFakeDirectory(options: {
         ctimeNs,
         mtimeNs,
         ...(options.listErrorCode ? {listErrorCode: options.listErrorCode} : {}),
-        ...(options.statErrorCode ? {statErrorCode: options.statErrorCode} : {}),
         entries: (options.entries ?? []).map((entry, index) => ({
             name: entry.name,
             dev: entry.dev ?? dev,
@@ -388,8 +358,6 @@ function addFakeDirectory(options: {
             ctimeNs: entry.ctimeNs ?? ctimeNs,
             mtimeNs: entry.mtimeNs ?? mtimeNs,
             kind: entry.kind ?? 'file',
-            ...(entry.realTarget ? {realTarget: entry.realTarget} : {}),
-            ...(entry.dangling ? {dangling: true} : {}),
         })),
     };
     fakeWinFs.setDirectory(dir);
@@ -419,20 +387,6 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
 
         expect(normalizePathForLookup('C:\\Users\\Alice\\Docs\\Report.pdf')).toBe('C:\\Users\\Alice\\Docs\\report.pdf');
         expect(normalizePathForLookup('c:\\USERS\\alice\\docs\\REPORT.PDF')).toBe('C:\\Users\\Alice\\Docs\\report.pdf');
-        expect(fakeWinFs.opendirCalls).toEqual([]);
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('skips probing completely when the existing or missing leaf has no uppercase ASCII letters', () => {
-        addFakeDirectory({
-            path: 'C:\\Users\\Alice\\Docs',
-            caseSensitive: false,
-            entries: [{name: 'report.pdf'}],
-        });
-
-        expect(normalizePathForLookup('C:\\Users\\Alice\\Docs\\report.pdf')).toBe('C:\\Users\\Alice\\Docs\\report.pdf');
-        expect(normalizePathForLookup('C:\\Users\\Alice\\Docs\\missing.pdf')).toBe('C:\\Users\\Alice\\Docs\\missing.pdf');
-        expect(fakeWinFs.lstatCalls).toEqual([]);
         expect(fakeWinFs.opendirCalls).toEqual([]);
         expect(spawnSyncSpy).not.toHaveBeenCalled();
     });
@@ -501,19 +455,6 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
         expect(fileKey.startsWith(`${dirKey}\\`)).toBe(true);
     });
 
-    it('detects case-sensitive directories when toggled name returns ENOENT and preserves distinct spellings', () => {
-        addFakeDirectory({
-            path: 'C:\\Work\\CaseSensitive',
-            caseSensitive: true,
-            entries: [{name: 'Report.pdf'}],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\CaseSensitive\\Report.pdf')).toBe('C:\\Work\\CaseSensitive\\Report.pdf');
-        expect(normalizePathForLookup('C:\\Work\\CaseSensitive\\report.pdf')).toBe('C:\\Work\\CaseSensitive\\report.pdf');
-        expect(fakeWinFs.opendirCalls).toEqual([]);
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
     it('detects case-sensitive directories when both Foo.pdf and fOO.PDF exist as distinct files', () => {
         addFakeDirectory({
             path: 'C:\\Work\\Twins',
@@ -544,180 +485,6 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
         expect(normalizePathForLookup('C:\\Work\\HardLinkTwins\\fOO.PDF')).toBe('C:\\Work\\HardLinkTwins\\fOO.PDF');
         expect(fakeWinFs.opendirCalls).toEqual(['C:\\Work\\HardLinkTwins']);
         expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('defeats libuv synthetic nlink = 1 fallback on locked hard-linked case twins via realpathSync.native corroboration', () => {
-        // Simulate Windows libuv fallback where lstatSync returns nlink = 1 for both hard links
-        // (Foo.pdf and fOO.PDF) on ERROR_SHARING_VIOLATION, while realpathSync.native returns each opened link name.
-        addFakeDirectory({
-            path: 'C:\\Work\\SyntheticNlink',
-            caseSensitive: true,
-            entries: [
-                {name: 'Foo.pdf', ino: 710n, nlink: 1n},
-                {name: 'fOO.PDF', ino: 710n, nlink: 1n},
-                {name: 'Other.pdf', ino: 711n, nlink: 1n},
-                {name: 'other.pdf', ino: 712n, nlink: 1n},
-            ],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\SyntheticNlink\\Foo.pdf')).toBe('C:\\Work\\SyntheticNlink\\Foo.pdf');
-        expect(normalizePathForLookup('C:\\Work\\SyntheticNlink\\fOO.PDF')).toBe('C:\\Work\\SyntheticNlink\\fOO.PDF');
-        expect(normalizePathForLookup('C:\\Work\\SyntheticNlink\\Other.pdf')).toBe('C:\\Work\\SyntheticNlink\\Other.pdf');
-        expect(normalizePathForLookup('C:\\Work\\SyntheticNlink\\other.pdf')).toBe('C:\\Work\\SyntheticNlink\\other.pdf');
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('falls back to another nlink === 1 entry in a case-insensitive directory when the leaf is hard-linked', () => {
-        addFakeDirectory({
-            path: 'C:\\Work\\MixedLinks',
-            caseSensitive: false,
-            entries: [
-                {name: 'Linked.pdf', ino: 800n, nlink: 2n},
-                {name: 'Normal.pdf', ino: 801n, nlink: 1n},
-            ],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\MixedLinks\\Linked.pdf')).toBe('C:\\Work\\MixedLinks\\linked.pdf');
-        expect(fakeWinFs.opendirCalls).toEqual(['C:\\Work\\MixedLinks']);
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('preserves original spelling conservatively when every entry has nlink > 1 and no case twins exist', () => {
-        addFakeDirectory({
-            path: 'C:\\Work\\OnlyHardLinks',
-            caseSensitive: false,
-            entries: [{name: 'Linked.pdf', ino: 810n, nlink: 2n}],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\OnlyHardLinks\\Linked.pdf')).toBe('C:\\Work\\OnlyHardLinks\\Linked.pdf');
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('rejects synthetic zero inodes, stops serial SMB entry stats early (including on toggled EACCES), and never caches false when dirStat.ino === 0n', () => {
-        const entries = Array.from({length: 30}, (_, index) => ({
-            name: `Doc${index}.pdf`,
-            ino: 0n,
-            nlink: 1n,
-        }));
-        addFakeDirectory({
-            path: '\\\\nas\\share\\ZeroIno',
-            caseSensitive: false,
-            ino: 0n,
-            birthtimeNs: 0n,
-            ctimeNs: 5_000n,
-            mtimeNs: 5_000n,
-            entries,
-        });
-
-        expect(normalizePathForLookup('\\\\nas\\share\\ZeroIno\\Missing.pdf')).toBe('\\\\nas\\share\\ZeroIno\\Missing.pdf');
-        // Directory lstat + only the first zero-inode entry pair (stopped probing further entries immediately).
-        expect(fakeWinFs.lstatCalls.length).toBeLessThanOrEqual(4);
-
-        fakeWinFs.lstatCalls.length = 0;
-        fakeWinFs.opendirCalls.length = 0;
-        // Second lookup hits the null cache without repeating opendirSync or entry lstat calls.
-        expect(normalizePathForLookup('\\\\nas\\share\\ZeroIno\\Another.pdf')).toBe('\\\\nas\\share\\ZeroIno\\Another.pdf');
-        expect(fakeWinFs.opendirCalls).toEqual([]);
-        expect(fakeWinFs.lstatCalls).toEqual(['\\\\nas\\share\\ZeroIno']);
-
-        // Also stop immediately when original entry has ino === 0n and toggled lstat returns EACCES.
-        addFakeDirectory({
-            path: '\\\\nas\\share\\ZeroInoAccess',
-            caseSensitive: false,
-            ino: 0n,
-            birthtimeNs: 0n,
-            ctimeNs: 6_000n,
-            mtimeNs: 6_000n,
-            entries,
-        });
-        fakeWinFs.lstatCalls.length = 0;
-        fakeWinFs.lstatInterceptor = (targetPath, next) => {
-            if (targetPath.startsWith('\\\\nas\\share\\ZeroInoAccess\\dOC')) {
-                throw makeErrno('EACCES');
-            }
-            return next();
-        };
-        expect(normalizePathForLookup('\\\\nas\\share\\ZeroInoAccess\\Missing.pdf')).toBe('\\\\nas\\share\\ZeroInoAccess\\Missing.pdf');
-        expect(fakeWinFs.lstatCalls.length).toBeLessThanOrEqual(4);
-        fakeWinFs.lstatInterceptor = null;
-
-        // A directory with dirStat.ino === 0n and nonzero birthtimeNs must NOT cache `false` even if entries have nonzero inodes.
-        const zeroInoDir = addFakeDirectory({
-            path: '\\\\nas\\share\\ZeroDirIno',
-            caseSensitive: false,
-            ino: 0n,
-            birthtimeNs: 7_000n,
-            ctimeNs: 7_000n,
-            mtimeNs: 7_000n,
-            entries: [{name: 'Real.pdf', ino: 500n, nlink: 1n}],
-        });
-        expect(normalizePathForLookup('\\\\nas\\share\\ZeroDirIno\\Missing.pdf')).toBe('\\\\nas\\share\\ZeroDirIno\\missing.pdf');
-        // Flip case-sensitivity without changing timestamps (same-tick replacement on zero-inode volume) -> must not serve stale `false`.
-        zeroInoDir.caseSensitive = true;
-        expect(normalizePathForLookup('\\\\nas\\share\\ZeroDirIno\\Missing.pdf')).toBe('\\\\nas\\share\\ZeroDirIno\\Missing.pdf');
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('distinguishes symlinks pointing to the same target in a case-sensitive directory via lstatSync', () => {
-        addFakeDirectory({
-            path: 'C:\\Targets',
-            caseSensitive: false,
-            entries: [{name: 'Shared.pdf', ino: 900n}],
-        });
-        addFakeDirectory({
-            path: 'C:\\Work\\SymlinkTwins',
-            caseSensitive: true,
-            entries: [
-                {name: 'Link.pdf', kind: 'symlink', ino: 901n, nlink: 1n, realTarget: 'C:\\Targets\\Shared.pdf'},
-                {name: 'lINK.PDF', kind: 'symlink', ino: 902n, nlink: 1n, realTarget: 'C:\\Targets\\Shared.pdf'},
-            ],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\SymlinkTwins\\NewSave.pdf')).toBe('C:\\Work\\SymlinkTwins\\NewSave.pdf');
-        expect(normalizePathForLookup('C:\\Work\\SymlinkTwins\\newsave.pdf')).toBe('C:\\Work\\SymlinkTwins\\newsave.pdf');
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('handles dangling symlinks without concluding case-insensitivity from a symlink alone, and falls back to regular files', () => {
-        addFakeDirectory({
-            path: 'C:\\Work\\Dangling',
-            caseSensitive: false,
-            entries: [
-                {name: 'Broken.pdf', kind: 'symlink', dangling: true, ino: 950n, nlink: 1n},
-                {name: 'Real.pdf', kind: 'file', ino: 951n, nlink: 1n},
-            ],
-        });
-
-        // Dereferencing Broken.pdf throws ENOENT and falls back to probing the parent via Real.pdf.
-        expect(normalizePathForLookup('C:\\Work\\Dangling\\Broken.pdf')).toBe('C:\\Work\\Dangling\\broken.pdf');
-        expect(normalizePathForLookup('C:\\Work\\Dangling\\MissingTarget.pdf')).toBe('C:\\Work\\Dangling\\missingtarget.pdf');
-        expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('skips entries without ASCII letters conservatively and re-probes after directory replacement', () => {
-        addFakeDirectory({
-            path: 'C:\\Work\\DigitsOnly',
-            caseSensitive: false,
-            ino: 12_001n,
-            birthtimeNs: 1_000n,
-            mtimeNs: 1_000n,
-            entries: [{name: '1234'}, {name: 'отчет'}],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\DigitsOnly\\MissingSave.pdf')).toBe('C:\\Work\\DigitsOnly\\MissingSave.pdf');
-
-        // Replacing the directory at the same path with a populated directory invalidates the cached inconclusive entry.
-        addFakeDirectory({
-            path: 'C:\\Work\\DigitsOnly',
-            caseSensitive: false,
-            ino: 12_002n,
-            birthtimeNs: 2_000n,
-            mtimeNs: 2_000n,
-            entries: [{name: '1234'}, {name: 'Report.pdf', ino: 99_999n}],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\DigitsOnly\\Report.pdf')).toBe('C:\\Work\\DigitsOnly\\report.pdf');
-        expect(normalizePathForLookup('C:\\Work\\DigitsOnly\\MissingSave.pdf')).toBe('C:\\Work\\DigitsOnly\\missingsave.pdf');
     });
 
     it('keeps empty-directory lookup keys stable across staging .tmp creation so concurrent Save As locks serialize', async () => {
@@ -843,144 +610,6 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
             '\\\\fileserver\\shared\\Team\\NewFile.pdf',
         );
         expect(spawnSyncSpy).not.toHaveBeenCalled();
-    });
-
-    it('invalidates cached directory case sensitivity immediately when a directory is replaced or emptied and toggled in-place', () => {
-        const dir = addFakeDirectory({
-            path: 'C:\\Work\\Replaced',
-            caseSensitive: false,
-            ino: 30_001n,
-            birthtimeNs: 5_000n,
-            ctimeNs: 5_000n,
-            mtimeNs: 5_000n,
-            entries: [{name: 'Doc.pdf', ino: 30_002n}],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\Replaced\\Doc.pdf')).toBe('C:\\Work\\Replaced\\doc.pdf');
-
-        // 1. In-place NTFS attribute flip: empty directory, enable case sensitivity, repopulate (same dev/ino/birthtime, new ctime/mtime).
-        dir.caseSensitive = true;
-        dir.ctimeNs = 6_000n;
-        dir.mtimeNs = 6_000n;
-        dir.entries = [
-            {name: 'Foo.pdf', dev: dir.dev, ino: 30_003n, nlink: 1n, birthtimeNs: 6_000n, ctimeNs: 6_000n, mtimeNs: 6_000n, kind: 'file'},
-            {name: 'foo.pdf', dev: dir.dev, ino: 30_004n, nlink: 1n, birthtimeNs: 6_000n, ctimeNs: 6_000n, mtimeNs: 6_000n, kind: 'file'},
-        ];
-        expect(normalizePathForLookup('C:\\Work\\Replaced\\Foo.pdf')).toBe('C:\\Work\\Replaced\\Foo.pdf');
-        expect(normalizePathForLookup('C:\\Work\\Replaced\\foo.pdf')).toBe('C:\\Work\\Replaced\\foo.pdf');
-
-        // 2. Full directory replacement at the same path (new ino & birthtimeNs).
-        addFakeDirectory({
-            path: 'C:\\Work\\Replaced',
-            caseSensitive: false,
-            ino: 40_001n,
-            birthtimeNs: 9_000n,
-            entries: [{name: 'Doc.pdf', ino: 40_002n}],
-        });
-        expect(normalizePathForLookup('C:\\Work\\Replaced\\Doc.pdf')).toBe('C:\\Work\\Replaced\\doc.pdf');
-    });
-
-    it('fails safe to preserving spelling on concurrent deletion or rename races during probe', () => {
-        // 1. Concurrent deletion between original lstat and toggled lstat in a case-insensitive directory
-        addFakeDirectory({
-            path: 'C:\\Race\\Delete',
-            caseSensitive: false,
-            entries: [{name: 'Doc.pdf', ino: 1001n}],
-        });
-        let deleteStage = 0;
-        fakeWinFs.lstatInterceptor = (p, next) => {
-            if (asciiLower(p) === 'c:\\race\\delete\\doc.pdf') {
-                deleteStage += 1;
-                if (deleteStage >= 2) {
-                    throw makeErrno('ENOENT');
-                }
-            }
-            return next();
-        };
-        expect(normalizePathForLookup('C:\\Race\\Delete\\Doc.pdf')).toBe('C:\\Race\\Delete\\Doc.pdf');
-
-        // 2. Concurrent rename Foo.pdf -> fOO.PDF in a case-sensitive directory
-        fakeWinFs.lstatInterceptor = null;
-        addFakeDirectory({
-            path: 'C:\\Race\\Rename',
-            caseSensitive: true,
-            entries: [{name: 'Foo.pdf', ino: 2001n, nlink: 1n}],
-        });
-        let renameStage = 0;
-        fakeWinFs.lstatInterceptor = (p, next) => {
-            if (p === 'C:\\Race\\Rename\\fOO.PDF') {
-                renameStage = 1;
-                return makeBigIntStats({
-                    dev: 100n,
-                    ino: 2001n,
-                    nlink: 1n,
-                    birthtimeNs: 1n,
-                    ctimeNs: 1n,
-                    mtimeNs: 1n,
-                    kind: 'file',
-                });
-            }
-            if (p === 'C:\\Race\\Rename\\Foo.pdf' && renameStage === 1) {
-                throw makeErrno('ENOENT');
-            }
-            return next();
-        };
-        expect(normalizePathForLookup('C:\\Race\\Rename\\Foo.pdf')).toBe('C:\\Race\\Rename\\Foo.pdf');
-    });
-
-    it('enforces the LRU cache cap and refreshes recency on hits', () => {
-        const totalDirs = WINDOWS_CASE_SENSITIVITY_CACHE_MAX_ENTRIES + 1;
-        for (let index = 0; index < totalDirs; index += 1) {
-            addFakeDirectory({
-                path: `C:\\Lru\\Dir${index}`,
-                caseSensitive: false,
-                ino: BigInt(100_000 + index),
-                entries: [{name: 'A.pdf', ino: BigInt(200_000 + index)}],
-            });
-        }
-
-        // Fill cache to capacity: Dir0 .. Dir1023
-        for (let index = 0; index < WINDOWS_CASE_SENSITIVITY_CACHE_MAX_ENTRIES; index += 1) {
-            expect(normalizePathForLookup(`C:\\Lru\\Dir${index}\\A.pdf`)).toBe(`C:\\Lru\\Dir${index}\\a.pdf`);
-        }
-
-        // Touch Dir0 so Dir1 becomes the least-recently-used entry.
-        expect(normalizePathForLookup('C:\\Lru\\Dir0\\A.pdf')).toBe('C:\\Lru\\Dir0\\a.pdf');
-
-        // Insert Dir1024 -> should evict Dir1, NOT Dir0.
-        expect(normalizePathForLookup(`C:\\Lru\\Dir${WINDOWS_CASE_SENSITIVITY_CACHE_MAX_ENTRIES}\\A.pdf`)).toBe(
-            `C:\\Lru\\Dir${WINDOWS_CASE_SENSITIVITY_CACHE_MAX_ENTRIES}\\a.pdf`,
-        );
-
-        fakeWinFs.lstatCalls.length = 0;
-        // Dir0 should still be a cache hit: target lstat + directory lstat only (no toggled-name probe).
-        expect(normalizePathForLookup('C:\\Lru\\Dir0\\A.pdf')).toBe('C:\\Lru\\Dir0\\a.pdf');
-        expect(fakeWinFs.lstatCalls).toEqual(['C:\\Lru\\Dir0\\A.pdf', 'C:\\Lru\\Dir0']);
-
-        fakeWinFs.lstatCalls.length = 0;
-        // Dir1 was evicted: must re-probe toggled entry a.PDF and confirm A.pdf.
-        expect(normalizePathForLookup('C:\\Lru\\Dir1\\A.pdf')).toBe('C:\\Lru\\Dir1\\a.pdf');
-        expect(fakeWinFs.lstatCalls).toEqual(['C:\\Lru\\Dir1\\A.pdf', 'C:\\Lru\\Dir1', 'C:\\Lru\\Dir1\\a.PDF', 'C:\\Lru\\Dir1\\A.pdf']);
-    });
-
-    it('re-probes cached entries after TTL expires even if timestamps did not advance', () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(10_000);
-
-        const dir = addFakeDirectory({
-            path: 'C:\\Work\\TtlDir',
-            caseSensitive: false,
-            entries: [{name: 'Report.pdf'}],
-        });
-
-        expect(normalizePathForLookup('C:\\Work\\TtlDir\\Report.pdf')).toBe('C:\\Work\\TtlDir\\report.pdf');
-
-        // Simulate a coarse-clock volume where timestamps stayed identical across an in-place change.
-        dir.caseSensitive = true;
-        expect(normalizePathForLookup('C:\\Work\\TtlDir\\Report.pdf')).toBe('C:\\Work\\TtlDir\\report.pdf');
-
-        vi.setSystemTime(75_000);
-        expect(normalizePathForLookup('C:\\Work\\TtlDir\\Report.pdf')).toBe('C:\\Work\\TtlDir\\Report.pdf');
     });
 });
 

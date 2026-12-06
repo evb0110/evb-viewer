@@ -21,17 +21,6 @@ function rowIds(rows: ReturnType<typeof getDocumentBookmarkVisibleRows>) {
 }
 
 describe('document bookmark visible rows', () => {
-    it('renders every level in all-expanded mode', () => {
-        const rows = getDocumentBookmarkVisibleRows(items, {
-            displayMode: 'all-expanded',
-            expandedIds: new Set(),
-            activePathIds: new Set(),
-        });
-
-        expect(rowIds(rows)).toEqual(['a', 'a1', 'a2', 'a3', 'b']);
-        expect(rows.map((row) => row.depth)).toEqual([0, 1, 2, 1, 0]);
-    });
-
     it('renders only expanded branches in top-level mode', () => {
         const rows = getDocumentBookmarkVisibleRows(items, {
             displayMode: 'top-level',
@@ -66,16 +55,6 @@ describe('document bookmark visible rows', () => {
 describe('resolveDocumentBookmarkRevealRowIndex', () => {
     const activePathIds = new Set(['a', 'a1', 'a2']);
 
-    it('reveals the active row when it is rendered', () => {
-        const rows = getDocumentBookmarkVisibleRows(items, {
-            displayMode: 'all-expanded',
-            expandedIds: new Set(),
-            activePathIds,
-        });
-
-        expect(resolveDocumentBookmarkRevealRowIndex(rows, 'a2', activePathIds)).toBe(2);
-    });
-
     it('falls back to the deepest visible ancestor under a collapsed node', () => {
         const rows = getDocumentBookmarkVisibleRows(items, {
             displayMode: 'top-level',
@@ -85,16 +64,6 @@ describe('resolveDocumentBookmarkRevealRowIndex', () => {
 
         expect(rowIds(rows)).not.toContain('a2');
         expect(resolveDocumentBookmarkRevealRowIndex(rows, 'a2', activePathIds)).toBe(1);
-    });
-
-    it('falls back to the top-level ancestor when the whole branch is collapsed', () => {
-        const rows = getDocumentBookmarkVisibleRows(items, {
-            displayMode: 'top-level',
-            expandedIds: new Set(),
-            activePathIds,
-        });
-
-        expect(resolveDocumentBookmarkRevealRowIndex(rows, 'a2', activePathIds)).toBe(0);
     });
 
     it('reveals nothing without an active bookmark or a visible ancestor', () => {

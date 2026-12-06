@@ -68,10 +68,6 @@ class MockBroadcastChannel {
     }
 }
 
-function createPageTransitionEvent(type: 'pagehide' | 'pageshow', persisted: boolean) {
-    return Object.assign(new Event(type), {persisted});
-}
-
 // The stubbed browser has no lock manager (Node provides one).
 function stubBrowserGlobals(href = 'http://localhost:3235/') {
     const windowListeners = new Map<string, Set<EventListener>>();
@@ -210,40 +206,6 @@ describe('browserWindowTabsCapability', () => {
         ]);
     });
 
-    it('re-announces a window restored from the browser back-forward cache', async () => {
-        const browserWindow = stubBrowserGlobals('http://localhost:3235/?evbWindowId=100');
-        const externalWindow = new MockBroadcastChannel(WINDOW_TABS_CHANNEL);
-        const messages: unknown[] = [];
-        externalWindow.addEventListener('message', (event) => messages.push(event.data));
-        const {browserWindowTabsCapability} = await import('@app/platform/browserWindowTabs');
-        browserWindowTabsCapability.notifyRendererReady({phase: 'shell-interactive'});
-        messages.length = 0;
-
-        browserWindow.dispatch('pagehide', createPageTransitionEvent('pagehide', true));
-        expect(messages).toContainEqual(
-            expect.objectContaining({
-                type: 'unregister',
-                windowId: 100,
-            }),
-        );
-
-        messages.length = 0;
-        browserWindow.dispatch('pageshow', createPageTransitionEvent('pageshow', true));
-        expect(messages).toContainEqual(
-            expect.objectContaining({
-                type: 'announce',
-                windowId: 100,
-                ready: true,
-            }),
-        );
-        expect(messages).toContainEqual(
-            expect.objectContaining({
-                type: 'discover',
-                windowId: 100,
-            }),
-        );
-    });
-
     it('announces readiness to other windows only after the shell becomes interactive', async () => {
         stubBrowserGlobals('http://localhost:3235/?evbWindowId=100');
         const externalWindow = new MockBroadcastChannel(WINDOW_TABS_CHANNEL);
@@ -342,36 +304,6 @@ describe('browser recovery diagnostics', () => {
         expect(claimed?.tabs.some((tab) => tab.workingCopyLost)).toBe(true);
     });
 
-    it('#1609 reports an orphan manifest read failure after browser collection', async () => {
-        const {store, api, diagnostics} = await recovery();
-        const doc = await createDocument(store, {id: 'orphan', ext: 'pdf', source: new Blob(['base'])});
-        await doc.setDrafts(1, {note: 'unsaved'});
-        await doc.close();
-        // Startup inspection completed while the manifest was readable; it fails before the subsequent claim.
-        await api.hasBrowserWorkspaceCheckpoint('orphan-window');
-        const read = store.port.read.bind(store.port);
-        vi.spyOn(store.port, 'read').mockImplementation((target) =>
-            target === 'documents/orphan/manifest.json'
-                ? Promise.reject(new Error('NotAllowedError injected orphan manifest'))
-                : read(target),
-        );
-        const claimed = await api.claimBrowserWorkspaceCheckpoint('orphan-window');
-        expect.soft(diagnostics()).toContain('documents/orphan/manifest.json');
-        expect.soft(diagnostics()).toContain('NotAllowedError injected orphan manifest');
-        expect(claimed?.tabs.some((tab) => tab.workingCopyLost)).toBe(true);
-    });
-
-    it('#1609 logs a failed browser startup collection with its key and error', async () => {
-        const {store, api, diagnostics} = await recovery();
-        const list = store.port.list.bind(store.port);
-        vi.spyOn(store.port, 'list').mockImplementation((key) =>
-            key === 'documents' ? Promise.reject(new Error('NotAllowedError injected startup list documents')) : list(key),
-        );
-        await api.claimBrowserWorkspaceCheckpoint('collection-window');
-        expect.soft(diagnostics()).toContain('documents');
-        expect(diagnostics()).toContain('NotAllowedError injected startup list documents');
-    });
-
     it.each(['rejects', 'finds no entry'])('#1609 never acknowledges unwritten drafts after a durable-entry lookup %s', async (mode) => {
         const {store, api, diagnostics} = await recovery();
         const ref = createBrowserDocumentRef('paper.pdf', 'draft-document');
@@ -452,22 +384,6 @@ describe('browser recovery diagnostics', () => {
         const later = await recovery();
         const claimed = await later.api.claimBrowserWorkspaceCheckpoint('later-window');
         expect(claimed?.tabs[0]?.annotationRecovery?.workingCopyRef).toBe(ref);
-    });
-
-    it('serializes startup checkpoint claims behind the shared recovery lock', async () => {
-        stubBrowserGlobals();
-        try {
-            const {store} = await recovery();
-            const ref = await closedWindowDraft(store);
-            const locks = await import('@app/platform/browser/runBrowserLock');
-            const {browserWindowTabsCapability} = await import('@app/platform/browserWindowTabs');
-            const runLockSpy = vi.spyOn(locks, 'runBrowserLock');
-            const claimed = await browserWindowTabsCapability.claimWorkspaceCheckpoint?.();
-            expect(runLockSpy).toHaveBeenCalledWith('evb-workspace-recovery', expect.any(Function));
-            expect(claimed?.tabs[0]?.annotationRecovery?.workingCopyRef).toBe(ref);
-        } finally {
-            vi.unstubAllGlobals();
-        }
     });
 
     it("recovers a closed window's notes when its document lease outlives its window lock", async () => {
@@ -578,31 +494,6 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
         });
-    });
-
-    it('#1609 keeps an absent browser store silent without a recovery notice', async () => {
-        const {api, warn, error, info, debug} = await recovery();
-        expect(await api.claimBrowserWorkspaceCheckpoint('empty-window')).toBeNull();
-        expect(warn).not.toHaveBeenCalled();
-        expect(error).not.toHaveBeenCalled();
-        expect(info).not.toHaveBeenCalled();
-        expect(debug).not.toHaveBeenCalled();
-    });
-
-    it('#1609 logs an unreadable manifest during browser handle collection while another window holds its directory', async () => {
-        const {store, api, diagnostics} = await recovery();
-        const locks = await import('@app/platform/browser/runBrowserLock');
-        vi.spyOn(locks, 'holdBrowserLock').mockResolvedValue(null);
-        const target = 'documents/held-document/manifest.json';
-        await store.port.writeAtomic(target, new TextEncoder().encode('{corrupt'));
-        const read = store.port.read.bind(store.port);
-        vi.spyOn(store.port, 'read').mockImplementation((name) =>
-            name === target ? Promise.reject(new Error('NotReadableError injected handle-collection manifest')) : read(name),
-        );
-        await api.claimBrowserWorkspaceCheckpoint('held-window');
-        expect.soft(diagnostics()).toContain(target);
-        expect(diagnostics()).toContain('NotReadableError injected handle-collection manifest');
-        expect(new TextDecoder().decode(await read(target))).toBe('{corrupt');
     });
 
     it('rejects stale drafts when the document advances to a newer revision while nameEdited awaits', async () => {

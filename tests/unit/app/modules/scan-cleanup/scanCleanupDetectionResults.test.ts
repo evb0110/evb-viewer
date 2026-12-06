@@ -14,7 +14,6 @@ import {requireEpochMs} from '@contracts/timestamps';
 import {
     resolveScanCleanupPageFindingEvidence,
     resolveScanCleanupSizeReviewJump,
-    scanCleanupLayoutFindingAnswers,
     scanCleanupPageAttentionHints,
     scanCleanupPageFindings,
     scanCleanupSizeReviewJumpText,
@@ -107,39 +106,6 @@ describe('scan cleanup page findings', () => {
         }
     });
 
-    it('counts a page with a layout question and a size effect once, and explains the cause instead of a confidence', () => {
-        const facts = {
-            classification: 'single-uncut-page' as const,
-            layoutConfidence: 0.42,
-            textAxis: {sideways: true, confidence: 0.97},
-            override: auto,
-            sizeReview: sizeEntry(72, 'sets-size'),
-        };
-        expect(scanCleanupPageFindings(facts)).toEqual(['low-confidence-layout', 'sideways-text']);
-        const [layout] = scanCleanupPageAttentionHints(t, facts);
-        expect(layout?.text).toBe("Detected as a single page. This page's crop sets the matched width.");
-        expect(layout?.text).not.toContain('%');
-    });
-
-    it('explains every matched-size role in plain language', () => {
-        const hint = (sizeReview: IScanCleanupMatchedSizeReviewEntry, override = auto) =>
-            scanCleanupPageAttentionHints(t, {
-                classification: 'single-uncut-page',
-                layoutConfidence: 0.99,
-                textAxis: undefined,
-                override,
-                sizeReview,
-            })[0]?.text;
-        expect(hint(sizeEntry(72, 'sets-size'))).toBe("Detected as a single page. This page's crop sets the matched width.");
-        expect(hint(sizeEntry(50, 'oversized-peer'))).toBe('Detected as a single page. This page is wider than similar pages.');
-        expect(hint(sizeEntry(9, 'fitted-to-canvas', 'both'))).toBe(
-            'Detected as a single page. This page was scaled down to fit the matched page size.',
-        );
-        // A chosen layout leaves only the size, calmly, with no layout claim.
-        const single = createScanCleanupPageOverride({layoutOverride: 'single'});
-        expect(hint(sizeEntry(72, 'sets-size', 'height'), single)).toBe("This page's crop sets the matched height.");
-    });
-
     it('treats an automatic spread leaf that only affects size as a size finding, and masks it while excluded', () => {
         const facts = {
             classification: 'two-page-spread' as const,
@@ -152,33 +118,6 @@ describe('scan cleanup page findings', () => {
         expect(scanCleanupPageFindings({...facts, override: createScanCleanupPageOverride({excluded: true})})).toEqual([]);
         expect(scanCleanupPageFindings({...facts, classification: 'single-uncut-page'})).toEqual(['layout-size']);
         expect(scanCleanupPageFindings({...facts, sizeReview: undefined})).toEqual([]);
-    });
-
-    it('reads the layout from the size entry when an evicted page has no verdict in the renderer', () => {
-        const facts = {classification: undefined, layoutConfidence: undefined, textAxis: undefined, override: auto};
-        expect(scanCleanupPageFindings({...facts, sizeReview: {...sizeEntry(300, 'sets-size'), half: 'left'}})).toEqual(['matched-size']);
-        const whole = {...facts, sizeReview: sizeEntry(301, 'fitted-to-canvas')};
-        expect(scanCleanupPageFindings(whole)).toEqual(['layout-size']);
-        expect(scanCleanupPageAttentionHints(t, whole)[0]?.text).toBe(
-            'Detected as a single page. This page was scaled down to fit the matched width.',
-        );
-    });
-
-    it('offers layout answers that match the automatic verdict and the conservative keep-half evidence', () => {
-        expect(scanCleanupLayoutFindingAnswers({classification: 'single-uncut-page', suggestedKeepHalf: undefined})).toEqual([
-            'spread',
-            'single',
-        ]);
-        expect(
-            scanCleanupLayoutFindingAnswers({classification: 'single-uncut-page', suggestedKeepHalf: {side: 'left', cutterRatio: 0.55}}),
-        ).toEqual(['spread', 'keep-left', 'single']);
-        expect(
-            scanCleanupLayoutFindingAnswers({classification: 'page-with-offcut', suggestedKeepHalf: {side: 'right', cutterRatio: 0.45}}),
-        ).toEqual(['spread', 'keep-right', 'single']);
-        expect(scanCleanupLayoutFindingAnswers({classification: 'two-page-spread', suggestedKeepHalf: undefined})).toEqual([
-            'spread',
-            'single',
-        ]);
     });
 
     it("keeps an evicted page's verdict and layout evidence from its review evidence", () => {

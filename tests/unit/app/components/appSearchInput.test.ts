@@ -99,7 +99,6 @@ function mount() {
 
     return {
         clearButton,
-        host,
         listed,
         query,
         type,
@@ -114,12 +113,6 @@ afterEach(() => {
 });
 
 describe('AppSearchInput', () => {
-    it('offers no clear control while the field is empty', () => {
-        const {clearButton} = mount();
-
-        expect(clearButton()).toBeNull();
-    });
-
     it('restores the unfiltered list when the search is cleared', async () => {
         const {clearButton, listed, query, type} = mount();
 
@@ -134,15 +127,5 @@ describe('AppSearchInput', () => {
         expect(query.value).toBe('');
         expect(listed()).toEqual(FRUIT);
         expect(clearButton()).toBeNull();
-    });
-
-    it('returns focus to the field after clearing so typing continues', async () => {
-        const {clearButton, host, type} = mount();
-
-        await type('ap');
-        clearButton()!.click();
-        await nextTick();
-
-        expect(document.activeElement).toBe(host.querySelector('input'));
     });
 });

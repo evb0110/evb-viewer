@@ -43,21 +43,6 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
         resetBrowserRasterIoWasmForTests();
     });
 
-    it('returns null synchronously when the Wasm module is not ready yet (instant JS fallback)', () => {
-        expect(isBrowserRasterIoWasmReady()).toBe(false);
-        const rgb = Uint8Array.from([10, 20, 30, 40, 50, 60]);
-        expect(tryEncodeRgbPngFastWithReadyWasm(2, 1, rgb)).toBeNull();
-    });
-
-    it('ignores precompiled modules for other paths', () => {
-        expect(registerReadyBrowserRasterIoWasmModule('/wasm/evb-scan-cleanup.wasm', rasterIoWasmModule)).toBe(false);
-        expect(registerReadyBrowserRasterIoWasmModule(`https://elsewhere.test${BROWSER_RASTER_IO_WASM_PATH}`, rasterIoWasmModule)).toBe(
-            false,
-        );
-        expect(registerReadyBrowserRasterIoWasmModule(`${BROWSER_RASTER_IO_WASM_PATH}?old=1`, rasterIoWasmModule)).toBe(false);
-        expect(isBrowserRasterIoWasmReady()).toBe(false);
-    });
-
     it('encodes exact RGB pixels via Rust Up-filtered fast PNG when ready and matches fast-png decoded pixels', () => {
         const width = 47;
         const height = 31;

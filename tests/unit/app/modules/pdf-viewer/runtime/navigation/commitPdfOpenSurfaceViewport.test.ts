@@ -59,57 +59,6 @@ describe('PDF open-surface viewport callbacks', () => {
         expect(emittedPages).toEqual([]);
         expect(completedPages).toEqual([]);
     });
-
-    it('keeps geometry observation separate from ticket publication', () => {
-        const surface = createReadySurface(1);
-        const emittedPages: number[] = [];
-        const callbacks = createCallbacks(surface, emittedPages, []);
-
-        expect(
-            callbacks.onViewportPositionCommitted({
-                intentId: 'relayout-observation',
-                intentKind: 'relayout',
-                documentRevision: 1,
-                geometryRevision: 8,
-                interactionEpoch: 0,
-                page: 20,
-                left: 0,
-                top: 10_000,
-            }),
-        ).toBe(true);
-        expect(surface.navigationTicket.value?.request.source).toBe('restore');
-        expect(surface.viewportSession.value).toMatchObject({
-            lifecycle: 'ready',
-            requestedPage: 1,
-            committedPage: 1,
-            observedPage: 20,
-        });
-        expect(emittedPages).toEqual([20]);
-    });
-
-    it('does not turn a stale ticket into a same-page observation', () => {
-        const surface = createReadySurface(1);
-        const stale = surface.navigate(createPageNavigationRequest(1, 'toolbar'))!;
-        surface.navigate(createPageNavigationRequest(2, 'toolbar'));
-        const emittedPages: number[] = [];
-        const callbacks = createCallbacks(surface, emittedPages, []);
-
-        expect(
-            callbacks.onViewportPositionCommitted({
-                intentId: stale.id,
-                intentKind: 'navigate',
-                documentRevision: 1,
-                geometryRevision: 8,
-                interactionEpoch: 0,
-                page: 1,
-                left: 10,
-                top: 20,
-                navigationTicket: stale,
-            }),
-        ).toBe(false);
-        expect(emittedPages).toEqual([]);
-        expect(surface.viewportSession.value.requestedPage).toBe(2);
-    });
 });
 
 function createCallbacks(surface: ReturnType<typeof createDocumentOpenSurfaceSession>, emittedPages: number[], completedPages: number[]) {

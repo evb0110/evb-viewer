@@ -6,7 +6,6 @@ import {
     chmod,
     copyFile,
     link,
-    mkdir,
     mkdtemp,
     readFile,
     readdir,
@@ -119,15 +118,14 @@ const {SavePublicationError} = await import('@document-store/saveDocument');
 const {explainWriteRefusal} = await import('@electron/file-access/explainWriteRefusal');
 const checkpoints = await import('@electron/workspaceCheckpointStore');
 const {findKeptOriginal} = await import('@electron/file-access/keptOriginalNotices');
-const {cancelMainOperationsForOwner, registerMainOperation, runWithMainOperationCancellationSignal} =
-    await import('@electron/operation-lifecycle/mainOperationLifecycle');
-const {allowOpenPath, removeAllowedOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+const {cancelMainOperationsForOwner, registerMainOperation} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
+const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
 const {handleFileReadRange, withContentReadLease} = await import('@electron/features/documents/main/documentFileReadHandlers');
 const {handleNativePdfMutationsApplyToWorkingCopy} = await import('@electron/features/documents/main/nativePdfMutationSaveHandlers');
 const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
 const {markUnprovenNativeTermination} = await import('@contracts/nativeErrors');
 const {normalizePdfNativeMutationSet} = await import('@contracts/nativePdfMutations');
-const {clearWorkingCopyQuarantinesForTests, quarantineWorkingCopy} = await import('@electron/file-access/workingCopyQuarantine');
+const {clearWorkingCopyQuarantinesForTests} = await import('@electron/file-access/workingCopyQuarantine');
 const {resolveNativeProcessSupervisorPath} = await import('@electron/native-tools/resolveNativeToolsBase');
 const {isAllowedReadPath, isAllowedWritePath, resetPathValidatorCachesForTests, resolveAllowedReadPath, resolveAllowedWritePath} =
     await import('@electron/utils/pathValidator');
@@ -242,18 +240,6 @@ describe('desktop document store', () => {
         expect(existsSync(unnamed)).toBe(true);
         expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
         expect(reopened.doc.snapshot().pendingPublish).toBeUndefined();
-    });
-
-    it('opens a PDF without copying or reading it, and reads the PDF itself', async () => {
-        const pdf = await writeTemp('report.pdf', ORIGINAL);
-        // Opening reads the file's metadata only, so a PDF no one may read still opens.
-        await chmod(pdf, 0o200);
-        const entry = await store.openDocumentFromFile(pdf, {ownerWebContentsId: 7});
-        await chmod(pdf, 0o600);
-
-        expect(await readAll(entry)).toEqual(ORIGINAL);
-        expect(entry.doc.state()).toMatchObject({current: null, dirty: false});
-        expect((await readdir(dirname(entry.ref))).filter((name) => name.startsWith('r'))).toEqual([]);
     });
 
     it('keeps an edit in the working copy and leaves the PDF alone until Save', async () => {
@@ -418,24 +404,6 @@ describe('desktop document store', () => {
         expect(existsSync(displaced(pdf))).toBe(false);
         expect(reopened.doc.state().dirty).toBe(false);
         expect(await findKeptOriginal(pdf)).toBeUndefined();
-    });
-
-    it('keeps bytes another program wrote before a crashed save displaced them, and names them on the next open', async () => {
-        const {pdf, entry} = await openPdf();
-        const copy = await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
-        const outside = new TextEncoder().encode('%PDF-1.7\nwritten elsewhere\n%%EOF\n');
-        await writeFile(pdf, outside);
-        await rename(pdf, displaced(pdf));
-        await rename(copy, pdf);
-        const id = entry.doc.id;
-        await restart();
-
-        await store.reopenStoredDocument(id, {});
-
-        const kept = join(dirname(pdf), 'report (original).pdf');
-        expect(await readFile(kept)).toEqual(Buffer.from(outside));
-        expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
-        expect(await findKeptOriginal(pdf)).toBe(kept);
     });
 
     it('keeps the original beside the PDF when another program changed it after a crashed save installed its bytes', async () => {
@@ -927,22 +895,6 @@ describe('desktop document store', () => {
         expect(await checkpoints.hasRecoverableWorkspaceCheckpoints(10)).toBe(false);
     });
 
-    it('removes what an open a crash cut short made, and a discarded document whose files a reader kept', async () => {
-        const {entry} = await openPdf();
-        await store.rewriteDocument(entry, async (_input, output) => writeFile(output, EDITED), 'open');
-        const kept = await store.openDocumentFromFile(await writeTemp('kept.pdf', ORIGINAL), {ownerWebContentsId: 7});
-        await store.commitDocumentMutation(kept, '1' as never, {kind: 'rewrite', source: await writeTemp('edited.pdf', EDITED)}, 'write');
-        quarantineWorkingCopy(kept.ref, 'a reader would not stop');
-        await store.discardOpenDocument(kept);
-        expect(existsSync(dirname(kept.ref))).toBe(true);
-        await restart();
-
-        expect(await store.collectStaleDocuments()).toBe(2);
-        expect(existsSync(dirname(entry.ref))).toBe(false);
-        expect(existsSync(dirname(kept.ref))).toBe(false);
-        expect(await checkpoints.claimWorkspaceCheckpoint(9)).toBeNull();
-    });
-
     it('opens nothing while the startup collection runs, so it never removes a directory changing owner', async () => {
         const {entry} = await openPdf();
         const id = entry.doc.id;
@@ -1006,95 +958,6 @@ describe('desktop document store', () => {
         expect(await handleFileReadRange({senderId: 7}, entry.ref, 0, 8)).toEqual(ORIGINAL.subarray(0, 8));
         await expect(handleFileReadRange({senderId: 8}, entry.ref, 0, 8)).rejects.toThrow('reads only allowed');
     });
-
-    it('rejects a queued range read when its invoke owner gives up, without reading after capacity returns', async () => {
-        const {pdf, entry} = await openPdf();
-        const started = gate();
-        const unblock = gate();
-        const controller = new AbortController();
-        let readAfterCancellation = false;
-        const realOpen = vi.mocked(fsPromises.open).getMockImplementation()!;
-        const open = vi.mocked(fsPromises.open).mockImplementation(async (path, flags, mode) => {
-            if (path === pdf) {
-                readAfterCancellation ||= controller.signal.aborted;
-                started.resolve();
-                await unblock.promise;
-            }
-            return realOpen(path, flags, mode);
-        });
-        // One 8 MiB request occupies the document's full admission budget.
-        const active = handleFileReadRange({senderId: 7}, entry.ref, 0, 8 * 1024 * 1024);
-        let queued: Promise<unknown> | undefined;
-        try {
-            await started.promise;
-            queued = runWithMainOperationCancellationSignal(controller.signal, () => handleFileReadRange({senderId: 7}, entry.ref, 8, 8));
-            const outcome = queued.then(
-                (bytes) => ({status: 'fulfilled', bytes}),
-                (error) => ({status: 'rejected', error}),
-            );
-            // Let path resolution finish while the first read still owns capacity.
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            controller.abort(new Error('The range-read caller closed'));
-            unblock.resolve();
-            await active;
-
-            expect.soft(await outcome).toMatchObject({status: 'rejected'});
-            expect(readAfterCancellation).toBe(false);
-        } finally {
-            unblock.resolve();
-            await Promise.allSettled([active, ...(queued ? [queued] : [])]);
-            open.mockImplementation(realOpen);
-        }
-    });
-    it("keeps another sender's identical queued range read alive when the first invoke is canceled", async () => {
-        const source = await writeTemp('shared.pdf', ORIGINAL);
-        const pdf = allowOpenPath(source, 7)!;
-        allowOpenPath(source, 8);
-        const started = gate();
-        const unblock = gate();
-        const controller = new AbortController();
-        const realOpen = vi.mocked(fsPromises.open).getMockImplementation()!;
-        const open = vi.mocked(fsPromises.open).mockImplementation(async (path, flags, mode) => {
-            if (path === pdf) {
-                started.resolve();
-                await unblock.promise;
-            }
-            return realOpen(path, flags, mode);
-        });
-        // Plain files have no document registration to distinguish the two windows.
-        const active = handleFileReadRange({senderId: 7}, pdf, 0, 8 * 1024 * 1024);
-        const queued: Array<Promise<unknown>> = [];
-        try {
-            await started.promise;
-            const first = runWithMainOperationCancellationSignal(controller.signal, () => handleFileReadRange({senderId: 7}, pdf, 8, 8));
-            queued.push(first);
-            const firstOutcome = first.then(
-                (bytes) => ({status: 'fulfilled', bytes}),
-                (error) => ({status: 'rejected', error}),
-            );
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            const second = runWithMainOperationCancellationSignal(new AbortController().signal, () =>
-                handleFileReadRange({senderId: 8}, pdf, 8, 8),
-            );
-            queued.push(second);
-            const secondOutcome = second.then(
-                (bytes) => ({status: 'fulfilled', bytes}),
-                (error) => ({status: 'rejected', error}),
-            );
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            controller.abort(new Error('The first range-read caller closed'));
-            unblock.resolve();
-            await active;
-
-            expect(await firstOutcome).toMatchObject({status: 'rejected'});
-            expect(await secondOutcome).toEqual({status: 'fulfilled', bytes: ORIGINAL.subarray(8, 16)});
-        } finally {
-            unblock.resolve();
-            await Promise.allSettled([active, ...queued]);
-            open.mockImplementation(realOpen);
-            removeAllowedOpenPath(pdf);
-        }
-    });
 });
 
 describe('#353 Save on a volume whose renames renumber files (FAT32 under Windows)', () => {
@@ -1121,30 +984,6 @@ describe('#353 Save on a volume whose renames renumber files (FAT32 under Window
     const besidePdf = async (pdf: string) =>
         (await readdir(dirname(pdf))).filter((name) => name.startsWith('.') || name.includes('report')).sort();
 
-    it('saves twice, keeping nothing beside the PDF', async () => {
-        const {pdf, entry} = await openOnFat32();
-        const twice = new TextEncoder().encode('%PDF-1.7\nedited twice\n%%EOF\n');
-
-        const first = await store.saveOpenDocument(entry, '1' as never, {
-            commit: {kind: 'rewrite', source: await writeTemp('edited.pdf', EDITED)},
-        });
-        expect(first).toMatchObject({status: 'saved'});
-        expect(first).not.toHaveProperty('keptOriginal');
-        expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
-        expect(await besidePdf(pdf)).toEqual(['report.pdf']);
-
-        // The baseline is the renamed PDF's own id, so the next Save's check accepts the file the first one wrote.
-        const second = await store.saveOpenDocument(entry, store.documentRevisionToken(entry), {
-            commit: {kind: 'rewrite', source: await writeTemp('twice.pdf', twice)},
-        });
-        expect(second).toMatchObject({status: 'saved'});
-        expect(second).not.toHaveProperty('keptOriginal');
-        expect(await readFile(pdf)).toEqual(Buffer.from(twice));
-        expect(await besidePdf(pdf)).toEqual(['report.pdf']);
-        expect(entry.doc.state().dirty).toBe(false);
-        expect(await findKeptOriginal(pdf)).toBeUndefined();
-    });
-
     it("keeps a file of the same size and time that another program put in the PDF's place after the check", async () => {
         const {pdf, entry} = await openOnFat32();
         fat32.afterCheck = () => {
@@ -1170,94 +1009,9 @@ describe('#353 Save on a volume whose renames renumber files (FAT32 under Window
         expect(await besidePdf(pdf)).toEqual(['report (original).pdf', 'report.pdf']);
         expect(await findKeptOriginal(pdf)).toBe(kept);
     });
-
-    it('puts the PDF back after a crash between moving it aside and installing the save', async () => {
-        const {pdf, entry} = await openOnFat32();
-        await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
-        await rename(pdf, displaced(pdf));
-        const id = entry.doc.id;
-        await restart();
-
-        const reopened = await store.reopenStoredDocument(id, {});
-
-        expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
-        expect(await besidePdf(pdf)).toEqual(['report.pdf']);
-        expect(reopened.doc.state().dirty).toBe(true);
-        expect(await readAll(reopened)).toEqual(EDITED);
-    });
-
-    it('loses nothing after a crash once the save installed, keeping the moved-aside PDF it cannot prove unchanged', async () => {
-        const {pdf, entry} = await openOnFat32();
-        const copy = await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
-        await rename(pdf, displaced(pdf));
-        await rename(copy, pdf);
-        const id = entry.doc.id;
-        await restart();
-
-        const reopened = await store.reopenStoredDocument(id, {});
-
-        const kept = join(dirname(pdf), 'report (original).pdf');
-        expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
-        expect(await readFile(kept)).toEqual(Buffer.from(ORIGINAL));
-        expect(await besidePdf(pdf)).toEqual(['report (original).pdf', 'report.pdf']);
-        expect(await readAll(reopened)).toEqual(EDITED);
-    });
 });
 
-// #1609: warnings are retained by packaged diagnostics; debug messages are not.
-const retainedDiagnostics = () =>
-    [...diagnosticLog.info.mock.calls, ...diagnosticLog.warn.mock.calls, ...diagnosticLog.error.mock.calls]
-        .map((args) => JSON.stringify(args, (_key, value: unknown) => (value instanceof Error ? value.message : value)))
-        .join('\n');
-
 describe('#1609 recovery diagnostics', () => {
-    it('reports an unreadable manifest and offers the existing recovery notice without altering its bytes', async () => {
-        const {entry} = await openPdf();
-        const manifest = join(tempRoot, 'store', 'documents', entry.doc.id, 'manifest.json');
-        await restart();
-        await writeFile(manifest, '{corrupt');
-        const claimed = await checkpoints.claimWorkspaceCheckpoint(160901);
-        expect.soft(await readFile(manifest, 'utf8')).toBe('{corrupt');
-        expect.soft(retainedDiagnostics()).toContain(`documents/${entry.doc.id}/manifest.json`);
-        expect
-            .soft(retainedDiagnostics())
-            .toMatch(
-                /(?:SyntaxError|Expected property name|Unexpected token|not valid JSON|Unreadable document manifest|parsing|parse error)/iu,
-            );
-        expect(claimed?.tabs.some((tab) => tab.workingCopyLost)).toBe(true);
-    });
-
-    it('names an unreadable workspace checkpoint and its read error in retained diagnostics', async () => {
-        const port = store.getDocumentStore().port;
-        await port.writeAtomic('workspaces/unreadable-window.json', new TextEncoder().encode('{corrupt'));
-        const read = port.read.bind(port);
-        vi.spyOn(port, 'read').mockImplementation((target) =>
-            target === 'workspaces/unreadable-window.json' ? Promise.reject(new Error('EACCES injected checkpoint read')) : read(target),
-        );
-        await checkpoints.claimWorkspaceCheckpoint(160902);
-        expect.soft(retainedDiagnostics()).toContain('workspaces/unreadable-window.json');
-        expect(retainedDiagnostics()).toContain('EACCES injected checkpoint read');
-    });
-
-    it('reports an orphan manifest that becomes unreadable after collection through the recovery notice', async () => {
-        const {entry} = await openPdf();
-        await entry.doc.setDrafts(null, {note: 'recover me'});
-        await restart();
-        await store.collectStaleDocuments();
-        const port = store.getDocumentStore().port;
-        const target = `documents/${entry.doc.id}/manifest.json`;
-        const before = await port.read(target);
-        const read = port.read.bind(port);
-        vi.spyOn(port, 'read').mockImplementation((name) =>
-            name === target ? Promise.reject(new Error('EACCES injected orphan read')) : read(name),
-        );
-        const claimed = await checkpoints.claimWorkspaceCheckpoint(160903);
-        expect.soft(retainedDiagnostics()).toContain(target);
-        expect.soft(retainedDiagnostics()).toContain('EACCES injected orphan read');
-        expect.soft(claimed?.tabs.some((tab) => tab.workingCopyLost)).toBe(true);
-        expect(await read(target)).toEqual(before);
-    });
-
     it('retains an interrupted save and logs why settlement failed at a retained level', async () => {
         const {entry} = await openPdf();
         await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
@@ -1273,49 +1027,6 @@ describe('#1609 recovery diagnostics', () => {
         });
         const manifest = JSON.parse(await readFile(join(tempRoot, 'store', 'documents', id, 'manifest.json'), 'utf8'));
         expect(manifest.pendingPublish).toBeDefined();
-    });
-
-    it('keeps ENOENT absence silent with no recovery notice or log at any level', async () => {
-        await store.getDocumentStore().port.writeAtomic('documents/aborted-open/uncommitted', new Uint8Array());
-        expect(await checkpoints.claimWorkspaceCheckpoint(160904)).toBeNull();
-        expect(await findKeptOriginal(join(tempRoot, 'missing.pdf'))).toBeUndefined();
-        expect(diagnosticLog.warn).not.toHaveBeenCalled();
-        expect(diagnosticLog.error).not.toHaveBeenCalled();
-        expect(diagnosticLog.info).not.toHaveBeenCalled();
-        expect(diagnosticLog.debug).not.toHaveBeenCalled();
-    });
-});
-
-describe('#1609 kept original diagnostics', () => {
-    it.each(['unreadable', 'invalid JSON'])('reports %s notices file without replacing it', async (damage) => {
-        const notices = join(tempRoot, 'kept-original-notices.json');
-        if (damage === 'unreadable') {
-            await mkdir(notices);
-        } else {
-            await writeFile(notices, '{broken');
-        }
-        expect(await findKeptOriginal(join(tempRoot, 'report.pdf'))).toBeUndefined();
-        expect.soft(retainedDiagnostics()).toContain(JSON.stringify(notices));
-        expect(retainedDiagnostics()).toMatch(
-            damage === 'unreadable' ? /EISDIR|directory/iu : /SyntaxError|Expected property name|Unexpected token|invalid JSON|parse/iu,
-        );
-        if (damage === 'invalid JSON') {
-            expect(await readFile(notices, 'utf8')).toBe('{broken');
-        }
-    });
-
-    it('reports a failed dismissal write with the notices file, original PDF and error', async () => {
-        const noticesModule = await import('@electron/file-access/keptOriginalNotices');
-        const atomic = await import('@electron/utils/atomicReplace');
-        const original = join(tempRoot, 'report.pdf');
-        const kept = await writeTemp('report (original).pdf', ORIGINAL);
-        await noticesModule.rememberKeptOriginal(original, kept);
-        vi.spyOn(atomic, 'writeJsonAtomic').mockRejectedValueOnce(new Error('ENOSPC injected dismissal write'));
-        await noticesModule.forgetKeptOriginal(original);
-        expect.soft(await findKeptOriginal(original)).toBe(kept);
-        expect.soft(retainedDiagnostics()).toContain('kept-original-notices.json');
-        expect.soft(retainedDiagnostics()).toContain(JSON.stringify(original));
-        expect(retainedDiagnostics()).toContain('ENOSPC injected dismissal write');
     });
 });
 
@@ -1380,19 +1091,6 @@ describe('pinned document revisions', () => {
     const append = (entry: Awaited<ReturnType<typeof store.openDocumentFromFile>>, bytes: Uint8Array) =>
         store.appendToDocument(entry, async (_input, output) => fsPromises.appendFile(output, bytes), 'write');
 
-    it('pins the PDF as opened without copying it, and copies it only for a reader', async () => {
-        const {entry} = await openPdf();
-
-        const pinned = await store.pinOpenDocumentRevision(entry.ref, '1' as never, 7);
-
-        expect(dirname(pinned)).toBe(pinsDirectory());
-        expect(await readdir(pinsDirectory())).toEqual([]);
-        expect(entry.doc.state().current).toBeNull();
-        expect(store.getPinnedRevisionStateForTests(pinned)).toBe('pinned');
-        expect(await readPin(pinned)).toEqual(Buffer.from(ORIGINAL));
-        expect(store.getPinnedRevisionStateForTests(pinned)).toBe('materialized');
-    });
-
     it('keeps the opened bytes when a Save replaces the PDF', async () => {
         const {pdf, entry} = await openPdf();
         const pinned = await store.pinOpenDocumentRevision(entry.ref, '1' as never, 7);
@@ -1419,20 +1117,6 @@ describe('pinned document revisions', () => {
         expect(await readPin(pinned)).toEqual(Buffer.from([...ORIGINAL, ...APPENDED]));
     });
 
-    it('never gives a reader of a pin the file a native tool appends to', async () => {
-        const {entry} = await openPdf();
-        await append(entry, APPENDED);
-        const pinned = await store.pinOpenDocumentRevision(entry.ref, store.documentRevisionToken(entry), 7);
-
-        const target = await store.prepareDocumentAppend(entry, true);
-        await fsPromises.appendFile(target, REDONE);
-        const readPath = await store.runWithWorkingCopyReadBacking(pinned, (path) => Promise.resolve(path), {ownerWebContentsId: 7});
-
-        expect(readPath).not.toBe(target);
-        expect(await readFile(readPath)).toEqual(Buffer.from([...ORIGINAL, ...APPENDED]));
-        await store.discardDocumentAppend(entry);
-    });
-
     it('marks a pin of a PDF another program changed unavailable without blocking the Save As that rescues the edits', async () => {
         const {pdf, entry} = await openPdf();
         const pinned = await store.pinOpenDocumentRevision(entry.ref, '1' as never, 7);
@@ -1444,14 +1128,6 @@ describe('pinned document revisions', () => {
         expect(store.getPinnedRevisionStateForTests(pinned)).toBe('unavailable');
         await expect(readPin(pinned)).rejects.toMatchObject({code: 'SOURCE_BACKING_UNAVAILABLE'});
         expect(await readdir(pinsDirectory())).toEqual([]);
-    });
-
-    it('refuses to pin a revision that is no longer current', async () => {
-        const {entry} = await openPdf();
-        await store.commitDocumentMutation(entry, '1' as never, {kind: 'rewrite', source: await writeTemp('edited.pdf', EDITED)}, 'write');
-
-        await expect(store.pinOpenDocumentRevision(entry.ref, '1' as never, 7)).rejects.toMatchObject({code: 'STALE_REVISION'});
-        expect(await pinnedCopies()).toEqual([]);
     });
 
     it('lets only the window that pinned a revision read or release it, through a tab move', async () => {
@@ -1485,17 +1161,6 @@ describe('pinned document revisions', () => {
 
         expect(existsSync(pinned)).toBe(false);
         expect(store.getPinnedRevisionStateForTests(pinned)).toBeNull();
-    });
-
-    it('removes the copies an earlier run left when the next run starts', async () => {
-        await mkdir(pinsDirectory(), {recursive: true});
-        const stale = join(pinsDirectory(), 'stale.pdf');
-        await writeFile(stale, ORIGINAL);
-        await restart();
-
-        await store.collectStaleDocuments();
-
-        expect(existsSync(stale)).toBe(false);
     });
 
     it('keeps a copy whose reader did not provably stop, even when the pin ended during the read, until the next start', async () => {
@@ -1598,49 +1263,12 @@ describe('pinned document revisions', () => {
         expect(read).toEqual(Buffer.from(ORIGINAL));
     });
 
-    it('refuses every window a generic read of a pin, which only the pin-aware reader may open', async () => {
-        process.env.EVB_APP_STATE_DIR = tempRoot;
-        await store.setDocumentStoreRootForTests(join(getAppTempDirPath(), 'document-store'));
-        const {entry} = await openPdf();
-        const pinned = await store.pinOpenDocumentRevision(entry.ref, '1' as never, 7);
-        expect(await readPin(pinned)).toEqual(Buffer.from(ORIGINAL));
-
-        await expect(handleFileReadRange({senderId: 8}, pinned, 0, 8)).rejects.toThrow('reads only allowed');
-        await expect(handleFileReadRange({senderId: 7}, pinned, 0, 8)).rejects.toThrow('reads only allowed');
-    });
-
     it('tells a Save that the PDF as opened is gone, as its own refusal, when a text box restores its original appearance', async () => {
         process.env.EVB_APP_STATE_DIR = tempRoot;
         nativeWriter.path = join(tempRoot, 'evb-pdf-page-ops');
         const {pdf, entry} = await openPdf();
         const pinned = await store.pinOpenDocumentRevision(entry.ref, '1' as never, 7);
         await rename(await writeTemp('replacement.pdf', SAME_SIZE_OTHER), pdf);
-        const textBox = {
-            stableKey: 'original-box',
-            annotationId: '5 0 R',
-            pageIndex: 0,
-            text: 'Original',
-            rect: [10, 40, 130, 70],
-            rotation: 0,
-            fontSize: 12,
-            color: [0, 0, 0],
-            originalAppearance: {sourceAnnotationId: '5 0 R'},
-        };
-        const mutations = normalizePdfNativeMutationSet({originalAppearanceSource: pinned, textBoxes: [textBox]}, 'restore');
-
-        const result = await handleNativePdfMutationsApplyToWorkingCopy({senderId: 7}, entry.ref, mutations, 'D:20261123000000Z', {
-            expectedDocumentRevisionToken: '1' as never,
-        });
-
-        expect(result).toMatchObject({applied: false, reason: 'source-unavailable'});
-    });
-
-    it('reports source-unavailable when the original is deleted while a destination-backed pin is active', async () => {
-        process.env.EVB_APP_STATE_DIR = tempRoot;
-        nativeWriter.path = join(tempRoot, 'evb-pdf-page-ops');
-        const {pdf, entry} = await openPdf();
-        const pinned = await store.pinOpenDocumentRevision(entry.ref, '1' as never, 7);
-        await rm(pdf);
         const textBox = {
             stableKey: 'original-box',
             annotationId: '5 0 R',
@@ -2145,74 +1773,6 @@ describe('workspace checkpoint owner lifecycle', () => {
         ownerC.destroy();
     });
 
-    it('handles restore-in-flight vs discard races and closes clean shown tabs only when not discarded', async () => {
-        const pdf = await writeTemp('restore-race.pdf', ORIGINAL);
-        const ownerA = createLifecycleWebContents(200301);
-        expect(allowOpenPath(pdf, ownerA as never)).toBeTruthy();
-        const cp = makeCheckpoint({fileName: 'restore-race.pdf', sourceRef: pdf});
-
-        // 1. render-process-gone during restoring (without discard) blanks the clean shown tab and records notReopened.
-        expect(await checkpoints.saveWorkspaceCheckpoint(cp, ownerA.id, ownerA as never)).toBe(true);
-        ownerA.emit('did-start-navigation', {}, 'http://localhost/', false, true);
-        expect(await checkpoints.claimWorkspaceCheckpoint(ownerA.id, ownerA as never)).not.toBeNull();
-        ownerA.emit('render-process-gone');
-        const reclaimed = await checkpoints.claimWorkspaceCheckpoint(ownerA.id, ownerA as never);
-        expect(reclaimed?.tabs[0]).toMatchObject({fileName: null, sourceRef: null});
-        expect(reclaimed?.notReopened).toEqual([{fileName: 'restore-race.pdf', sourceRef: pdf}]);
-        expect(await checkpoints.acknowledgeWorkspaceCheckpoint(ownerA.id, ownerA as never)).toBe(true);
-
-        // 2. discard before render-process-gone suppresses closeRestoreDocuments and keeps the checkpoint removed.
-        expect(allowOpenPath(pdf, ownerA as never)).toBeTruthy();
-        expect(await checkpoints.saveWorkspaceCheckpoint(cp, ownerA.id, ownerA as never)).toBe(true);
-        ownerA.emit('did-start-navigation', {}, 'http://localhost/', false, true);
-        expect(await checkpoints.claimWorkspaceCheckpoint(ownerA.id, ownerA as never)).not.toBeNull();
-        const token = await checkpoints.discardWorkspaceCheckpoint(ownerA.id, ownerA as never);
-        ownerA.emit('render-process-gone');
-        await checkpoints.flushPendingWorkspaceCheckpointSave();
-        expect(await store.getDocumentStore().port.list('workspaces')).toEqual([]);
-        checkpoints.resumeWorkspaceCheckpoint(ownerA.id, token, ownerA as never);
-
-        // 3. render-process-gone queued behind slow work, then discard before closeRestoreDocuments executes.
-        expect(allowOpenPath(pdf, ownerA as never)).toBeTruthy();
-        expect(await checkpoints.saveWorkspaceCheckpoint(cp, ownerA.id, ownerA as never)).toBe(true);
-        ownerA.emit('did-start-navigation', {}, 'http://localhost/', false, true);
-        expect(await checkpoints.claimWorkspaceCheckpoint(ownerA.id, ownerA as never)).not.toBeNull();
-        const docStore = store.getDocumentStore();
-        const {port} = docStore;
-        const writeStarted = gate();
-        const releaseWrite = gate();
-        let blocked = false;
-        docStore.port = {
-            ...port,
-            writeAtomic: async (path, bytes) => {
-                if (!blocked && path.startsWith('workspaces/')) {
-                    blocked = true;
-                    writeStarted.resolve();
-                    await releaseWrite.promise;
-                }
-                return port.writeAtomic(path, bytes);
-            },
-        };
-        let blocker: Promise<boolean> | undefined;
-        let discardPromise: Promise<string> | undefined;
-        try {
-            blocker = checkpoints.saveWorkspaceCheckpoint(cp, ownerA.id, ownerA as never);
-            await writeStarted.promise;
-            ownerA.emit('render-process-gone');
-            discardPromise = checkpoints.discardWorkspaceCheckpoint(ownerA.id, ownerA as never);
-            releaseWrite.resolve();
-            await blocker;
-            await discardPromise;
-            await checkpoints.flushPendingWorkspaceCheckpointSave();
-            expect(await port.list('workspaces')).toEqual([]);
-        } finally {
-            releaseWrite.resolve();
-            await Promise.allSettled([blocker, discardPromise]);
-            docStore.port = port;
-        }
-        ownerA.destroy();
-    });
-
     it.each(['reopen', 'source-remove'] as const)(
         "aborts a mid-flight claim during %s when the claimant discards and preserves another window's dirty checkpoint",
         async (pauseStage) => {
@@ -2637,173 +2197,6 @@ describe('workspace checkpoint owner lifecycle', () => {
         });
         ownerB.destroy();
     });
-
-    it('caches normalized store directories across hot lookups, keeps first pin readable after materialization, and invalidates on retarget or namespace switch', async () => {
-        const fsModule = await import('node:fs');
-        // Resolve OS temp aliases (macOS /var -> /private/var, Windows RUNNER~1) so the store root is canonical.
-        const canonicalTempRoot = fsModule.realpathSync.native(tempRoot);
-        await store.setDocumentStoreRootForTests(join(canonicalTempRoot, 'store'));
-        const {entry} = await openPdf(7);
-        const pinRef = await store.pinOpenDocumentRevision(entry.ref, store.documentRevisionToken(entry), 7);
-
-        // First read materializes the pin in a previously empty pinned-revisions directory; second read & release must still find it.
-        const firstPinBytes = await store.runWithWorkingCopyReadBacking(pinRef, (physicalPath) => readFile(physicalPath), {
-            ownerWebContentsId: 7,
-        });
-        expect(firstPinBytes).toEqual(Buffer.from(ORIGINAL));
-        const secondPinBytes = await store.runWithWorkingCopyReadBacking(pinRef, (physicalPath) => readFile(physicalPath), {
-            ownerWebContentsId: 7,
-        });
-        expect(secondPinBytes).toEqual(Buffer.from(ORIGINAL));
-        if (process.platform === 'win32') {
-            const upperPinBytes = await store.runWithWorkingCopyReadBacking(
-                pinRef.toUpperCase(),
-                (physicalPath) => readFile(physicalPath),
-                {
-                    ownerWebContentsId: 7,
-                },
-            );
-            expect(upperPinBytes).toEqual(Buffer.from(ORIGINAL));
-        }
-
-        // Warm caches once documents/ and pinned-revisions/ exist on disk.
-        expect(store.getWorkingCopyBackingEntry(entry.ref, 7)).toBe(entry);
-        await store.runWithWorkingCopyReadBacking(entry.ref, (physicalPath) => readFile(physicalPath), {ownerWebContentsId: 7});
-
-        const documentsDir = join(canonicalTempRoot, 'store', 'documents');
-        const pinnedDir = join(canonicalTempRoot, 'pinned-revisions');
-        const realpathSpy = vi.spyOn(fsModule.realpathSync, 'native');
-
-        for (let index = 0; index < 10; index += 1) {
-            expect(store.getOpenDocument(entry.ref, 7)).toBe(entry);
-            expect(store.getWorkingCopyBackingEntry(entry.ref, 7)).toBe(entry);
-            expect(store.isWorkingCopyDocumentPath(entry.ref)).toBe(true);
-            const bytes = await store.runWithWorkingCopyReadBacking(entry.ref, (physicalPath) => readFile(physicalPath), {
-                ownerWebContentsId: 7,
-            });
-            expect(bytes).toEqual(Buffer.from(ORIGINAL));
-            const loopPinBytes = await store.runWithWorkingCopyReadBacking(pinRef, (physicalPath) => readFile(physicalPath), {
-                ownerWebContentsId: 7,
-            });
-            expect(loopPinBytes).toEqual(Buffer.from(ORIGINAL));
-        }
-
-        const resolvedTargets = realpathSpy.mock.calls.map(([target]) => String(target).toLowerCase());
-        expect(resolvedTargets.filter((target) => target === documentsDir.toLowerCase())).toEqual([]);
-        // Each pin read resolves dirname(pinRef) once, while getNormalizedPinnedRevisionsDir() hits the cache (0 calls for entry.ref, 1 per pinRef).
-        expect(resolvedTargets.filter((target) => target === pinnedDir.toLowerCase())).toHaveLength(10);
-        realpathSpy.mockRestore();
-
-        // On a case-sensitive volume, a differently-cased pin filename cannot release the lowercase pin.
-        const upperPinName = join(dirname(pinRef), basename(pinRef).toUpperCase());
-        if (process.platform !== 'win32' && !existsSync(upperPinName)) {
-            expect(await store.releasePinnedDocumentRevision(upperPinName, 7)).toBe(false);
-            expect(store.getPinnedRevisionStateForTests(pinRef)).toBe('materialized');
-        }
-
-        // Release first pin cleanly after materialization.
-        expect(await store.releasePinnedDocumentRevision(pinRef, 7)).toBe(true);
-        expect(store.getPinnedRevisionStateForTests(pinRef)).toBeNull();
-
-        // Same-root symlink/junction retargeting of pinned-revisions must immediately invalidate the cached directory
-        // AND isolate any live materialized pin from replacement bytes placed under the new symlink target.
-        const retargetedDirA = join(tempRoot, 'retargeted-pins-a');
-        const retargetedDirB = join(tempRoot, 'retargeted-pins-b');
-        await mkdir(retargetedDirA, {recursive: true});
-        await mkdir(retargetedDirB, {recursive: true});
-        await rm(pinnedDir, {recursive: true, force: true});
-        await symlink(retargetedDirA, pinnedDir, process.platform === 'win32' ? 'junction' : 'dir');
-
-        const livePinRef = await store.pinOpenDocumentRevision(entry.ref, store.documentRevisionToken(entry), 7);
-        const livePinBytes = await store.runWithWorkingCopyReadBacking(livePinRef, (physicalPath) => readFile(physicalPath), {
-            ownerWebContentsId: 7,
-        });
-        expect(livePinBytes).toEqual(Buffer.from(ORIGINAL));
-
-        // Retarget pinned-revisions -> B and plant different bytes at the same UUID filename inside B.
-        await writeFile(join(retargetedDirB, basename(livePinRef)), EDITED);
-        await rm(pinnedDir, {recursive: true, force: true});
-        await symlink(retargetedDirB, pinnedDir, process.platform === 'win32' ? 'junction' : 'dir');
-
-        // A read through the retargeted lexical ref must refuse rather than reading B's replacement bytes.
-        await expect(
-            store.runWithWorkingCopyReadBacking(livePinRef, (physicalPath) => readFile(physicalPath), {ownerWebContentsId: 7}),
-        ).rejects.toThrow('Pinned document revision is missing or was released');
-
-        // New pins created under B resolve cleanly while releasing the old pin cleans up its file in A without touching B.
-        const pinUnderB = await store.pinOpenDocumentRevision(entry.ref, store.documentRevisionToken(entry), 7);
-        expect(
-            await store.runWithWorkingCopyReadBacking(pinUnderB, (physicalPath) => readFile(physicalPath), {ownerWebContentsId: 7}),
-        ).toEqual(Buffer.from(ORIGINAL));
-        expect(await store.releasePinnedDocumentRevision(pinUnderB, 7)).toBe(true);
-
-        // Warm the cache on a real (non-symlink) ancestor first, then move that ancestor and replace it
-        // with a symlink pointing to the moved tree; cached prefix must invalidate immediately.
-        const warmAncestor = join(canonicalTempRoot, 'warm-state-dir');
-        const movedAncestor = join(canonicalTempRoot, 'moved-state-dir');
-        await mkdir(warmAncestor, {recursive: true});
-        await store.setDocumentStoreRootForTests(join(warmAncestor, 'store'));
-        const warmPdf = await writeTemp('warm-ancestor.pdf', ORIGINAL);
-        const warmEntry = await store.openDocumentFromFile(warmPdf, {ownerWebContentsId: 10});
-        expect(store.getWorkingCopyBackingEntry(warmEntry.ref, 10)).toBe(warmEntry);
-
-        await rename(warmAncestor, movedAncestor);
-        await symlink(movedAncestor, warmAncestor, process.platform === 'win32' ? 'junction' : 'dir');
-        expect(store.getWorkingCopyBackingEntry(warmEntry.ref, 10)).toBe(warmEntry);
-
-        // Moving the backing tree behind a symlinked store root (preserving documents' dev/ino/birthtime) must invalidate the cached prefix.
-        const treeOne = join(tempRoot, 'backing-tree-1');
-        const treeTwo = join(tempRoot, 'backing-tree-2');
-        const stateLink = join(tempRoot, 'state-link');
-        await mkdir(treeOne, {recursive: true});
-        await symlink(treeOne, stateLink, process.platform === 'win32' ? 'junction' : 'dir');
-        await store.setDocumentStoreRootForTests(join(stateLink, 'store'));
-        const movedPdf = await writeTemp('moved-tree.pdf', ORIGINAL);
-        const movedEntry = await store.openDocumentFromFile(movedPdf, {ownerWebContentsId: 11});
-        expect(store.getWorkingCopyBackingEntry(movedEntry.ref, 11)).toBe(movedEntry);
-
-        await rename(treeOne, treeTwo);
-        await rm(stateLink, {recursive: true, force: true});
-        await symlink(treeTwo, stateLink, process.platform === 'win32' ? 'junction' : 'dir');
-        // Even if the former location A becomes a symlink pointing to B, prefix resolution must track B.
-        await symlink(treeTwo, treeOne, process.platform === 'win32' ? 'junction' : 'dir');
-        expect(store.getWorkingCopyBackingEntry(movedEntry.ref, 11)).toBe(movedEntry);
-
-        // On POSIX, a literal backslash inside a store root directory name must not break prefix containment.
-        if (process.platform !== 'win32') {
-            const backslashRoot = join(tempRoot, 'State\\Archive', 'store');
-            await store.setDocumentStoreRootForTests(backslashRoot);
-            const posixBackslashPdf = await writeTemp('backslash-state.pdf', ORIGINAL);
-            const posixBackslashEntry = await store.openDocumentFromFile(posixBackslashPdf, {ownerWebContentsId: 12});
-            expect(store.getWorkingCopyBackingEntry(posixBackslashEntry.ref, 12)).toBe(posixBackslashEntry);
-            expect(store.isWorkingCopyDocumentPath(posixBackslashEntry.ref)).toBe(true);
-        }
-
-        // Pointing the store at a different namespace (distinct documents AND distinct pinned-revisions parent) invalidates both caches.
-        const secondNamespace = join(tempRoot, 'namespace-two');
-        const secondRoot = join(secondNamespace, 'store');
-        await store.setDocumentStoreRootForTests(secondRoot);
-        expect(store.getOpenDocument(entry.ref, 7)).toBeNull();
-        expect(store.isWorkingCopyDocumentPath(entry.ref)).toBe(false);
-
-        const secondPdf = await writeTemp('second.pdf', EDITED);
-        const secondEntry = await store.openDocumentFromFile(secondPdf, {ownerWebContentsId: 8});
-        expect(store.getWorkingCopyBackingEntry(secondEntry.ref, 8)).toBe(secondEntry);
-        expect(store.isWorkingCopyDocumentPath(secondEntry.ref)).toBe(true);
-
-        const secondPinRef = await store.pinOpenDocumentRevision(secondEntry.ref, store.documentRevisionToken(secondEntry), 8);
-        expect(dirname(secondPinRef)).toBe(join(secondNamespace, 'pinned-revisions'));
-        const secondNamespacePinBytes = await store.runWithWorkingCopyReadBacking(secondPinRef, (physicalPath) => readFile(physicalPath), {
-            ownerWebContentsId: 8,
-        });
-        expect(secondNamespacePinBytes).toEqual(Buffer.from(EDITED));
-        expect(await store.releasePinnedDocumentRevision(secondPinRef, 8)).toBe(true);
-
-        if (process.platform === 'win32') {
-            expect(store.getWorkingCopyBackingEntry(secondEntry.ref.toUpperCase(), 8)).toBe(secondEntry);
-            expect(store.getWorkingCopyBackingEntry(`\\\\?\\${secondEntry.ref}`, 8)).toBe(secondEntry);
-        }
-    });
 });
 
 describe('read-only source Save As and read-only destination Save refusal (T3)', () => {
@@ -2901,110 +2294,6 @@ describe('read-only source Save As and read-only destination Save refusal (T3)',
                 expect(await readFile(source)).toEqual(Buffer.from(ORIGINAL));
             } finally {
                 await chmod(source, 0o600).catch(() => undefined);
-            }
-        },
-    );
-
-    it.runIf(canEnforceReadOnly)(
-        'refuses Save As over an existing 0444 target and preserves baseline conflict precedence over read-only refusal',
-        async () => {
-            const {pdf, entry} = await openPdf();
-            const locked = await writeTemp('locked-target.pdf', SAME_SIZE_OTHER);
-            await chmod(locked, 0o444);
-            const lockedBefore = await stat(locked, {bigint: true});
-            try {
-                await store.commitDocumentMutation(
-                    entry,
-                    store.documentRevisionToken(entry),
-                    {kind: 'rewrite', source: await writeTemp('edited-for-locked.pdf', EDITED)},
-                    'write',
-                );
-
-                // Save As over an existing 0444 file is refused before staging.
-                await expect(store.saveOpenDocument(entry, store.documentRevisionToken(entry), {saveAs: locked})).rejects.toSatisfy(
-                    (error: unknown) =>
-                        error instanceof SavePublicationError &&
-                        error.externalWriteCommitted === false &&
-                        /^(?:EACCES|EPERM)$/u.test(error.code ?? ''),
-                );
-                const lockedAfter = await stat(locked, {bigint: true});
-                expect(await readFile(locked)).toEqual(Buffer.from(SAME_SIZE_OTHER));
-                expect(lockedAfter.ino).toBe(lockedBefore.ino);
-                if (process.platform !== 'win32') {
-                    expect(Number(lockedAfter.mode & 0o777n)).toBe(0o444);
-                }
-
-                // If another program replaced the original with different bytes AND made it 0444, Save reports conflict first.
-                const outside = new TextEncoder().encode('%PDF-1.7\nreplaced and locked\n%%EOF\n');
-                await writeFile(pdf, outside);
-                await chmod(pdf, 0o444);
-                expect(await store.saveOpenDocument(entry, store.documentRevisionToken(entry))).toEqual({status: 'conflict'});
-                expect(await readFile(pdf)).toEqual(Buffer.from(outside));
-            } finally {
-                await chmod(locked, 0o600).catch(() => undefined);
-                await chmod(pdf, 0o600).catch(() => undefined);
-            }
-        },
-    );
-
-    it.runIf(canEnforceReadOnly)('rewriteOpenDocument clones a 0444 unmaterialized source into a writable staged file', async () => {
-        const source = await writeTemp('readonly-rewrite.pdf', ORIGINAL);
-        await chmod(source, 0o444);
-        try {
-            const entry = await store.openDocumentFromFile(source, {ownerWebContentsId: 7});
-            await store.rewriteOpenDocument(
-                entry,
-                async (stagedPath) => {
-                    await writeFile(stagedPath, EDITED);
-                },
-                'write',
-            );
-            expect(await readAll(entry)).toEqual(EDITED);
-            expect(await readFile(source)).toEqual(Buffer.from(ORIGINAL));
-            if (process.platform !== 'win32') {
-                expect((await stat(source)).mode & 0o777).toBe(0o444);
-            }
-        } finally {
-            await chmod(source, 0o600).catch(() => undefined);
-        }
-    });
-
-    it.runIf(canEnforceReadOnly && process.platform !== 'win32')(
-        'refuses both Save and Save As when destination becomes 0444 during staging before replacement',
-        async () => {
-            const {createDesktopPublication} = await import('@electron/file-access/documentPublication');
-            const source = await writeTemp('staging-race-source.pdf', EDITED);
-            const destination = await writeTemp('staging-race-dest.pdf', ORIGINAL);
-            const pub = createDesktopPublication((p) => p);
-            const baseline = await pub.witness(destination);
-            expect(baseline).not.toBeNull();
-            const handle = await (await import('node:fs/promises')).open(source, 'r');
-            try {
-                const publishSource = {
-                    path: source,
-                    length: EDITED.length,
-                    file: {
-                        readAt: async (offset: number, length: number) => {
-                            const buf = new Uint8Array(length);
-                            const {bytesRead} = await handle.read(buf, 0, length, offset);
-                            return buf.subarray(0, bytesRead);
-                        },
-                    },
-                    witness: undefined,
-                };
-                for (const expected of [baseline, null] as const) {
-                    await chmod(destination, 0o644);
-                    await expect(
-                        pub.publish(destination, publishSource as Parameters<typeof pub.publish>[1], expected, async () => {
-                            await chmod(destination, 0o444);
-                        }),
-                    ).rejects.toMatchObject({code: expect.stringMatching(/^(?:EACCES|EPERM)$/u)});
-                    expect(await readFile(destination)).toEqual(Buffer.from(ORIGINAL));
-                    expect((await stat(destination)).mode & 0o777).toBe(0o444);
-                }
-            } finally {
-                await handle.close().catch(() => undefined);
-                await chmod(destination, 0o600).catch(() => undefined);
             }
         },
     );

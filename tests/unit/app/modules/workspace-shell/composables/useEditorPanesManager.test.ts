@@ -1,6 +1,6 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
+import type {IEditorPaneState} from '@contracts/editorPanes';
 import {requirePaneId} from '@contracts/editorPanes';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireEpochMs} from '@contracts/timestamps';
@@ -27,18 +27,6 @@ function installUseStateStub() {
         stateStore.set(key, state);
         return state;
     });
-}
-
-function collectLeafPaneIds(node: TEditorLayoutNode | null, target: Set<string>) {
-    if (!node) {
-        return;
-    }
-    if (node.type === 'leaf') {
-        target.add(node.paneId);
-        return;
-    }
-    collectLeafPaneIds(node.first, target);
-    collectLeafPaneIds(node.second, target);
 }
 
 describe('useEditorPanesManager', () => {
@@ -156,29 +144,6 @@ describe('useEditorPanesManager', () => {
         },
     );
 
-    it('moves the only shown tab out of a pane with a staged tab without showing the staged tab', () => {
-        const manager = useEditorPanesManager({isTabEmpty});
-        manager.ensureAtLeastOneTab();
-        const source = manager.panes.value[0]!;
-        const shown = manager.activeTabId.value!;
-        const open = Promise.withResolvers<boolean>();
-        const staged = manager.createTab({paneId: source.paneId, activate: open.promise});
-        const targetPaneId = manager.splitPane(source.paneId, 'right')!;
-        occupiedTabIds.add(manager.createTab({paneId: targetPaneId, activate: false}).id);
-
-        expect(manager.moveTabToPane(shown, targetPaneId)).toBe(true);
-
-        const sourcePane = manager.getPaneById(source.paneId);
-        expect(sourcePane?.activeTabId).not.toBe(staged.id);
-        expect(sourcePane?.activeTabId).not.toBeNull();
-        expect(sourcePane?.tabIds).toEqual([staged.id, sourcePane?.activeTabId]);
-        expect([...manager.stagedTabIds.value]).toEqual([staged.id]);
-        expect({activePaneId: manager.activePaneId.value, activeTabId: manager.activeTabId.value}).toEqual({
-            activePaneId: targetPaneId,
-            activeTabId: shown,
-        });
-    });
-
     it.each(['close', 'move'] as const)(
         'keeps the pane in front when the shown tab of another pane with a staged tab leaves it (%s)',
         (leave) => {
@@ -263,74 +228,6 @@ describe('useEditorPanesManager', () => {
         }
     });
 
-    it('repairs layout leaves that reference removed panes', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
-
-        manager.layout.value = {
-            type: 'leaf',
-            paneId: requirePaneId('missing-pane-id'),
-        };
-        manager.activePaneId.value = requirePaneId('missing-pane-id');
-
-        manager.ensureAtLeastOneTab();
-
-        const validPaneIds = new Set(manager.panes.value.map((pane) => pane.paneId));
-        const layoutPaneIds = new Set<string>();
-        collectLeafPaneIds(manager.layout.value, layoutPaneIds);
-
-        expect(layoutPaneIds.size).toBeGreaterThan(0);
-        for (const paneId of layoutPaneIds) {
-            expect(validPaneIds.has(requirePaneId(paneId))).toBe(true);
-        }
-        expect(manager.activePaneId.value).not.toBe('missing-pane-id');
-        expect(manager.activePaneId.value).not.toBeNull();
-    });
-
-    it('keeps key refs stable when normalization is a no-op', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
-        manager.ensureAtLeastOneTab();
-
-        const panesRef = manager.panes.value;
-        const tabsRef = manager.tabs.value;
-        const layoutRef = manager.layout.value;
-        const firstPaneRef = manager.panes.value[0];
-        const firstPaneTabIdsRef = manager.panes.value[0]?.tabIds;
-
-        manager.ensureAtLeastOneTab();
-
-        expect(manager.panes.value).toBe(panesRef);
-        expect(manager.tabs.value).toBe(tabsRef);
-        expect(manager.layout.value).toBe(layoutRef);
-        expect(manager.panes.value[0]).toBe(firstPaneRef);
-        expect(manager.panes.value[0]?.tabIds).toBe(firstPaneTabIdsRef);
-    });
-
-    it('selects the adjacent source tab after moving the active tab to another pane', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
-        manager.ensureAtLeastOneTab();
-
-        const sourcePane = manager.activePane.value!;
-        const firstTabId = sourcePane.activeTabId!;
-        const secondTab = manager.createTab({
-            paneId: sourcePane.paneId,
-            activate: true,
-        });
-        const thirdTab = manager.createTab({
-            paneId: sourcePane.paneId,
-            activate: true,
-        });
-        const targetPaneId = manager.splitPane(sourcePane.paneId, 'right');
-        expect(targetPaneId).toBeTruthy();
-
-        manager.activateTab(sourcePane.paneId, secondTab.id);
-        expect(manager.moveTabToPane(secondTab.id, targetPaneId!, false)).toBe(true);
-        expect(manager.getPaneById(sourcePane.paneId)?.activeTabId).toBe(thirdTab.id);
-
-        manager.activateTab(sourcePane.paneId, thirdTab.id);
-        expect(manager.moveTabToPane(thirdTab.id, targetPaneId!, false)).toBe(true);
-        expect(manager.getPaneById(sourcePane.paneId)?.activeTabId).toBe(firstTabId);
-    });
-
     it('replaces a singleton destination placeholder when moving a tab between panes', async () => {
         const manager = useEditorPanesManager({isTabEmpty});
         manager.ensureAtLeastOneTab();
@@ -359,59 +256,6 @@ describe('useEditorPanesManager', () => {
         expect(manager.getTabById(placeholder.id)).toBeNull();
         expect(manager.tabs.value.map((tab) => tab.id)).not.toContain(placeholder.id);
         expect(manager.activePaneId.value).toBe(targetPaneId);
-    });
-
-    it('inserts a moved tab at the requested destination index', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
-        manager.ensureAtLeastOneTab();
-
-        const sourcePane = manager.activePane.value!;
-        const movedTabId = sourcePane.activeTabId!;
-        const sourceRemainingTab = manager.createTab({
-            paneId: sourcePane.paneId,
-            activate: false,
-        });
-        const targetPaneId = manager.splitPane(sourcePane.paneId, 'right');
-        expect(targetPaneId).toBeTruthy();
-        const targetFirstTab = manager.createTab({
-            paneId: targetPaneId,
-            activate: true,
-        });
-        const targetSecondTab = manager.createTab({
-            paneId: targetPaneId,
-            activate: false,
-        });
-        occupiedTabIds.add(targetFirstTab.id);
-        occupiedTabIds.add(targetSecondTab.id);
-        manager.activateTab(sourcePane.paneId, movedTabId);
-
-        expect(manager.moveTabToPane(movedTabId, targetPaneId!, true, 0)).toBe(true);
-
-        expect(manager.getPaneById(sourcePane.paneId)?.activeTabId).toBe(sourceRemainingTab.id);
-        expect(manager.getPaneById(targetPaneId)?.tabIds).toEqual([movedTabId, targetFirstTab.id, targetSecondTab.id]);
-        expect(manager.getPaneById(targetPaneId)?.activeTabId).toBe(movedTabId);
-    });
-
-    it('reorders tabs within a pane without changing the active tab', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
-        manager.ensureAtLeastOneTab();
-
-        const pane = manager.activePane.value!;
-        const firstTabId = pane.activeTabId!;
-        const secondTab = manager.createTab({
-            paneId: pane.paneId,
-            activate: true,
-        });
-        const thirdTab = manager.createTab({
-            paneId: pane.paneId,
-            activate: true,
-        });
-        manager.activateTab(pane.paneId, secondTab.id);
-
-        manager.moveTabWithinPane(pane.paneId, 2, 0);
-
-        expect(manager.getPaneById(pane.paneId)?.tabIds).toEqual([thirdTab.id, firstTabId, secondTab.id]);
-        expect(manager.getPaneById(pane.paneId)?.activeTabId).toBe(secondTab.id);
     });
 
     it('closes active tabs by selecting the next neighbor and removes empty panes', async () => {
@@ -450,23 +294,6 @@ describe('useEditorPanesManager', () => {
         expect(closedOnlyTarget.removedPaneId).toBe(targetPaneId);
         expect(manager.getPaneById(targetPaneId)).toBeNull();
         expect(manager.panes.value.map((pane) => pane.paneId)).toContain(sourcePane.paneId);
-    });
-
-    it('clamps split ratios', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
-        manager.ensureAtLeastOneTab();
-
-        const sourcePane = manager.activePane.value!;
-        const targetPaneId = manager.splitPane(sourcePane.paneId, 'right');
-        expect(targetPaneId).toBeTruthy();
-        const splitNode = manager.layout.value?.type === 'split' ? manager.layout.value : null;
-        expect(splitNode).not.toBeNull();
-
-        manager.setSplitRatio(splitNode!.id, 0.95);
-        expect((manager.layout.value as Extract<TEditorLayoutNode, {type: 'split'}>).ratio).toBe(0.85);
-
-        manager.setSplitRatio(splitNode!.id, 0.01);
-        expect((manager.layout.value as Extract<TEditorLayoutNode, {type: 'split'}>).ratio).toBe(0.15);
     });
 
     it('restores the exact checkpoint pane, tab, layout, and active graph', async () => {

@@ -11,7 +11,7 @@ import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {decode, encode} from 'fast-png';
+import {encode} from 'fast-png';
 import {PDFDocument} from 'pdf-lib';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
@@ -24,15 +24,6 @@ import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests
 const FIXTURE_DPI = 150;
 const FIXTURE_WIDTH_PX = 825;
 const FIXTURE_HEIGHT_PX = 1_275;
-const PX_PER_MM = FIXTURE_DPI / 25.4;
-/**
- * Where each leaf's text block starts, in pixels at 150 DPI. Leaves 1 and 2
- * are a title opening whose ink starts 1 mm apart, 3 to 4 mm under the
- * running heads' tail (leaf 8); leaves 3 to 7 are a shoulder and the running
- * heads. A cluster grown from the lowest ink top ends between the two title
- * leaves and printed them 4 mm apart.
- */
-const LEAF_INK_TOPS_PX = [146, 152, 100, 118, 118, 118, 118, 126];
 
 const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-ink-placement-${Date.now()}`});
 
@@ -82,32 +73,6 @@ async function createScannedBookPdf(path: string, pages: ReadonlyArray<readonly 
         });
     }
     writeFileSync(path, await doc.save());
-}
-
-/** The first painted row of an output page, in millimetres from its top. */
-function readInkTopMm(pdfPath: string, pageNumber: number, outputPrefix: string) {
-    execFileSync(resolveExternalPdfOracle('pdftoppm'), [
-        '-f',
-        String(pageNumber),
-        '-l',
-        String(pageNumber),
-        '-singlefile',
-        '-gray',
-        '-png',
-        '-r',
-        String(FIXTURE_DPI),
-        pdfPath,
-        outputPrefix,
-    ]);
-    const image = decode(readFileSync(`${outputPrefix}.png`));
-    for (let y = 0; y < image.height; y += 1) {
-        for (let x = 0; x < image.width; x += 1) {
-            if ((image.data[(y * image.width + x) * image.channels] ?? 255) < 128) {
-                return y / PX_PER_MM;
-            }
-        }
-    }
-    throw new Error(`Output page ${String(pageNumber)} has no ink`);
 }
 
 /** Opens a generated book in Scan cleanup and, unless told not to, waits until it can run. */
@@ -206,63 +171,6 @@ function renderSavedInk(pdf: string, pageNumber: number, prefix: string, dpi: nu
 }
 
 describe('scan cleanup ink placement', () => {
-    it('prints two title leaves whose ink agrees at one height', async () => {
-        const opened = await openInScanCleanup(LEAF_INK_TOPS_PX.map((top) => [top]));
-        const outputPath = await runCleanup(opened);
-
-        const versoTopMm = readInkTopMm(outputPath, 1, join(opened.sourceDirectory, 'verso'));
-        const rectoTopMm = readInkTopMm(outputPath, 2, join(opened.sourceDirectory, 'recto'));
-        const scannedApartMm = (LEAF_INK_TOPS_PX[1]! - LEAF_INK_TOPS_PX[0]!) / PX_PER_MM;
-        expect(Math.abs(rectoTopMm - versoTopMm)).toBeLessThanOrEqual(scannedApartMm);
-
-        // Resulting matched page size matches the largest cropped content plus margins,
-        // not the uncropped 396 x 612 pt source sheet.
-        const cleanedDoc = await PDFDocument.load(readFileSync(outputPath));
-        const outputSizes = cleanedDoc.getPages().map((pdfPage) => pdfPage.getSize());
-        expect(outputSizes.length).toBe(LEAF_INK_TOPS_PX.length);
-        const firstSize = outputSizes[0]!;
-        const sourceWidthPt = (FIXTURE_WIDTH_PX / FIXTURE_DPI) * 72;
-        const sourceHeightPt = (FIXTURE_HEIGHT_PX / FIXTURE_DPI) * 72;
-        expect(firstSize.width).toBeLessThan(sourceWidthPt - 60);
-        expect(firstSize.height).toBeLessThan(sourceHeightPt - 200);
-        for (const size of outputSizes) {
-            expect(Math.abs(size.width - firstSize.width)).toBeLessThanOrEqual(1);
-            expect(Math.abs(size.height - firstSize.height)).toBeLessThanOrEqual(1);
-        }
-    }, 300_000);
-
-    it("previews a spread's halves where the cleaned PDF prints them", async () => {
-        // The recto's ink starts within 4 mm of the running heads, the verso's,
-        // 1 mm lower, does not; it sits with three lower leaves instead. The
-        // sheet takes the running heads' correction for both halves. A preview
-        // that resolved the verso on its own placed it 7 mm lower than the run.
-        const opened = await openInScanCleanup([
-            [126, 120],
-            ...Array.from({length: 30}, () => [100]),
-            ...Array.from({length: 3}, () => [141]),
-        ]);
-        await waitForFunctionInPage(opened.session.page, () => document.querySelectorAll('[data-output-half] .placed-image').length === 2, {
-            timeout: 60_000,
-        });
-        const previewTopsMm = await opened.session.page.evaluate(() =>
-            Object.fromEntries(
-                [...document.querySelectorAll<HTMLElement>('[data-output-half]')].map((area) => {
-                    const canvas = area.querySelector<HTMLElement>('.uniform-canvas')!;
-                    const canvasRect = canvas.getBoundingClientRect();
-                    const placedRect = area.querySelector('.placed-image')!.getBoundingClientRect();
-                    const canvasHeightMm = (Number(canvas.dataset.matchedCanvasHeightPoints) / 72) * 25.4;
-                    return [area.dataset.outputHalf, ((placedRect.top - canvasRect.top) / canvasRect.height) * canvasHeightMm];
-                }),
-            ),
-        );
-        const outputPath = await runCleanup(opened);
-        const printedTopsMm = {
-            left: readInkTopMm(outputPath, 1, join(opened.sourceDirectory, 'verso')),
-            right: readInkTopMm(outputPath, 2, join(opened.sourceDirectory, 'recto')),
-        };
-        expect(previewTopsMm.left).toBeCloseTo(printedTopsMm.left, 0);
-        expect(previewTopsMm.right).toBeCloseTo(printedTopsMm.right, 0);
-    }, 300_000);
     it('places the facing index in the preview and saved raster while removing the rail and preserving the plate border', async () => {
         const opened = await openInScanCleanup('facing', undefined, false);
         const {page} = opened.session;

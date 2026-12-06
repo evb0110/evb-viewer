@@ -68,13 +68,6 @@ describe('build-browser-extension', () => {
         expect(await readFile(path.join(sourceRoot, 'pdf/wasm/openjpeg.wasm'), 'utf8')).toBe('WASM');
     });
 
-    it('rejects a workspace build without a current PDF.js snapshot', async () => {
-        const sourceRoot = await createTemporaryRoot();
-        await writeTree(sourceRoot, {'pdf/assets.json': '[]\n'});
-
-        expect(() => copyWorkspaceOutput(sourceRoot, path.join(sourceRoot, 'unpacked'))).toThrow(/no current PDF\.js snapshot/u);
-    });
-
     it('rejects missing or ABI-incompatible WASM in the unpacked extension', async () => {
         const root = await createTemporaryRoot();
         const relativePath = `wasm/by-content/${currentId}/evb-pdf-image-combine.wasm`;

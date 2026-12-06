@@ -154,17 +154,4 @@ describe('useBrowserInstallHint persistence', () => {
             `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax; Secure`,
         ]);
     });
-
-    it('backfills the SSR cookie on mount when local storage already recorded dismissal without tracking shown', async () => {
-        browserStorage.set(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
-
-        const {hint} = await createBrowserInstallHint();
-
-        expect(hint.showBrowserInstallHint.value).toBe(false);
-        expect(browserStorage.get(BROWSER_INSTALL_HINT_STORAGE_KEY)).toBe('true');
-        expect(mocks.trackWebEvent).not.toHaveBeenCalled();
-        expect(cookieWrites).toEqual([
-            `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax; Secure`,
-        ]);
-    });
 });

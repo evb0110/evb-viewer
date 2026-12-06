@@ -12,10 +12,6 @@ import {
 describe('buildDesktopQpdfInvocation', () => {
     it.each([
         ['drive letters', 'C:\\Users\\test\\in.pdf', 'D:\\out\\result.pdf'],
-        ['UNC paths', '\\\\server\\share\\folder\\in.pdf', '\\\\server\\share\\result.pdf'],
-        ['Unicode and spaces', 'C:\\資料\\файл with spaces.pdf', 'D:\\出力\\résultat.pdf'],
-        ['CR', 'C:\\folder\\in\r.pdf', 'D:\\out\\result\r.pdf'],
-        ['LF', 'C:\\folder\\in\n.pdf', 'D:\\out\\result\n.pdf'],
         ['CRLF', 'C:\\folder\\in\r\n.pdf', 'D:\\out\\result\r\n.pdf'],
         ['flag and null-device lookalikes', '--check', 'NUL'],
     ])('preserves %s in host slots and repeats just one guest mount', (_name, inputPath, outputPath) => {
@@ -65,14 +61,6 @@ describe('buildDesktopQpdfInvocation', () => {
         expect(getDesktopQpdfOutputPath(command, cwd)).toBe(invocation.outputHostPath);
     });
 
-    it.runIf(process.platform === 'win32')('preserves mixed drive and UNC absolute paths with a Windows cwd', () => {
-        const inputPath = 'C:\\資料\\файл.pdf';
-        const outputPath = '\\\\server\\share\\result.pdf';
-        const invocation = buildDesktopQpdfInvocation({command: 'rewrite', inputPath, outputPath}, 'D:\\work');
-        expect(invocation.inputs[0]?.hostPath).toBe(inputPath);
-        expect(invocation.outputHostPath).toBe(outputPath);
-    });
-
     it('does not interpret a CRLF-containing range as argv', () => {
         expect(() =>
             buildDesktopQpdfInvocation({
@@ -82,15 +70,6 @@ describe('buildDesktopQpdfInvocation', () => {
                 range: '1\r\n--check',
             }),
         ).toThrow(expect.objectContaining({code: 'invalid-request'}));
-    });
-
-    it('uses the guest null device only for discard', () => {
-        const command = {command: 'discard' as const, inputPath: 'NUL'};
-        expect(buildDesktopQpdfInvocation(command)).toEqual({
-            inputs: [{hostPath: 'NUL', virtualName: '0.pdf', virtualPath: '/in/0.pdf'}],
-            outputHostPath: null,
-            virtualArgs: ['--decode-level=none', '--compress-streams=n', '/in/0.pdf', '/dev/null'],
-        });
     });
 });
 

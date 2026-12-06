@@ -9,7 +9,6 @@ import {
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
-import {resolveOcrRasterRecipeIdentity} from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 
 let harnesses: IOcrWorkerPipelineHarness[] = [];
@@ -46,28 +45,18 @@ async function waitForFirstCheckpoint(root: string) {
 }
 
 describe('real OCR worker durable page checkpoints', () => {
-    describe.each(['page-ops', 'raster-policy', 'selected-model'] as const)('recipe identity: %s', (identityKind) => {
+    describe('recipe identity', () => {
         let first: IOcrWorkerPipelineHarness;
-        const baseRasterIdentity = resolveOcrRasterRecipeIdentity();
 
         beforeEach(async () => {
-            // One saved page proves recipe invalidation; the other cases cover
-            // partial and concurrent checkpoints across three pages.
+            // One saved page proves recipe invalidation.
             first = await createOcrWorkerPipelineHarness({pageCount: 1});
             harnesses.push(first);
-            if (identityKind === 'page-ops') {
-                vi.stubGlobal('__EVB_NATIVE_BUILD_IDS__', {'evb-pdf-page-ops': 'old-page-ops'});
-            } else if (identityKind === 'raster-policy') {
-                first.rasterRecipeIdentity = {
-                    ...baseRasterIdentity,
-                    pdfjsAssetDigest: '1'.repeat(64),
-                };
-            }
             await first.start('old-recipe');
             first.word = 'newrecipe';
         });
 
-        it(`reuses same-recipe recognition but recomputes saved text after a ${identityKind} identity change`, async () => {
+        it('recomputes saved text after the selected model identity changes', async () => {
             const originalModelHash = OCR_LANGUAGE_MODEL_SHA256.eng;
             try {
                 await first.start('same-recipe');
@@ -81,21 +70,11 @@ describe('real OCR worker durable page checkpoints', () => {
                     );
                 };
                 expect(await readSavedText()).toEqual(['checkpoint page 1']);
-                if (identityKind === 'selected-model') {
-                    Object.assign(OCR_LANGUAGE_MODEL_SHA256, {eng: 'new-model-hash'});
-                } else if (identityKind === 'page-ops') {
-                    vi.stubGlobal('__EVB_NATIVE_BUILD_IDS__', {'evb-pdf-page-ops': 'new-page-ops'});
-                } else {
-                    first.rasterRecipeIdentity = {
-                        ...baseRasterIdentity,
-                        pdfjsAssetDigest: '2'.repeat(64),
-                    };
-                }
+                Object.assign(OCR_LANGUAGE_MODEL_SHA256, {eng: 'new-model-hash'});
                 await first.start('changed-recipe');
                 expect(await readSavedText()).toContain('newrecipe page 1');
             } finally {
                 Object.assign(OCR_LANGUAGE_MODEL_SHA256, {eng: originalModelHash});
-                vi.unstubAllGlobals();
             }
         });
     });

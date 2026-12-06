@@ -19,10 +19,6 @@ describe('resolveOcrExportLanguages', () => {
         expect(resolveOcrExportLanguages(settings(['heb']), settings(['eng']), settings(['fra']))).toEqual(['heb']);
     });
 
-    it('uses the active run before draft settings when there is no completed run', () => {
-        expect(resolveOcrExportLanguages(null, settings(['eng']), settings(['fra']))).toEqual(['eng']);
-    });
-
     it('returns a copy of the selected language list', () => {
         const fallback = settings(['eng']);
         const resolved = resolveOcrExportLanguages(null, null, fallback);

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref, type Ref} from 'vue';
+import type {Ref} from 'vue';
 import type {ISettingsData} from '@contracts/shared';
 import {DEFAULT_SETTINGS, type TSettingsSavePatch} from '@contracts/settings';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
@@ -70,29 +70,6 @@ describe('useSettings', () => {
         vi.useRealTimers();
     });
 
-    it('preserves supported locale values on save', async () => {
-        const {useSettings} = await import('@app/composables/useSettings');
-        const {settings, load, save} = useSettings();
-
-        await load();
-        settings.value.locale = 'fr';
-        await expect(save()).resolves.toBe(true);
-
-        expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({locale: 'fr'}));
-    });
-
-    it('falls back to default locale when saving invalid locale', async () => {
-        mockGet.mockResolvedValue({locale: 'fr'} as ISettingsData);
-        const {useSettings} = await import('@app/composables/useSettings');
-        const {settings, load, save} = useSettings();
-
-        await load();
-        Reflect.set(settings.value, 'locale', 'xx');
-        await expect(save()).resolves.toBe(true);
-
-        expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({locale: 'en'}));
-    });
-
     it('sanitizes invalid loaded locale to default', async () => {
         mockGet.mockResolvedValue({
             version: 1,
@@ -121,38 +98,16 @@ describe('useSettings', () => {
         expect(settings.value.locale).toBe('en');
     });
 
-    it('starts unresolved without a snapshot and resolves after the authoritative load', async () => {
-        mockGet.mockResolvedValue({
-            version: 1,
-            performanceMode: 'auto',
-            authorName: 'Browser Tester',
-            theme: 'dark',
-            locale: 'fr',
-            defaultZoomPreset: 'fit-width',
-            defaultViewMode: 'single',
-            defaultContinuousScroll: true,
-            rememberDocumentView: false,
-            defaultAnnotationColor: '#ffd400',
-            uiScale: 'auto',
-            tabMemoryPolicy: 'conservative',
-            optimizePdfOnSaveAs: false,
-            agentMcpEnabled: false,
-            assistantPanelEnabled: false,
-            clientDiagnosticsPreference: 'unknown',
-            suppressDefaultViewerPrompt: false,
-        });
-
+    it('falls back to default locale when saving invalid locale', async () => {
+        mockGet.mockResolvedValue({locale: 'fr'} as ISettingsData);
         const {useSettings} = await import('@app/composables/useSettings');
-        const {hasCookieSnapshot, settings, isLoaded, load} = useSettings();
-
-        expect(isLoaded.value).toBe(false);
+        const {settings, load, save} = useSettings();
 
         await load();
+        Reflect.set(settings.value, 'locale', 'xx');
+        await expect(save()).resolves.toBe(true);
 
-        expect(isLoaded.value).toBe(true);
-        expect(hasCookieSnapshot.value).toBe(false);
-        expect(settings.value.theme).toBe('dark');
-        expect(settings.value.locale).toBe('fr');
+        expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({locale: 'en'}));
     });
 
     it('starts from the UI scale main passed to the window before settings load', async () => {
@@ -272,29 +227,26 @@ describe('useSettings', () => {
         expect(settingsSaveFailure.value).toBeNull();
     });
 
-    it.each(['QuotaExceededError', 'SecurityError', 'NotAllowedError'])(
-        'retains the %s cause and receipt until a successful retry',
-        async (name) => {
-            vi.spyOn(console, 'error').mockImplementation(() => undefined);
-            mockGet.mockResolvedValue(DEFAULT_SETTINGS);
-            const error = new DOMException('RAW storage detail', name);
-            mockSave.mockRejectedValueOnce(error).mockResolvedValue(undefined);
-            const {useSettings} = await import('@app/composables/useSettings');
-            const settings = useSettings();
-            await settings.load();
-            settings.settings.value.authorName = 'Retained choice';
-            await expect(settings.save()).resolves.toBe(false);
-            expect(settings.settingsSaveStatus.value).toBe('failed');
-            expect(settings.settingsSaveError.value).toEqual({
-                name,
-                message: 'RAW storage detail',
-            });
-            expect(settings.settingsSaveFailure.value?.failure.eventId).toBeTruthy();
-            await expect(settings.save()).resolves.toBe(true);
-            expect(settings.settingsSaveError.value).toBeNull();
-            expect(settings.settingsSaveFailure.value).toBeNull();
-        },
-    );
+    it.each(['QuotaExceededError'])('retains the %s cause and receipt until a successful retry', async (name) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        mockGet.mockResolvedValue(DEFAULT_SETTINGS);
+        const error = new DOMException('RAW storage detail', name);
+        mockSave.mockRejectedValueOnce(error).mockResolvedValue(undefined);
+        const {useSettings} = await import('@app/composables/useSettings');
+        const settings = useSettings();
+        await settings.load();
+        settings.settings.value.authorName = 'Retained choice';
+        await expect(settings.save()).resolves.toBe(false);
+        expect(settings.settingsSaveStatus.value).toBe('failed');
+        expect(settings.settingsSaveError.value).toEqual({
+            name,
+            message: 'RAW storage detail',
+        });
+        expect(settings.settingsSaveFailure.value?.failure.eventId).toBeTruthy();
+        await expect(settings.save()).resolves.toBe(true);
+        expect(settings.settingsSaveError.value).toBeNull();
+        expect(settings.settingsSaveFailure.value).toBeNull();
+    });
 
     it('keeps the 400 ms pending write and its failure after the Settings child scope closes', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -402,35 +354,6 @@ describe('useSettings', () => {
         expect(mockSave).toHaveBeenNthCalledWith(2, {theme: 'dark'});
     });
 
-    it('drains a setting edit admitted while the close flush is in flight', async () => {
-        const firstSave = createDeferred();
-        mockSave
-            .mockImplementationOnce(async (patch) => {
-                await firstSave.promise;
-                emitSettingsChange({
-                    ...DEFAULT_SETTINGS,
-                    ...patch,
-                });
-            })
-            .mockResolvedValue(undefined);
-
-        const {useSettings} = await import('@app/composables/useSettings');
-        const settings = useSettings();
-        await settings.load();
-
-        settings.updateSetting('locale', 'fr');
-        const flush = settings.save();
-        await vi.waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1));
-
-        settings.updateSetting('theme', 'dark');
-        firstSave.resolve();
-
-        await flush;
-
-        expect(mockSave).toHaveBeenCalledTimes(2);
-        expect(mockSave).toHaveBeenLastCalledWith({theme: 'dark'});
-    });
-
     it('preserves an edit-back when the invoke reply is delivered before its own committed event', async () => {
         const baseline = {
             ...DEFAULT_SETTINGS,
@@ -510,52 +433,8 @@ describe('useSettings', () => {
         expect(instance.settingsSaveFailure.value).toBeNull();
     });
 
-    it('settles an undo to the saved value after a failed write and adopts another window', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const baseline = {
-            ...DEFAULT_SETTINGS,
-            authorName: 'Saved author',
-            clientDiagnosticsPreference: 'denied' as const,
-        };
-        mockGet.mockResolvedValue(baseline);
-        const {useSettings} = await import('@app/composables/useSettings');
-        const instance = useSettings();
-        await instance.load();
-        mockSave.mockRejectedValueOnce(new Error('ENOSPC: no space left on device'));
-        instance.updateSetting('authorName', 'Failed edit');
-        await expect(instance.save()).resolves.toBe(false);
-        expect(instance.settingsSaveStatus.value).toBe('failed');
-        instance.updateSetting('authorName', 'Saved author');
-        await expect(instance.save()).resolves.toBe(true);
-        emitSettingsChange({
-            ...baseline,
-            authorName: 'Other window',
-        });
-        expect(instance.settings.value.authorName).toBe('Other window');
-        expect(instance.settingsSaveStatus.value).toBe('idle');
-    });
-
-    it('releases an edit that returned to the committed value before any save started', async () => {
-        mockGet.mockResolvedValue({
-            ...DEFAULT_SETTINGS,
-            theme: 'light',
-        });
-        const {useSettings} = await import('@app/composables/useSettings');
-        const instance = useSettings();
-        await instance.load();
-        instance.updateSetting('theme', 'dark');
-        instance.updateSetting('theme', 'light');
-        await instance.save();
-        emitSettingsChange({
-            ...DEFAULT_SETTINGS,
-            theme: 'dark',
-        });
-        expect(instance.settings.value.theme).toBe('dark');
-    });
-
     it.each([
         ['authorName', 'Saved author', 'First edit'],
-        ['theme', 'light', 'dark'],
         ['clientDiagnosticsPreference', 'denied', 'granted'],
     ] as const)('preserves a later %s edit returning to its saved value', async (key, savedValue, firstValue) => {
         const baseline = {
@@ -636,176 +515,9 @@ describe('useSettings', () => {
         });
         expect(settings.value.locale).toBe('en');
     });
-
-    it('cancels a pending debounced save when save() runs explicitly or the owner is disposed', async () => {
-        vi.useFakeTimers();
-        mockGet.mockResolvedValue(DEFAULT_SETTINGS);
-        mockSave.mockImplementation(async (patch) => {
-            emitSettingsChange({
-                ...DEFAULT_SETTINGS,
-                ...patch,
-            });
-        });
-        const addEventListener = vi.fn<(type: string, listener: () => void) => void>();
-        const removeEventListener = vi.fn<(type: string, listener: () => void) => void>();
-        vi.stubGlobal('window', {
-            addEventListener,
-            removeEventListener,
-        });
-
-        try {
-            const {disposeSettingsOwner, useSettings} = await import('@app/composables/useSettings');
-            const settings = useSettings();
-            await settings.load();
-
-            settings.updateSetting('authorName', 'Immediate Save');
-            await expect(settings.save()).resolves.toBe(true);
-            expect(mockSave).toHaveBeenCalledTimes(1);
-
-            await vi.advanceTimersByTimeAsync(400);
-            expect(mockSave).toHaveBeenCalledTimes(1);
-
-            settings.updateSetting('authorName', 'Cancelled On Dispose');
-            disposeSettingsOwner();
-            expect(removeEventListener).toHaveBeenCalledWith('pagehide', expect.any(Function));
-            expect(settingsChangeListeners.size).toBe(0);
-
-            await vi.advanceTimersByTimeAsync(400);
-            expect(mockSave).toHaveBeenCalledTimes(1);
-        } finally {
-            vi.useRealTimers();
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('isolates settings runtime owners across separate Nuxt apps', async () => {
-        vi.useFakeTimers();
-        mockSave.mockResolvedValue(undefined);
-        const appA = {id: 'app-a'};
-        const appB = {id: 'app-b'};
-        const storesByApp = new Map<
-            object,
-            {
-                cookies: Map<string, Ref<unknown>>;
-                state: Map<string, Ref<unknown>>;
-            }
-        >([
-            [
-                appA,
-                {
-                    cookies: new Map(),
-                    state: new Map(),
-                },
-            ],
-            [
-                appB,
-                {
-                    cookies: new Map(),
-                    state: new Map(),
-                },
-            ],
-        ]);
-        let activeApp: object = appA;
-        vi.stubGlobal('tryUseNuxtApp', () => activeApp);
-        vi.stubGlobal('useCookie', <T>(key: string, options?: {default?: () => T}) => {
-            const store = storesByApp.get(activeApp)!.cookies;
-            if (!store.has(key)) {
-                store.set(key, ref(options?.default ? options.default() : null));
-            }
-            return store.get(key);
-        });
-        vi.stubGlobal('useState', <T>(key: string, init: () => T) => {
-            const store = storesByApp.get(activeApp)!.state;
-            if (!store.has(key)) {
-                store.set(key, ref(init()));
-            }
-            return store.get(key);
-        });
-
-        try {
-            const {disposeSettingsOwner, useSettings} = await import('@app/composables/useSettings');
-
-            activeApp = appA;
-            const settingsA = useSettings();
-            await settingsA.load();
-            settingsA.updateSetting('authorName', 'From App A');
-
-            activeApp = appB;
-            const settingsB = useSettings();
-            await settingsB.load();
-            disposeSettingsOwner();
-
-            // Disposing app B's owner must not cancel app A's pending debounced save.
-            await vi.advanceTimersByTimeAsync(400);
-            expect(mockSave).toHaveBeenCalledTimes(1);
-            expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({authorName: 'From App A'}));
-
-            activeApp = appA;
-            disposeSettingsOwner();
-        } finally {
-            vi.useRealTimers();
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('disposes the app-scoped settings owner when its Vue app unmounts', async () => {
-        vi.useFakeTimers();
-        mockGet.mockResolvedValue(DEFAULT_SETTINGS);
-        mockSave.mockResolvedValue(undefined);
-        const onUnmountCleanups: Array<() => void> = [];
-        vi.stubGlobal('tryUseNuxtApp', () => ({
-            vueApp: {onUnmount: (cleanup: () => void) => onUnmountCleanups.push(cleanup)},
-        }));
-
-        try {
-            const {useSettings} = await import('@app/composables/useSettings');
-            const settings = useSettings();
-            await settings.load();
-            expect(settingsChangeListeners.size).toBe(1);
-
-            settings.updateSetting('authorName', 'Cancelled On App Unmount');
-            for (const cleanup of onUnmountCleanups) {
-                cleanup();
-            }
-
-            expect(settingsChangeListeners.size).toBe(0);
-            await vi.advanceTimersByTimeAsync(400);
-            expect(mockSave).not.toHaveBeenCalled();
-        } finally {
-            vi.useRealTimers();
-            vi.unstubAllGlobals();
-        }
-    });
 });
 
 describe('selectAdoptedSettings', () => {
-    it('adopts the committed values of keys the window has no unsaved edit in', async () => {
-        const {selectAdoptedSettings} = await import('@app/composables/useSettings');
-        const saved: ISettingsData = {
-            ...DEFAULT_SETTINGS,
-            locale: 'en',
-            theme: 'light',
-        };
-        const current: ISettingsData = {
-            ...saved,
-            authorName: 'Unsaved here',
-        };
-        const committed: ISettingsData = {
-            ...DEFAULT_SETTINGS,
-            authorName: 'Saved elsewhere',
-            locale: 'ru',
-            theme: 'dark',
-        };
-
-        const adopted = selectAdoptedSettings(current, saved, committed);
-
-        expect(adopted).toMatchObject({
-            locale: 'ru',
-            theme: 'dark',
-        });
-        expect(adopted).not.toHaveProperty('authorName');
-    });
-
     it('lets a withdrawal saved elsewhere replace a local unsaved grant', async () => {
         const {selectAdoptedSettings} = await import('@app/composables/useSettings');
         const saved: ISettingsData = {

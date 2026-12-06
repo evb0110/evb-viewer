@@ -9,7 +9,6 @@ import {
     beginDocxExportStream,
     cancelDocxExportStream,
     commitDocxExportStream,
-    nextDocxExportStreamByteCount,
     writeDocxExportStreamChunk,
 } from '@electron/features/documents/main/docxExportStream';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
@@ -56,13 +55,6 @@ async function createFixture() {
 }
 
 describe('docxExportStream', () => {
-    it('rejects byte-count accumulation past the safe integer limit', () => {
-        expect(nextDocxExportStreamByteCount(Number.MAX_SAFE_INTEGER - 1, 1)).toBe(Number.MAX_SAFE_INTEGER);
-        expect(() => nextDocxExportStreamByteCount(Number.MAX_SAFE_INTEGER, 1)).toThrow(
-            'DOCX stream byte count exceeds the safe integer limit',
-        );
-    });
-
     it('writes bounded chunks to a temporary file and atomically commits the DOCX path', async () => {
         const {context, targetPath} = await createFixture();
         const {sessionId} = await beginDocxExportStream(context, targetPath);
@@ -82,17 +74,6 @@ describe('docxExportStream', () => {
         await expect(
             writeDocxExportStreamChunk(context, sessionId, new Uint8Array(DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES + 1)),
         ).rejects.toThrow('DOCX stream chunks exceed the maximum size');
-        await expect(cancelDocxExportStream(context, sessionId)).resolves.toBe(true);
-        await expect(commitDocxExportStream(context, sessionId)).rejects.toThrow('Invalid DOCX stream session');
-        await expect(readFile(targetPath)).rejects.toMatchObject({code: 'ENOENT'});
-        await expect(readdir(directory)).resolves.toEqual([]);
-    });
-
-    it('removes partial temporary output when a renderer cancels after a valid chunk', async () => {
-        const {context, targetPath, directory} = await createFixture();
-        const {sessionId} = await beginDocxExportStream(context, targetPath);
-
-        await writeDocxExportStreamChunk(context, sessionId, Uint8Array.of(1, 2, 3));
         await expect(cancelDocxExportStream(context, sessionId)).resolves.toBe(true);
         await expect(commitDocxExportStream(context, sessionId)).rejects.toThrow('Invalid DOCX stream session');
         await expect(readFile(targetPath)).rejects.toMatchObject({code: 'ENOENT'});

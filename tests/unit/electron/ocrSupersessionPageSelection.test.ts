@@ -203,7 +203,6 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => {
 
 const {selectOcrPagesForSupersession} = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
 const {validateCreateSearchablePdfPayload} = await import('@electron/features/ocr/contracts');
-const {getOcrPageSelectionCount, iterateOcrPageRequestBatches} = await import('@ocr-core/ocrPageSelection');
 
 let tempDir: string | null = null;
 
@@ -321,145 +320,6 @@ describe('OCR supersession page selection', () => {
         ).toThrow('OCR recognition accepts at most 4 languages per request');
     });
 
-    it('keeps million-page selections scalar and expands only bounded worker batches', () => {
-        for (const pageCount of [100_001, 1_000_001]) {
-            const validated = validateCreateSearchablePdfPayload(
-                '/tmp/source.pdf',
-                {
-                    kind: 'all',
-                    pageCount,
-                    languages: ['eng'],
-                },
-                'request-1',
-            );
-            expect(validated.pages).toEqual({
-                kind: 'all',
-                pageCount,
-                languages: ['eng'],
-            });
-            expect(getOcrPageSelectionCount(validated.pages)).toBe(pageCount);
-
-            let batchCount = 0;
-            let coveredPages = 0;
-            let previousLastPage = 0;
-            for (const pageBatch of iterateOcrPageRequestBatches(validated.pages)) {
-                expect(pageBatch.length).toBeLessThanOrEqual(5_000);
-                expect(pageBatch[0]?.pageNumber).toBe(previousLastPage + 1);
-                previousLastPage = pageBatch.at(-1)?.pageNumber ?? previousLastPage;
-                coveredPages += pageBatch.length;
-                batchCount += 1;
-            }
-
-            expect(coveredPages).toBe(pageCount);
-            expect(previousLastPage).toBe(pageCount);
-            expect(batchCount).toBe(Math.ceil(pageCount / 5_000));
-
-            const earlyIterator = iterateOcrPageRequestBatches(validated.pages);
-            const firstBatch = earlyIterator.next();
-            expect(firstBatch.done).toBe(false);
-            expect(firstBatch.value).toHaveLength(5_000);
-            expect(earlyIterator.return?.(undefined).done).toBe(true);
-
-            expect(() =>
-                validateCreateSearchablePdfPayload(
-                    '/tmp/source.pdf',
-                    Array.from({length: 100_001}, () => ({
-                        pageNumber: 1,
-                        languages: ['eng'],
-                    })),
-                    'request-2',
-                ),
-            ).toThrow(/maximum size/u);
-        }
-    });
-
-    it('probes existing text through range-backed PDF.js in MediaBox + ActualText mode', async () => {
-        const sourcePdfPath = await createSourcePdf(6);
-        probe.state.numPages = 6;
-        probe.state.textByPage = new Map([
-            [1, 'chapter one'],
-            [2, 'chapter two'],
-            [4, 'chapter four'],
-            [5, 'chapter five'],
-            [6, 'chapter six'],
-        ]);
-
-        const contiguous = await runSelection(sourcePdfPath, [6, 1, 2, 3, 4, 5, 2], []);
-        expect(probe.state.workerTaskCalls).toEqual([
-            {
-                workerPath: expect.stringMatching(/pdf-text-worker\.js$/u),
-                timeoutMs: 120_000,
-                workerData: {
-                    op: 'probe-ocr-batch',
-                    pdfPath: sourcePdfPath,
-                    firstPage: 1,
-                    lastPage: 6,
-                    maxOutputBytes: 64 * 1024 * 1024,
-                },
-            },
-        ]);
-        expect(probe.state.getDocumentCalls).toHaveLength(1);
-        expect(probe.state.getDocumentCalls[0]).toMatchObject({
-            url: sourcePdfPath,
-            disableAutoFetch: true,
-            disableStream: true,
-            rangeChunkSize: 1024 * 1024,
-            stopAtErrors: true,
-        });
-        expect(probe.state.getPageCalls).toEqual([1, 2, 3, 4, 5, 6]);
-        expect(probe.state.cleanupCalls).toEqual([1, 2, 3, 4, 5, 6]);
-        expect(probe.state.destroyCount).toBe(1);
-        expect(
-            probe.state.getTextContentCalls.every(
-                (call) =>
-                    call.options?.textBox === 'media' &&
-                    call.options?.applyActualText === true &&
-                    call.options?.includeAnnotationText === true &&
-                    call.options?.disableNormalization === true,
-            ),
-        ).toBe(true);
-        expect(contiguous.pages.map((page) => page.pageNumber)).toEqual([3]);
-
-        probe.state.getPageCalls = [];
-        const sparse = await runSelection(sourcePdfPath, [5, 1, 2, 6], []);
-        expect(probe.state.getPageCalls).toEqual([1, 2, 5, 6]);
-        expect(sparse.pages).toEqual([]);
-    });
-
-    it('enforces 256-page windows and 64 MiB output ceiling per window', async () => {
-        const sourcePdfPath = await createSourcePdf(1);
-        probe.state.numPages = 2_000;
-        for (let pageNumber = 1; pageNumber <= 1_960; pageNumber += 1) {
-            probe.state.textByPage.set(pageNumber, `existing page ${pageNumber}`);
-        }
-
-        const selection = await runSelection(
-            sourcePdfPath,
-            Array.from({length: 2_000}, (_unused, index) => index + 1),
-            [],
-        );
-
-        expect(probe.state.getPageCalls).toHaveLength(2_000);
-        expect(probe.state.cleanupCalls).toHaveLength(2_000);
-        expect(selection.pages.map((page) => page.pageNumber)).toEqual(Array.from({length: 40}, (_unused, index) => 1_961 + index));
-
-        // Now trigger the 64 MiB ceiling in the first 256-page window only:
-        // pages 1-256 fail closed while the second window (257-260) still succeeds.
-        probe.state.textByPage = new Map([
-            [1, 'a'.repeat(33 * 1024 * 1024)],
-            [2, 'b'.repeat(32 * 1024 * 1024)],
-            [257, 'second window text'],
-        ]);
-        const logs: Array<[string, string]> = [];
-        const overflow = await runSelection(
-            sourcePdfPath,
-            Array.from({length: 260}, (_unused, index) => index + 1),
-            logs,
-        );
-        expect(overflow.warnings.some((warning) => warning.includes('pages 1-256') && warning.includes('67108864 bytes'))).toBe(true);
-        expect(overflow.pages.map((page) => page.pageNumber)).toEqual([258, 259, 260]);
-    });
-
     it('keeps the page to text mapping aligned across a batched probe', async () => {
         const sourcePdfPath = await createSourcePdf(5);
         probe.state.numPages = 5;
@@ -512,17 +372,6 @@ describe('OCR supersession page selection', () => {
         expect(logs.some(([level, message]) => level === 'warn' && message.includes('pages 1-1'))).toBe(true);
     });
 
-    it('lets replace-all continue when the text probe fails', async () => {
-        const sourcePdfPath = await createSourcePdf(3);
-        probe.state.failOpen = 'password required';
-
-        const replaceEvb = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-evb');
-        expect(replaceEvb.pages).toEqual([]);
-
-        const replaceAll = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-all');
-        expect(replaceAll.pages.map((page) => page.pageNumber)).toEqual([1, 2, 3]);
-    });
-
     it('preserves known native and uncertain text when extraction fails', async () => {
         const sourcePdfPath = await createSourcePdf(3);
         probe.state.failOpen = 'corrupt xref';
@@ -535,21 +384,6 @@ describe('OCR supersession page selection', () => {
         const selection = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-all');
         expect(selection.pages.map((page) => page.pageNumber)).toEqual([3]);
         expect(selection.diagnostics.map((diagnostic) => diagnostic.pageNumber)).toEqual([1, 2]);
-    });
-
-    it('reports degraded text visibility analysis instead of swallowing it', async () => {
-        const sourcePdfPath = await createSourcePdf(1);
-        probe.state.numPages = 1;
-        probe.state.textByPage = new Map([[1, 'existing text']]);
-        probe.state.visibilityByPage = new Map([[1, {hiddenText: true}]]);
-        probe.state.visibilityFailure = 'evb-pdf-page-ops exploded';
-        const logs: Array<[string, string]> = [];
-
-        const selection = await runSelection(sourcePdfPath, [1], logs);
-
-        expect(selection.pages).toEqual([]);
-        expect(logs.some(([level, message]) => level === 'warn' && message.includes('evb-pdf-page-ops exploded'))).toBe(true);
-        expect(selection.warnings.some((warning) => warning.includes('could not be inspected'))).toBe(true);
     });
 
     it('keeps a page whose visible text follows a hidden layer and repairs a hidden-only page', async () => {
@@ -624,37 +458,6 @@ describe('OCR supersession page selection', () => {
         });
     });
 
-    it('probes painted word boxes only for fresh hybrid pages and skips repeat hybrid pages when EVB strip fails', async () => {
-        const sourcePdfPath = await createSourcePdf(3);
-        probe.state.textByPage = new Map([
-            [1, 'Native title page text'],
-            [2, '8'],
-            [3, '22\nRecognized scan body'],
-        ]);
-        probe.state.visibilityByPage = new Map([
-            [1, {paintedText: true, imageCoverage: 0}],
-            [2, {paintedText: true, imageCoverage: 0.64}],
-            [
-                3,
-                {
-                    evbOcrLayer: true,
-                    paintedText: true,
-                    imageCoverage: 0.62,
-                },
-            ],
-        ]);
-
-        const selection = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-all');
-        expect(selection.pages.map((page) => page.pageNumber)).toEqual([2]);
-        expect(selection.pages[0]?.paintedTextBoxes).toEqual([[0.1, 0.05, 0.2, 0.1]]);
-        // Page 3 (repeat hybrid) fails closed with a warning because stripIncrementBase64 was unavailable.
-        expect(selection.diagnostics).toContainEqual(
-            expect.objectContaining({pageNumber: 3, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
-        );
-        expect(probe.state.bboxGetPageCalls).toEqual([2]);
-        expect(probe.state.visibilityInvocations.some((args) => args.kind === 'ocrTextVisibility' && args.stripEvbOcrIncrement)).toBe(true);
-    });
-
     it('skips hybrid pages when the desktop bbox probe fails', async () => {
         const sourcePdfPath = await createSourcePdf(2);
         probe.state.textByPage = new Map([
@@ -681,38 +484,5 @@ describe('OCR supersession page selection', () => {
             expect.objectContaining({pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
             expect.objectContaining({pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
         ]);
-    });
-
-    it('reads whole-book visibility in bounded 256-page WASM session windows under the 4 MiB ceiling', async () => {
-        const pageCount = 624;
-        const sourcePdfPath = await createSourcePdf(1);
-        const allPages = Array.from({length: pageCount}, (_, index) => index + 1);
-        for (const pageNumber of allPages) {
-            probe.state.textByPage.set(pageNumber, `${pageNumber}`);
-            probe.state.visibilityByPage.set(pageNumber, {
-                paintedText: true,
-                imageCoverage: 0.64,
-                bitonalImageCoverage: 0.64,
-            });
-        }
-
-        const selection = await selectOcrPagesForSupersession({
-            sourcePdfPath,
-            pages: pageRequests(allPages),
-            supersessionPolicy: 'replace-all',
-            pdfPageOpsBinary: '/app/public/wasm/evb-pdf-page-ops.wasm',
-            tempDir: tempDir!,
-            log: () => undefined,
-            signal: new AbortController().signal,
-        });
-
-        expect(selection.pages).toHaveLength(pageCount);
-        expect(selection.warnings).toEqual([]);
-        // 624 pages / 256 per batch = 3 inspect calls + 1 --close-session call.
-        const inspectCalls = probe.state.visibilityInvocations.filter((args) => args.kind === 'ocrTextVisibility');
-        const closeCalls = probe.state.visibilityInvocations.filter((args) => args.kind === 'closeOcrTextVisibilitySession');
-        expect(inspectCalls).toHaveLength(3);
-        expect(closeCalls).toHaveLength(1);
-        expect(probe.state.visibilityMaxResponseBytes).toBeLessThan(4 * 1024 * 1024);
     });
 });

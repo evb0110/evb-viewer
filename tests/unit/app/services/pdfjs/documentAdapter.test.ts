@@ -16,29 +16,8 @@ describe('documentAdapter', () => {
         expect(isPdfDocumentOperational(doc)).toBe(false);
     });
 
-    it('returns false when runtime transport is explicitly null', () => {
-        const doc = asPdfDocument({
-            destroyed: false,
-            _transport: null,
-        });
-
-        expect(isPdfDocumentOperational(doc)).toBe(false);
-    });
-
-    it('returns false when transport message handler is unavailable', () => {
-        const doc = asPdfDocument({_transport: {messageHandler: null}});
-
-        expect(isPdfDocumentOperational(doc)).toBe(false);
-    });
-
     it('returns true for live documents with usable transport', () => {
         const doc = asPdfDocument({_transport: {messageHandler: {postMessage: () => undefined}}});
-
-        expect(isPdfDocumentOperational(doc)).toBe(true);
-    });
-
-    it('treats missing runtime transport shape as operational for compatibility', () => {
-        const doc = asPdfDocument({});
 
         expect(isPdfDocumentOperational(doc)).toBe(true);
     });

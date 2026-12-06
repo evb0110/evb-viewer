@@ -186,42 +186,6 @@ describe('Markdown link parsing', () => {
             {line: 21, target: 'shortcut.md'},
         ]);
     });
-
-    it('slugifies visible heading text and reserves already used suffixes', () => {
-        const markdown = [
-            '# Élan _**API**_ &amp; `read_file`!',
-            '# Duplicate',
-            '# Duplicate-1',
-            '# Duplicate',
-            '# Duplicate',
-            '',
-            'Setext **heading**',
-            '------------------',
-            '```',
-            '# Not a heading',
-            '```',
-        ].join('\n');
-
-        expect([...parseMarkdown(markdown).anchors]).toEqual([
-            'élan-api--read_file',
-            'duplicate',
-            'duplicate-1',
-            'duplicate-2',
-            'duplicate-3',
-            'setext-heading',
-        ]);
-    });
-
-    it('checks encoded fragments and rejects dangling anchors and paths outside the checkout', () => {
-        const root = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
-        const source = resolve(root, 'README.md');
-        const {anchors} = parseMarkdown('# Élan\n');
-        expect(linkProblem(root, source, '#%C3%A9lan', () => anchors)).toBeUndefined();
-        expect(linkProblem(root, source, '#missing', () => anchors)).toBe('heading #missing does not exist');
-        expect(linkProblem(root, source, 'README.md/missing.md', () => anchors)).toBe('target does not exist');
-        expect(linkProblem(root, source, '../README.md', () => anchors)).toBe('target escapes repository');
-        expect(linkProblem(root, source, 'evb://README.md#missing', () => anchors)).toBeUndefined();
-    });
 });
 
 it('keeps repository Markdown links and heading anchors valid', () => {

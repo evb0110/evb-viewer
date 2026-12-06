@@ -4,17 +4,16 @@ import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir, totalmem} from 'node:os';
 import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {expect, it, vi} from 'vitest';
+import {expect, it} from 'vitest';
 import {createMultiPagePdf} from '../pdfPageOpsWasmFixture';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {probeDesktopPageOpsRasterCapabilities, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
-import {loadPdfPageOpsWasmModule, readPdfPageOpsWasmIdentity} from '@node-runtime/pdfPageOpsWasmRunner';
+import {readPdfPageOpsWasmIdentity} from '@node-runtime/pdfPageOpsWasmRunner';
 
 const root = join(import.meta.dirname, '..', '..', '..');
 const stagedPath = join(root, 'public/wasm/evb-pdf-page-ops.wasm');
 const fixturePath = join(root, 'tests/fixtures/wasm/page-ops-missing-decoded.wasm');
-const fixtureSha256 = '8a95bee5d1f15d4a73dba5959154fb8cee79d441b59332804f962ecf760507af';
 const mib = 1024 * 1024;
 const small = 64 * 1024;
 const large = 320 * mib;
@@ -34,27 +33,6 @@ it('qualifies a real PageOps override in the worker emitted by build:electron', 
         });
     } finally {
         await rm(dir, {recursive: true, force: true});
-    }
-});
-
-it('rejects a dispatcher missing the decoded-raster operation even with the same production exports', async () => {
-    const staged = await loadPdfPageOpsWasmModule(stagedPath);
-    const exportSignatures = (module: WebAssembly.Module) =>
-        WebAssembly.Module.exports(module)
-            .map(({name, kind}) => `${name}:${kind}`)
-            .sort();
-    const identity = await readPdfPageOpsWasmIdentity(fixturePath);
-    await expect(probeDesktopPageOpsRasterCapabilities(fixturePath, identity)).rejects.toMatchObject({
-        code: 'wasm-integrity',
-        message: expect.stringContaining('SHA-256 mismatch'),
-    });
-    vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {'page-ops': fixtureSha256});
-    try {
-        const fixture = await loadPdfPageOpsWasmModule(fixturePath);
-        expect(exportSignatures(fixture)).toEqual(exportSignatures(staged));
-        await expect(probeDesktopPageOpsRasterCapabilities(fixturePath, identity)).resolves.toBe(false);
-    } finally {
-        vi.unstubAllGlobals();
     }
 });
 

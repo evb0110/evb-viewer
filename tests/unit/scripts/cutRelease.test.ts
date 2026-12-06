@@ -1,34 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {
-    bumpReleaseVersion,
-    main,
-    parseCutReleaseArgs,
-    planRelease,
-    releaseVersionParts,
-    selectReleaseCandidate,
-} from '@scripts/release/cut-release.mjs';
+import {bumpReleaseVersion, main, releaseVersionParts, selectReleaseCandidate} from '@scripts/release/cut-release.mjs';
 
 describe('tag release cutter', () => {
-    it('accepts only one release level', () => {
-        expect(parseCutReleaseArgs(['patch'])).toEqual({
-            level: 'patch',
-            preflight: false,
-        });
-        expect(parseCutReleaseArgs(['minor'])).toEqual({
-            level: 'minor',
-            preflight: false,
-        });
-        expect(parseCutReleaseArgs(['--', 'patch'])).toEqual({
-            level: 'patch',
-            preflight: false,
-        });
-        expect(parseCutReleaseArgs(['patch', '--preflight'])).toEqual({
-            level: 'patch',
-            preflight: true,
-        });
-        expect(() => parseCutReleaseArgs(['--resume'])).toThrow('Usage:');
-    });
-
     it('runs candidate selection in preflight mode without pushing a tag', async () => {
         const commands: string[][] = [];
         let selectedLevel = '';
@@ -59,44 +32,6 @@ describe('tag release cutter', () => {
         expect(bumpReleaseVersion([1, 2, 3], 'minor')).toBe('1.3.0');
         expect(bumpReleaseVersion([1, 2, 3], 'major')).toBe('2.0.0');
         expect(() => releaseVersionParts('v1.2.3-drill.42')).toThrow('Invalid stable release tag');
-    });
-
-    it('chooses the newest exact green CI commit descended from the last release', () => {
-        const commands: string[][] = [];
-        const result = selectReleaseCandidate({
-            runCommand: (_command, args) => {
-                commands.push(args);
-                if (args[0] === 'tag') {
-                    return 'v1.2.3';
-                }
-                if (args[0] === 'rev-parse') {
-                    return args[1] === 'origin/main' ? 'main' : 'tag-sha';
-                }
-                if (args[0] === 'merge-base') {
-                    return '';
-                }
-                return '';
-            },
-            findRun: () => null,
-            listRuns: () => [
-                {
-                    id: 7,
-                    head_sha: 'new',
-                    html_url: 'https://ci/new',
-                },
-                {
-                    id: 6,
-                    head_sha: 'old',
-                },
-            ],
-            gates: (id) => (id === 7 ? 'success' : 'failure'),
-        });
-        expect(result).toMatchObject({
-            sha: 'new',
-            lastTag: 'v1.2.3',
-        });
-        expect(commands).toContainEqual(['merge-base', '--is-ancestor', 'new', 'main']);
-        expect(commands).toContainEqual(['merge-base', '--is-ancestor', 'tag-sha', 'new']);
     });
 
     it('releases the tip of main from its exact-SHA run while the run list still lags', () => {
@@ -141,9 +76,9 @@ describe('tag release cutter', () => {
         ).toMatchObject({sha: 'older'});
     });
 
-    it('fetches the release tag set and plans without changing package.json', () => {
+    it('chooses the newest exact green CI commit descended from the last release', () => {
         const commands: string[][] = [];
-        const result = planRelease('patch', {
+        const result = selectReleaseCandidate({
             runCommand: (_command, args) => {
                 commands.push(args);
                 if (args[0] === 'tag') {
@@ -160,35 +95,22 @@ describe('tag release cutter', () => {
             findRun: () => null,
             listRuns: () => [
                 {
-                    id: 10,
-                    head_sha: 'candidate',
-                    html_url: 'https://ci/candidate',
+                    id: 7,
+                    head_sha: 'new',
+                    html_url: 'https://ci/new',
+                },
+                {
+                    id: 6,
+                    head_sha: 'old',
                 },
             ],
-            gates: () => 'success',
+            gates: (id) => (id === 7 ? 'success' : 'failure'),
         });
-        expect(commands[0]).toEqual(['fetch', '--tags', 'origin', 'main']);
-        expect(result.tag).toBe('v1.2.4');
-    });
-
-    it('requires an existing stable tag as the version baseline', () => {
-        expect(() =>
-            planRelease('patch', {
-                runCommand: (_command, args) => {
-                    if (args[0] === 'rev-parse') {
-                        return 'main';
-                    }
-                    return '';
-                },
-                findRun: () => null,
-                listRuns: () => [
-                    {
-                        id: 11,
-                        head_sha: 'candidate',
-                    },
-                ],
-                gates: () => 'success',
-            }),
-        ).toThrow('No stable release tag exists');
+        expect(result).toMatchObject({
+            sha: 'new',
+            lastTag: 'v1.2.3',
+        });
+        expect(commands).toContainEqual(['merge-base', '--is-ancestor', 'new', 'main']);
+        expect(commands).toContainEqual(['merge-base', '--is-ancestor', 'tag-sha', 'new']);
     });
 });

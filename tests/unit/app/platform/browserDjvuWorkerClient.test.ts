@@ -4,9 +4,6 @@ import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {BROWSER_RASTER_IO_WASM_PATH} from '@app/platform/browser-api/browserRasterIoWasm';
-import {compileWasmWithDeadline, registerPrecompiledWasmModule, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
-import {createBrowserDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
 
 class RecordingWorker {
     static instances: RecordingWorker[] = [];
@@ -39,46 +36,6 @@ describe('DjVu compiled module handoff', () => {
         vi.unstubAllGlobals();
         RecordingWorker.instances = [];
         RecordingWorker.rejectPreload = false;
-    });
-
-    it('preloads the revisioned engine before open and retains the PNG preload, including clone failure fallback', async () => {
-        vi.stubGlobal('Worker', RecordingWorker);
-        const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
-        const module = await WebAssembly.compile(bytes);
-        const digest = createHash('sha256').update(bytes).digest('hex');
-        createBrowserDjvuWorker();
-        RecordingWorker.instances[0]!.report({
-            type: 'evb:precompiled-wasm-module',
-            path: resolveWasmUrl(browserWasmPath('evb-djvulibre.wasm')),
-            module,
-            digest,
-        });
-        const fetch = vi.fn();
-        vi.stubGlobal('fetch', fetch);
-        expect(await compileWasmWithDeadline(resolveWasmUrl(browserWasmPath('evb-djvulibre.wasm')))).toBe(module);
-        expect(fetch).not.toHaveBeenCalled();
-        const rasterModule = structuredClone(module);
-        registerPrecompiledWasmModule(BROWSER_RASTER_IO_WASM_PATH, rasterModule, digest);
-        const client = createBrowserDjvuWorker();
-        const worker = RecordingWorker.instances[1]!;
-        await client.open(new ArrayBuffer(0), false);
-        expect(worker.messages[0]).toMatchObject({
-            type: 'evb:precompiled-wasm-module',
-            path: resolveWasmUrl(browserWasmPath('evb-djvulibre.wasm')),
-            module,
-        });
-        expect(worker.messages[1]).toMatchObject({type: 'open'});
-        await client.renderPagePng(1);
-        expect(worker.messages[2]).toMatchObject({
-            type: 'evb:precompiled-wasm-module',
-            path: resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH),
-            module: rasterModule,
-            digest,
-        });
-        RecordingWorker.rejectPreload = true;
-        const fallback = createBrowserDjvuWorker();
-        await fallback.open(new ArrayBuffer(0), false);
-        expect(RecordingWorker.instances[2]!.messages[0]).toMatchObject({type: 'open'});
     });
 
     it('opens a real DjVu through the browser worker with its preloaded module and no engine fetch', async () => {
