@@ -260,6 +260,7 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     // Artifact ABI and deployment verification.
     'scripts/check-web-deploy-assets.mjs',
     'scripts/lib/wasm-binary-abi.mjs',
+    'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
     // Hosts for the pinned third-party Emscripten engines.
     'app/platform/browser-api/browserOcrEngine.worker.ts',
     'app/platform/browser-api/browserQpdfEngine.worker.ts',

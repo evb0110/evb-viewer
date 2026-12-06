@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {join, normalize} from 'node:path';
 import {readWasmStageRecords} from '../packages/node-runtime/wasmStageRecords.mjs';
 import {PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
@@ -108,7 +108,8 @@ export function assertPackagedDesktopWasm(asarPath, manifest, {extractFile, stat
         if (expected === undefined) {
             throw new Error(`Missing packaged Desktop WASM role: ${role}`);
         }
-        const entry = packagedPath(path);
+        // @electron/asar splits lookup names on the platform separator, so Windows needs backslashes.
+        const entry = normalize(packagedPath(path));
         const stat = statFile(asarPath, entry);
         const unpacked = 'unpacked' in stat && stat.unpacked === true;
         if (unpacked !== (role !== 'search')) {

@@ -145,11 +145,14 @@ function assertExpectedFoldClip(metadata, field, label) {
 async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
     const resolvedWorkerPath = resolve(workerPath);
     const resolvedWasmPath = resolve(wasmPath);
-    const expectedSha256 = createHash('sha256').update(readFileSync(resolvedWasmPath)).digest('hex');
+    const wasmBytes = readFileSync(resolvedWasmPath);
+    const expectedSha256 = createHash('sha256').update(wasmBytes).digest('hex');
+    // The worker accepts only the host-verified compiled module and its digest
+    // (IScanCleanupEngineWorkerData), exactly as the app's engine client posts it.
     const worker = new Worker(resolvedWorkerPath, {
         workerData: {
-            wasmPath: resolvedWasmPath,
-            expectedSha256,
+            module: await WebAssembly.compile(wasmBytes),
+            moduleSha256: expectedSha256,
         },
     });
     const requestJson = JSON.stringify({
