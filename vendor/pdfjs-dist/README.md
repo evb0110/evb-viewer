@@ -1,12 +1,12 @@
 # EVB PDF.js artifact
 
-This directory contains the complete generated `pdfjs-dist@6.3.321` package
+This directory contains the complete generated `pdfjs-dist@6.3.322` package
 from the public EVB fork at
 `https://github.com/evb0110/pdf.js`, commit
-`5a5d644d5e54ed1f87e7596dd5abe268e0e8976a`, tree
-`4aeb0d15e8637acb1886413156a3ccee4d7c735d`, branch
-`evb-p2-03-extraction-string-cache`, based on the MediaBox/ActualText pin at
-`8c9e7adf0a`. The fork rebases the EVB changes onto upstream `v6.3.289`.
+`0c9205710baae7457effa18445fa9f60785ee928`, tree
+`85a53f74084b4e1973e2d046d20b6a3f0dd56677`, branch
+`evb-fl19-idle-chunk-purge`, based on the named `/Properties` MCID pin at
+`5a5d644d5e`. The fork rebases the EVB changes onto upstream `v6.3.289`.
 
 The generated fork metadata keeps `sourceVersion: 5.7.284` to identify the
 original EVB fork base. The upstream rebase is identified separately by the
@@ -75,3 +75,13 @@ canvas rendering keeps the default whole-string cache and unchanged pixels.
 `PartialEvaluator.getTextContent()` resolves named `/Properties` resources when
 handling `OPS.beginMarkedContentProps` so indirect property lists emit their
 `/MCID`-derived `id` identically to inline marked-content property dictionaries.
+
+`PDFDocumentProxy.cleanup()` releases the range chunks of a document opened
+with `disableAutoFetch` when the worker has no running task, image decode,
+font translation or range request. The progressive prefix and the parsed XRef
+sections and trailers stay resident, so an open range-backed document returns
+to its post-open footprint at each idle cleanup. Later reads fetch released
+chunks again through PDF.js `MissingDataException` boundaries. Cached
+annotation appearances and generated widget fonts load their bytes before use.
+`ObjectLoader` skips an unreadable object in range-backed files above 32 MiB
+instead of loading the whole file.
