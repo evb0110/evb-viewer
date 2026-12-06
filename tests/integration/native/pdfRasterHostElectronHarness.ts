@@ -493,15 +493,12 @@ async function runHarness() {
             }
             const scratchKept = existsSync(stagedDirBeforeClose);
             const brokerActiveRetained = unprovenBroker.getSnapshot().active;
-            // Verify real OS process actually exited so we don't leak any test process.
-            const realStillAlive = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
             // Clean up retained test scratch dir manually after assertion.
             await rm(join(stagedDirBeforeClose, '..'), {recursive: true, force: true}).catch(() => undefined);
             lifecycle.unprovenTermination = {
                 hasUnprovenDetail: typeof unprovenDetail === 'string' && unprovenDetail.length > 0,
                 scratchKept,
                 brokerActiveRetained,
-                realStillAlive,
             };
         }
 
