@@ -132,7 +132,14 @@ jobs:
 
       - name: Install PDF test tools
         timeout-minutes: 15
-        run: scripts/ci/apt-install.sh poppler-utils qpdf
+        run: |
+          scripts/ci/apt-install.sh poppler-utils libjpeg-dev zlib1g-dev
+          curl -fsSL -o "$RUNNER_TEMP/qpdf.tar.gz" https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2.tar.gz
+          echo '6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda  '"$RUNNER_TEMP/qpdf.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/qpdf.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/qpdf-12.3.2" -B "$RUNNER_TEMP/qpdf-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          cmake --build "$RUNNER_TEMP/qpdf-build" --target qpdf --parallel 2
+          echo "QPDF_PATH=$RUNNER_TEMP/qpdf-build/qpdf/qpdf" >> "$GITHUB_ENV"
 
       # Dependencies only: Cargo rebuilds workspace crates in a fresh
       # checkout anyway, and only main saves, so branches cannot add copies.
@@ -416,6 +423,9 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
+
+      - name: Install PDF test tools
+        run: brew install poppler
 
       - name: Electron E2E visible-window lifecycle
         run: pnpm exec vitest run --project e2e-visible-window --reporter verbose
