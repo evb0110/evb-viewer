@@ -11,6 +11,7 @@ import {
     HOST_WINDOW_RASTER_SHARE_MIN_BYTES,
     type IHostResourceProfileSnapshot,
 } from '@contracts/hostResourceProfile';
+import {VIEWER_BUG_REPORT_MAX_JSON_CHARS} from '@contracts/diagnostics/viewerBugReport';
 import * as v from 'valibot';
 
 const HOST_OS_SCALE_FACTOR_MAX = 8;
@@ -77,25 +78,18 @@ const hostWindowStateSchema = v.object(
 );
 export type IHostWindowState = v.InferOutput<typeof hostWindowStateSchema>;
 
-/** Serialized bug report. Content free by construction; see the writer. */
+/** Serialized v2 bug report. Main rebuilds it from a typed projection; see the writer. */
 export type IHostBugReportBundle = v.InferOutput<typeof hostBugReportBundleSchema>;
 /** Timestamp directory the bundle landed in, never a full path. */
 export type IHostBugReportWriteResult = v.InferOutput<typeof hostBugReportWriteResultSchema>;
 
-/** Counted in UTF-16 code units, which is what `String.length` measures. */
-const HOST_BUG_REPORT_MAX_JSON_CHARS = 256 * 1024;
-/** Longer than any path a filesystem accepts, so a real one always fits. */
-const HOST_BUG_REPORT_MAX_SOURCE_PATH_CHARS = 4_096;
-const hostBugReportBundleSchema = v.object(
+/** The report text only: no path or other renderer-chosen input reaches main's filesystem. */
+const hostBugReportBundleSchema = v.strictObject(
     {
         reportJson: v.pipe(
             v.string('invalid host bug report bundle'),
             v.minLength(1, 'invalid host bug report bundle'),
-            v.maxLength(HOST_BUG_REPORT_MAX_JSON_CHARS, 'invalid host bug report bundle'),
-        ),
-        sourcePath: v.pipe(
-            v.string('invalid host bug report bundle'),
-            v.maxLength(HOST_BUG_REPORT_MAX_SOURCE_PATH_CHARS, 'invalid host bug report bundle'),
+            v.maxLength(VIEWER_BUG_REPORT_MAX_JSON_CHARS, 'invalid host bug report bundle'),
         ),
     },
     'invalid host bug report bundle',

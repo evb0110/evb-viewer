@@ -6,11 +6,13 @@ import {
 } from '@app/utils/performanceProfile';
 import {HOST_TIER_LOW_CPU_MAX} from '@contracts/hostResourceProfile';
 import {
+    isPrecompiledWasmModuleMessage,
     isRealWasmModule,
     parsePrecompiledWasmModuleMessage,
     PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
     type IPrecompiledWasmModuleMessage,
 } from '@contracts/precompiledWasmModule';
+import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 export {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, type IPrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
 
 const DEFAULT_WASM_STALL_TIMEOUT_MS = 30_000;
@@ -75,54 +77,64 @@ export function wasmMemoryHighWaterBytes(deviceMemory?: number, environment?: Om
 /** Whether an instance's memory grew past `wasmMemoryHighWaterBytes`, so its thread should load a fresh one. */
 export const exceedsWasmMemoryHighWater = (memory: WebAssembly.Memory) => memory.buffer.byteLength > wasmMemoryHighWaterBytes();
 
-// The SHA-256 of each module this context compiled, by URL path, so
-// provenance can name the bytes that actually run rather than a later download.
-const loadedWasmDigests = new Map<string, Promise<string>>();
-
-// Compiled modules cached per thread (or received via structured clone from
-// the main thread) so worker pools and post-high-water reloads instantiate
-// without re-fetching or recompiling.
-const precompiledWasmModules = new Map<
-    string,
-    {
-        module: WebAssembly.Module;
-        digest: string | null;
-    }
->();
-const sharedCompiledWasmPromises = new Map<
-    string,
-    Promise<{
-        module: WebAssembly.Module;
-        digest: string | null;
-    }>
->();
-
-/**
- * Registers a precompiled `WebAssembly.Module` for `path` in this thread.
- * Does not overwrite `loadedWasmDigests` eagerly so a late preload message
- * cannot clobber the digest of an instance already compiled locally.
- */
-export function registerPrecompiledWasmModule(path: string, module: WebAssembly.Module, digest?: string | null) {
-    const key = wasmCacheKey(path);
-    precompiledWasmModules.set(key, {
-        module,
-        digest: typeof digest === 'string' && digest.length > 0 ? digest : null,
-    });
+interface IReadyWasmModule {
+    module: WebAssembly.Module;
+    digest: string;
+    speculative?: {expiresAt: number; drop: () => void};
 }
 
-/**
- * Handles a main-thread preload message carrying a compiled `WebAssembly.Module`.
- * Returns true when `data` was a preload message and has been consumed.
- */
-export function handlePrecompiledWasmModuleMessage(data: unknown): boolean {
-    if (typeof data !== 'object' || data === null) {
-        return false;
+const moduleDigests = new WeakMap<WebAssembly.Module, Promise<string>>();
+const readyModules = new Map<string, IReadyWasmModule>();
+const latestLoads = new Map<string, {digest?: Promise<string>}>();
+const sharedCompiledWasmPromises = new Map<string, Promise<IReadyWasmModule>>();
+
+export function readWasmModuleDigest(module: WebAssembly.Module) {
+    return moduleDigests.get(module);
+}
+
+export function registerPrecompiledWasmModule(path: string, module: WebAssembly.Module, digest: string) {
+    const ready = parsePrecompiledWasmModuleMessage({type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest});
+    if (ready && !moduleDigests.has(module)) {
+        moduleDigests.set(module, Promise.resolve(ready.digest));
+        const key = wasmCacheKey(path);
+        readyModules.get(key)?.speculative?.drop();
+        readyModules.set(key, ready);
     }
-    if (Reflect.get(data, 'type') !== PRECOMPILED_WASM_MODULE_MESSAGE_TYPE) {
+}
+
+export function hasPrecompiledWasmModule(path: string) {
+    return readyModules.has(wasmCacheKey(path));
+}
+
+/** A speculative backing is held only until its lease ends or a worker claims it. */
+export function retainSpeculativeWasmModule(
+    path: string,
+    message: Pick<IPrecompiledWasmModuleMessage, 'module' | 'digest'>,
+    expiresAt: number,
+    onDrop: () => void,
+) {
+    const key = wasmCacheKey(path);
+    const ready = parsePrecompiledWasmModuleMessage({type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, ...message});
+    if (!ready || readyModules.has(key) || sharedCompiledWasmPromises.has(key)) {
+        return null;
+    }
+    const drop = () => {
+        if (readyModules.get(key)?.speculative?.drop === drop) {
+            readyModules.delete(key);
+            onDrop();
+        }
+    };
+    readyModules.set(key, {...ready, speculative: {expiresAt, drop}});
+    return drop;
+}
+
+/** Consumes preload control messages even when their payload is invalid. */
+export function handlePrecompiledWasmModuleMessage(data: unknown): boolean {
+    if (!isPrecompiledWasmModuleMessage(data)) {
         return false;
     }
     const parsed = parsePrecompiledWasmModuleMessage(data);
-    if (parsed !== null) {
+    if (parsed) {
         registerPrecompiledWasmModule(parsed.path, parsed.module, parsed.digest);
     }
     return true;
@@ -147,14 +159,11 @@ export function compileWasmModuleOnce(path: string, stallTimeoutMs = DEFAULT_WAS
     const pending = (async () => {
         const url = resolveWasmUrl(path);
         const module = await compileWasmWithDeadline(url, stallTimeoutMs);
-        const digest = (await readLoadedWasmDigest(url)?.catch(() => null)) ?? null;
-        if (isRealWasmModule(module)) {
-            registerPrecompiledWasmModule(url, module, digest);
+        const digest = await readWasmModuleDigest(module);
+        if (digest === undefined) {
+            throw new Error('The WebAssembly module has no SHA-256');
         }
-        return {
-            module,
-            digest,
-        };
+        return {module, digest};
     })();
     sharedCompiledWasmPromises.set(key, pending);
     pending.catch(() => {
@@ -178,8 +187,12 @@ export function postPrecompiledWasmModules(worker: Worker, paths: readonly strin
     }
     for (const path of paths) {
         const resolvedUrl = resolveWasmUrl(path);
-        const ready = precompiledWasmModules.get(wasmCacheKey(resolvedUrl));
+        const ready = readyModules.get(wasmCacheKey(resolvedUrl));
         if (!ready || !isRealWasmModule(ready.module)) {
+            continue;
+        }
+        if (ready.speculative && ready.speculative.expiresAt <= Date.now()) {
+            ready.speculative.drop();
             continue;
         }
         try {
@@ -190,12 +203,14 @@ export function postPrecompiledWasmModules(worker: Worker, paths: readonly strin
                 digest: ready.digest,
             } satisfies IPrecompiledWasmModuleMessage);
         } catch {
-            // Worker may already have terminated; safe to ignore.
+            // The worker can compile the binary itself if the clone fails.
+        } finally {
+            ready.speculative?.drop();
         }
     }
 }
 
-function reportCompiledWasmModuleToParent(url: string, module: WebAssembly.Module, digest: string | null) {
+function reportCompiledWasmModuleToParent(url: string, module: WebAssembly.Module, digest: string) {
     if (
         typeof window !== 'undefined' ||
         typeof self === 'undefined' ||
@@ -216,41 +231,58 @@ function reportCompiledWasmModuleToParent(url: string, module: WebAssembly.Modul
     }
 }
 
-function cacheAndShareCompiledWasmModule(url: string, key: string, module: WebAssembly.Module) {
-    if (!isRealWasmModule(module)) {
-        return;
+function readReadyModule(key: string) {
+    const ready = readyModules.get(key);
+    if (ready?.speculative) {
+        return undefined;
     }
-    const resolvedUrl = resolveWasmUrl(url);
-    const digestPromise = loadedWasmDigests.get(key);
-    if (digestPromise) {
-        void digestPromise
-            .then((digest) => {
-                if (!precompiledWasmModules.has(key)) {
-                    precompiledWasmModules.set(key, {module, digest});
-                }
-                reportCompiledWasmModuleToParent(resolvedUrl, module, digest);
-            })
-            .catch(() => {
-                if (!precompiledWasmModules.has(key)) {
-                    precompiledWasmModules.set(key, {module, digest: null});
-                }
-                reportCompiledWasmModuleToParent(resolvedUrl, module, null);
-            });
-        return;
+    if (ready) {
+        latestLoads.set(key, {digest: moduleDigests.get(ready.module)!});
     }
-    if (!precompiledWasmModules.has(key)) {
-        precompiledWasmModules.set(key, {module, digest: null});
-    }
-    reportCompiledWasmModuleToParent(resolvedUrl, module, null);
+    return ready;
 }
 
-async function sha256Hex(chunks: readonly Uint8Array[]) {
+function observeLoad<TResult>(
+    url: string,
+    stallTimeoutMs: number,
+    build: IWasmBuild<TResult>,
+    moduleOf: (result: TResult) => WebAssembly.Module | undefined,
+    telemetry: WasmJobCollector | null,
+) {
+    const key = wasmCacheKey(url);
+    const load: {digest?: Promise<string>} = {};
+    latestLoads.set(key, load);
+    return fetchWasmWithDeadline(url, stallTimeoutMs, build, telemetry).then(({result, digest}) => {
+        load.digest = digest;
+        const module = moduleOf(result);
+        if (module) {
+            moduleDigests.set(module, digest);
+            void digest.then(
+                (sha256) => {
+                    if (isRealWasmModule(module) && latestLoads.get(key) === load) {
+                        readyModules.get(key)?.speculative?.drop();
+                        readyModules.set(key, {module, digest: sha256});
+                        reportCompiledWasmModuleToParent(resolveWasmUrl(url), module, sha256);
+                    }
+                },
+                () => undefined,
+            );
+        }
+        return result;
+    });
+}
+
+function joinWasmChunks(chunks: readonly Uint8Array[]) {
     const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.byteLength, 0));
     let offset = 0;
     for (const chunk of chunks) {
         bytes.set(chunk, offset);
         offset += chunk.byteLength;
     }
+    return bytes.buffer;
+}
+
+async function sha256Hex(bytes: ArrayBuffer) {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -269,7 +301,7 @@ const wasmCacheKey = (url: string) => {
 
 /** The SHA-256 of the module last compiled from `url` in this context, if any. */
 export function readLoadedWasmDigest(url: string) {
-    return loadedWasmDigests.get(wasmCacheKey(url)) ?? null;
+    return latestLoads.get(wasmCacheKey(url))?.digest ?? null;
 }
 const WASM_CONTENT_TYPE = 'application/wasm';
 
@@ -294,56 +326,80 @@ interface IWasmBuild<TResult> {
  * Fetches and instantiates a WASM module. The load is abandoned only when the
  * server sends nothing for `stallTimeoutMs`. A slow connection that keeps
  * delivering bytes finishes however long the whole download takes; compiling
- * after the last byte has no deadline.
+ * after the last byte has no deadline. `telemetry` belongs to the request
+ * that started this load and records its download, compile and binding.
  */
-export function loadWasmWithDeadline(url: string, imports: WebAssembly.Imports = {}, stallTimeoutMs = DEFAULT_WASM_STALL_TIMEOUT_MS) {
-    const key = wasmCacheKey(url);
-    const precompiled = precompiledWasmModules.get(key);
-    if (precompiled) {
-        return WebAssembly.instantiate(precompiled.module, imports).then((instance) => {
-            if (precompiled.digest !== null) {
-                loadedWasmDigests.set(key, Promise.resolve(precompiled.digest));
-            }
-            return {
-                instance,
-                module: precompiled.module,
-            };
-        });
+export function loadWasmWithDeadline(
+    url: string,
+    imports: WebAssembly.Imports = {},
+    stallTimeoutMs = DEFAULT_WASM_STALL_TIMEOUT_MS,
+    telemetry: WasmJobCollector | null = null,
+) {
+    const ready = readReadyModule(wasmCacheKey(url));
+    if (ready) {
+        telemetry?.setIfUnset('compileReadyMs', 0);
+        return instantiateCompiledWasm(ready.module, imports, telemetry);
     }
-    return fetchWasmWithDeadline(url, stallTimeoutMs, {
-        streaming:
-            typeof WebAssembly.instantiateStreaming === 'function'
-                ? (response) => WebAssembly.instantiateStreaming(response, imports)
-                : undefined,
-        buffered: (bytes) => WebAssembly.instantiate(bytes, imports),
-    }).then((result) => {
-        if ('module' in result) {
-            cacheAndShareCompiledWasmModule(url, key, result.module);
-        }
-        return result;
-    });
+    if (telemetry !== null) {
+        return compileWasmWithDeadline(url, stallTimeoutMs, telemetry).then((module) =>
+            instantiateCompiledWasm(module, imports, telemetry),
+        );
+    }
+    return observeLoad(
+        url,
+        stallTimeoutMs,
+        {
+            streaming:
+                typeof WebAssembly.instantiateStreaming === 'function'
+                    ? (response) => WebAssembly.instantiateStreaming(response, imports)
+                    : undefined,
+            buffered: (bytes) => WebAssembly.instantiate(bytes, imports),
+        },
+        (result) => result.module,
+        telemetry,
+    );
 }
 
-/** Fetches and compiles a WASM module under `loadWasmWithDeadline`'s stall deadline, for a host that instantiates it several times. */
-export function compileWasmWithDeadline(url: string, stallTimeoutMs = DEFAULT_WASM_STALL_TIMEOUT_MS) {
-    const key = wasmCacheKey(url);
-    const precompiled = precompiledWasmModules.get(key);
-    if (precompiled) {
-        if (precompiled.digest !== null) {
-            loadedWasmDigests.set(key, Promise.resolve(precompiled.digest));
-        }
-        return Promise.resolve(precompiled.module);
+async function instantiateCompiledWasm(module: WebAssembly.Module, imports: WebAssembly.Imports, telemetry: WasmJobCollector | null) {
+    telemetry?.begin('instantiateMs');
+    try {
+        return {instance: await WebAssembly.instantiate(module, imports), module};
+    } finally {
+        telemetry?.end('instantiateMs');
     }
-    return fetchWasmWithDeadline(url, stallTimeoutMs, {
-        streaming: typeof WebAssembly.compileStreaming === 'function' ? (response) => WebAssembly.compileStreaming(response) : undefined,
-        buffered: (bytes) => WebAssembly.compile(bytes),
-    }).then((module) => {
-        cacheAndShareCompiledWasmModule(url, key, module);
-        return module;
-    });
 }
 
-async function fetchWasmWithDeadline<TResult>(url: string, stallTimeoutMs: number, build: IWasmBuild<TResult>) {
+/** Fetches and compiles a WASM module under the stall deadline for repeated instantiation. */
+export function compileWasmWithDeadline(
+    url: string,
+    stallTimeoutMs = DEFAULT_WASM_STALL_TIMEOUT_MS,
+    telemetry: WasmJobCollector | null = null,
+) {
+    const ready = readReadyModule(wasmCacheKey(url));
+    if (ready) {
+        telemetry?.setIfUnset('compileReadyMs', 0);
+        return Promise.resolve(ready.module);
+    }
+    return observeLoad(
+        url,
+        stallTimeoutMs,
+        {
+            streaming:
+                typeof WebAssembly.compileStreaming === 'function' ? (response) => WebAssembly.compileStreaming(response) : undefined,
+            buffered: (bytes) => WebAssembly.compile(bytes),
+        },
+        (module) => module,
+        telemetry,
+    );
+}
+
+/** The fetch owner's `telemetry` records download (to the last observed byte, before hashing) and compile-ready. */
+async function fetchWasmWithDeadline<TResult>(
+    url: string,
+    stallTimeoutMs: number,
+    build: IWasmBuild<TResult>,
+    telemetry: WasmJobCollector | null,
+) {
     const abortController = new AbortController();
     const watch: {
         settled: boolean;
@@ -377,6 +433,8 @@ async function fetchWasmWithDeadline<TResult>(url: string, stallTimeoutMs: numbe
     };
 
     arm();
+    telemetry?.begin('downloadMs');
+    telemetry?.begin('compileReadyMs');
     try {
         return await Promise.race([
             (async () => {
@@ -384,48 +442,46 @@ async function fetchWasmWithDeadline<TResult>(url: string, stallTimeoutMs: numbe
                 if (!response.ok) {
                     throw new Error(`WASM module request failed with status ${response.status}`);
                 }
-                // A clone observes the download, so the original response keeps
-                // its URL for streaming compilation and the browser's code cache.
-                const reader = response.clone().body?.getReader() ?? null;
+                // Preserve the original response URL for streaming compilation and the browser's code cache.
+                const streaming = servesWasmContentType(response) ? build.streaming : undefined;
+                const reader = (streaming ? response.clone() : response).body?.getReader() ?? null;
                 watch.reader = reader;
-                let observed: Promise<string> | null = null;
-                if (reader) {
-                    observed = (async () => {
-                        const chunks: Uint8Array[] = [];
-                        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-                            chunks.push(chunk.value);
-                            arm();
-                        }
+                const bytes = (async () => {
+                    if (!reader) {
+                        const buffer = await response.arrayBuffer();
+                        telemetry?.end('downloadMs');
                         disarm();
-                        return sha256Hex(chunks);
-                    })();
-                    observed.catch(() => undefined);
-                } else {
-                    disarm();
-                }
-                // Streaming compilation requires the wasm MIME type anyway, so branching
-                // on it up front avoids a doomed streaming attempt whose failure could
-                // otherwise leave the body consumed before the buffered fallback reads it.
-                if (build.streaming && servesWasmContentType(response)) {
-                    const built = await build.streaming(response);
-                    if (observed !== null) {
-                        loadedWasmDigests.set(wasmCacheKey(url), observed);
+                        return buffer;
                     }
-                    return built;
+                    const chunks: Uint8Array[] = [];
+                    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+                        chunks.push(chunk.value);
+                        arm();
+                    }
+                    telemetry?.end('downloadMs');
+                    disarm();
+                    return joinWasmChunks(chunks);
+                })();
+                if (streaming) {
+                    const digest = bytes.then(sha256Hex);
+                    void digest.catch(() => undefined);
+                    return {result: await streaming(response), digest};
                 }
-                const bytes = await response.arrayBuffer();
-                const built = await build.buffered(bytes);
-                loadedWasmDigests.set(wasmCacheKey(url), sha256Hex([new Uint8Array(bytes)]));
-                return built;
+                const buffer = await bytes;
+                const digest = sha256Hex(buffer);
+                void digest.catch(() => undefined);
+                return {result: await build.buffered(buffer), digest};
             })(),
             stalled,
         ]);
     } catch (error) {
+        telemetry?.end('downloadMs');
         // Release the observing branch; a failed load leaves it unread. A
         // successful load lets it finish, as it is the module's digest.
         void watch.reader?.cancel().catch(() => undefined);
         throw error;
     } finally {
+        telemetry?.end('compileReadyMs');
         watch.settled = true;
         disarm();
     }

@@ -145,6 +145,47 @@ describe('browserSearchWorkerClient', () => {
         };
     }
 
+    it('accepts only the current terminal Search telemetry and keeps it out of the result', async () => {
+        const {createBrowserSearchWorkerRequest} = await import('@app/platform/browser-api/browserSearchWorkerClient');
+        const {wasmJobTelemetryRing} = await import('@wasm-runtime/wasmJobTelemetry');
+        const data = {matches: [], truncated: false, matchCount: 0, matchingMs: 0};
+        FakeWorker.responder = (worker, {id, type}) =>
+            queueMicrotask(() => {
+                worker.dispatchMessage({
+                    id: id - 1,
+                    type,
+                    ok: false,
+                    error: 'stale private search',
+                    telemetry: {phases: {executeMs: 900}, trapped: true, trap: {functionIndex: 1, moduleOffset: 1}},
+                });
+                worker.dispatchMessage({id, started: true});
+                worker.dispatchMessage({
+                    id,
+                    type,
+                    ok: true,
+                    data,
+                    generation: 1,
+                    scope: 'search',
+                    peakLinearBytes: 65536,
+                    retainedLinearBytes: 65536,
+                    telemetry: {phases: {executeMs: 2, compileReadyMs: 0}, searchText: 'private search'},
+                });
+            });
+
+        await expect(createBrowserSearchWorkerRequest('matchPageText', pageMatchRequest('private search')).promise).resolves.toEqual(data);
+        expect(wasmJobTelemetryRing.snapshot()).toMatchObject([
+            {
+                engine: 'search',
+                host: 'browser',
+                outcome: 'ok',
+                trap: null,
+                phases: {queueMs: expect.any(Number), compileReadyMs: 0, executeMs: 2, releaseMs: expect.any(Number)},
+            },
+        ]);
+        expect(JSON.stringify(wasmJobTelemetryRing.snapshot())).not.toContain('private search');
+        expect(failureReporter.capture).not.toHaveBeenCalled();
+    });
+
     it('rejects a matching-id success response with invalid result data', async () => {
         FakeWorker.responder = (worker, request) => {
             queueMicrotask(() => {

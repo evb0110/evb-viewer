@@ -1,22 +1,32 @@
 import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
+import {readFileSync, writeFileSync, rmSync, mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {PDFDocument, PDFName} from 'pdf-lib';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {type BrowserContext} from 'playwright';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {addNote, lifecycle, noteTexts, openPdfFromChooser, waitForOpenFileReady} from './documentLifecycleTestHelpers';
+import {openPdfFromChooser, lifecycle, waitForOpenFileReady, addNote, noteTexts} from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     let temporaryDirectory: string;
+    let persistentContext: BrowserContext | undefined;
 
     beforeEach(() => {
         temporaryDirectory = mkdtempSync(resolve(tmpdir(), 'evb-optimize-'));
     });
 
-    afterEach(() => {
-        rmSync(temporaryDirectory, {recursive: true, force: true});
+    afterEach(async () => {
+        try {
+            await persistentContext?.close();
+        } finally {
+            persistentContext = undefined;
+            if (temporaryDirectory) {
+                rmSync(temporaryDirectory, {recursive: true, force: true});
+            }
+        }
     });
+
     // T3/T4: lossless Save As publishes the accepted staged note and adopts the exact saved bytes.
     // Existing browser-integration lane budget: 120_000 ms, including reopen and the next ordinary Save.
     it('losslessly optimizes the staged Save As frontier and adopts it for the next save', async () => {

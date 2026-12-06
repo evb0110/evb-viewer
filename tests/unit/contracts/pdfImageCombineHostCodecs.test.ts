@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -15,7 +16,7 @@ import {
     runPdfImageCombineHostInWorker,
     runPdfImageCombineHostProbeNetpbmInWorker,
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const build = {
     pageCount: 2,
@@ -111,7 +112,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
                     parentPort.postMessage(workerData.terminalMessage);
                     parentPort.once('message', () => parentPort.close());
                     `,
-                    {...options, workerData: {...options.workerData, terminalMessage: terminalMessage()}},
+                    {...options, eval: true, workerData: {...options.workerData, terminalMessage: terminalMessage()}},
                 );
             }
         },
@@ -119,6 +120,15 @@ vi.mock('node:worker_threads', async (importOriginal) => {
 });
 
 describe('single-worker host image-combine publication', () => {
+    // The loader verifies these bytes. The synthetic worker supplies the terminal message.
+    const wasmBytes = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00);
+    beforeEach(() => {
+        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {'pdf-image-combine-host': createHash('sha256').update(wasmBytes).digest('hex')});
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
     const metrics = {wasmLinearMemoryHighWaterBytes: 65_536, wasmLinearMemoryEndBytes: 65_536, elapsedMs: 1};
 
     it.each([
@@ -137,8 +147,7 @@ describe('single-worker host image-combine publication', () => {
             const inputPath = join(directory, 'input.pgm');
             const outputPath = join(directory, 'output');
             const stagedOutputPath = join(directory, 'staged');
-            // Only module loading uses these bytes. The synthetic worker supplies the terminal message.
-            writeFileSync(wasmPath, Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00));
+            writeFileSync(wasmPath, wasmBytes);
             writeFileSync(outputPath, 'previous output');
             terminalMessage.mockReturnValue(envelope ? {type: 'error', envelope} : {type: 'staged', result, metrics});
             const options = {wasmPath, outputPath, stagedOutputPath};
@@ -159,7 +168,7 @@ describe('single-worker host image-combine publication', () => {
         const directory = mkdtempSync(join(tmpdir(), 'image-combine-probe-receipt-'));
         try {
             const wasmPath = join(directory, 'host.wasm');
-            writeFileSync(wasmPath, Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00));
+            writeFileSync(wasmPath, wasmBytes);
             terminalMessage.mockReturnValue({type: 'staged', result: {...probe, dominantColor: [16, 128]}});
             await expect(
                 runPdfImageCombineHostProbeNetpbmInWorker({wasmPath, inputPath: join(directory, 'input.pgm')}),

@@ -30,6 +30,7 @@ import type {
     IApplicationMenuDocumentState as TPlatformApplicationMenuDocumentState,
     IPdfNativeNoteTextSaveResult as TPlatformPdfNativeNoteTextSaveResult,
     IPdfOptimizeCandidateResult as TPlatformPdfOptimizeCandidateResult,
+    IPdfOptimizeDraftSample as TPlatformPdfOptimizeDraftSample,
     IPdfOptimizeInspection as TPlatformPdfOptimizeInspection,
     IPdfOptimizeOptions as TPlatformPdfOptimizeOptions,
     IPdfOptimizePreviewPair as TPlatformPdfOptimizePreviewPair,
@@ -61,6 +62,7 @@ export type {
     IDocumentSaveSuccessResult,
     IPdfOptimizeCandidateResult,
     IPdfOptimizeDiagnostics,
+    IPdfOptimizeDraftSample,
     IPdfOptimizeInspection,
     IPdfOptimizeOptions,
     IPdfOptimizePreviewPair,
@@ -254,6 +256,7 @@ export const PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA: v.GenericSchema<unknown, Pa
 export const PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS = 50;
 /** A preview pair's longer side, in pixels. */
 export const PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION = 1200;
+export const PDF_OPTIMIZE_DRAFT_MAX_DIMENSION = 768;
 /** Both PNGs of a preview pair together. */
 export const PDF_OPTIMIZE_PREVIEW_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -725,6 +728,14 @@ export interface IDocumentsFileCapability {
         candidateId: string,
         pageNumber: number,
     ) => Promise<TPlatformPdfOptimizePreviewPair | null>;
+    /** A source-only sample of the inspected persisted revision, for a local JPEG draft. */
+    capturePdfOptimizeDraftSample?: (
+        path: TDocumentRef,
+        pageNumber: number,
+        requestId: TRequestId,
+        revisionToken: TDocumentRevisionToken,
+    ) => Promise<TPlatformPdfOptimizeDraftSample | null>;
+    cancelPdfOptimizeDraftSample?: (requestId: TRequestId) => Promise<{canceled: boolean}>;
     applyPdfNativeMutationsToWorkingCopy?: (
         path: TDocumentRef,
         mutations: IPdfNativeMutationSet,
@@ -888,6 +899,8 @@ export interface IDocumentsPdfPersistenceCapability extends Pick<
     | 'discardOptimizedPdfCandidate'
     | 'cancelPdfOptimize'
     | 'renderOptimizedPdfPreviewPair'
+    | 'capturePdfOptimizeDraftSample'
+    | 'cancelPdfOptimizeDraftSample'
     | 'applyPdfNativeMutationsToWorkingCopy'
     | 'commitStagedPdfNativeMutations'
     | 'cloneStagedPdfNativeMutationToWorkingCopy'

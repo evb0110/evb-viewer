@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
 import {mkdtemp, readFile, rm, stat, unlink, writeFile} from 'fs/promises';
 import {createHash} from 'node:crypto';
@@ -4609,7 +4610,7 @@ function stubBrowserWasmGlobals() {
     vi.stubGlobal(
         'fetch',
         vi.fn(async (url: string | URL) => {
-            expect(String(url)).toBe('https://viewer.test/wasm/evb-scan-cleanup.wasm');
+            expect(String(url)).toBe(`https://viewer.test${browserWasmPath('evb-scan-cleanup.wasm')}`);
             return new Response(new Uint8Array(await readFile(scanCleanupWasmPath)), {
                 headers: {'content-type': 'application/octet-stream'},
             });

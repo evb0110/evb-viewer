@@ -108,6 +108,8 @@ const ELECTRON_FREE_WORKER_BUNDLE_FILES = new Set(
             (bundle) =>
                 bundle.id === 'pdf-search' ||
                 bundle.id === 'pdf-text' ||
+                bundle.id === 'pdf-image-combine-staged-host' ||
+                bundle.id === 'pdf-image-combine-prepare' ||
                 bundle.id === 'djvu-engine' ||
                 bundle.id === 'ocr-engine-host' ||
                 bundle.id === 'ocr-engine',

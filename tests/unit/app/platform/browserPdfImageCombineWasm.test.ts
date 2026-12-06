@@ -172,6 +172,7 @@ async function runBrowserPdfCombineWorker(
 
 function createWasmExportsMock(
     options: {
+        allocReturnsZero?: boolean;
         allocThrows?: boolean;
         buildResultCode?: number;
         output?: Uint8Array;
@@ -189,6 +190,7 @@ function createWasmExportsMock(
         pointer: number;
         byteLength: number;
     } | null = null;
+    let nextAllocationPointer: number | null = null;
     const error = new TextEncoder().encode(options.errorText ?? 'wasm failed');
     const free = vi.fn((pointer: number, byteLength: number) => {
         if (liveAllocation?.pointer === pointer && liveAllocation.byteLength === byteLength) {
@@ -214,11 +216,14 @@ function createWasmExportsMock(
         if (options.allocThrows) {
             throw new NativeWebAssembly.RuntimeError('alloc failed');
         }
-        if (liveAllocation !== null) {
+        if (options.allocReturnsZero || liveAllocation !== null) {
             return 0;
         }
-        const pointer = cursor;
-        cursor += len + 16;
+        const pointer = nextAllocationPointer ?? cursor;
+        nextAllocationPointer = null;
+        if (pointer === cursor) {
+            cursor += len + 16;
+        }
         liveAllocation = {
             pointer,
             byteLength: len,
@@ -241,6 +246,9 @@ function createWasmExportsMock(
             evb_pdf_image_combine_error_len: vi.fn(() => error.byteLength),
         },
         free,
+        setNextAllocationPointer(pointer: number) {
+            nextAllocationPointer = pointer;
+        },
     };
 }
 
@@ -711,7 +719,7 @@ describe('tryCombineImageInputsWithWasm', () => {
         });
     });
 
-    it.each(['combine'])('allows the next image import after a WASM %s trap', async (phase) => {
+    it.each(['allocation', 'combine'])('allows the next image import after a WASM %s trap', async (phase) => {
         const wasmMock = createWasmExportsMock({allocThrows: phase === 'allocation'});
         if (phase === 'combine') {
             wasmMock.exports.evb_pdf_image_combine_build_pdf.mockImplementation(() => {

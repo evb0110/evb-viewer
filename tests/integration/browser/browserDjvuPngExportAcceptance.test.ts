@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
@@ -60,9 +61,9 @@ beforeAll(async () => {
     const files = new Map<string, {path: string; type: string}>([
         ['/entry.js', {path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript'}],
         ['/browserDjvuEngine.worker.ts', {path: join(temporaryDirectory, 'djvu-worker.js'), type: 'text/javascript'}],
-        ['/wasm/evb-djvulibre.mjs', {path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs'), type: 'text/javascript'}],
-        ['/wasm/evb-djvulibre.wasm', {path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm'), type: 'application/wasm'}],
-        ['/wasm/evb-raster-io.wasm', {path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm'}],
+        [browserWasmPath('evb-djvulibre.mjs'), {path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs'), type: 'text/javascript'}],
+        [browserWasmPath('evb-djvulibre.wasm'), {path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm'), type: 'application/wasm'}],
+        [browserWasmPath('evb-raster-io.wasm'), {path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm'}],
         ...PARITY_PAGES.map(
             ({fixture}) => [`/fixtures/${fixture}`, {path: join(FIXTURES, fixture), type: 'application/octet-stream'}] as const,
         ),
@@ -75,7 +76,7 @@ beforeAll(async () => {
             response.end('<!doctype html><title>Browser DjVu PNG export acceptance</title><script type="module" src="/entry.js"></script>');
             return;
         }
-        if (pathname === '/wasm/evb-raster-io.wasm') {
+        if (pathname === browserWasmPath('evb-raster-io.wasm')) {
             rasterIoRequests += 1;
             if (!rasterIoAvailable) {
                 response.writeHead(404, {'cache-control': 'no-store'});

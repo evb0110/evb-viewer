@@ -42,7 +42,7 @@ function createScopedDoc(page: Partial<IDjvuScopedRenderedPage> & Pick<IDjvuScop
 describe('encodeBrowserDjvuPagePng', () => {
     beforeEach(() => {
         resetBrowserRasterIoWasmForTests();
-        registerReadyBrowserRasterIoWasmModule(`https://viewer.test${BROWSER_RASTER_IO_WASM_PATH}`, rasterIoWasmModule);
+        expect(registerReadyBrowserRasterIoWasmModule(BROWSER_RASTER_IO_WASM_PATH, rasterIoWasmModule)).toBe(true);
     });
 
     it('encodes the decoder RGB render as an RGB PNG with exact pixels', async () => {

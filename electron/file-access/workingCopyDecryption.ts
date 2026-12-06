@@ -1,23 +1,17 @@
-import {readFile, rm, stat, writeFile} from 'fs/promises';
+import {stat} from 'fs/promises';
 import {join} from 'path';
-import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES, type TPdfDecryptFailureOutcome} from '@contracts/pdfDecryptSchemas';
+import {PDF_DECRYPT_PASSWORD_MAX_BYTES, type TPdfDecryptFailureOutcome} from '@contracts/pdfDecryptSchemas';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {atomicReplace} from '@electron/utils/atomicReplace';
-import {createManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
+import {captureManagedScratchTerminationProofSink, usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {getErrorMessage} from '@electron/utils/error';
-import {createLogger} from '@electron/utils/createLogger';
-import {
-    PDF_DECRYPT_OUTCOME_FORMAT,
-    PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
-    type TPdfDecryptOutcomeWire,
-} from '@contracts/pdfPageOpsWire.generated';
-import * as v from 'valibot';
+import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 
 const DECRYPT_TIMEOUT_MS = 2 * 60 * 1000;
-const logger = createLogger('working-copy-decryption');
+const utf8Encoder = new TextEncoder();
 
 export type TWorkingCopyDecryptionResult =
     | {
@@ -41,31 +35,6 @@ export type TWorkingCopyDecryptionResult =
           revision: null;
       };
 
-const decryptOutcomeBaseSchema = v.object({
-    format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
-    schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
-    outcome: v.picklist(['opened', 'rewritten']),
-    wasEncrypted: v.boolean(),
-    revision: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
-});
-const decryptOutcomeSchema = v.variant('outcome', [
-    v.object({
-        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
-        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
-        outcome: v.literal('opened'),
-        wasEncrypted: v.literal(false),
-        revision: v.null(),
-    }),
-    v.object({
-        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
-        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
-        outcome: v.literal('rewritten'),
-        wasEncrypted: v.literal(true),
-        revision: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
-    }),
-]);
-type IDecryptOutcomeSidecar = TPdfDecryptOutcomeWire;
-
 /** Error used only inside the main-process open attempt. */
 export class PdfDecryptAttemptError extends Error {
     readonly outcome: TPdfDecryptFailureOutcome;
@@ -86,22 +55,6 @@ export class PdfDecryptTooLargeError extends Error {
     }
 }
 
-function parseOutcomeSidecar(value: unknown): IDecryptOutcomeSidecar {
-    const base = v.safeParse(decryptOutcomeBaseSchema, value, {abortEarly: true});
-    if (!base.success) {
-        throw new Error('Native PDF decrypt returned an invalid outcome receipt');
-    }
-    const parsed = v.safeParse(decryptOutcomeSchema, value, {abortEarly: true});
-    if (!parsed.success) {
-        throw new Error(
-            base.output.outcome === 'opened'
-                ? 'Native PDF decrypt returned an inconsistent plain outcome'
-                : 'Native PDF decrypt returned an inconsistent rewritten outcome',
-        );
-    }
-    return parsed.output;
-}
-
 function failureOutcome(error: unknown): TPdfDecryptFailureOutcome | 'too-large' | null {
     if (!hasNativeErrorCode(error)) {
         return null;
@@ -118,98 +71,108 @@ function failureOutcome(error: unknown): TPdfDecryptFailureOutcome | 'too-large'
     return null;
 }
 
-function assertPasswordSize(password: string) {
-    if (!isPdfDecryptPassword(password)) {
+function assertPasswordSize(byteLength: number) {
+    if (byteLength > PDF_DECRYPT_PASSWORD_MAX_BYTES) {
         throw new Error(`PDF password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
     }
 }
 
 /**
+ * The exact UTF-8 bytes of a password the renderer submitted, made once at
+ * Main IPC ingress. The caller owns them and zeros them once every consumer
+ * settled; the renderer's string itself has no wipe guarantee.
+ */
+export function encodePdfPasswordBytes(password: string): Uint8Array {
+    const bytes = utf8Encoder.encode(password);
+    try {
+        assertPasswordSize(bytes.byteLength);
+    } catch (error) {
+        bytes.fill(0);
+        throw error;
+    }
+    return bytes;
+}
+
+/**
  * Runs the native writer against a disposable working copy. The input is
  * never used as the output, so a failed password attempt cannot replace the
- * encrypted source. Password contents live only in a managed scratch file.
+ * encrypted source. The password travels as request bytes exactly as given,
+ * NUL, CR and LF included (the retired password file dropped a final CRLF or
+ * LF); nothing writes it to disk. An absent password and an empty one stay
+ * distinct. A plain or refused source stays as it is.
  */
 export async function decryptWorkingCopyWithWriter(
     workingPath: string,
-    password?: string,
+    password?: Uint8Array | string,
     signal?: AbortSignal,
 ): Promise<TWorkingCopyDecryptionResult> {
-    if (typeof password === 'string') {
-        assertPasswordSize(password);
+    // PW-09b: the string form remains only for legacy test callers; production passes bytes it owns.
+    const ownedBytes = typeof password === 'string' ? encodePdfPasswordBytes(password) : undefined;
+    try {
+        return await decryptWithPasswordBytes(workingPath, ownedBytes ?? (password as Uint8Array | undefined), signal);
+    } finally {
+        ownedBytes?.fill(0);
+    }
+}
+
+async function decryptWithPasswordBytes(
+    workingPath: string,
+    passwordBytes: Uint8Array | undefined,
+    signal: AbortSignal | undefined,
+): Promise<TWorkingCopyDecryptionResult> {
+    if (passwordBytes !== undefined) {
+        assertPasswordSize(passwordBytes.byteLength);
     }
     const binaryPath = resolveNativePageOpsPath();
     if (!binaryPath) {
         throw new Error('Native PDF decrypt operation is unavailable');
     }
 
-    const scratchPath = await createManagedScratchTempDir('pdf-page-ops-', getAppTempDir());
-    const outputPath = join(scratchPath, 'decrypted.pdf');
-    const sidecarPath = `${outputPath}.decrypt.json`;
-    let passwordPath: string | undefined;
     try {
-        if (password !== undefined) {
-            passwordPath = join(scratchPath, 'password.txt');
-            await writeFile(passwordPath, `${password}\n`, {
-                encoding: 'utf8',
-                mode: 0o600,
-            });
-        }
-        const args = [
-            'decrypt',
-            '--input',
-            workingPath,
-            '--output',
-            outputPath,
-            ...(passwordPath === undefined ? [] : ['--password-file', passwordPath]),
-        ];
-        try {
-            await runNativeToolCommand(binaryPath, args, {
-                timeoutMs: DECRYPT_TIMEOUT_MS,
-                commandLabel: 'evb-pdf-page-ops(decrypt)',
-                ...(signal === undefined ? {} : {signal}),
-            });
-        } catch (error) {
-            const outcome = failureOutcome(error);
-            if (outcome === 'needs-password' || outcome === 'unsupported-encryption') {
-                return {
-                    outcome: outcome === 'unsupported-encryption' ? 'unsupported' : outcome,
-                    wasEncrypted: true,
-                    revision: null,
-                };
-            }
+        // A worker whose exit is unproven keeps the scratch until its proof settles (K1).
+        return await usingManagedScratchScope(
+            'pdf-page-ops-',
+            getAppTempDir(),
+            async (scratchPath): Promise<TWorkingCopyDecryptionResult> => {
+                const outputPath = join(scratchPath, 'decrypted.pdf');
+                const scratchProofSink = captureManagedScratchTerminationProofSink();
+                const receipt = await runDesktopPageOpsWasm(
+                    binaryPath,
+                    {kind: 'decrypt', inputPath: workingPath, outputPath, ...(passwordBytes === undefined ? {} : {passwordBytes})},
+                    {
+                        timeoutMs: DECRYPT_TIMEOUT_MS,
+                        commandLabel: 'evb-pdf-page-ops(decrypt)',
+                        ...(signal === undefined ? {} : {signal}),
+                        ...(scratchProofSink === undefined ? {} : {onTerminationProof: scratchProofSink}),
+                    },
+                );
+                signal?.throwIfAborted();
+                if (receipt.outcome === 'opened') {
+                    return {outcome: 'plain', wasEncrypted: false, revision: null};
+                }
+                await stat(outputPath);
+                await atomicReplace(outputPath, workingPath, {
+                    markMutationCommitStarted: false,
+                    assertDestinationCurrent: async () => signal?.throwIfAborted(),
+                });
+                return {outcome: 'decrypted', wasEncrypted: true, revision: receipt.revision};
+            },
+        );
+    } catch (error) {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-
-        const receipt = parseOutcomeSidecar(JSON.parse(await readFile(sidecarPath, 'utf8')));
-        if (receipt.outcome === 'opened') {
-            return {
-                outcome: 'plain',
-                wasEncrypted: false,
-                revision: null,
-            };
-        }
-        await stat(outputPath);
-        await atomicReplace(outputPath, workingPath, {markMutationCommitStarted: false});
-        return {
-            outcome: 'decrypted',
-            wasEncrypted: true,
-            revision: receipt.revision,
-        };
-    } catch (error) {
         const outcome = failureOutcome(error);
         if (outcome === 'too-large') {
             throw new PdfDecryptTooLargeError(error);
         }
-        if (outcome) {
-            throw new PdfDecryptAttemptError(outcome);
+        if (outcome === 'needs-password' || outcome === 'unsupported-encryption') {
+            return {
+                outcome: outcome === 'unsupported-encryption' ? 'unsupported' : outcome,
+                wasEncrypted: true,
+                revision: null,
+            };
         }
         throw error instanceof Error ? error : new Error(`Native PDF decrypt failed: ${getErrorMessage(error)}`);
-    } finally {
-        await rm(scratchPath, {
-            recursive: true,
-            force: true,
-        }).catch((error) => {
-            logger.warn('Failed to clean up PDF decrypt scratch directory', {scratchPath, errorMessage: getErrorMessage(error)});
-        });
     }
 }

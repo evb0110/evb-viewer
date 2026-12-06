@@ -3,6 +3,8 @@ import {existsSync, readFileSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import esbuild from 'esbuild';
+import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {copyBuiltImageCombineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 
 import {PDFDocument, rgb} from 'pdf-lib';
 import UTIF from 'utif';
@@ -75,6 +77,7 @@ import {basename, join} from 'node:path';
 import {app, BrowserWindow} from 'electron';
 import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
+import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
 import {isRecordedProcessRunning, OWN_PROFILE} from '@electron/utils/processIdentity';
 import {openDocumentFromFile, cleanupWorkingCopy} from '@electron/file-access/documentStore';
 import {exportPdfAsMultiPageTiff} from '@electron/features/image-export/main/export';
@@ -273,7 +276,7 @@ async function run() {
                 onNextHostConvertAfter = null;
             }
             const secondWindowPublished = (await readdir(secondWindowDir)).length;
-            const secondWindowBrokerActive = mainJobBroker.getSnapshot().active;
+            const secondWindowBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             // 11. Multi-window split multi-page TIFF (26 pages -> 25 + 1 => -part-001.tiff, -part-002.tiff)
             const splitTiffOutputs = await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(outDir, 'split', 'book.tiff'));
@@ -297,7 +300,7 @@ async function run() {
         const snapshot = mainJobBroker.getSnapshot();
         payload.pdftoppmInvocations = pdftoppmInvocations;
         payload.nativeToolCommands = nativeToolCommands;
-        payload.finalBrokerActive = snapshot.active;
+        payload.finalBrokerActive = countWorkingJobLeases(snapshot);
         payload.finalBrokerQueued = snapshot.queued;
         payload.allRasterRenderersExited = allExited;
         await writeFile(outputPath, JSON.stringify(payload, null, 2), 'utf8');
@@ -361,6 +364,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
     const hostWasmRunnerPath = join(REPO_ROOT, 'packages', 'node-runtime', 'pdfImageCombineHostWasmRunner.ts');
     const atomicReplacePath = join(REPO_ROOT, 'electron', 'utils', 'atomicReplace.ts');
 
+    await copyBuiltImageCombineWorkers(REPO_ROOT, workRootDir);
     await esbuild.build({
         entryPoints: [harnessSourcePath],
         bundle: true,
@@ -368,6 +372,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
         format: 'esm',
         outfile: bundledHarnessPath,
         tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
+        define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(REPO_ROOT))},
         external: ['electron'],
         plugins: [
             {

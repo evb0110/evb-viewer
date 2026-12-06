@@ -11,6 +11,7 @@ import {readPdfjsPageText} from '@pdf-core/pdfjsPageText';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
 import {
     buildElectronExecutablePath,
     prepareAutomationAppEntry,
@@ -42,7 +43,7 @@ interface IOcrRunStats {
     exclusiveFromSiblingViewer: boolean;
     allRasterRenderersExited: boolean;
     leakedRasterHostDirs: number;
-    brokerActiveAfter: number;
+    brokerWorkingLeasesAfter: number;
     brokerNativeProcessesAfter: number;
     peakMainRssKb: number;
 }
@@ -50,12 +51,23 @@ interface IOcrRunStats {
 interface IHarnessOutput {
     ok: boolean;
     siblingPid: number;
-    finalBrokerActive: number;
+    finalBrokerWorkingLeases: number;
     cases: Array<{
         id: string;
         candidate: IOcrRunStats;
         resumed?: IOcrRunStats;
     }>;
+    unprovenResult?: {
+        code: string;
+        opened: number;
+        windows: number;
+        queuedFollowUp: boolean;
+        engineInputs: number;
+        published: boolean;
+        retainedPnms: number;
+        retainedWorkingLeases: number;
+        actualExit: boolean;
+    };
     cancelResult?: {
         cancelTriggered: boolean;
         completedPagesBeforeCancel: number;
@@ -67,7 +79,7 @@ interface IHarnessOutput {
         pdftoppmInvocations: number;
         allRasterRenderersExited: boolean;
         leakedRasterHostDirs: number;
-        brokerActiveAfter: number;
+        brokerWorkingLeasesAfter: number;
     };
 }
 
@@ -386,6 +398,7 @@ async function ensureOcrHarnessPrepared(): Promise<IPreparedOcrHarness> {
             format: 'esm',
             outfile: bundledHarnessPath,
             tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
+            define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(REPO_ROOT))},
             external: ['electron'],
             plugins: [
                 {
@@ -515,6 +528,7 @@ async function runOcrHarnessSlice(sliceName: string, inputSpec: Record<string, u
             ...sanitizeElectronLaunchEnv(process.env),
             EVB_AUTOMATION_NO_FOCUS: '1',
             EVB_AUTOMATION_HIDE_WINDOW: '1',
+            ...(sliceName === 'unproven-k1' ? {OCR_CONCURRENCY: '3'} : {}),
             EVB_APP_STATE_DIR: appStateDir,
             ...(pageOpsPath ? {EVB_PDF_PAGE_OPS_PATH: pageOpsPath} : {}),
             EVB_W05_OCR_HARNESS_INPUT: inputJsonPath,
@@ -655,6 +669,34 @@ describe('W05-raster Cutover 2 (Desktop OCR) visible annotation appearance and v
     });
 });
 
+describe('PW-14f hidden Electron raster termination', () => {
+    it('retains staged PNM and its broker lease after unproven exit without opening the queued follow-up', async () => {
+        const prep = await ensureOcrHarnessPrepared();
+        const result = await runOcrHarnessSlice('unproven-k1', {
+            repoRoot: REPO_ROOT,
+            outputDir: prep.outputsDir,
+            tessdataPath: TESSDATA_DIR,
+            cases: [],
+            unprovenCase: {
+                inputPath: NOLDEKE_SCAN_PDF,
+                pages: [1, 2, 3, 4].map((pageNumber) => ({pageNumber, languages: ['deu']})),
+                options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            },
+        });
+        expect(result.unprovenResult).toEqual({
+            code: 'TERMINATION_UNPROVEN',
+            opened: 1,
+            windows: 1,
+            queuedFollowUp: true,
+            engineInputs: 0,
+            published: false,
+            retainedPnms: 2,
+            retainedWorkingLeases: 1,
+            actualExit: true,
+        });
+    });
+});
+
 describe('W05-raster Cutover 2 (Desktop OCR) German early-print recognition (noldeke-1880-raw-scan.pdf)', () => {
     let noldekeResult: IHarnessOutput;
 
@@ -686,7 +728,7 @@ describe('W05-raster Cutover 2 (Desktop OCR) German early-print recognition (nol
         expect(noldeke.candidate.allRasterRenderersExited).toBe(true);
         expect(noldeke.candidate.leakedRasterHostDirs).toBe(0);
         expect(noldeke.candidate.brokerNativeProcessesAfter).toBe(0);
-        expect(noldekeResult.finalBrokerActive).toBe(0);
+        expect(noldekeResult.finalBrokerWorkingLeases).toBe(0);
 
         const noldekeCandPdf = join(preparedOcrHarness!.outputsDir, 'noldeke-1880.candidate.pdf');
         const candText = extractPdftotext(noldekeCandPdf, 1);

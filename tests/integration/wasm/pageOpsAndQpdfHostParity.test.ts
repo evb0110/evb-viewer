@@ -1,8 +1,10 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {spawnSync} from 'node:child_process';
 import {closeSync} from 'node:fs';
 import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFString} from 'pdf-lib';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import * as browserPageOps from '@app/platform/browser/pdfPageEngine';
@@ -18,6 +20,7 @@ import {
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
 import {type IBrowserQpdfFileRunResult, type IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
+import type {TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreTypes';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type TQpdfEmscriptenFactory} from '@node-runtime/qpdfWasmRunner';
 import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {createPdfPageOpsWasmRunner, type IHostIoContext, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
@@ -26,7 +29,9 @@ import {BROWSER_WASM_ORIGIN, installBrowserWasmHostShim, SyncBlob} from './brows
 
 const PAGE_OPS_WASM = 'evb-pdf-page-ops.wasm';
 const QPDF_WASM = 'evb-qpdf.wasm';
-const QPDF_GLUE_URL = `${BROWSER_WASM_ORIGIN}/wasm/evb-qpdf.mjs`;
+const DJVU_WASM = 'evb-djvulibre.wasm';
+const QPDF_GLUE_URL = `${BROWSER_WASM_ORIGIN}${browserWasmPath('evb-qpdf.mjs')}`;
+const DJVU_GLUE_URL = `${BROWSER_WASM_ORIGIN}${browserWasmPath('evb-djvulibre.mjs')}`;
 const STARTUP_FAILURES = ['instantiate rejection', 'receive throw'] as const;
 const encode = new TextEncoder();
 const decode = new TextDecoder();
@@ -295,14 +300,20 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
     let browser: ReturnType<typeof installBrowserWasmHostShim> | undefined;
     let browserQpdf: (request: object) => Promise<TBrowserQpdfReply>;
     let qpdfFactory: TQpdfEmscriptenFactory;
+    let djvuFactory: TDjvuLibreModuleFactory;
     let qpdfFault: TQpdfFault | undefined;
+    let djvuFault: TStartupFailure | undefined;
 
     beforeAll(async () => {
         const qpdfGlue = await loadQpdfModuleFactory(resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs'));
+        const djvuGlue = pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-djvulibre.mjs')).href;
+        const {default: realDjvuFactory} = (await import(/* @vite-ignore */ djvuGlue)) as {default: TDjvuLibreModuleFactory};
         qpdfFactory = withQpdfFault(qpdfGlue, () => qpdfFault);
+        djvuFactory = (options) => realDjvuFactory(withThrowingReceive(options, djvuFault));
         if (host === 'browser-shim') {
             vi.doMock(QPDF_GLUE_URL, () => ({default: qpdfFactory}));
-            browser = installBrowserWasmHostShim(() => root, [PAGE_OPS_WASM, QPDF_WASM]);
+            vi.doMock(DJVU_GLUE_URL, () => ({default: djvuFactory}));
+            browser = installBrowserWasmHostShim(() => root, ([PAGE_OPS_WASM, QPDF_WASM, DJVU_WASM] as const).map(browserWasmPath));
             browserQpdf = await browser.worker<TBrowserQpdfReply>(() => import('@app/platform/browser-api/browserQpdfEngine.worker'));
         }
     });
@@ -316,7 +327,7 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
 
     afterEach(async () => {
         runner?.dispose();
-        qpdfFault = undefined;
+        qpdfFault = djvuFault = undefined;
         vi.restoreAllMocks();
         try {
             expect(browser?.openHandles.size ?? 0).toBe(0);
@@ -330,6 +341,7 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
             browserPageOps.discardPdfPageOpsWasm();
             browser.dispose();
             vi.doUnmock(QPDF_GLUE_URL);
+            vi.doUnmock(DJVU_GLUE_URL);
         }
     });
 
@@ -375,8 +387,21 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
                 {title: 'C', page: 1},
             ],
         },
+        {
+            name: 'insert',
+            request: {operation: OPERATION_CODES.insertPages, afterPage: 1},
+            order: ['A', 'X', 'B', 'C'],
+            bookmarks: [
+                {title: 'A', page: 1},
+                {title: 'B', page: 3},
+                {title: 'C', page: 4},
+            ],
+        },
     ])('$name preserves page streams and remaps bookmarks and page labels', async ({name, request, order, bookmarks}) => {
         const sources = [await makePdf(['A', 'B', 'C'], {catalog: true})];
+        if (name === 'insert') {
+            sources.push(await makePdf(['X'], {catalog: true}));
+        }
         const {response, output, outputPath} = await runPageOps(request, sources, 'structure');
         expect(written(response).count).toBe(order.length);
         const saved = await PDFDocument.load(output!);
@@ -392,6 +417,16 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
     });
 
     it.each([
+        {
+            name: 'crop',
+            request: {
+                operation: OPERATION_CODES.cropFile,
+                pages: [2],
+                payload: encode.encode(JSON.stringify({top: 20, bottom: 30, left: 40, right: 50})),
+            },
+            crop: {x: 40, y: 30, width: 276, height: 450},
+            rotation: 0,
+        },
         {
             name: 'rotate',
             request: {
@@ -426,7 +461,8 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
     });
     type TQpdfOperation =
         | {command: 'check' | 'page-count' | 'rewrite'}
-        | {command: 'compact-interleave'; secondary: Uint8Array; runs: IBrowserQpdfInterleaveRun[]};
+        | {command: 'compact-interleave'; secondary: Uint8Array; runs: IBrowserQpdfInterleaveRun[]}
+        | {command: 'page-subset'; pages: number[]};
 
     async function runQpdf(name: string, input: Uint8Array, request: TQpdfOperation) {
         const outputFile = `${name}.pdf`;
@@ -441,6 +477,19 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
                     primaryInput: blob,
                     secondaryInput: new SyncBlob(request.secondary),
                     runs: request.runs,
+                    outputFile,
+                };
+            } else if (request.command === 'page-subset') {
+                const rejected = await browserQpdf({
+                    type: 'run',
+                    payload: {command: 'page-subset', input: blob, range: request.pages.join(','), outputFile},
+                });
+                expect(rejected).toMatchObject({ok: false, error: 'Invalid browser qpdf engine request'});
+                payload = {
+                    command: 'compact-interleave',
+                    primaryInput: blob,
+                    secondaryInput: blob,
+                    runs: request.pages.map((page) => ({source: 'primary', firstPage: page, lastPage: page})),
                     outputFile,
                 };
             } else {
@@ -472,6 +521,8 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
                 coalesceContents: true,
                 outputPath,
             };
+        } else if (request.command === 'page-subset') {
+            command = {command: request.command, inputPath, outputPath, range: request.pages.join(',')};
         } else {
             command = {command: request.command, inputPath, outputPath};
         }

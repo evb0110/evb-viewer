@@ -1,8 +1,11 @@
 // fallow-ignore-file unused-file -- bundled by browserPageOpsAcceptance.test.ts.
 
+import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import {PDFDocument, PDFDict, PDFHexString, PDFName, PDFNumber, PDFString} from 'pdf-lib';
 import type {PDFArray, PDFRef} from 'pdf-lib';
 import {createBrowserPageOpsCapability} from '@app/platform/browser-api/createBrowserPageOpsCapability';
+import {runBrowserQpdfCommand, runBrowserQpdfCompactInterleave} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {repairBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyService';
 import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import {layoutPdfForPrint, readPdfCatalog} from '@app/platform/browser-api/browserPageOpsCore';
@@ -831,3 +834,83 @@ const largeScenarios = {
     },
 };
 Reflect.set(globalThis, '__evbLargePageOps', largeScenarios);
+
+Reflect.set(globalThis, '__evbReadPageOpsTelemetry', async () => {
+    wasmJobTelemetryRing.clear();
+    const {bytes} = await createFixture();
+    const source = new Blob([bytes], {type: 'application/pdf'});
+    const result = await runBrowserPageOpsWorkerRequest(
+        'pageStructure',
+        {
+            edit: {kind: 'delete', pages: [2]},
+            sources: [source],
+            output: null,
+        },
+        {dedicated: true, requireWorker: true},
+    );
+    if (result.status !== 'written' || !result.data) {
+        throw new Error(`Expected PageOps worker to return the edited PDF: ${JSON.stringify(result)}`);
+    }
+    return {
+        pageCount: (await PDFDocument.load(result.data)).getPageCount(),
+        length: result.length,
+        resultKeys: Object.keys(result).sort(),
+        records: wasmJobTelemetryRing.snapshot(),
+    };
+});
+
+Reflect.set(globalThis, '__evbRunBrowserQpdfAcceptance', async () => {
+    const input = document.querySelector<HTMLInputElement>('#qpdf-inputs');
+    const [dense, sparse, oversized] = Array.from(input?.files ?? []);
+    if (!dense || !sparse || !oversized) {
+        throw new Error('The qpdf harness needs dense, sparse, and oversized-stream PDFs');
+    }
+    const opfs = await navigator.storage.getDirectory();
+    const stage = await opfs.getDirectoryHandle('qpdf', {create: true});
+    const read = async (output: Blob | Uint8Array | null) => {
+        if (output === null) {
+            throw new Error('qpdf did not return the expected output');
+        }
+        return Array.from(output instanceof Uint8Array ? output : new Uint8Array(await output.arrayBuffer()));
+    };
+    const denseBytes = new Uint8Array(await dense.arrayBuffer());
+    const denseFromBytes = await runBrowserQpdfCommand('rewrite', denseBytes);
+    const denseFromBlob = await runBrowserQpdfCommand('rewrite', dense, {outputFile: 'qpdf/dense.pdf'});
+    const count = await runBrowserQpdfCommand('page-count', sparse);
+    const output = await runBrowserQpdfCompactInterleave(
+        sparse,
+        dense,
+        [
+            {source: 'secondary', firstPage: 1, lastPage: 1},
+            {source: 'primary', firstPage: 1, lastPage: 1},
+        ],
+        {outputFile: 'qpdf/assembled.pdf'},
+    );
+    const assembled = await read(output.output);
+    let refusal: {code: unknown; message: string} | undefined;
+    try {
+        await runBrowserQpdfCommand('rewrite', oversized, {outputFile: 'qpdf/refused.pdf'});
+    } catch (error) {
+        if (!(error instanceof Error)) {
+            throw error;
+        }
+        refusal = {code: Reflect.get(error, 'code'), message: error.message};
+    }
+    const refusedFile = await stage.getFileHandle('refused.pdf');
+    const refusedSize = (await refusedFile.getFile()).size;
+    const assembledAfterFailure = await read(await (await stage.getFileHandle('assembled.pdf')).getFile());
+    // A subsequent real worker must reacquire the exclusive handle on the failed scratch path.
+    const recovered = await runBrowserQpdfCommand('rewrite', dense, {outputFile: 'qpdf/refused.pdf'});
+    return {
+        inputSizes: [dense.size, sparse.size, oversized.size],
+        exits: [denseFromBytes.exitCode, denseFromBlob.exitCode, count.exitCode, output.exitCode, recovered.exitCode],
+        pageCount: count.stdout,
+        denseFromBytes: await read(denseFromBytes.output),
+        denseFromBlob: await read(denseFromBlob.output),
+        assembled,
+        assembledAfterFailure,
+        refusal,
+        refusedSize,
+        recovered: await read(recovered.output),
+    };
+});

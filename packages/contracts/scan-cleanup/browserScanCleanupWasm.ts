@@ -71,21 +71,6 @@ import type {
 } from '@contracts/scan-cleanup/nativeWire.generated';
 
 /**
- * The browser scan-cleanup engine: `public/wasm/evb-scan-cleanup.wasm`, built
- * from `native/scan-cleanup/src/wasm.rs`. Each request is one page of a
- * desktop manifest, or the plan of an analyze manifest's document sequence,
- * run by the same Rust code the desktop CLI runs, from bytes instead of files.
- */
-export const BROWSER_SCAN_CLEANUP_WASM_PATH = '/wasm/evb-scan-cleanup.wasm';
-
-/**
- * The same engine built for `wasm32-wasip1-threads`
- * (`native/scan-cleanup/src/wasm_threads.rs`): one request runs on several
- * threads over a shared memory. Only a cross-origin isolated page can run it.
- */
-export const BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH = '/wasm/evb-scan-cleanup-threads.wasm';
-
-/**
  * A page raster as the engine reads it: PNG, or binary PPM (P6), told apart by
  * signature exactly as the CLI's file readers do.
  */

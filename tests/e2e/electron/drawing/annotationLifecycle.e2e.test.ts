@@ -1,6 +1,7 @@
+import {writePageOpsWorkerHook} from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import {createHash} from 'node:crypto';
-import {chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {delay} from 'es-toolkit/promise';
@@ -1270,40 +1271,24 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         const armed = join(scratch, 'armed');
         const held = join(scratch, 'held');
         const released = join(scratch, 'released');
-        // Forward the native commands and hold completion of one successful real parse.
-        const launcher = join(scratch, process.platform === 'win32' ? 'textsave-native.exe' : 'textsave-native');
-        const preload = join(scratch, 'native-readback.cjs');
-        const wasmCliPath = join(process.cwd(), 'scripts', 'runPdfPageOpsWasmCli.ts');
-        copyFileSync(process.execPath, launcher);
-        chmodSync(launcher, 0o700);
-        // Node runs its main module after the preload returns. Keep that main inert.
-        writeFileSync(join(scratch, 'parse-annotations'), '');
-        writeFileSync(
-            preload,
-            [
-                `if (process.execPath === ${JSON.stringify(launcher)}) {`,
-                '  const fs = require("node:fs");',
-                '  const args = [require("node:path").basename(process.argv[1]), ...process.argv.slice(2)];',
-                `  const hold = args[0] === 'parse-annotations' && fs.existsSync(${JSON.stringify(armed)});`,
-                `  if (hold) fs.rmSync(${JSON.stringify(armed)});`,
-                `  const child = require('node:child_process').spawnSync(${JSON.stringify(process.execPath)}, ['--import', 'tsx', ${JSON.stringify(wasmCliPath)}, ...args], {stdio: 'inherit', cwd: ${JSON.stringify(process.cwd())}});`,
-                '  if (child.status !== 0) process.exit(child.status ?? 1);',
-                '  if (!hold) process.exit(0);',
-                `  const watcher = fs.watch(${JSON.stringify(scratch)}, () => {`,
-                `    if (fs.existsSync(${JSON.stringify(released)})) { watcher.close(); process.exit(0); }`,
-                '  });',
-                `  fs.writeFileSync(${JSON.stringify(held)}, 'real parse completed');`,
-                '}',
-                '',
-            ].join('\n'),
+        // Hold the successful reply from one real annotation parse.
+        const extraEnv = writePageOpsWorkerHook(
+            join(scratch, 'native-readback.cjs'),
+            `
+const emit = Worker.prototype.emit;
+Worker.prototype.emit = function(event, ...args) {
+    const [reply] = args;
+    if (event !== 'message' || reply?.kind !== 'parseAnnotations' || reply.ok !== true || !fs.existsSync(${JSON.stringify(armed)})) {
+        return emit.call(this, event, ...args);
+    }
+    fs.rmSync(${JSON.stringify(armed)});
+    fs.writeFileSync(${JSON.stringify(held)}, 'real parse completed');
+    waitForPath(this, ${JSON.stringify(released)}, true, () => emit.call(this, event, ...args));
+    return true;
+};
+`,
         );
-        const {page} = await sessionFixture.restart({
-            hard: true,
-            extraEnv: {
-                EVB_PDF_PAGE_OPS_PATH: launcher,
-                NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require ${JSON.stringify(preload)}`.trim(),
-            },
-        });
+        const {page} = await sessionFixture.restart({hard: true, extraEnv});
         const release = () => writeFileSync(released, 'release real annotation readback');
         onTestFinished(async () => {
             release();
@@ -1538,69 +1523,70 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         });
     });
 
-    it.each<[string, TImportedComment, [number, number, number, number]]>([['20x20 note', 'note', [286, 616, 306, 636]]])(
-        '#1677 saves the restored %s at its original position after Undo of a saved deletion',
-        async (label, kind, noteRect) => {
-            const {page} = sessionFixture.getSession();
-            const fixture = await createCanonicalAnnotationSurfaceFixturePdf(`saved-deletion-${Date.now()}.pdf`, noteRect);
-            const document = await PDFDocument.load(readFileSync(fixture), {updateMetadata: false});
-            addSiblingPageSquare(document);
-            const originalBytes = Buffer.from(await document.save({useObjectStreams: false}));
-            writeFileSync(fixture, originalBytes);
-            const original = await readImportedAnnotationBytes(originalBytes);
+    it.each<[string, TImportedComment, [number, number, number, number]]>([
+        ['20x20 note', 'note', [286, 616, 306, 636]],
+        ['32x24 note', 'note', [280, 614, 312, 638]],
+        ['imported highlight', 'highlight', [286, 616, 306, 636]],
+    ])('#1677 saves the restored %s at its original position after Undo of a saved deletion', async (label, kind, noteRect) => {
+        const {page} = sessionFixture.getSession();
+        const fixture = await createCanonicalAnnotationSurfaceFixturePdf(`saved-deletion-${Date.now()}.pdf`, noteRect);
+        const document = await PDFDocument.load(readFileSync(fixture), {updateMetadata: false});
+        addSiblingPageSquare(document);
+        const originalBytes = Buffer.from(await document.save({useObjectStreams: false}));
+        writeFileSync(fixture, originalBytes);
+        const original = await readImportedAnnotationBytes(originalBytes);
 
-            await openPdfInApp(page, fixture);
-            await waitForPdfLoaded(page);
-            await waitForViewerInteractive(page);
-            const comment = IMPORTED_COMMENTS[kind];
-            const deleted = await undoSavedSidebarDeletion(page, fixture, comment.sidebarKind, comment.original);
-            const isNote = kind === 'note';
-            const changed = isNote ? ['/Text', '/Popup'] : ['/Highlight'];
+        await openPdfInApp(page, fixture);
+        await waitForPdfLoaded(page);
+        await waitForViewerInteractive(page);
+        const comment = IMPORTED_COMMENTS[kind];
+        const deleted = await undoSavedSidebarDeletion(page, fixture, comment.sidebarKind, comment.original);
+        const isNote = kind === 'note';
+        const changed = isNote ? ['/Text', '/Popup'] : ['/Highlight'];
+        expect
+            .soft(
+                deleted.annotations[0]?.filter((row) => changed.includes(row.subtype ?? '')),
+                'first Save removes the target from page 1 /Annots',
+            )
+            .toEqual([]);
+        expectUntouchedAnnotations(original, deleted, changed);
+
+        const displayedCenter = isNote
+            ? await readDisplayedAnnotationCenter(page, IMPORTED_NOTE_MARKER)
+            : await readPaintedImportedHighlightCenter(page);
+        const saved = await saveAnnotationFixture(page, fixture);
+        console.log(
+            `[1677 ${label}]`,
+            JSON.stringify({
+                displayedCenter,
+                firstSave: deleted.annotations.map((rows) => rows.map(annotationGeometry)),
+                secondSave: saved.annotations.map((rows) => rows.map(annotationGeometry)),
+            }),
+        );
+        expectUntouchedAnnotations(original, saved, changed);
+        const originalRect = isNote ? noteRect : [72, 510, 250, 535];
+        expect
+            .soft(displayedCenter, 'Undo restores the displayed center')
+            .toEqual(pdfRectCenter(originalRect).map((value) => expect.closeTo(value, 1)));
+        if (isNote) {
+            const pageAnnots = saved.annotations[0]!;
             expect
                 .soft(
-                    deleted.annotations[0]?.filter((row) => changed.includes(row.subtype ?? '')),
-                    'first Save removes the target from page 1 /Annots',
+                    pageAnnots.filter((row) => row.subtype === '/Popup'),
+                    'restored note has one Popup',
                 )
-                .toEqual([]);
-            expectUntouchedAnnotations(original, deleted, changed);
-
-            const displayedCenter = isNote
-                ? await readDisplayedAnnotationCenter(page, IMPORTED_NOTE_MARKER)
-                : await readPaintedImportedHighlightCenter(page);
-            const saved = await saveAnnotationFixture(page, fixture);
-            console.log(
-                `[1677 ${label}]`,
-                JSON.stringify({
-                    displayedCenter,
-                    firstSave: deleted.annotations.map((rows) => rows.map(annotationGeometry)),
-                    secondSave: saved.annotations.map((rows) => rows.map(annotationGeometry)),
-                }),
-            );
-            expectUntouchedAnnotations(original, saved, changed);
-            const originalRect = isNote ? noteRect : [72, 510, 250, 535];
-            expect
-                .soft(displayedCenter, 'Undo restores the displayed center')
-                .toEqual(pdfRectCenter(originalRect).map((value) => expect.closeTo(value, 1)));
-            if (isNote) {
-                const pageAnnots = saved.annotations[0]!;
-                expect
-                    .soft(
-                        pageAnnots.filter((row) => row.subtype === '/Popup'),
-                        'restored note has one Popup',
-                    )
-                    .toHaveLength(1);
-                // The writer uses a 20 pt icon centered on the original note.
-                expectSavedNoteGeometry(pageAnnots, comment.original, displayedCenter, [286, 616, 306, 636]);
-            } else {
-                const highlights = saved.annotations[0]?.filter((row) => row.subtype === '/Highlight');
-                expect(highlights, 'one highlight in page 1 /Annots').toHaveLength(1);
-                const [highlight] = highlights!;
-                expect.soft(highlight?.contents, 'highlight /Contents').toBe(comment.original);
-                expect.soft(pdfCoordinates(highlight?.rect), 'highlight /Rect').toEqual(originalRect);
-                expect.soft(pdfCoordinates(highlight?.quads), 'highlight /QuadPoints').toEqual([72, 535, 250, 535, 72, 510, 250, 510]);
-            }
-        },
-    );
+                .toHaveLength(1);
+            // The writer uses a 20 pt icon centered on the original note.
+            expectSavedNoteGeometry(pageAnnots, comment.original, displayedCenter, [286, 616, 306, 636]);
+        } else {
+            const highlights = saved.annotations[0]?.filter((row) => row.subtype === '/Highlight');
+            expect(highlights, 'one highlight in page 1 /Annots').toHaveLength(1);
+            const [highlight] = highlights!;
+            expect.soft(highlight?.contents, 'highlight /Contents').toBe(comment.original);
+            expect.soft(pdfCoordinates(highlight?.rect), 'highlight /Rect').toEqual(originalRect);
+            expect.soft(pdfCoordinates(highlight?.quads), 'highlight /QuadPoints').toEqual([72, 535, 250, 535, 72, 510, 250, 510]);
+        }
+    });
 
     it('#1677 saves a newly clicked note where it shows', async () => {
         const {page} = sessionFixture.getSession();

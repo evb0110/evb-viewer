@@ -1,10 +1,15 @@
+import type {TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {OPERATION_CODES} from '@contracts/browserPageOpsWasm.generated';
 import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 import {createBoundedMemorySink, runScanCleanupPageOpsFile} from '@app/platform/browser/pdfPageEngine';
 import {SyncReadableBlob} from './browserStoreFakes';
 
 /** Runs the file-backed writers on real WASM when a suite replaces the worker transport with direct calls. */
-export async function runScanCleanupPageOpsInMemory(type: 'splitPagesFile' | 'overlayTextFile', payload: Record<string, unknown>) {
+export async function runScanCleanupPageOpsInMemory(
+    type: 'splitPagesFile' | 'overlayTextFile',
+    payload: Record<string, unknown>,
+    observe?: TObserveWasmIdentity,
+) {
     if (payload.output !== null) {
         throw new Error('Expected the Node test document store to have no OPFS output path');
     }
@@ -19,7 +24,7 @@ export async function runScanCleanupPageOpsInMemory(type: 'splitPagesFile' | 'ov
     );
     const sink = createBoundedMemorySink(BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES);
     try {
-        const result = await runScanCleanupPageOpsFile(OPERATION_CODES[type], sources, payload.instructions, sink);
+        const result = await runScanCleanupPageOpsFile(OPERATION_CODES[type], sources, payload.instructions, sink, observe);
         if ('status' in result) {
             return result;
         }

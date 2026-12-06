@@ -124,10 +124,13 @@ describe('document direct-open recent authorization', () => {
         const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
 
         await handleOpenPdfDirect(context, restoredPath, {recordRecent: false});
+        mocks.openInputPaths.mockImplementationOnce(async (_paths, {passwordBytes}: {passwordBytes: Uint8Array}) => {
+            expect(passwordBytes).toEqual(Uint8Array.of(115, 101, 99, 114, 101, 116));
+        });
         await handleOpenPdfDirect(context, restoredPath, {password: 'secret', recordRecent: true});
         expect(mocks.openInputPaths.mock.calls).toEqual([
             [[restoredPath], {recordRecent: false}, context.sender],
-            [[restoredPath], {password: 'secret'}, context.sender],
+            [[restoredPath], {passwordBytes: new Uint8Array(6)}, context.sender],
         ]);
 
         for (const malformed of ['secret', [], {recordRecent: 'no'}, {recordRecent: false, extra: 1}, null]) {

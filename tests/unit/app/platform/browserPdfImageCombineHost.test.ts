@@ -6,8 +6,9 @@ import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import {PDFDocument} from 'pdf-lib';
 import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
+import type {INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
 import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
-import {PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES} from '@contracts/pdfImageCombineHostAbi';
+import {PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES, PDF_IMAGE_COMBINE_HOST_STATUS} from '@contracts/pdfImageCombineHostAbi';
 import {createPdfImageCombineHostWasmRunner, loadPdfImageCombineHostWasmModule} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {
     SparseBlob,
@@ -171,6 +172,97 @@ function checkWithIndependentReaders(path: string, pageCount: number) {
     return info;
 }
 
+describe('browser evb_host imports', () => {
+    const {io} = PDF_IMAGE_COMBINE_HOST_STATUS;
+
+    type THost = Record<(typeof PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES)[number], (...args: number[]) => number>;
+
+    /**
+     * Runs `script` as the engine would, through `callImageCombineHost`: the script calls the host imports on
+     * linear memory and returns the engine's result code and output.
+     */
+    async function runScripted(
+        session: Parameters<typeof import('@app/platform/browser-api/browserPdfImageCombineHost').callImageCombineHost>[2],
+        script: (host: THost, memory: WebAssembly.Memory) => {code: number; output?: Uint8Array; error?: string},
+    ) {
+        vi.resetModules();
+        const module = await import('@app/platform/browser-api/browserPdfImageCombineHost');
+        // Room for one bounded 8 MiB read at 64 KiB.
+        const memory = new WebAssembly.Memory({initial: 160});
+        const host = module.createImageCombineHostImports(() => memory).evb_host as THost;
+        const RESULT = 3 * 65536;
+        let outputLength = 0;
+        let errorLength = 0;
+        const tool: INativeWasmTool = {
+            memory,
+            alloc: () => 65536,
+            free: () => {},
+            run: () => {
+                const result = script(host, memory);
+                const bytes = result.output ?? new TextEncoder().encode(result.error ?? '');
+                new Uint8Array(memory.buffer, RESULT, bytes.byteLength).set(bytes);
+                outputLength = result.output ? bytes.byteLength : 0;
+                errorLength = result.output ? 0 : bytes.byteLength;
+                return result.code;
+            },
+            outputPtr: () => RESULT,
+            outputLen: () => outputLength,
+            errorPtr: () => RESULT,
+            errorLen: () => errorLength,
+        };
+        return module.callImageCombineHost(tool, {operation: {kind: 'pdf-session-abort'}}, session);
+    }
+
+    const lastError = (host: THost, memory: WebAssembly.Memory, maxLength = 1024) => {
+        const length = host.evb_host_last_error(8, maxLength);
+        return new TextDecoder().decode(new Uint8Array(memory.buffer, 8, length));
+    };
+    const reader = {readAsArrayBuffer: (blob: Blob) => (blob as SyncReadableBlob | SparseBlob).read().buffer as ArrayBuffer};
+
+    it('shares eight read blocks across input handles and copies across block boundaries', async () => {
+        const block = 256 * 1024;
+        const source = new SparseBlob(9 * block, [{at: block - 1, bytes: Uint8Array.of(41, 42)}]);
+        const other = new SyncReadableBlob(Uint8Array.of(43));
+        const readAsArrayBuffer = vi.fn(reader.readAsArrayBuffer);
+        await runScripted({sources: [source, other, source], reader: {readAsArrayBuffer}}, (host, memory) => {
+            const first = host.evb_host_input_open(0);
+            expect(host.evb_host_input_read(first, block - 1, 1024, 2)).toBe(2);
+            expect([...new Uint8Array(memory.buffer, 1024, 2)]).toEqual([41, 42]);
+            expect(host.evb_host_input_close(first)).toBe(0);
+            const reopened = host.evb_host_input_open(2);
+            expect(host.evb_host_input_read(reopened, block - 1, 1024, 1)).toBe(1);
+            for (let index = 2; index < 8; index += 1) {
+                expect(host.evb_host_input_read(reopened, index * block, 1024, 1)).toBe(1);
+            }
+            expect(readAsArrayBuffer).toHaveBeenCalledTimes(8);
+
+            const second = host.evb_host_input_open(1);
+            expect(host.evb_host_input_read(second, 0, 1024, 2)).toBe(1);
+            expect(new Uint8Array(memory.buffer)[1024]).toBe(43);
+            expect(host.evb_host_input_read(reopened, block - 1, 1024, 1)).toBe(1);
+            expect(readAsArrayBuffer).toHaveBeenCalledTimes(9);
+            expect(host.evb_host_input_read(reopened, block, 1024, 1)).toBe(1);
+            expect(readAsArrayBuffer).toHaveBeenCalledTimes(10);
+            expect(readAsArrayBuffer.mock.calls.map(([slice]) => slice.size)).toEqual([...Array<number>(8).fill(block), 1, block]);
+            return {code: 0, output: new TextEncoder().encode('{}')};
+        });
+    });
+
+    it('reports a short host read as I/O and rereads the block on the next attempt', async () => {
+        const source = new SyncReadableBlob(Uint8Array.of(41, 42));
+        const readAsArrayBuffer = vi.fn(reader.readAsArrayBuffer).mockReturnValueOnce(new ArrayBuffer(1));
+        await runScripted({sources: [source], reader: {readAsArrayBuffer}}, (host, memory) => {
+            const handle = host.evb_host_input_open(0);
+            expect(host.evb_host_input_read(handle, 0, 1024, 2)).toBe(io);
+            expect(lastError(host, memory)).toBe('Input 1 ended at 1 bytes, not 2');
+            expect(host.evb_host_input_read(handle, 0, 1024, 2)).toBe(2);
+            expect([...new Uint8Array(memory.buffer, 1024, 2)]).toEqual([41, 42]);
+            return {code: 0, output: new TextEncoder().encode('{}')};
+        });
+        expect(readAsArrayBuffer).toHaveBeenCalledTimes(2);
+    });
+});
+
 interface IWorkerReply {
     id: number;
     type?: string;
@@ -237,7 +329,7 @@ async function startCombineWorker(options: TWorkerOptions = {}) {
     const run = async (type: string, payload: Record<string, unknown>) => {
         const id = nextId;
         nextId += 1;
-        await workerListener({data: {id, type, payload}} as MessageEvent<unknown>);
+        await workerListener({data: {id, type, payload, requireEngineIdentity: true}} as MessageEvent<unknown>);
         return {
             reply: posted.filter((message) => message.id === id && message.type !== 'progress').at(-1)!,
             progress: posted.filter((message) => message.id === id && message.type === 'progress'),

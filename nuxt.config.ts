@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {getIcons} from '@iconify/utils';
 import {DEFAULT_LOCALE} from './packages/i18n-core/localeCodes';
 import {LOCALE_DEFINITIONS} from './packages/i18n-core/localeDefinitions';
+import {BROWSER_WASM_IMMUTABLE_CACHE} from './scripts/stage-browser-wasm.mjs';
 import {isPdfjsPackageId} from './scripts/lib/pdfjs-package-path.mjs';
 import {isVercelBuildOutput, nuxtOutputDirectory, readBuildEnvironment, resolveBuildGitSha} from './scripts/lib/build-environment.mjs';
 
@@ -417,6 +418,9 @@ export default defineNuxtConfig({
         '/**/_payload.json': {
             headers: withAppSecurityHeaders(appShellCacheHeaders),
         },
+        '/wasm/by-content/**': {
+            headers: withAppSecurityHeaders({'cache-control': BROWSER_WASM_IMMUTABLE_CACHE}),
+        },
         '/_nuxt/builds/**': {
             headers: withAppSecurityHeaders(appShellCacheHeaders),
         },
@@ -763,6 +767,8 @@ export default defineNuxtConfig({
                   // Vercel's file tracer can omit modules re-exported only by this
                   // package's barrel, which leaves the server function unable to boot.
                   externals: {inline: ['@iconify/utils']},
+                  // Canonical filenames are staging inputs and desktop worker resources.
+                  ignore: ['**/wasm/evb-*'],
               }
             : {}),
         prerender: {

@@ -27,6 +27,8 @@ const state = vi.hoisted(() => ({
     tempDir: '',
     pageSizes: new Map<number, IOcrPageSizeInches>(),
     openCalls: [] as IOpenPdfRasterJobOptions[],
+    hostPages: [] as number[][],
+    stagedPaths: [] as string[],
     probeCalls: [] as IPdfRasterPageProbeRequest[],
     renderCalls: [] as IPdfRasterPageRequest[],
     closeCalls: [] as Array<{keepStagedOutputs?: boolean; reason?: string}>,
@@ -41,12 +43,7 @@ const state = vi.hoisted(() => ({
     openImpl: null as ((options: IOpenPdfRasterJobOptions) => Promise<IPdfRasterJob>) | null,
     probeImpl: null as ((request: IPdfRasterPageProbeRequest) => Promise<IPdfRasterPageProbeResult>) | null,
     renderImpl: null as ((request: IPdfRasterPageRequest, stagedDir: string) => Promise<IPdfRasterPageResult>) | null,
-    closeImpl: null as
-        | ((options?: {
-              keepStagedOutputs?: boolean;
-              reason?: string;
-          }) => Promise<{terminationProven: boolean; closeDurationMs: number; scratchRemoved: boolean; stagedDir: string}>)
-        | null,
+    closeImpl: null as ((options: Parameters<IPdfRasterJob['close']>[0], stagedDir: string) => ReturnType<IPdfRasterJob['close']>) | null,
     derivedViewDisposeImpl: null as (() => Promise<void>) | null,
     engineImpl: null as
         ((request: unknown, signal: AbortSignal) => Promise<{passes: Array<{stderr: string; outputs: Uint8Array[]}>}>) | null,
@@ -164,16 +161,18 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
             if (state.openImpl) {
                 return state.openImpl(options);
             }
-            jobSeq += 1;
-            const jobDir = join(options.scratchRoot ?? state.tempDir, `mock-pdf-raster-host-${jobSeq}`);
+            const id = ++jobSeq;
+            const hostPages: number[] = [];
+            state.hostPages.push(hostPages);
+            const jobDir = join(options.scratchRoot ?? state.tempDir, `mock-pdf-raster-host-${id}`);
             const stagedDir = join(jobDir, 'staged');
             await mkdir(stagedDir, {recursive: true});
             let seq = 0;
             return {
-                jobId: `mock-job-${jobSeq}`,
-                revisionId: `mock-rev-${jobSeq}`,
+                jobId: `mock-job-${id}`,
+                revisionId: `mock-rev-${id}`,
                 numPages: Math.max(1, state.pageSizes.size),
-                rendererPid: 5000 + jobSeq,
+                rendererPid: 5000 + id,
                 rendererStartTime: '1000.0',
                 engineIdentity: 'pdfjs-6.3.319',
                 stagedDir,
@@ -193,38 +192,17 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                     };
                 },
                 renderPage: async (request: IPdfRasterPageRequest) => {
+                    hostPages.push(request.page);
                     state.renderCalls.push(request);
                     state.callOrder.push(`renderPage:${request.page}`);
                     if (state.renderImpl) {
                         return state.renderImpl(request, stagedDir);
                     }
-                    seq += 1;
-                    const channels = request.channels ?? 3;
-                    const width = 20;
-                    const height = 20;
-                    const bytes = encodePnm(width, height, channels, new Uint8Array(width * height * channels).fill(220));
-                    const outputPath = join(stagedDir, `page-${String(request.page).padStart(4, '0')}-seq${seq}.ppm`);
-                    await writeFile(outputPath, bytes);
-                    return {
-                        seq,
-                        page: request.page,
-                        outputPath,
-                        width,
-                        height,
-                        channels,
-                        format: channels === 1 ? 'P5' : 'P6',
-                        bytes: bytes.byteLength,
-                        headerBytes: 12,
-                        renderDurationMs: 1,
-                        downloadDurationMs: 1,
-                        verifyDurationMs: 1,
-                        totalDurationMs: 3,
-                        rendererWorkingSetKb: 1024,
-                    };
+                    return stageMockPage(request, stagedDir, ++seq);
                 },
                 getMetrics: () => ({
-                    jobId: `mock-job-${jobSeq}`,
-                    rendererPid: 5000 + jobSeq,
+                    jobId: `mock-job-${id}`,
+                    rendererPid: 5000 + id,
                     rendererStartTime: '1000.0',
                     engineIdentity: 'pdfjs-6.3.319',
                     rangeRequests: 1,
@@ -241,11 +219,16 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                     state.closeCalls.push(closeOptions ?? {});
                     state.callOrder.push(`close:${closeOptions?.keepStagedOutputs === true ? 'keep' : 'drop'}`);
                     if (state.closeImpl) {
-                        return state.closeImpl(closeOptions);
+                        const result = await state.closeImpl(closeOptions, stagedDir);
+                        if (result.terminationProven) {
+                            state.callOrder.push(`proven:${id}`);
+                        }
+                        return result;
                     }
                     if (!closeOptions?.keepStagedOutputs) {
                         await rm(jobDir, {recursive: true, force: true});
                     }
+                    state.callOrder.push(`proven:${id}`);
                     return {
                         terminationProven: true,
                         closeDurationMs: 1,
@@ -255,7 +238,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 },
                 cleanupStagedOutputs: async () => {
                     state.cleanupCalls += 1;
-                    state.callOrder.push(`cleanupStagedOutputs:${jobSeq}`);
+                    state.callOrder.push(`cleanupStagedOutputs:${id}`);
                     await rm(jobDir, {recursive: true, force: true});
                 },
             };
@@ -286,6 +269,32 @@ const REVISION_TOKEN = parseDocumentRevisionToken('rev-p213-ocr-1')!;
 const FAKE_HOCR = new TextEncoder().encode(
     tesseractHocr(20, 20, [{lines: [{box: [2, 2, 18, 12], words: [{text: 'word', box: [2, 2, 18, 12]}]}]}]),
 );
+
+async function stageMockPage(request: IPdfRasterPageRequest, stagedDir: string, seq = request.page): Promise<IPdfRasterPageResult> {
+    const channels = request.channels ?? 3;
+    const width = 20;
+    const height = 20;
+    const bytes = encodePnm(width, height, channels, new Uint8Array(width * height * channels).fill(220));
+    const outputPath = join(stagedDir, `page-${request.page}-seq${seq}.ppm`);
+    await writeFile(outputPath, bytes);
+    state.stagedPaths.push(outputPath);
+    return {
+        seq,
+        page: request.page,
+        outputPath,
+        width,
+        height,
+        channels,
+        format: channels === 1 ? 'P5' : 'P6',
+        bytes: bytes.byteLength,
+        headerBytes: bytes.byteLength - width * height * channels,
+        renderDurationMs: 1,
+        downloadDurationMs: 1,
+        verifyDurationMs: 1,
+        totalDurationMs: 3,
+        rendererWorkingSetKb: 1024,
+    };
+}
 
 function makePageSize(pageNumber: number, overrides: Partial<IPdfPageSize> = {}): IOcrPageSizeInches {
     const geometry: IPdfPageSize = {
@@ -358,6 +367,8 @@ beforeEach(async () => {
     await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
     state.pageSizes = new Map();
     state.openCalls = [];
+    state.hostPages = [];
+    state.stagedPaths = [];
     state.probeCalls = [];
     state.renderCalls = [];
     state.closeCalls = [];
@@ -378,6 +389,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    vi.unstubAllEnvs();
     if (state.tempDir) {
         await rm(state.tempDir, {recursive: true, force: true});
     }
@@ -592,10 +604,10 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
         expect(result.success).toBe(true);
         expect(state.mergedPages).toEqual([1, 3]);
         expect(result.errors).toEqual(['Page 2: unsupported operator on page 2']);
-        expect(state.openCalls).toHaveLength(1);
+        expect(state.hostPages).toEqual([[1, 2], [3]]);
         expect(state.renderCalls.map((call) => call.page)).toEqual([1, 2, 3]);
         expect(state.pdftoppmCalls).toHaveLength(0);
-        expect(state.cleanupCalls).toBe(1);
+        expect(state.cleanupCalls).toBe(2);
     });
 
     it('propagates AbortError immediately on cancellation without calling pdftoppm', async () => {
@@ -776,5 +788,277 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
         } finally {
             vi.unstubAllEnvs();
         }
+    });
+});
+
+describe('PW-14f desktop raster dispatch', () => {
+    const pageNumbers = (first: number, last: number) => Array.from({length: last - first + 1}, (_, index) => first + index);
+    const knownPages = (numbers: number[]) =>
+        numbers.map((pageNumber) => {
+            state.pageSizes.set(pageNumber, makePageSize(pageNumber));
+            return {pageNumber: requirePageNumber(pageNumber), languages: ['eng']};
+        });
+
+    beforeEach(() => {
+        vi.stubEnv('OCR_CONCURRENCY', '1');
+    });
+
+    it('dispatches twelve known pages in two windows and hands off the first raster before opening the follow-up', async () => {
+        const all = pageNumbers(1, 12);
+        const result = await runOcrJob(createJob({pages: knownPages(all)}));
+        expect(result).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 12)]);
+        const firstProof = state.callOrder.findIndex((event) => event.startsWith('proven:'));
+        const firstEngine = state.callOrder.indexOf('runEngine');
+        expect(firstProof).toBeGreaterThan(-1);
+        expect(firstEngine).toBeGreaterThan(firstProof);
+        expect(firstEngine).toBeLessThan(state.callOrder.lastIndexOf('openPdfRasterJob'));
+        expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+    });
+
+    it('uses its two-page first dispatch after restoring two pages from the same selection', async () => {
+        const all = pageNumbers(1, 12);
+        const job = createJob({pages: knownPages(all)});
+        state.renderImpl = async (request, stagedDir) => {
+            if (request.page >= 3) {
+                throw new PdfRasterHostError('render', 'RENDER_FAILED', 'fixture interrupted recognition');
+            }
+            return stageMockPage(request, stagedDir);
+        };
+        expect(await runOcrJob(job)).toMatchObject({
+            success: true,
+            errors: pageNumbers(3, 12).map((page) => `Page ${page}: fixture interrupted recognition`),
+        });
+        expect(state.mergedPages).toEqual([1, 2]);
+
+        state.hostPages = [];
+        state.renderImpl = null;
+        expect(await runOcrJob(job)).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.hostPages).toEqual([[3, 4], pageNumbers(5, 12)]);
+    });
+
+    it('consumes the first dispatch on a singleton and respects a gap and a language change across mixed geometry', async () => {
+        const selected = [1, ...pageNumbers(3, 12), 13, 14];
+        const pages = knownPages(selected);
+        pages.at(-2)!.languages = ['ell'];
+        pages.at(-1)!.languages = ['ell'];
+        state.pageSizes.set(
+            4,
+            makePageSize(4, {
+                rotation: 90,
+                userUnit: 2,
+                xPoints: -10,
+                yPoints: 5,
+                widthPoints: 180,
+                heightPoints: 320,
+            }),
+        );
+
+        expect(await runOcrJob(createJob({pages}))).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(selected);
+        expect(state.hostPages).toEqual([[1], pageNumbers(3, 12), [13, 14]]);
+        expect(state.renderCalls.find(({page}) => page === 4)).toMatchObject({rotation: 90, userUnit: 2, dpi: 300});
+    });
+
+    it('preserves the two-page first dispatch when the first selected page is refused before opening a host', async () => {
+        const all = pageNumbers(1, 13);
+        const pages = knownPages(all);
+        state.pageSizes.set(
+            1,
+            makePageSize(1, {
+                widthPoints: 2400,
+                heightPoints: 2400,
+                mediaWidthPoints: 2400,
+                mediaHeightPoints: 2400,
+            }),
+        );
+
+        expect(await runOcrJob(createJob({pages}))).toMatchObject({
+            success: true,
+            errors: [expect.stringMatching(/Page 1:.*exceeds limits/u)],
+        });
+        expect(state.mergedPages).toEqual(pageNumbers(2, 13));
+        expect(state.hostPages).toEqual([[2, 3], pageNumbers(4, 13)]);
+    });
+
+    it.each([
+        {extraByte: 0, expected: [[1, 2], pageNumbers(3, 12)]},
+        {extraByte: 1, expected: [[1, 2], pageNumbers(3, 11), [12]]},
+    ])('admits ten follow-up pages at the exact scratch boundary (short by $extraByte B)', async ({extraByte, expected}) => {
+        const all = pageNumbers(1, 12);
+        // At 300 DPI, a 612 × 792 point page is RGB 2550 × 3300 plus its 17-byte P6 header.
+        const pageBytes = 25_245_017;
+        state.rasterBudgetBytes = 16 * 1024 * 1024 + 11 * pageBytes - extraByte;
+        expect(await runOcrJob(createJob({pages: knownPages(all)}))).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.hostPages).toEqual(expected);
+    });
+
+    it('shrinks the follow-up while the first host still owns its reservation', async () => {
+        vi.stubEnv('OCR_CONCURRENCY', '3');
+        const all = pageNumbers(1, 12);
+        const pageBytes = 25_245_017;
+        state.rasterBudgetBytes = 16 * 1024 * 1024 + 11 * pageBytes;
+        const followUpQueued = Promise.withResolvers<void>();
+        const job = createJob({
+            pages: knownPages(all),
+            log: (_level, event, detail) => {
+                if (event === 'OCR raster batch enqueued' && detail?.firstPage === 3) {
+                    followUpQueued.resolve();
+                }
+            },
+        });
+        state.renderImpl = async (request, stagedDir) => {
+            if (request.page === 1) {
+                await followUpQueued.promise;
+            }
+            return stageMockPage(request, stagedDir);
+        };
+
+        expect(await runOcrJob(job)).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.hostPages[0]).toEqual([1, 2]);
+        expect(state.hostPages[1]).toEqual(pageNumbers(3, 8));
+        expect(state.hostPages.slice(1).flat()).toEqual(pageNumbers(3, 12));
+        expect(state.openCalls[1]?.maxScratchBytes).toBe(8 * pageBytes);
+    });
+
+    it('keeps the queued known-geometry run at six pages while the first run has unmeasured geometry', async () => {
+        vi.stubEnv('OCR_CONCURRENCY', '3');
+        state.rasterBudgetBytes = 700 * 1024 * 1024;
+        const all = pageNumbers(1, 12);
+        const pages = knownPages(all);
+        state.pageSizes.delete(1);
+        state.pageSizes.delete(2);
+        const followUpQueued = Promise.withResolvers<void>();
+        state.probeImpl = async (request) => {
+            await followUpQueued.promise;
+            return {seq: request.page, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1};
+        };
+        const job = createJob({
+            pages,
+            log: (_level, event, detail) => {
+                if (event === 'OCR raster batch enqueued' && detail?.firstPage === 3) {
+                    followUpQueued.resolve();
+                }
+            },
+        });
+
+        expect(await runOcrJob(job)).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.probeCalls.map(({page}) => page)).toEqual([1, 2]);
+        expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 8), pageNumbers(9, 12)]);
+    });
+
+    it('remaps only the unfinished range-limited suffix to fresh runs capped at six', async () => {
+        const all = pageNumbers(1, 12);
+        let failedDir: string | undefined;
+        state.renderImpl = async (request, stagedDir) => {
+            if (request.page === 5 && failedDir === undefined) {
+                failedDir = stagedDir;
+                throw new PdfRasterHostError('range', 'RANGE_LIMIT_EXCEEDED', 'Aggregate PDF byte-range cap exceeded');
+            }
+            return stageMockPage(request, stagedDir);
+        };
+
+        expect(await runOcrJob(createJob({pages: knownPages(all)}))).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.hostPages).toEqual([[1, 2], [3, 4, 5], pageNumbers(5, 10), [11, 12]]);
+        expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+        expect(state.openCalls.map(({expectedSourceWitness}) => expectedSourceWitness)).toEqual(
+            Array.from({length: 4}, () => state.openCalls[0]!.expectedSourceWitness),
+        );
+    });
+
+    it('reports a single-range span refusal without opening a suffix window', async () => {
+        const all = pageNumbers(1, 12);
+        const reason = 'Single PDF.js range span 67108864 exceeds limit 8388608';
+        state.renderImpl = async (request, stagedDir) => {
+            if (request.page === 5) {
+                throw new PdfRasterHostError('range', 'RANGE_LIMIT_EXCEEDED', reason);
+            }
+            return stageMockPage(request, stagedDir);
+        };
+
+        expect(await runOcrJob(createJob({pages: knownPages(all)}))).toMatchObject({
+            success: true,
+            errors: pageNumbers(5, 12).map((page) => `Page ${page}: ${reason}`),
+        });
+        expect(state.mergedPages).toEqual([1, 2, 3, 4]);
+        expect(state.hostPages).toEqual([
+            [1, 2],
+            [3, 4, 5],
+        ]);
+    });
+
+    it.each(['queued', 'mid-follow-up', 'verified-before-handoff'] as const)(
+        'cancels %s, drains opened windows and leaves no searchable PDF or staged PNM',
+        async (phase) => {
+            const controller = new AbortController();
+            const abort = () => controller.abort(new DOMException('Canceled PW-14f witness', 'AbortError'));
+            if (phase === 'queued') {
+                vi.stubEnv('OCR_CONCURRENCY', '3');
+            }
+            const followUpQueued = Promise.withResolvers<void>();
+            const job = createJob({
+                pages: knownPages(pageNumbers(1, 12)),
+                signal: controller.signal,
+                log: (_level, event, detail) => {
+                    if (phase === 'queued' && event === 'OCR raster batch enqueued' && detail?.firstPage === 3) {
+                        followUpQueued.resolve();
+                    }
+                },
+            });
+            state.renderImpl = async (request, stagedDir) => {
+                if (phase === 'queued' && request.page === 1) {
+                    await followUpQueued.promise;
+                    abort();
+                }
+                if (phase === 'mid-follow-up' && request.page === 4) {
+                    abort();
+                }
+                request.signal?.throwIfAborted();
+                return stageMockPage(request, stagedDir);
+            };
+            if (phase === 'verified-before-handoff') {
+                state.closeImpl = async (_options, stagedDir) => {
+                    expect(state.stagedPaths).toHaveLength(2);
+                    expect(state.stagedPaths.every(existsSync)).toBe(true);
+                    abort();
+                    return {terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir};
+                };
+            }
+
+            await expect(runOcrJob(job)).rejects.toMatchObject({name: 'AbortError'});
+            expect(state.hostPages).toHaveLength(phase === 'mid-follow-up' ? 2 : 1);
+            expect(state.closeCalls).toHaveLength(state.hostPages.length);
+            expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+            expect(state.writeSearchablePdfCalls).toBe(0);
+            if (phase !== 'mid-follow-up') {
+                expect(job.runEngine).not.toHaveBeenCalled();
+            }
+        },
+    );
+
+    it('fails the entire job on unproven first-window exit without handing off or opening a replacement', async () => {
+        vi.stubEnv('OCR_CONCURRENCY', '3');
+        const error = markUnprovenNativeTermination(
+            new PdfRasterHostError('close', 'TERMINATION_UNPROVEN', 'PID 5001 still alive'),
+            'PID 5001 still alive',
+        );
+        state.closeImpl = async () => {
+            throw error;
+        };
+        const job = createJob({pages: knownPages(pageNumbers(1, 12))});
+
+        await expect(runOcrJob(job)).rejects.toBe(error);
+        expect(state.hostPages).toEqual([[1, 2]]);
+        expect(job.runEngine).not.toHaveBeenCalled();
+        expect(state.writeSearchablePdfCalls).toBe(0);
+        expect(state.stagedPaths).toHaveLength(2);
+        expect(state.stagedPaths.every(existsSync)).toBe(true);
+        expect(state.cleanupCalls).toBe(0);
     });
 });

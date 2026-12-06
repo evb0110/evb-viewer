@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {existsSync} from 'node:fs';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -10,12 +11,20 @@ const native = vi.hoisted(() => ({
     run: undefined as unknown as (options: {signal?: AbortSignal; onTerminationProof?: TTerminationProofSink}) => Promise<unknown>,
 }));
 
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: (
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: (
         _command: string,
-        _args: string[],
+        _args: TDesktopPageOpsRequest<'ocrTextLayer'>,
         options: {signal?: AbortSignal; onTerminationProof?: TTerminationProofSink},
-    ) => native.run(options),
+    ) => {
+        expect(_args).toEqual({
+            kind: 'ocrTextLayer',
+            inputPath: expect.stringMatching(/source\.pdf$/u),
+            outputPath: expect.stringMatching(/session-merged\.pdf$/u),
+            instructions: {pages: [{pageNumber: 1, source: expect.stringMatching(/page-1\.layer\.json$/u)}]},
+        });
+        return native.run(options);
+    },
 }));
 
 const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
@@ -52,7 +61,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
     const instructionsPath = () => join(tempDir, 'session-text-layer.json');
     const outputPath = () => join(tempDir, 'session-merged.pdf');
 
-    it('keeps its instructions and output while a canceled page engine is not proven gone, and removes them once it is', async () => {
+    it('keeps its attached checkpoint and output while a canceled page engine is not proven gone, and removes them once it is', async () => {
         const proof = Promise.withResolvers<boolean>();
         native.run = async (options) => {
             options.onTerminationProof?.(proof.promise);
@@ -62,7 +71,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
         };
 
         await expect(write()).rejects.toThrow('canceled');
-        expect(existsSync(instructionsPath())).toBe(true);
+        expect(existsSync(instructionsPath())).toBe(false);
         expect(existsSync(outputPath())).toBe(true);
         expect(existsSync(join(tempDir, 'page-1.layer.json'))).toBe(true);
 
@@ -75,7 +84,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
         expect(existsSync(join(tempDir, 'page-1.layer.json'))).toBe(true);
     });
 
-    it('removes its instructions and partial output at once after a proven failure, and keeps only the output on success', async () => {
+    it('removes its partial output at once after a proven failure, and keeps only the output on success', async () => {
         native.run = async () => {
             await writeFile(outputPath(), 'partial');
             throw new Error('page engine failed');
@@ -86,7 +95,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
 
         native.run = async () => {
             await writeFile(outputPath(), '%PDF-1.7 merged');
-            return {stdout: '', stderr: ''};
+            return {written: true};
         };
         await expect(write()).resolves.toBe(outputPath());
         expect(existsSync(instructionsPath())).toBe(false);

@@ -119,7 +119,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 payload: {source?: Blob; target?: Blob; output?: string | null; instructions?: {provenanceStampHex?: string}},
                 opts?: {onEngineIdentity?: (sha: string) => void},
             ) => {
-                opts?.onEngineIdentity?.('page-ops-sha');
+                opts?.onEngineIdentity?.('a'.repeat(64));
                 if (type === 'renderScanCleanupRaster') {
                     events.push('renderRaster');
                     const header = new TextEncoder().encode('P6\n10 10\n255\n');
@@ -162,7 +162,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 _signal: AbortSignal,
                 onIdentity?: (sha: string, role: 'scanCleanup') => void,
             ) => {
-                onIdentity?.('scan-cleanup-sha', 'scanCleanup');
+                onIdentity?.('b'.repeat(64), 'scanCleanup');
                 return {
                     status: 'ok',
                     result: {
@@ -212,7 +212,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         );
         mocks.runBrowserPdfCombineWorkerRequest.mockImplementation(
             async (_type: string, _payload: unknown, _signal: AbortSignal, opts?: {onEngineIdentity?: (sha: string) => void}) => {
-                opts?.onEngineIdentity?.('combine-sha');
+                opts?.onEngineIdentity?.('c'.repeat(64));
                 events.push('combinePdfs');
                 return {data: new Uint8Array([10, 11])};
             },
@@ -260,7 +260,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 ref: '/source/deferred.pdf',
                 revision: 'rev-deferred',
                 pageSizes: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100, rotation: 0}],
-                pageOpsEngineSha256: 'page-ops-sha',
+                pageOpsEngineSha256: 'a'.repeat(64),
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
                 annotatedPages: new Set(),

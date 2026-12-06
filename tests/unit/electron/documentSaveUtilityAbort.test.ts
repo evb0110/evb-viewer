@@ -7,7 +7,8 @@ import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from 
 
 const mocks = vi.hoisted(() => ({
     broker: null as TJobBrokerModule.JobBroker | null,
-    runNativeToolCommand: vi.fn(),
+    runDesktopQpdfWasm: vi.fn(),
+    validatePdfStructureFromPath: vi.fn(),
 }));
 
 vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
@@ -20,11 +21,16 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
         },
     };
 });
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: mocks.runNativeToolCommand,
+vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
+    runDesktopQpdfWasm: mocks.runDesktopQpdfWasm,
+    resolveDesktopQpdfPath: () => '/mock/qpdf.wasm',
+}));
+vi.mock('@electron/features/documents/main/pdfConformancePathAnalysis', () => ({
+    validatePdfStructureFromPath: mocks.validatePdfStructureFromPath,
 }));
 
-const {fingerprintFileWithUtilityProcess} = await import('@electron/features/documents/main/fingerprintFileWithUtilityProcess');
+const {fingerprintFileWithUtilityProcess, validateDocumentSaveStagingFile} =
+    await import('@electron/features/documents/main/fingerprintFileWithUtilityProcess');
 const {verifyPdfTempFile} = await import('@electron/features/documents/main/verifyPdfTempFile');
 
 describe('in-process document save fingerprinting and validation', () => {
@@ -33,7 +39,7 @@ describe('in-process document save fingerprinting and validation', () => {
     const samplePdf = '%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n';
 
     beforeEach(async () => {
-        vi.clearAllMocks();
+        vi.resetAllMocks();
         const {JobBroker, MAIN_JOB_BROKER_INTERACTIVE_RESERVE, MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES} =
             await vi.importActual<typeof TJobBrokerModule>('@electron/resources/jobBroker');
         mocks.broker = new JobBroker(
@@ -72,6 +78,50 @@ describe('in-process document save fingerprinting and validation', () => {
         });
     });
 
+    it.each(['check', 'inspect', 'both'])('requires strict PageOps validation if %s exceeds the WASM limit', async (failingCommand) => {
+        mocks.runDesktopQpdfWasm.mockImplementation(async (command) => {
+            if (failingCommand === 'both' || command.command === failingCommand) {
+                throw Object.assign(new Error('qpdf stream limit'), {code: 'too-large'});
+            }
+            return {exitCode: 0, stdout: '<<>>', stderr: ''};
+        });
+        const request = {
+            type: 'validate' as const,
+            sourcePath: pdfPath,
+            expectedBytes: Buffer.byteLength(samplePdf),
+            validationBinary: '/override/qpdf.wasm',
+            changedObjectRefs: ['1 0 R'],
+        };
+        const controller = new AbortController();
+        await expect(validateDocumentSaveStagingFile(request, {signal: controller.signal, timeoutMs: 2_000})).resolves.toMatchObject({
+            bytes: request.expectedBytes,
+        });
+        expect(mocks.validatePdfStructureFromPath).toHaveBeenCalledExactlyOnceWith(pdfPath, {
+            strict: true,
+            timeoutMs: 2_000,
+            signal: expect.any(AbortSignal),
+        });
+        for (const [, options] of mocks.runDesktopQpdfWasm.mock.calls) {
+            expect(options.wasmPath).toBe(request.validationBinary);
+            expect(options.signal).toBe(mocks.validatePdfStructureFromPath.mock.calls[0]?.[1].signal);
+        }
+
+        const strictFailure = new Error('Strict PageOps found a malformed cross-reference');
+        mocks.validatePdfStructureFromPath.mockRejectedValueOnce(strictFailure);
+        await expect(validateDocumentSaveStagingFile(request, {timeoutMs: 2_000})).rejects.toBe(strictFailure);
+    });
+
+    it('rejects an ordinary qpdf failure without invoking the size-limit fallback', async () => {
+        mocks.runDesktopQpdfWasm.mockRejectedValueOnce(new Error('qpdf reported an invalid trailer'));
+        await expect(
+            validateDocumentSaveStagingFile(
+                {type: 'validate', sourcePath: pdfPath, expectedBytes: Buffer.byteLength(samplePdf), validationBinary: '/mock/qpdf.wasm'},
+                {timeoutMs: 2_000},
+            ),
+        ).rejects.toThrow('PDF save staging file failed qpdf validation: qpdf reported an invalid trailer');
+        expect(mocks.validatePdfStructureFromPath).not.toHaveBeenCalled();
+    });
+
     it('retains the broker lease when native validation termination is unproven on cancellation', async () => {
         const failure = markUnprovenNativeTermination(new Error('native timeout'), 'qpdf still owns staged bytes');
         const started = Promise.withResolvers<AbortSignal | undefined>();
@@ -80,8 +130,8 @@ describe('in-process document save fingerprinting and validation', () => {
             stdout: string;
             stderr: string;
         }>();
-        mocks.runNativeToolCommand.mockImplementation((_binary, args, options) => {
-            if (args[0] === '--check') {
+        mocks.runDesktopQpdfWasm.mockImplementation((command, options) => {
+            if (command.command === 'check') {
                 return Promise.resolve({
                     exitCode: 0,
                     stdout: '',

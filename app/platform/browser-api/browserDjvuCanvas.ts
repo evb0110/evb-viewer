@@ -59,6 +59,29 @@ export function releaseDjvuCanvas(canvas: TDjvuCanvas) {
     canvas.height = 0;
 }
 
+export function createDjvuImageData(rgba: Uint8Array, width: number, height: number) {
+    const clamped: Uint8ClampedArray<ArrayBuffer> =
+        rgba.buffer instanceof ArrayBuffer
+            ? new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength)
+            : new Uint8ClampedArray(rgba);
+    return new ImageData(clamped, width, height);
+}
+
+export function putDjvuImageDataOnCanvas(imageData: ImageData) {
+    const canvas = createDjvuCanvas(imageData.width, imageData.height);
+    try {
+        const canvasContext = getDjvuCanvas2dContext(canvas);
+        if (!canvasContext) {
+            throw new Error('Canvas 2D context is unavailable');
+        }
+        canvasContext.putImageData(imageData, 0, 0);
+        return canvas;
+    } catch (error) {
+        releaseDjvuCanvas(canvas);
+        throw error;
+    }
+}
+
 // Every browser allocates a canvas of this size; larger ones are measured.
 const UNIVERSAL_CANVAS_EDGE = 4096;
 // Tiles of a raster too large for one canvas; each is drawn scaled.

@@ -1,3 +1,4 @@
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {open} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -62,20 +63,24 @@ async function tryGetPdfPageCountWithPageOps(pdfPath: string, options: IPdfPageC
     }
     return usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (scratchDir) => {
         const sidecarPath = join(scratchDir, 'page-sizes.jsonl');
-        await runDesktopPageOpsWasm(wasmPath, ['page-sizes', '--input', pdfPath, '--output', sidecarPath, '--metadata-only'], {
-            timeoutMs: QPDF_TIMEOUT_MS,
-            commandLabel: PAGE_OPS_PAGE_COUNT_COMMAND_LABEL,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
-        });
+        await runDesktopPageOpsWasm(
+            wasmPath,
+            {kind: 'pageSizes', inputPath: pdfPath, outputPath: sidecarPath, metadataOnly: true},
+            {
+                timeoutMs: QPDF_TIMEOUT_MS,
+                commandLabel: PAGE_OPS_PAGE_COUNT_COMMAND_LABEL,
+                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+                ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            },
+        );
         return readPageCountFromSidecarHeader(sidecarPath);
     });
 }
 
 function shouldRethrowPageOpsError(error: unknown, signal?: AbortSignal): boolean {
-    if (getUnprovenNativeTerminationDetail(error) !== undefined || isAbortError(error) || signal?.aborted) {
+    if (isWasmIntegrityError(error) || getUnprovenNativeTerminationDetail(error) !== undefined || isAbortError(error) || signal?.aborted) {
         return true;
     }
     return error instanceof Error && PAGE_OPS_TIMEOUT_PATTERN.test(error.message);

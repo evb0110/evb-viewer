@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -12,10 +13,10 @@ const mocks = vi.hoisted(() => {
     const stat = vi.fn(async () => ({size: 321}));
     const writeFile = vi.fn(async () => undefined);
     const load = vi.fn(async () => ({save: vi.fn(async () => new Uint8Array([9]))}));
-    const runNativeToolCommand = vi.fn(
+    const runCommand = vi.fn(
         async (
             _command: string,
-            _args: string[] | TQpdfCommand,
+            _args: TDesktopPageOpsRequest | TQpdfCommand,
             options?: {
                 cancelGroup?: string;
                 commandLabel?: string;
@@ -39,7 +40,7 @@ const mocks = vi.hoisted(() => {
         stat,
         writeFile,
         load,
-        runNativeToolCommand,
+        runCommand,
         resolveNativePageOpsPath,
         debug,
     };
@@ -75,7 +76,12 @@ vi.mock('fs/promises', () => ({
 
 vi.mock('pdf-lib', () => ({PDFDocument: {load: mocks.load}}));
 
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runNativeToolCommand}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: async (path: string, request: TDesktopPageOpsRequest, options?: Parameters<typeof mocks.runCommand>[2]) => {
+        await mocks.runCommand(path, request, options);
+        return {report: []};
+    },
+}));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: (
         command: TQpdfCommand,
@@ -84,7 +90,7 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
             commandLabel?: string;
             signal?: AbortSignal;
         },
-    ) => mocks.runNativeToolCommand('/native/qpdf', command, options),
+    ) => mocks.runCommand('/native/qpdf', command, options),
 }));
 
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: mocks.resolveNativePageOpsPath}));
@@ -116,10 +122,10 @@ describe('embedBookmarksIntoPdfFile native path', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.resolveNativePageOpsPath.mockReturnValue('/native/evb-pdf-page-ops');
-        mocks.runNativeToolCommand.mockImplementation(
+        mocks.runCommand.mockImplementation(
             async (
                 _command: string,
-                _args: string[] | TQpdfCommand,
+                _args: TDesktopPageOpsRequest | TQpdfCommand,
                 options?: {
                     cancelGroup?: string;
                     commandLabel?: string;
@@ -137,10 +143,11 @@ describe('embedBookmarksIntoPdfFile native path', () => {
 
     afterEach(() => {
         vi.unstubAllEnvs();
+        vi.useRealTimers();
     });
 
     it('returns a typed native capability error when the native command fails', async () => {
-        mocks.runNativeToolCommand
+        mocks.runCommand
             .mockImplementationOnce(async () => ({
                 stdout: '3\n',
                 stderr: '',

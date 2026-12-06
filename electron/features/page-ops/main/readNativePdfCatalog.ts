@@ -1,9 +1,5 @@
-import {isRecord} from '@contracts/runtimeGuards';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {QPDF_TIMEOUT_MS} from '@electron/pdf/pdfPageCount';
-import {createLogger} from '@electron/utils/createLogger';
-
-const log = createLogger('page-ops-catalog');
 
 // The catalog walk stops at 100,000 outline and page-label nodes.
 const PDF_CATALOG_MAX_BYTES = 64 * 1024 * 1024;
@@ -14,21 +10,16 @@ interface INativePdfCatalogReadOptions {
     cancelGroup?: string;
 }
 
-async function readCatalogJson(binaryPath: string, inputPath: string, options: INativePdfCatalogReadOptions): Promise<unknown> {
-    const {stdout, stderr} = await runNativeToolCommand(binaryPath, ['read-document-catalog', '--input', inputPath], {
-        timeoutMs: QPDF_TIMEOUT_MS,
-        maxStdoutBytes: PDF_CATALOG_MAX_BYTES,
-        rejectOnStdoutTruncation: true,
-        ...options,
-    });
-    // The reader reports, one JSON line each, what it read but could not keep,
-    // such as an outline action it leaves without a target.
-    for (const line of stderr.split(/\r?\n/u)) {
-        if (line.trim()) {
-            log.warn(line);
-        }
-    }
-    return JSON.parse(stdout);
+function readCatalog(binaryPath: string, inputPath: string, options: INativePdfCatalogReadOptions) {
+    return runDesktopPageOpsWasm(
+        binaryPath,
+        {kind: 'readCatalog', inputPath},
+        {
+            timeoutMs: QPDF_TIMEOUT_MS,
+            maxResponseBytes: PDF_CATALOG_MAX_BYTES,
+            ...options,
+        },
+    );
 }
 
 /**
@@ -41,10 +32,10 @@ export async function readNativePdfCatalogPart(
     part: 'bookmarks' | 'pageLabels',
     options: INativePdfCatalogReadOptions,
 ): Promise<unknown[]> {
-    const catalog = await readCatalogJson(binaryPath, inputPath, options);
-    const value = isRecord(catalog) ? catalog[part] : undefined;
+    const catalog = await readCatalog(binaryPath, inputPath, options);
+    const value = catalog[part];
     if (!Array.isArray(value)) {
-        const error = isRecord(catalog) ? catalog[`${part}Error`] : undefined;
+        const error = catalog[`${part}Error`];
         throw new Error(typeof error === 'string' ? error : `Native PDF catalog read returned no ${part}`);
     }
     return value as unknown[];

@@ -315,6 +315,8 @@ export async function renderPdfPagesForBrowserPrint(
     let rejectRangeReadFailure: ((error: Error) => void) | null = null;
     let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
     let destroyPromise: Promise<void> | null = null;
+    // Set once a range transport exists; its source stays readable until this settles.
+    let abortAndDrainRangeTransport: (() => Promise<void>) | null = null;
     const destroyLoadingTask = () => {
         if (!loadingTask) {
             return Promise.resolve();
@@ -338,7 +340,7 @@ export async function renderPdfPagesForBrowserPrint(
         if (printablePdf instanceof Blob) {
             const {createBrowserPdfjsDocumentInit} = await import('@app/platform/browser-api/public');
             throwIfBrowserPrintAborted(options.signal);
-            documentInit = await createBrowserPdfjsDocumentInit(pdfjsLib, printablePdf, {
+            const rangeInit = await createBrowserPdfjsDocumentInit(pdfjsLib, printablePdf, {
                 onRangeReadFailure: (error) => {
                     rangeFailureError ??= error;
                     renderAbortController.abort(error);
@@ -346,6 +348,10 @@ export async function renderPdfPagesForBrowserPrint(
                     void destroyLoadingTask().catch(() => undefined);
                 },
             });
+            if ('range' in rangeInit) {
+                abortAndDrainRangeTransport = () => rangeInit.range.abortAndDrain();
+            }
+            documentInit = rangeInit;
         } else {
             documentInit = {
                 data: clonePdfBytes(printablePdf),
@@ -397,9 +403,10 @@ export async function renderPdfPagesForBrowserPrint(
     } finally {
         options.signal?.removeEventListener('abort', onExternalAbort);
         rejectRangeReadFailure = null;
-        // The loading task owns the document and its worker, so destroying
-        // it is the whole disposal.
+        // The loading task owns the document and its worker; the range transport's
+        // last read settles after it, including when PDF.js never took the transport.
         await destroyLoadingTask().catch(() => undefined);
+        await abortAndDrainRangeTransport?.();
     }
 }
 

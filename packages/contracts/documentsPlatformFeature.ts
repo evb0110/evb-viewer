@@ -14,6 +14,7 @@ import {
     cancellationResult,
     keptOriginalArgs,
     cancelRequestArgs,
+    captureOptimizeDraftSampleArgs,
     cloneStagedNativeMutationArgs,
     commitNativeMutationsArgs,
     createWorkingCopyFromDataArgs,
@@ -43,6 +44,7 @@ import {
     optimizeAsCopyArgs,
     optimizeCandidateResult,
     optimizeInspectionResult,
+    optimizeDraftSampleResult,
     optimizeInteractionArgs,
     optimizePreviewPairResult,
     optimizeProgress,
@@ -619,6 +621,23 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             renderOptimizedPreviewPairArgs,
             optimizePreviewPairResult,
         ),
+        capturePdfOptimizeDraftSample: defineOptimizeIpcMethod(
+            'capturePdfOptimizeDraftSample',
+            'file:capturePdfOptimizeDraftSample',
+            captureOptimizeDraftSampleArgs,
+            optimizeDraftSampleResult,
+        ),
+        cancelPdfOptimizeDraftSample: {
+            ...defineIpcMethod(
+                'cancelPdfOptimizeDraftSample',
+                'file:cancelPdfOptimizeDraftSample',
+                cancelRequestArgs,
+                cancellationResult,
+                'cancelPdfOptimizeDraftSample',
+                'sender',
+            ),
+            ...browserImplementedOptional,
+        },
         applyPdfNativeMutationsToWorkingCopy: {
             ...defineIpcMethod(
                 'applyPdfNativeMutationsToWorkingCopy',

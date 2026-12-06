@@ -43,7 +43,10 @@ vi.mock('@vueuse/core', () => ({
     }),
 }));
 const platformApi = createElectronPlatformApiFixture({settings: {getDebugLogs: getDebugLogsMock}});
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({
+    getPlatformAPI: () => platformApi,
+    requestBrowserToolPanelPrewarm: vi.fn(),
+}));
 vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {warn: browserLoggerWarnMock}}));
 
 const {useOcrPopupPresenter} = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');

@@ -1,9 +1,9 @@
 /// <reference lib="webworker" />
 
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {
     BROWSER_QPDF_COMPACT_INTERLEAVE_COMMAND,
     BROWSER_QPDF_ENGINE_ERROR_CODES,
-    BROWSER_QPDF_ENGINE_REVISION,
     BROWSER_QPDF_MAX_DIAGNOSTIC_CHARACTERS,
     BROWSER_QPDF_MAX_INPUT_BYTES,
     BROWSER_QPDF_MEMORY_LIMIT_PATTERN,
@@ -17,20 +17,10 @@ import {
     type TBrowserQpdfEngineRequest,
 } from '@contracts/browserQpdfEngine';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {
-    ERRNO_EINVAL,
-    ERRNO_ENOENT,
-    ERRNO_EPERM,
-    mountQpdfFileOutput,
-    S_IFDIR,
-    S_IFREG,
-    toQpdfFilePosition,
-    type IQpdfFileStream,
-    type IQpdfFileSystem,
-    type IQpdfFsNode,
-} from '@app/platform/browser-api/browserQpdfFileSystem';
+import {mountQpdfFileOutput, type IQpdfFileSystem} from '@app/platform/browser-api/browserQpdfFileSystem';
 import {
     getQpdfCheckArgs,
     getQpdfConformanceRepairArgs,
@@ -40,8 +30,10 @@ import {
     getQpdfRewriteArgs,
     isQpdfSuccessExitCode,
 } from '@pdf-core/qpdfCommands';
+import {mountQpdfPositionalFileSystem, type IWasmRangeSource} from '@pdf-core/qpdfPositionalFileSystem';
 import {getErrorMessage} from '@app/utils/error';
 import {isStorageQuotaError} from '@app/utils/storageQuotaError';
+import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -79,9 +71,10 @@ const OUTPUT_PATH = `${WORK_DIR}/${OUTPUT_NAME}`;
 const BLOB_MOUNT = '/blob';
 // A store file output is mounted here, and `OUTPUT_PATH` links to it.
 const FILE_OUTPUT_MOUNT = '/store';
-// qpdf seeks back to objects it has passed: a few cached blocks keep a rewrite to about two reads of its input.
-const BLOB_BLOCK_BYTES = 256 * 1024;
-const BLOB_CACHED_BLOCKS = 8;
+// Small blocks keep qpdf's sparse seeks cheap. Large reads use bounded slices without evicting those blocks.
+const BLOB_BLOCK_BYTES = 64 * 1024;
+const BLOB_CACHED_BLOCKS = 32;
+const BLOB_SCAN_CHUNK_BYTES = 256 * 1024;
 
 type TQpdfRunPayload = TBrowserQpdfEngineRequest['payload'];
 
@@ -112,22 +105,102 @@ function commandInputs(payload: TQpdfRunPayload): [string, Uint8Array | Blob][] 
 
 class EngineUnavailableError extends Error {}
 
-function cached<T>(load: () => Promise<T>) {
+/** Instances this worker bound; each command binds a fresh one. */
+let instanceGeneration = 0;
+
+/**
+ * Linear memory of one command's instance. The glue exports only `callMain`
+ * and `FS`, so the memory object is taken from the instantiation itself.
+ * Nothing is retained after the call: the instance is dropped with it.
+ */
+class QpdfMemoryProbe {
+    private memory: WebAssembly.Memory | null = null;
+    private peakBytes = 0;
+
+    public bind(instance: WebAssembly.Instance, imports: WebAssembly.Imports) {
+        this.memory = findWasmMemory(instance, imports);
+        instanceGeneration += 1;
+        this.sample();
+    }
+
+    public sample() {
+        this.peakBytes = Math.max(this.peakBytes, this.memory?.buffer.byteLength ?? 0);
+    }
+
+    public read(): IWasmLinearMemorySample {
+        this.sample();
+        this.memory = null;
+        return {
+            peakLinearBytes: this.peakBytes,
+            retainedLinearBytes: 0,
+            generation: instanceGeneration,
+            scope: 'qpdf',
+        };
+    }
+}
+
+function findWasmMemory(instance: WebAssembly.Instance, imports: WebAssembly.Imports): WebAssembly.Memory | null {
+    for (const value of Object.values(instance.exports)) {
+        if (value instanceof WebAssembly.Memory) {
+            return value;
+        }
+    }
+    for (const namespace of Object.values(imports)) {
+        if (typeof namespace === 'object' && namespace !== null) {
+            for (const value of Object.values(namespace)) {
+                if (value instanceof WebAssembly.Memory) {
+                    return value;
+                }
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Loads once per worker. The request that starts the load records its
+ * download and compile; one that waits records its own wait, and one that
+ * finds it ready records zero.
+ */
+function cached<T>(load: (telemetry: WasmJobCollector | null) => Promise<T>) {
     let pending: Promise<T> | null = null;
-    return () => {
-        pending ??= load().catch((error: unknown) => {
-            // A failed download must not disable the engine for this worker's life.
-            pending = null;
-            throw new EngineUnavailableError(getErrorMessage(error));
-        });
-        return pending;
+    let ready = false;
+    return (telemetry: WasmJobCollector | null) => {
+        if (pending !== null) {
+            if (ready) {
+                telemetry?.setIfUnset('compileReadyMs', 0);
+            } else if (telemetry !== null) {
+                telemetry.begin('compileReadyMs');
+                const endWait = () => telemetry.end('compileReadyMs');
+                void pending.then(endWait, endWait);
+            }
+            return pending;
+        }
+        telemetry?.begin('compileReadyMs');
+        const current = load(telemetry).then(
+            (loaded) => {
+                ready = true;
+                return loaded;
+            },
+            (error: unknown) => {
+                // A failed download must not disable the engine for this worker's life.
+                pending = null;
+                throw new EngineUnavailableError(getErrorMessage(error));
+            },
+        );
+        pending = current;
+        const endLoad = () => telemetry?.end('compileReadyMs');
+        void current.then(endLoad, endLoad);
+        return current;
     };
 }
 
-const loadQpdf = cached(async () => {
+const loadQpdf = cached(async (telemetry) => {
     const [imported, module] = await Promise.all([
-        import(/* @vite-ignore */ new URL('/wasm/evb-qpdf.mjs', self.location.href).href) as Promise<{default: TQpdfModuleFactory}>,
-        compileWasmWithDeadline(new URL(`/wasm/evb-qpdf.wasm?revision=${BROWSER_QPDF_ENGINE_REVISION}`, self.location.href).href),
+        import(/* @vite-ignore */ new URL(browserWasmPath('evb-qpdf.mjs'), self.location.href).href) as Promise<{
+            default: TQpdfModuleFactory;
+        }>,
+        compileWasmWithDeadline(new URL(browserWasmPath('evb-qpdf.wasm'), self.location.href).href, undefined, telemetry),
     ]);
     return {
         factory: imported.default,
@@ -154,112 +227,68 @@ function isWasmLimitError(error: unknown) {
 }
 
 /**
- * Mounts each Blob of `blobs` read-only at `BLOB_MOUNT` under its name. This build has no `WORKERFS`, so the
- * mount is the same idea in a few node and stream operations: reads are synchronous `FileReaderSync` slices of
- * the Blob, through a small block cache per Blob, and nothing writes. No Blob enters the file system's memory
- * as a whole, and positions past 2 GiB read like any other.
+ * Reads `blob` by position. This build has no `WORKERFS`, so reads are synchronous
+ * `FileReaderSync` slices: no Blob enters the file system's memory as a whole, and positions past 2 GiB read
+ * like any other.
  */
-function mountBlobs(fs: IQpdfFileSystem, blobs: ReadonlyMap<string, Blob>) {
-    const reader = new FileReaderSync();
-    const blobOfNode = new WeakMap<IQpdfFsNode, Blob>();
-    const refuse = (errno: number) => () => {
-        throw new fs.ErrnoError(errno);
+function createBlobSource(reader: FileReaderSync, blob: Blob, sourceId: number, telemetry: WasmJobCollector): IWasmRangeSource {
+    const blocks = new Map<number, Uint8Array>();
+    const readSlice = (start: number, length: number) => {
+        let raw: ArrayBuffer | null = null;
+        try {
+            raw = reader.readAsArrayBuffer(blob.slice(start, start + length));
+        } finally {
+            telemetry.physicalRead(raw?.byteLength ?? 0);
+        }
+        return new Uint8Array(raw);
     };
-    const nodes = new Map<string, IQpdfFsNode>();
-    const node_ops = {
-        getattr(node: IQpdfFsNode) {
-            const blob = blobOfNode.get(node);
-            const size = blob ? blob.size : 4096;
-            const time = blob instanceof File ? blob.lastModified : 0;
-            return {
-                dev: 1,
-                ino: node.id,
-                mode: node.mode,
-                nlink: 1,
-                uid: 0,
-                gid: 0,
-                rdev: 0,
-                size,
-                atime: new Date(time),
-                mtime: new Date(time),
-                ctime: new Date(time),
-                atimeMs: time,
-                mtimeMs: time,
-                ctimeMs: time,
-                blksize: 4096,
-                blocks: Math.ceil(size / 4096),
-            };
-        },
-        setattr: refuse(ERRNO_EPERM),
-        lookup: refuse(ERRNO_ENOENT),
-        mknod: refuse(ERRNO_EPERM),
-        rename: refuse(ERRNO_EPERM),
-        unlink: refuse(ERRNO_EPERM),
-        rmdir: refuse(ERRNO_EPERM),
-        symlink: refuse(ERRNO_EPERM),
-        readdir: () => ['.', '..', ...nodes.keys()],
-    };
-    const createStreamOps = (blob: Blob) => {
-        const blocks = new Map<number, Uint8Array>();
-        const block = (index: number) => {
-            let bytes = blocks.get(index);
-            if (bytes) {
-                blocks.delete(index);
-            } else {
-                bytes = new Uint8Array(reader.readAsArrayBuffer(blob.slice(index * BLOB_BLOCK_BYTES, (index + 1) * BLOB_BLOCK_BYTES)));
-                if (blocks.size >= BLOB_CACHED_BLOCKS) {
-                    blocks.delete(blocks.keys().next().value!);
-                }
+    const block = (index: number, demandStart: number, demandEnd: number) => {
+        let bytes = blocks.get(index);
+        if (bytes) {
+            blocks.delete(index);
+        } else {
+            bytes = readSlice(index * BLOB_BLOCK_BYTES, BLOB_BLOCK_BYTES);
+            telemetry.readAhead(bytes.byteLength - Math.max(0, Math.min(bytes.byteLength, demandEnd) - demandStart));
+            if (blocks.size >= BLOB_CACHED_BLOCKS) {
+                blocks.delete(blocks.keys().next().value!);
             }
-            blocks.set(index, bytes);
-            return bytes;
-        };
-        return {
-            read(_stream: IQpdfFileStream, buffer: Uint8Array, offset: number, length: number, rawPosition: number | bigint) {
-                const position = toQpdfFilePosition(fs, rawPosition);
-                let done = 0;
-                while (done < length && position + done < blob.size) {
-                    const at = position + done;
-                    const bytes = block(Math.floor(at / BLOB_BLOCK_BYTES));
-                    const from = at % BLOB_BLOCK_BYTES;
-                    const count = Math.min(length - done, bytes.byteLength - from);
+        }
+        blocks.set(index, bytes);
+        return bytes;
+    };
+    return {
+        length: blob.size,
+        readAt(view, at) {
+            let done = 0;
+            try {
+                if (view.byteLength >= BLOB_SCAN_CHUNK_BYTES) {
+                    while (done < view.byteLength) {
+                        const bytes = readSlice(at + done, Math.min(view.byteLength - done, BLOB_SCAN_CHUNK_BYTES));
+                        if (bytes.byteLength === 0) {
+                            break;
+                        }
+                        view.set(bytes, done);
+                        done += bytes.byteLength;
+                    }
+                    return done;
+                }
+                while (done < view.byteLength) {
+                    const position = at + done;
+                    const from = position % BLOB_BLOCK_BYTES;
+                    const bytes = block(Math.floor(position / BLOB_BLOCK_BYTES), from, from + view.byteLength - done);
+                    const count = Math.min(view.byteLength - done, bytes.byteLength - from);
                     if (count <= 0) {
                         break;
                     }
-                    buffer.set(bytes.subarray(from, from + count), offset + done);
+                    view.set(bytes.subarray(from, from + count), done);
                     done += count;
                 }
                 return done;
-            },
-            write: refuse(ERRNO_EPERM),
-            llseek(stream: IQpdfFileStream, offset: number | bigint, whence: number) {
-                const position = Number(offset) + (whence === 1 ? stream.position : whence === 2 ? blob.size : 0);
-                if (!Number.isSafeInteger(position) || position < 0) {
-                    throw new fs.ErrnoError(ERRNO_EINVAL);
-                }
-                return position;
-            },
-        };
-    };
-    fs.mkdirTree(BLOB_MOUNT);
-    fs.mount(
-        {
-            mount() {
-                const root = Object.assign(fs.createNode(null, '/', S_IFDIR | 0o555, 0), {node_ops, stream_ops: {}});
-                for (const [name, blob] of blobs) {
-                    const node = Object.assign(fs.createNode(root, name, S_IFREG | 0o444, 0), {
-                        node_ops,
-                        stream_ops: createStreamOps(blob),
-                    });
-                    blobOfNode.set(node, blob);
-                    nodes.set(name, node);
-                }
-                return root;
-            },
+            } finally {
+                telemetry.hostReadRange(sourceId, at, done);
+            }
         },
-        {},
-        BLOB_MOUNT,
-    );
+    };
 }
 
 /**
@@ -272,10 +301,14 @@ function mountBlobs(fs: IQpdfFileSystem, blobs: ReadonlyMap<string, Blob>) {
  * wasm32 limits; otherwise the file is left empty. The mounts and the store
  * file's handle end with the instance, whether the command succeeded or not.
  */
-async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult | IBrowserQpdfFileRunResult> {
+async function runQpdf(
+    payload: TQpdfRunPayload,
+    telemetry: WasmJobCollector,
+    memory: QpdfMemoryProbe,
+): Promise<IBrowserQpdfRunResult | IBrowserQpdfFileRunResult> {
     const writes = !isBrowserQpdfReadOnlyCommand(payload.command);
     const outputFile = 'outputFile' in payload ? payload.outputFile : undefined;
-    const engine = await loadQpdf();
+    const engine = await loadQpdf(telemetry);
     const log = {
         stdout: '',
         stderr: '',
@@ -295,8 +328,13 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
                 engine.factory({
                     instantiateWasm(imports, receive) {
                         void Promise.resolve()
-                            .then(() => WebAssembly.instantiate(engine.module, imports))
+                            .then(() => {
+                                telemetry.begin('instantiateMs');
+                                return WebAssembly.instantiate(engine.module, imports);
+                            })
+                            .finally(() => telemetry.end('instantiateMs'))
                             .then((created) => {
+                                memory.bind(created, imports);
                                 receive(created, engine.module);
                             })
                             .catch(rejectInstantiate);
@@ -324,6 +362,7 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
         throw new EngineUnavailableError(getErrorMessage(error));
     }
     const fs = instance.FS;
+    telemetry.observeIo();
     fs.mkdirTree(WORK_DIR);
     const blobs = new Map<string, Blob>();
     for (const [name, input] of commandInputs(payload)) {
@@ -333,8 +372,17 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
             fs.writeFile(`${WORK_DIR}/${name}`, input, {canOwn: true});
         }
     }
+    let blobMount: ReturnType<typeof mountQpdfPositionalFileSystem> | null = null;
     if (blobs.size > 0) {
-        mountBlobs(fs, blobs);
+        const reader = new FileReaderSync();
+        blobMount = mountQpdfPositionalFileSystem(fs, {
+            mountpoint: BLOB_MOUNT,
+            entries: [...blobs].map(([name, blob], sourceId) => ({
+                name,
+                source: createBlobSource(reader, blob, sourceId, telemetry),
+                mtimeMs: blob instanceof File ? blob.lastModified : 0,
+            })),
+        });
         for (const name of blobs.keys()) {
             fs.symlink(`${BLOB_MOUNT}/${name}`, `${WORK_DIR}/${name}`);
         }
@@ -343,7 +391,7 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
     try {
         if (outputFile !== undefined) {
             const handle = await (await opfsFileHandle(outputFile, true)).createSyncAccessHandle();
-            fileOutput = mountQpdfFileOutput(fs, handle, FILE_OUTPUT_MOUNT, OUTPUT_NAME);
+            fileOutput = mountQpdfFileOutput(fs, handle, FILE_OUTPUT_MOUNT, OUTPUT_NAME, telemetry);
             fs.symlink(`${FILE_OUTPUT_MOUNT}/${OUTPUT_NAME}`, OUTPUT_PATH);
         } else {
             // The file system grows JavaScript buffers outside Wasm memory, so an
@@ -357,9 +405,14 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
             };
         }
         let exitCode: number;
+        memory.sample();
         try {
             exitCode = instance.callMain(commandArgs(payload));
         } catch (error) {
+            if (error instanceof WebAssembly.RuntimeError) {
+                telemetry.recordTrap(error);
+            }
+            memory.sample();
             if (error instanceof OutputBudgetError) {
                 // Reported as qpdf's own failure exit, so callers refuse the rewrite.
                 return {
@@ -379,6 +432,7 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
             }
             throw error;
         }
+        memory.sample();
         // qpdf reports a refused write as its own failure; the store's refusal is the cause.
         if (fileOutput?.storageError()) {
             throw new QpdfStorageFullError(getErrorMessage(fileOutput.storageError()));
@@ -404,9 +458,7 @@ async function runQpdf(payload: TQpdfRunPayload): Promise<IBrowserQpdfRunResult 
         };
     } finally {
         fileOutput?.discard();
-        if (blobs.size > 0) {
-            fs.unmount(BLOB_MOUNT);
-        }
+        blobMount?.unmount();
     }
 }
 
@@ -439,18 +491,25 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         }
         return;
     }
+    const memory = new QpdfMemoryProbe();
+    const telemetry = new WasmJobCollector();
+    telemetry.begin('executeMs');
     try {
-        const data = await runQpdf(request.payload);
+        const data = await runQpdf(request.payload, telemetry, memory);
+        telemetry.end('executeMs');
         self.postMessage(
             {
                 id: request.id,
                 ok: true,
                 type: request.type,
                 data,
+                telemetry: telemetry.summary(),
+                memory: memory.read(),
             },
             'output' in data && data.output ? [data.output.buffer as ArrayBuffer] : [],
         );
     } catch (error) {
+        telemetry.end('executeMs');
         const message = getErrorMessage(error);
         self.postMessage({
             id: request.id,
@@ -460,6 +519,8 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                 code: getErrorCode(error),
                 message,
             },
+            telemetry: telemetry.summary(),
+            memory: memory.read(),
         });
     }
 });

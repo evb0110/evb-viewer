@@ -142,6 +142,63 @@ describe('WorkspaceDocumentDriver', () => {
         expect(driverMocks.getJobState.mock.invocationCallOrder[0]).toBeLessThan(onNativePrintHandoffStart.mock.invocationCallOrder[0]!);
     });
 
+    it.each(['canceled', 'rejected'] as const)('releases an unpublished browser print after output validation is %s', async (failure) => {
+        const documentRef = requireDocumentRef('browser://documents/unpublished-print.pdf');
+        const validating = Promise.withResolvers<void>();
+        const validation = Promise.withResolvers<Awaited<ReturnType<typeof driverMocks.getJobState>>>();
+        driverMocks.printDjvuPath.mockResolvedValueOnce({
+            success: true,
+            canceled: false,
+            jobId: 'djvu-print-job',
+            printablePdfPath: documentRef,
+        } as never);
+        driverMocks.getJobState.mockImplementationOnce(async () => {
+            validating.resolve();
+            return validation.promise;
+        });
+        const driver = useWorkspaceDocumentDriver({
+            djvuSourcePath: ref<TDocumentRef | null>(requireDocumentRef('browser://documents/book.djvu')),
+            isDjvuMode: ref(true),
+            pdfSrc: ref<TPdfSource | null>(null),
+            workingCopyPath: ref<TDocumentRef | null>(null),
+        }).activeDocumentDriver.value!;
+        const controller = new AbortController();
+        const onNativePrintHandoffStart = vi.fn();
+        const result = driver
+            .run({
+                kind: 'prepare-print',
+                request: {orientation: 'auto', viewMode: 'single'},
+                fileName: 'book.djvu',
+                sourceCapabilities: driver.view.defaultSourceCapabilities!,
+                signal: controller.signal,
+                onNativePrintHandoffStart,
+            })
+            .catch((error: unknown) => error);
+        try {
+            await validating.promise;
+            if (failure === 'canceled') {
+                controller.abort();
+            }
+            expect(driverMocks.cleanupTemp).not.toHaveBeenCalled();
+            validation.resolve({
+                operation: 'djvu-print',
+                status: failure === 'canceled' ? 'completed' : 'failed',
+                artifactPath: documentRef,
+            });
+
+            if (failure === 'canceled') {
+                expect(await result).toMatchObject({name: 'AbortError'});
+            } else {
+                expect(await result).toMatchObject({message: 'DjVu print completed without an accepted output-service handoff'});
+            }
+            expect(driverMocks.cleanupTemp).toHaveBeenCalledExactlyOnceWith(documentRef);
+            expect(onNativePrintHandoffStart).not.toHaveBeenCalled();
+        } finally {
+            validation.resolve({operation: 'djvu-print', status: 'failed', artifactPath: documentRef});
+            await result;
+        }
+    });
+
     it('cancels the admitted native print job before its dialog handoff', async () => {
         const admitted = Promise.withResolvers<undefined>();
         const preparation = Promise.withResolvers<undefined>();
@@ -202,6 +259,7 @@ describe('WorkspaceDocumentDriver', () => {
 
 describe('DjVu print layout cancellation storage', () => {
     afterEach(() => vi.unstubAllGlobals());
+
     it('leaves no stored PDF when canceled during layout', async () => {
         vi.stubGlobal('localStorage', new MemoryStorage());
         const storedBefore = browserDocumentStore.openEntries().length;

@@ -1,3 +1,4 @@
+import {loadVerifiedWasmModule, isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parentPort, workerData} from 'node:worker_threads';
@@ -18,7 +19,7 @@ const recognize = createTesseractEngine({
     loadEngine: async () => {
         const [imported, module] = await Promise.all([
             import(pathToFileURL(join(engineDir, 'evb-tesseract.mjs')).href) as Promise<{default: TTesseractModuleFactory}>,
-            readFileBytes(join(engineDir, 'evb-tesseract.wasm')).then((bytes) => WebAssembly.compile(bytes)),
+            loadVerifiedWasmModule({role: 'ocr', filePath: join(engineDir, 'evb-tesseract.wasm')}).then(({module}) => module),
         ]);
         return {
             factory: imported.default,
@@ -47,6 +48,7 @@ parentPort!.on('message', async ({id, request}: IOcrEngineLaneRequest) => {
         parentPort!.postMessage({
             id,
             ok: false,
+            ...(isWasmIntegrityError(error) ? {errorCode: error.code} : {}),
             error: error instanceof Error ? error.message : String(error),
             wasmMemoryBytes: recognize.getWasmMemoryBytes(),
         } satisfies IOcrEngineLaneReply);

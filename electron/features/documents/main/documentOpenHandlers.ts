@@ -1,3 +1,4 @@
+import {encodePdfPasswordBytes} from '@electron/file-access/workingCopyDecryption';
 import {dialog} from 'electron';
 import * as v from 'valibot';
 import {stat} from 'fs/promises';
@@ -183,11 +184,13 @@ export async function handleOpenPdfDirect(
     }
 
     logger.info('openDocumentDirect request', {path: normalizedPath});
+    // The validated password becomes bytes once here; every consumer is done with them when the open settles.
+    const passwordBytes = password === undefined ? undefined : encodePdfPasswordBytes(password);
     try {
         const result = await openInputPaths(
             [normalizedPath],
             {
-                ...(password === undefined ? {} : {password}),
+                ...(passwordBytes === undefined ? {} : {passwordBytes}),
                 ...(recordRecent === false ? {recordRecent: false} : {}),
             },
             context.sender,
@@ -196,6 +199,8 @@ export async function handleOpenPdfDirect(
         return result;
     } catch (err) {
         throw createDocumentOpenError(err, 'Failed to create working copy');
+    } finally {
+        passwordBytes?.fill(0);
     }
 }
 

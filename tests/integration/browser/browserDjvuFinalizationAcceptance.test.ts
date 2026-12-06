@@ -1,19 +1,26 @@
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import {mkdir, mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {createServer, type Server, type ServerResponse} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
+import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+const PDFJS_ASSET_DIR = resolve(process.cwd(), 'public/pdf');
 
 let server: Server;
 let origin = '';
 let bundlePath = '';
+let boundedBundlePath = '';
 let temporaryDirectory = '';
 let djvuBytes: Buffer;
+let mixedDpiDjvuBytes: Buffer;
+let boundaryDjvuBytes: Buffer;
+let tiffDjvuBytes: Buffer;
 let combineWorkerBytes: Buffer;
 let combineWasmBytes: Buffer;
-
-const PDFJS_ASSET_DIR = resolve(process.cwd(), 'public/pdf');
 
 // pdf.js loads its worker and version stamp from the vendored directory; nothing outside it is served.
 async function respondWithPdfjsAsset(requestUrl: string, response: ServerResponse) {
@@ -42,6 +49,39 @@ beforeAll(async () => {
         sourcemap: false,
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
     });
+    // A small real-file fixture uses the production grouping algorithm at a
+    // two-page boundary. The separate metadata test covers the 32-bit limit.
+    const realTiffModule = resolve(process.cwd(), 'packages/pdf-core/tiffEncoding.ts');
+    const boundedTiffModule = join(temporaryDirectory, 'bounded-tiff.ts');
+    await writeFile(
+        boundedTiffModule,
+        `
+        import * as real from ${JSON.stringify(realTiffModule)};
+        export * from ${JSON.stringify(realTiffModule)};
+        export function splitTiffPageDescriptorsForClassicLimit(pages) {
+            return Reflect.get(real, 'splitTiffPageDescriptorsForClassicLimit')(
+                pages,
+                Reflect.get(real, 'estimateMultiPageTiffByteLength')(pages.slice(0, 2)),
+            );
+        }
+    `,
+    );
+    const fallbackStageClientModule = join(temporaryDirectory, 'fallback-tiff-stage-client.ts');
+    await writeFile(fallbackStageClientModule, 'export async function openBrowserTiffStageClient() { return null; }\n');
+    boundedBundlePath = join(temporaryDirectory, 'bounded-browser-export.js');
+    await build({
+        bundle: true,
+        entryPoints: [resolve(process.cwd(), 'tests/integration/browser/browserDjvuFinalizationAcceptanceEntry.ts')],
+        format: 'esm',
+        outfile: boundedBundlePath,
+        platform: 'browser',
+        sourcemap: false,
+        tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+        alias: {
+            '@pdf-core/tiffEncoding': boundedTiffModule,
+            '@app/platform/browser-api/browserTiffExportWorkerClient': fallbackStageClientModule,
+        },
+    });
     const workerPath = join(temporaryDirectory, 'browserPdfCombine.worker.ts');
     await build({
         bundle: true,
@@ -68,6 +108,21 @@ beforeAll(async () => {
     }
     combineWasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm'));
     djvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu'));
+    mixedDpiDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/mixed-dpi.djvu'));
+    boundaryDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-boundary-501-pages.djvu'));
+    tiffDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu'));
+    const wasmPaths = new Set(
+        (
+            [
+                'evb-djvulibre.mjs',
+                'evb-djvulibre.wasm',
+                'evb-qpdf.mjs',
+                'evb-qpdf.wasm',
+                'evb-pdf-page-ops.wasm',
+                'evb-raster-io.wasm',
+            ] as const
+        ).map(browserWasmPath),
+    );
     server = createServer((_request, response) => {
         const pathname = new URL(_request.url ?? '/', 'http://localhost').pathname;
         const worker = saveWorkers.get(pathname);
@@ -76,7 +131,7 @@ beforeAll(async () => {
             response.end(worker);
             return;
         }
-        if (/^\/wasm\/(?:evb-djvulibre\.(?:mjs|wasm)|evb-qpdf\.(?:mjs|wasm)|evb-pdf-page-ops\.wasm|evb-raster-io\.wasm)$/u.test(pathname)) {
+        if (wasmPaths.has(pathname)) {
             void readFile(resolve(process.cwd(), 'public', pathname.slice(1))).then(
                 (bytes) => {
                     response.writeHead(200, {'content-type': pathname.endsWith('.mjs') ? 'text/javascript' : 'application/wasm'});
@@ -94,7 +149,7 @@ beforeAll(async () => {
             response.end(combineWorkerBytes);
             return;
         }
-        if (_request.url === '/wasm/evb-pdf-image-combine.wasm') {
+        if (pathname === browserWasmPath('evb-pdf-image-combine.wasm')) {
             response.writeHead(200, {'content-type': 'application/wasm'});
             response.end(combineWasmBytes);
             return;
@@ -102,6 +157,21 @@ beforeAll(async () => {
         if (_request.url === '/fixtures/bitonal-faint-pencil.djvu') {
             response.writeHead(200, {'content-type': 'application/octet-stream'});
             response.end(djvuBytes);
+            return;
+        }
+        if (_request.url === '/fixtures/mixed-dpi.djvu') {
+            response.writeHead(200, {'content-type': 'application/octet-stream'});
+            response.end(mixedDpiDjvuBytes);
+            return;
+        }
+        if (_request.url === '/fixtures/browser-tiff-5-pages.djvu') {
+            response.writeHead(200, {'content-type': 'application/octet-stream'});
+            response.end(tiffDjvuBytes);
+            return;
+        }
+        if (_request.url === '/fixtures/browser-boundary-501-pages.djvu') {
+            response.writeHead(200, {'content-type': 'application/octet-stream'});
+            response.end(boundaryDjvuBytes);
             return;
         }
         if (_request.url?.startsWith('/pdf/')) {
@@ -167,7 +237,72 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
         }
     }, 120_000);
 
-    it.each([1])('keeps every image from two overlapping folder exports: run %s', async () => {
+    it('preserves direct JPEG bytes and rendered pixels with worker canvas', async () => {
+        const browser = await connectOrLaunchChromium();
+        try {
+            const exports = [];
+            for (const useWorkerCanvas of [true, false]) {
+                const page = await browser.newPage();
+                try {
+                    if (!useWorkerCanvas) {
+                        await page.route('**/browserDjvuEngine.worker.ts', async (route) => {
+                            const response = await route.fetch();
+                            await route.fulfill({
+                                response,
+                                body: `Reflect.set(globalThis, 'OffscreenCanvas', undefined);\n${await response.text()}`,
+                            });
+                        });
+                    }
+                    await page.goto(origin);
+                    await page.addScriptTag({path: bundlePath, type: 'module'});
+                    await page.waitForFunction(() => typeof Reflect.get(globalThis, '__evbInstallDirectDjvuJpegAcceptance') === 'function');
+                    await page.evaluate(() => Reflect.get(globalThis, '__evbInstallDirectDjvuJpegAcceptance')());
+                    await page.getByRole('button', {name: 'Export direct PDF'}).click();
+                    await page.waitForFunction(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
+                    const result = await page.evaluate(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
+                    expect(result.error).toBeUndefined();
+                    exports.push(Buffer.from(result.pdf, 'base64'));
+                } finally {
+                    await page.close();
+                }
+            }
+
+            const images = [];
+            const rasters = [];
+            for (const [index, bytes] of exports.entries()) {
+                const pdf = await PDFDocument.load(bytes);
+                const pages = pdf.getPages();
+                expect(pages.map((page) => page.getSize())).toEqual([
+                    {width: 122.88, height: 122.88},
+                    {width: 640, height: 480},
+                ]);
+                images.push(
+                    pages.map((page, pageIndex) => {
+                        const resources = page.node.Resources()!.lookup(PDFName.of('XObject'), PDFDict);
+                        const keys = resources.keys();
+                        expect(keys).toHaveLength(1);
+                        const image = resources.lookup(keys[0]!, PDFStream);
+                        expect(image.dict.get(PDFName.of('Filter'))).toBe(PDFName.of('DCTDecode'));
+                        expect(['Width', 'Height'].map((key) => image.dict.lookup(PDFName.of(key), PDFNumber).asNumber())).toEqual(
+                            pageIndex === 0 ? [256, 256] : [320, 240],
+                        );
+                        return image.getContents();
+                    }),
+                );
+                const pdfPath = join(temporaryDirectory, `direct-jpeg-${index}.pdf`);
+                const prefix = join(temporaryDirectory, `direct-jpeg-${index}`);
+                await writeFile(pdfPath, bytes);
+                execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '36', pdfPath, prefix]);
+                rasters.push(await Promise.all([readFile(`${prefix}-1.ppm`), readFile(`${prefix}-2.ppm`)]));
+            }
+            expect(images[0]).toEqual(images[1]);
+            expect(rasters[0]).toEqual(rasters[1]);
+        } finally {
+            await closeChromiumBrowser(browser);
+        }
+    });
+
+    it.each([1, 2, 3])('keeps every image from two overlapping folder exports: run %s', async () => {
         const browser = await connectOrLaunchChromium();
         try {
             const page = await browser.newPage();

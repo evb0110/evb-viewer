@@ -22,16 +22,14 @@ const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
  * @typedef {{abi: IWasmAbiSpec, builtFileName: string, cargoFeatures?: string[], cargoTargetDir?: string, crateName: string, desktopRelativePath?: string, id: string, label: string, lowerBulkMemory?: boolean, manifestPath: string, packageName: string, publicRelativePath: string, requiredExports: string[], rustTarget: string, rustflags: string[]}} IWasmArtifact
  */
 /**
- * A prebuilt file and its pin. `revisionedPublicRelativePath` is an immutable
- * copy, named by the engine revision, that the browser loads instead.
+ * A prebuilt file and its pin. The revisioned OCR alias remains a staging
+ * input so existing archive recipes keep their canonical file set.
  * @typedef {{bytes: number, label: string, publicRelativePath: string, revisionedPublicRelativePath?: string, sha256: string, url: string}} IPrebuiltWasmFile
  */
 
 /**
- * The browser OCR engine build (BROWSER_OCR_ENGINE_REVISION in
- * packages/contracts/browserOcrEngine.ts). Each revision's browser files have
- * their own names, so a tab opened before a deploy keeps loading the pair it
- * started with instead of a new module beside an old binary, or the reverse.
+ * The pinned OCR build (BROWSER_OCR_ENGINE_REVISION in the OCR contract).
+ * The browser URLs are generated from the staged binary and glue bytes.
  */
 export const TESSERACT_ENGINE_REVISION = '5.5.3-r3';
 
@@ -350,3 +348,23 @@ export function getWasmArtifactsByCrateName(crateName) {
     }
     return artifacts;
 }
+
+/** Canonical staged inputs grouped by the browser engine that loads them together. */
+export const BROWSER_WASM_ENGINES = [
+    ...WASM_ARTIFACTS.map(({id, publicRelativePath}) => ({
+        id,
+        members: [publicRelativePath],
+        hosted: true,
+        mv3: true,
+        mirror: id !== 'scan-cleanup-threads',
+    })),
+    ...['tesseract', 'qpdf', 'djvulibre'].map((id) => ({
+        id,
+        members: PREBUILT_WASM_FILES.filter(
+            ({publicRelativePath}) => publicRelativePath.slice('public/wasm/'.length).split('.')[0] === `evb-${id}`,
+        ).map(({publicRelativePath}) => publicRelativePath),
+        hosted: true,
+        mv3: true,
+        mirror: true,
+    })),
+];

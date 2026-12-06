@@ -1,6 +1,7 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {createHash} from 'node:crypto';
 import {
     PDFArray,
     PDFDict,
@@ -310,11 +311,13 @@ function createFailingPageOpsWasmExports(errorText: string) {
         pointer: number;
         byteLength: number;
     } | null = null;
+    let nextAllocationPointer = 1024;
     const alloc = vi.fn((byteLength: number) => {
         if (liveAllocation !== null) {
             return 0;
         }
-        const pointer = 1024;
+        const pointer = nextAllocationPointer;
+        nextAllocationPointer = 1024;
         liveAllocation = {
             pointer,
             byteLength,
@@ -346,6 +349,9 @@ function createFailingPageOpsWasmExports(errorText: string) {
         alloc,
         free,
         run,
+        setNextAllocationPointer(pointer: number) {
+            nextAllocationPointer = pointer;
+        },
     };
 }
 
@@ -1019,9 +1025,36 @@ describe('browser page-ops WASM fast path', () => {
                 renderBox: 'cropBox',
             },
         ],
+        [
+            'crop-region',
+            {
+                dpi: 72,
+                renderBox: 'cropBox',
+                slice: {
+                    x: 2,
+                    y: 1,
+                    width: 3,
+                    height: 2,
+                },
+            },
+        ],
+        [
+            'softmask-over-background',
+            {
+                dpi: 72,
+                renderBox: 'cropBox',
+            },
+        ],
         // JPEG samples come from the libjpeg-turbo the engine links, as Poppler's.
         [
             'jpeg-gray',
+            {
+                dpi: 72,
+                renderBox: 'cropBox',
+            },
+        ],
+        [
+            'jpeg-rgb',
             {
                 dpi: 72,
                 renderBox: 'cropBox',
@@ -1054,7 +1087,7 @@ describe('browser page-ops WASM fast path', () => {
     // -cropbox -hide-annotations -r 96` wrote for them: lossy 9/7 gray and RGB
     // (with the color transform), 16-bit, 1-bit, signed, alpha and sYCC
     // components. The engine decodes JPX with OpenJPEG, as Poppler does.
-    it.each(['gray', 'rgb-alpha'] as const)(
+    it.each(['gray', 'rgb', 'gray16', 'rgb16', 'gray1', 'gray-signed', 'gray-alpha', 'rgb-alpha', 'sycc444'] as const)(
         'rasterizes a %s JPEG 2000 scan page by range into the P6 PPM pdftoppm wrote for it',
         async (name) => {
             const fixture = join(process.cwd(), 'native/pdf-page-ops/tests/fixtures/scan-raster-jpx');
@@ -1372,7 +1405,9 @@ describe('browser page-ops WASM fast path', () => {
         assertSuccessfulWasmMutation(wasmRotate);
         assertSuccessfulWasmMutation(wasmCrop);
         assertSuccessfulWasmMutation(wasmRemoveCrop);
-        expect(wasm.fetchMock).toHaveBeenCalledWith('https://viewer.test/wasm/evb-pdf-page-ops.wasm', {signal: expect.any(AbortSignal)});
+        expect(wasm.fetchMock).toHaveBeenCalledWith(`https://viewer.test${browserWasmPath('evb-pdf-page-ops.wasm')}`, {
+            signal: expect.any(AbortSignal),
+        });
 
         expect((await summarizePdf(wasmDelete.data)).map((page) => page.mediaBox.width)).toEqual([200, 400]);
         expect((await summarizePdf(wasmExtract.data)).map((page) => page.mediaBox.width)).toEqual([400, 200]);
@@ -1624,8 +1659,34 @@ describe('browser page-ops WASM fast path', () => {
         ]);
     });
 
+    it('review-b6yr keeps an untouched Unicode named destination when another bookmark is renamed', async () => {
+        const data = await createOutlinePdf((pdfDocument, pages) => {
+            pdfDocument.catalog.set(
+                PDFName.of('Names'),
+                pdfDocument.context.obj({Dests: {Names: [PDFHexString.fromText('caf\u00e9'), [pages[2], PDFName.of('FitH'), null]]}}),
+            );
+            return [
+                {
+                    Title: PDFString.of('Chapter'),
+                    Dest: [pages[1], PDFName.of('Fit')],
+                },
+                {
+                    Title: PDFString.of('Named'),
+                    Dest: PDFHexString.fromText('caf\u00e9'),
+                },
+            ];
+        });
+        const source = await readOutlineTargets(data);
+
+        const saved = await readOutlineTargets(await renameFirstBookmarkAndSave(data));
+
+        expect(saved.map((target) => target.title)).toEqual(['Chapter renamed', 'Named']);
+        expect(saved[1]).toEqual(source[1]);
+    });
+
     it.each([
         ['a PDFDocEncoding name', 'caf\u00e9', PDFHexString.of('636166E9')],
+        ['an ASCII name stored as UTF-16', 'chapter', PDFHexString.fromText('chapter')],
         ['a name with surrounding spaces', ' intro ', PDFString.of(' intro ')],
     ])('keeps the name tree bytes of an untouched named destination in %s when another bookmark is renamed', async (_case, name, key) => {
         const data = await createOutlinePdf((pdfDocument, pages) => {
@@ -1664,31 +1725,6 @@ describe('browser page-ops WASM fast path', () => {
             namedDest: name,
             pageIndex: 2,
         });
-    });
-
-    it('review-b6yr keeps an untouched Unicode named destination when another bookmark is renamed', async () => {
-        const data = await createOutlinePdf((pdfDocument, pages) => {
-            pdfDocument.catalog.set(
-                PDFName.of('Names'),
-                pdfDocument.context.obj({Dests: {Names: [PDFHexString.fromText('caf\u00e9'), [pages[2], PDFName.of('FitH'), null]]}}),
-            );
-            return [
-                {
-                    Title: PDFString.of('Chapter'),
-                    Dest: [pages[1], PDFName.of('Fit')],
-                },
-                {
-                    Title: PDFString.of('Named'),
-                    Dest: PDFHexString.fromText('caf\u00e9'),
-                },
-            ];
-        });
-        const source = await readOutlineTargets(data);
-
-        const saved = await readOutlineTargets(await renameFirstBookmarkAndSave(data));
-
-        expect(saved.map((target) => target.title)).toEqual(['Chapter renamed', 'Named']);
-        expect(saved[1]).toEqual(source[1]);
     });
 
     it('review-b6yr keeps an untouched GoToR with an indirect file specification when another bookmark is renamed', async () => {
@@ -1943,62 +1979,62 @@ describe('browser page-ops WASM fast path', () => {
         expect(stored.getContentsSize()).toBe(entry!.recompressedBytes);
     });
 
-    it.each([['optional-content', '/OC /Hidden BDC']])(
-        'decodes a %s image-replacement refusal with an empty browser revision',
-        async (outcome, prefix) => {
-            const source = await PDFDocument.create();
-            const jpeg = await readFile(join(process.cwd(), 'tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
-            const page = source.addPage([200, 218]);
-            const image = await source.embedJpg(jpeg);
-            page.node.set(
-                PDFName.of('Contents'),
-                source.context.register(source.context.stream(`${prefix}\nq 200 0 0 218 0 0 cm /Scan Do Q\nEMC\n`)),
-            );
-            const layer = source.context.register(
-                source.context.obj({
-                    Type: 'OCG',
-                    Name: PDFString.of('Hidden'),
-                }),
-            );
-            page.node.set(
-                PDFName.of('Resources'),
-                source.context.obj({
-                    XObject: {Scan: image.ref},
-                    Properties: {Hidden: layer},
-                }),
-            );
-            source.catalog.set(
-                PDFName.of('OCProperties'),
-                source.context.obj({
-                    OCGs: [layer],
-                    D: {OFF: [layer]},
-                }),
-            );
-            const data = new Uint8Array(await source.save());
-            const replacement = await PDFDocument.create();
-            replacement.addPage([200, 218]);
-            const result = requireAppended(
-                await runAppendedRevision(
-                    'replacePageImagesFile',
-                    data,
-                    {
-                        maxByteRatio: 0.9,
-                        pages: [
-                            {
-                                pageNumber: 1,
-                                replacement: 0,
-                                replacementPageNumber: 1,
-                            },
-                        ],
-                    },
-                    [new Uint8Array(await replacement.save())],
-                ),
-            ) as {length: number; data: Uint8Array; report: {pages: Array<{outcome: string}>}};
-            expect(result.report.pages[0]?.outcome).toBe(outcome);
-            expect(result.length).toBe(0);
-            expect(result.data.byteLength).toBe(0);
-        },
-    );
+    it.each([
+        ['tagged-content', '/Figure <</MCID 0>> BDC'],
+        ['optional-content', '/OC /Hidden BDC'],
+    ])('decodes a %s image-replacement refusal with an empty browser revision', async (outcome, prefix) => {
+        const source = await PDFDocument.create();
+        const jpeg = await readFile(join(process.cwd(), 'tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
+        const page = source.addPage([200, 218]);
+        const image = await source.embedJpg(jpeg);
+        page.node.set(
+            PDFName.of('Contents'),
+            source.context.register(source.context.stream(`${prefix}\nq 200 0 0 218 0 0 cm /Scan Do Q\nEMC\n`)),
+        );
+        const layer = source.context.register(
+            source.context.obj({
+                Type: 'OCG',
+                Name: PDFString.of('Hidden'),
+            }),
+        );
+        page.node.set(
+            PDFName.of('Resources'),
+            source.context.obj({
+                XObject: {Scan: image.ref},
+                Properties: {Hidden: layer},
+            }),
+        );
+        source.catalog.set(
+            PDFName.of('OCProperties'),
+            source.context.obj({
+                OCGs: [layer],
+                D: {OFF: [layer]},
+            }),
+        );
+        const data = new Uint8Array(await source.save());
+        const replacement = await PDFDocument.create();
+        replacement.addPage([200, 218]);
+        const result = requireAppended(
+            await runAppendedRevision(
+                'replacePageImagesFile',
+                data,
+                {
+                    maxByteRatio: 0.9,
+                    pages: [
+                        {
+                            pageNumber: 1,
+                            replacement: 0,
+                            replacementPageNumber: 1,
+                        },
+                    ],
+                },
+                [new Uint8Array(await replacement.save())],
+            ),
+        ) as {length: number; data: Uint8Array; report: {pages: Array<{outcome: string}>}};
+        expect(result.report.pages[0]?.outcome).toBe(outcome);
+        expect(result.length).toBe(0);
+        expect(result.data.byteLength).toBe(0);
+    });
 
     it('replaces a scanned page image from an attached replacement PDF', async () => {
         const jpeg = await readFile(join(process.cwd(), 'tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
@@ -2071,92 +2107,97 @@ describe('browser page-ops WASM fast path', () => {
             error: {message: 'deletePages: cannot delete every page'},
         });
     });
-
-    it.each(['success', 'native-error'] as const)('clears encoded password bytes before releasing WASM memory on %s', async (outcome) => {
-        vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(new ArrayBuffer(8))),
-        );
-        const wasm = createFailingPageOpsWasmExports(
-            JSON.stringify({
-                code: 'needs-password',
-                message: 'Password required',
-            }),
-        );
-        const password = '秘密-transient-password';
-        const passwordBytes = new TextEncoder().encode(password);
-        let encodedJs: Uint8Array | undefined;
-        const nativeEncode = TextEncoder.prototype.encode;
-        vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, value) {
-            const encoded = nativeEncode.call(this, value);
-            if (value === password) {
-                encodedJs = encoded;
-            }
-            return encoded;
-        });
-        let encodedBefore: Uint8Array | undefined;
-        let encodedAtRelease: Uint8Array | undefined;
-        wasm.exports.evb_pdf_page_ops_run.mockImplementation((pointer: number, length: number) => {
-            encodedBefore = new Uint8Array(
-                wasm.exports.memory.buffer,
-                pointer + length - passwordBytes.byteLength,
-                passwordBytes.byteLength,
-            ).slice();
-            if (outcome === 'success') {
-                const report = new TextEncoder().encode(
-                    JSON.stringify({
-                        format: 'evb-pdf-decrypt',
-                        schemaVersion: 1,
-                        outcome: 'opened',
-                        wasEncrypted: false,
-                        revision: null,
-                    }),
-                );
-                const output = new Uint8Array(8 + report.byteLength);
-                const view = new DataView(output.buffer);
-                view.setUint32(0, 5, true);
-                view.setUint32(4, report.byteLength, true);
-                output.set(report, 8);
-                new Uint8Array(wasm.exports.memory.buffer, 4096, output.length).set(output);
-                wasm.exports.evb_pdf_page_ops_output_ptr.mockReturnValue(4096);
-                wasm.exports.evb_pdf_page_ops_output_len.mockReturnValue(output.length);
-                return 0;
-            }
-            return -7;
-        });
-        wasm.exports.evb_pdf_page_ops_free.mockImplementation((pointer: number, length: number) => {
-            encodedAtRelease = new Uint8Array(
-                wasm.exports.memory.buffer,
-                pointer + length - passwordBytes.byteLength,
-                passwordBytes.byteLength,
-            ).slice();
-        });
-        vi.stubGlobal('WebAssembly', {
-            Memory: NativeWebAssembly.Memory,
-            instantiate: vi.fn(async () => ({instance: {exports: wasm.exports}})),
-        });
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const result = await tryRunBrowserPageOpsWithWasm('decrypt', {
-            source: new Blob([new Uint8Array([1])]),
-            password,
-        });
-        expect(result).toMatchObject(
-            outcome === 'success'
-                ? {
-                      format: 'evb-pdf-decrypt',
-                      schemaVersion: 1,
-                      outcome: 'opened',
-                      wasEncrypted: false,
-                      revision: null,
-                  }
-                : {status: 'failed'},
-        );
-        expect(encodedBefore).toEqual(passwordBytes);
-        expect(encodedAtRelease).toEqual(new Uint8Array(passwordBytes.byteLength));
-        expect(encodedJs).toEqual(new Uint8Array(passwordBytes.byteLength));
-    });
+    it.each(['success', 'native-error', 'throw', 'malformed-success'] as const)(
+        'clears encoded password bytes before releasing WASM memory on %s',
+        async (outcome) => {
+            vi.resetModules();
+            vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async () => new Response(new ArrayBuffer(8))),
+            );
+            const wasm = createFailingPageOpsWasmExports(
+                JSON.stringify({
+                    code: 'needs-password',
+                    message: 'Password required',
+                }),
+            );
+            const password = '秘密-transient-password';
+            const passwordBytes = new TextEncoder().encode(password);
+            let encodedJs: Uint8Array | undefined;
+            const nativeEncode = TextEncoder.prototype.encode;
+            vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, value) {
+                const encoded = nativeEncode.call(this, value);
+                if (value === password) {
+                    encodedJs = encoded;
+                }
+                return encoded;
+            });
+            let encodedBefore: Uint8Array | undefined;
+            let encodedAtRelease: Uint8Array | undefined;
+            wasm.exports.evb_pdf_page_ops_run.mockImplementation((pointer: number, length: number) => {
+                encodedBefore = new Uint8Array(
+                    wasm.exports.memory.buffer,
+                    pointer + length - passwordBytes.byteLength,
+                    passwordBytes.byteLength,
+                ).slice();
+                if (outcome === 'throw') {
+                    throw new Error('Writer failed');
+                }
+                if (outcome === 'success') {
+                    const report = new TextEncoder().encode(
+                        JSON.stringify({
+                            format: 'evb-pdf-decrypt',
+                            schemaVersion: 1,
+                            outcome: 'opened',
+                            wasEncrypted: false,
+                            revision: null,
+                        }),
+                    );
+                    const output = new Uint8Array(8 + report.byteLength);
+                    const view = new DataView(output.buffer);
+                    view.setUint32(0, 5, true);
+                    view.setUint32(4, report.byteLength, true);
+                    output.set(report, 8);
+                    new Uint8Array(wasm.exports.memory.buffer, 4096, output.length).set(output);
+                    wasm.exports.evb_pdf_page_ops_output_ptr.mockReturnValue(4096);
+                    wasm.exports.evb_pdf_page_ops_output_len.mockReturnValue(output.length);
+                    return 0;
+                }
+                return outcome === 'malformed-success' ? 0 : -7;
+            });
+            wasm.exports.evb_pdf_page_ops_free.mockImplementation((pointer: number, length: number) => {
+                encodedAtRelease = new Uint8Array(
+                    wasm.exports.memory.buffer,
+                    pointer + length - passwordBytes.byteLength,
+                    passwordBytes.byteLength,
+                ).slice();
+            });
+            vi.stubGlobal('WebAssembly', {
+                Memory: NativeWebAssembly.Memory,
+                instantiate: vi.fn(async () => ({instance: {exports: wasm.exports}})),
+            });
+            const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+            const result = await tryRunBrowserPageOpsWithWasm('decrypt', {
+                source: new Blob([new Uint8Array([1])]),
+                password,
+            });
+            expect(result).toMatchObject(
+                outcome === 'success'
+                    ? {
+                          format: 'evb-pdf-decrypt',
+                          schemaVersion: 1,
+                          outcome: 'opened',
+                          wasEncrypted: false,
+                          revision: null,
+                      }
+                    : {status: 'failed'},
+            );
+            expect(encodedBefore).toEqual(passwordBytes);
+            expect(encodedAtRelease).toEqual(new Uint8Array(passwordBytes.byteLength));
+            expect(encodedJs).toEqual(new Uint8Array(passwordBytes.byteLength));
+        },
+    );
 
     it('renders a different equal-length revision under a session ID once its close has dropped the old parse', async () => {
         // Two revisions whose files differ only in their pixels: the engine knows a session by its source's

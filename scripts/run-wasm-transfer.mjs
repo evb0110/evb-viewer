@@ -1,3 +1,4 @@
+import {stageBrowserWasmCohorts} from './stage-browser-wasm.mjs';
 import {checkoutIdentity, packWasmTransfer, restoreWasmTransfer} from './wasm-transfer.mjs';
 
 const [, , action, kind, archive, tag] = process.argv;
@@ -26,6 +27,7 @@ if (action === 'pack') {
             attempt: process.env.EVB_WASM_PRODUCER_ATTEMPT ?? process.env.GITHUB_RUN_ATTEMPT,
         },
     });
+    stageBrowserWasmCohorts(root);
 } else {
     throw new Error(`Unknown WASM transfer action: ${action}`);
 }

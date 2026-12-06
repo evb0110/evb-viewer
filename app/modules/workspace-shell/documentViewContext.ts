@@ -148,6 +148,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         documentSession: document.controller,
         documentView,
         closeAllDropdowns: view.closeAllDropdowns,
+        isActive,
     });
     // The document holds its source hash, which outlives this view.
     provide(scanCleanupSourceIdentityKey, document.scanCleanupSource.identity);

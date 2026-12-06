@@ -1,12 +1,11 @@
 import {rename, rm} from 'fs/promises';
-import * as v from 'valibot';
-import {PDF_APPEND_ADMISSION_SCHEMA, type TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
+import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
 import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
 import {hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {findSerializableErrorEnvelope} from '@contracts/serializableError';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
 import {isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
@@ -49,15 +48,17 @@ export async function rewritePdfWithQpdf(
  * What the append path would make of this PDF. The native writer answers with
  * its append loaders' own structural acceptance.
  */
-async function readPdfAppendAdmission(binaryPath: string, filePath: string, signal?: AbortSignal): Promise<TPdfAppendAdmission> {
-    const {stdout} = await runNativeToolCommand(binaryPath, ['append-admission', '--input', filePath], {
-        timeoutMs: APPEND_ADMISSION_TIMEOUT_MS,
-        maxStdoutBytes: APPEND_ADMISSION_MAX_OUTPUT_BYTES,
-        rejectOnStdoutTruncation: true,
-        commandLabel: 'evb-pdf-page-ops(append-admission)',
-        ...(signal === undefined ? {} : {signal}),
-    });
-    return v.parse(PDF_APPEND_ADMISSION_SCHEMA, JSON.parse(stdout));
+function readPdfAppendAdmission(binaryPath: string, filePath: string, signal?: AbortSignal): Promise<TPdfAppendAdmission> {
+    return runDesktopPageOpsWasm(
+        binaryPath,
+        {kind: 'appendAdmission', inputPath: filePath},
+        {
+            timeoutMs: APPEND_ADMISSION_TIMEOUT_MS,
+            maxResponseBytes: APPEND_ADMISSION_MAX_OUTPUT_BYTES,
+            commandLabel: 'evb-pdf-page-ops(append-admission)',
+            ...(signal === undefined ? {} : {signal}),
+        },
+    );
 }
 
 export async function pdfNeedsAppendBaseRewrite(filePath: string, signal?: AbortSignal) {
@@ -75,11 +76,15 @@ export interface INormalizePdfAppendBaseOptions {
 }
 
 async function repairPdfPageTree(binaryPath: string, inputPath: string, outputPath: string, signal?: AbortSignal) {
-    await runNativeToolCommand(binaryPath, ['repair-page-tree', '--input', inputPath, '--output', outputPath], {
-        timeoutMs: QPDF_REWRITE_TIMEOUT_MS,
-        commandLabel: 'evb-pdf-page-ops(repair-page-tree)',
-        ...(signal === undefined ? {} : {signal}),
-    });
+    await runDesktopPageOpsWasm(
+        binaryPath,
+        {kind: 'repairPageTree', inputPath, outputPath},
+        {
+            timeoutMs: QPDF_REWRITE_TIMEOUT_MS,
+            commandLabel: 'evb-pdf-page-ops(repair-page-tree)',
+            ...(signal === undefined ? {} : {signal}),
+        },
+    );
 }
 
 function isNoPagesNativeError(error: unknown) {

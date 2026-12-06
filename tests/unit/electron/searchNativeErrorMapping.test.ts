@@ -1,6 +1,7 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -206,85 +207,74 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
         );
     },
 }));
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    async runNativeToolCommand(
-        command: string,
-        args: string[],
-        options: {
-            onStdout?: (chunk: string) => void;
-            signal?: AbortSignal;
-        },
-    ) {
-        const result = (stdout: string) => ({
-            stdout,
-            stderr: '',
-            exitCode: 0,
-        });
-        if (args[0] === 'ocr-text-visibility') {
-            const closeIndex = args.indexOf('--close-session');
-            if (closeIndex >= 0) {
-                fake.visibilityCalls.push({
-                    sessionId: null,
-                    closeSession: args[closeIndex + 1] ?? null,
-                    pageCount: 0,
-                });
-                return result('{}');
-            }
-            const sessionIndex = args.indexOf('--session-id');
-            const pageNumbers = (await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8')).trim().split('\n').map(Number);
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    async runDesktopPageOpsWasm(_command: string, request: TDesktopPageOpsRequest) {
+        if (request.kind === 'closeOcrTextVisibilitySession') {
+            fake.visibilityCalls.push({sessionId: null, closeSession: String(request.sessionId), pageCount: 0});
+            return {closed: true};
+        }
+        if (request.kind === 'ocrTextVisibility') {
             fake.visibilityCalls.push({
-                sessionId: sessionIndex >= 0 ? (args[sessionIndex + 1] ?? null) : null,
+                sessionId: request.sessionId === undefined ? null : String(request.sessionId),
                 closeSession: null,
-                pageCount: pageNumbers.length,
+                pageCount: request.pages.length,
             });
             fake.visibilityStarted?.();
             await fake.visibilityRelease;
-            return result(
-                JSON.stringify({
-                    format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 4,
-                    pages: pageNumbers.map((pageNumber) => {
-                        const pageEvbText = fake.evbOcrPages !== null ? fake.evbOcrPages.get(pageNumber) : fake.evbOcrText;
-                        if (pageEvbText === undefined || pageEvbText === null) {
-                            return {
-                                pageNumber,
-                                evbOcrLayer: false,
-                                paintedText: true,
-                                hiddenText: false,
-                                uncertain: null,
-                                unsupported: null,
-                                evbOcrLines: null,
-                                imageCoverage: 0,
-                                bitonalImageCoverage: 0,
-                                rotation: 0,
-                            };
-                        }
+            return {
+                format: 'evb-pdf-ocr-text-visibility',
+                schemaVersion: 4,
+                pages: request.pages.map((pageNumber) => {
+                    const pageEvbText = fake.evbOcrPages !== null ? fake.evbOcrPages.get(pageNumber) : fake.evbOcrText;
+                    if (pageEvbText === undefined || pageEvbText === null) {
                         return {
                             pageNumber,
-                            evbOcrLayer: true,
-                            paintedText: false,
+                            evbOcrLayer: false,
+                            paintedText: true,
                             hiddenText: false,
                             uncertain: null,
                             unsupported: null,
-                            evbOcrLines: [
-                                {
-                                    block: 0,
-                                    text: pageEvbText,
-                                    left: 0,
-                                    right: 100,
-                                    baseline: 100,
-                                    size: 10,
-                                },
-                            ],
+                            evbOcrLines: null,
                             imageCoverage: 0,
                             bitonalImageCoverage: 0,
                             rotation: 0,
                         };
-                    }),
+                    }
+                    return {
+                        pageNumber,
+                        evbOcrLayer: true,
+                        paintedText: false,
+                        hiddenText: false,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: [
+                            {
+                                block: 0,
+                                text: pageEvbText,
+                                left: 0,
+                                right: 100,
+                                baseline: 100,
+                                size: 10,
+                            },
+                        ],
+                        imageCoverage: 0,
+                        bitonalImageCoverage: 0,
+                        rotation: 0,
+                    };
                 }),
-            );
+            };
         }
-        throw new Error(`Unexpected native tool command in search test: ${command} ${args.join(' ')}`);
+        if (request.kind === 'pageSizes') {
+            const header = JSON.stringify({
+                kind: 'header',
+                format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
+                schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
+                pageCount: fake.pageTexts.size,
+            });
+            await writeFile(request.outputPath, `${header}\n`, 'utf8');
+            return {written: true};
+        }
+        throw new Error(`Unexpected PageOps request in search test: ${request.kind}`);
     },
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
@@ -297,29 +287,6 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
             };
         }
         throw new Error(`Unexpected qpdf command in search test: ${command.command}`);
-    },
-}));
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
-    runDesktopPageOpsWasm: async (_wasmPath: string, args: string[]) => {
-        if (args[0] === 'page-sizes') {
-            const outputPath = args[args.indexOf('--output') + 1];
-            if (!outputPath) {
-                throw new Error('Missing --output path in page-sizes test mock');
-            }
-            const header = JSON.stringify({
-                kind: 'header',
-                format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
-                schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
-                pageCount: fake.pageTexts.size,
-            });
-            await writeFile(outputPath, `${header}\n`, 'utf8');
-            return {
-                stdout: '',
-                stderr: '',
-                exitCode: 0,
-            };
-        }
-        throw new Error(`Unexpected pdf-page-ops command in search test: ${args.join(' ')}`);
     },
 }));
 vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
@@ -446,8 +413,12 @@ afterEach(() => {
 
 describe('native search error mapping', () => {
     it.each([
+        ['invalid-request', 'SEARCH_INVALID_PAYLOAD', false],
         ['too-large', 'SEARCH_WORKER_LIMIT', false],
+        ['corrupt-xref', 'SEARCH_WORKER_ERROR', false],
+        ['unsupported-filter', 'SEARCH_WORKER_ERROR', false],
         ['io', 'SEARCH_WORKER_ERROR', true],
+        ['native-failure', 'SEARCH_WORKER_ERROR', true],
     ] as const)('maps %s exclusively by code', (nativeCode, searchCode, retryable) => {
         const error = Object.assign(new Error('translated detail'), {code: nativeCode});
         expect(toSearchIpcError(error).errorEnvelope).toMatchObject({
@@ -568,7 +539,17 @@ describe('search index text budget', () => {
 
     it.each([
         ['a negative page count', {pageCount: -1}],
+        ['a negative written page count', {pagesWritten: -1}],
         ['more pages written than scanned', {pagesWritten: 3}],
+        ['more pages scanned than the document has', {pagesScanned: 3}],
+        [
+            'a page without text beyond the pages scanned',
+            {
+                pagesScanned: 1,
+                missingTextPageSample: [2],
+            },
+        ],
+        ['page 0 among the pages without text', {missingTextPageSample: [0]}],
     ])('refuses a coverage report with %s', async (_label, malformed) => {
         const directory = await mkdtemp(join(tmpdir(), 'evb-search-coverage-'));
         fake.indexCoverage = {
@@ -658,42 +639,45 @@ describe('search service coverage', () => {
     });
 
     // A reloaded page starts with no search state, so its old requests have no reader.
-    it.each(['did-start-navigation', 'render-process-gone'])('stops the searches of a page that goes away (%s)', async (end) => {
-        const sender = Object.assign(new EventEmitter(), {
-            id: 73,
-            send: vi.fn(),
-            isDestroyed: () => false,
-        });
-        const started = Promise.withResolvers<AbortSignal>();
-        const {createSearchService} = await import('@electron/features/search/main/searchService');
-        const service = createSearchService();
-        try {
-            const search = service.run(
-                {sender: sender as never},
-                {
-                    matchCase: false,
-                    wholeWord: false,
-                    useRegex: false,
-                    requestId: requireRequestId('reloaded-page'),
-                    requestIdPrefix: 'search',
-                    query: 'needle',
-                    resolveDocument: (signal) =>
-                        new Promise((_resolve, reject) => {
-                            started.resolve(signal);
-                            signal.addEventListener('abort', () => reject(new Error('Search canceled')), {once: true});
-                        }),
-                },
-            );
-            const signal = await started.promise;
+    it.each(['did-start-navigation', 'render-process-gone', 'destroyed'])(
+        'stops the searches of a page that goes away (%s)',
+        async (end) => {
+            const sender = Object.assign(new EventEmitter(), {
+                id: 73,
+                send: vi.fn(),
+                isDestroyed: () => false,
+            });
+            const started = Promise.withResolvers<AbortSignal>();
+            const {createSearchService} = await import('@electron/features/search/main/searchService');
+            const service = createSearchService();
+            try {
+                const search = service.run(
+                    {sender: sender as never},
+                    {
+                        matchCase: false,
+                        wholeWord: false,
+                        useRegex: false,
+                        requestId: requireRequestId('reloaded-page'),
+                        requestIdPrefix: 'search',
+                        query: 'needle',
+                        resolveDocument: (signal) =>
+                            new Promise((_resolve, reject) => {
+                                started.resolve(signal);
+                                signal.addEventListener('abort', () => reject(new Error('Search canceled')), {once: true});
+                            }),
+                    },
+                );
+                const signal = await started.promise;
 
-            sender.emit(end, {}, 'app://renderer/', false, true);
+                sender.emit(end, {}, 'app://renderer/', false, true);
 
-            expect(signal.aborted).toBe(true);
-            await expect(search).resolves.toMatchObject({canceled: true});
-        } finally {
-            await service.shutdown();
-        }
-    });
+                expect(signal.aborted).toBe(true);
+                await expect(search).resolves.toMatchObject({canceled: true});
+            } finally {
+                await service.shutdown();
+            }
+        },
+    );
 });
 
 describe('PDF.js admission and producer cancellation (native-seam test)', () => {

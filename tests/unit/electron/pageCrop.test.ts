@@ -1,15 +1,17 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type * as TViMockJobBroker from '@electron/resources/jobBroker';
 import {mkdtemp, readFile, rm, writeFile} from 'fs/promises';
 import {tmpdir} from 'os';
 import {join} from 'path';
-import {PDFDocument} from 'pdf-lib';
+import {PDFDocument, PDFName} from 'pdf-lib';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
     broker: null as InstanceType<typeof TViMockJobBroker.JobBroker> | null,
     nativePageOpsPath: null as string | null,
-    runNativeToolCommand: vi.fn(),
+    readFileCount: 0,
+    runDesktopPageOpsWasm: vi.fn(),
 }));
 
 vi.mock('@electron/utils/createLogger', () => ({
@@ -36,8 +38,21 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
         }),
     };
 });
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
+vi.mock('fs/promises', async () => {
+    const actual = (await vi.importActual('fs/promises')) as {
+        [key: string]: unknown;
+        readFile: typeof readFile;
+    };
+    return {
+        ...actual,
+        readFile: (...args: Parameters<typeof actual.readFile>) => {
+            mocks.readFileCount += 1;
+            return actual.readFile(...args);
+        },
+    };
+});
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: (...args: unknown[]) => mocks.runDesktopPageOpsWasm(...args),
 }));
 vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => mocks.nativePageOpsPath}));
 
@@ -46,9 +61,14 @@ const {cropPages, removeCropFromPages} = await import('@electron/features/page-o
 
 const originalEnv = {...process.env};
 
-async function createPdf(path: string) {
+async function createPdf(path: string, options?: {inheritedCropBox?: [number, number, number, number]}) {
     const pdfDoc = await PDFDocument.create();
-    pdfDoc.addPage([200, 100]);
+    const page = pdfDoc.addPage([200, 100]);
+
+    if (options?.inheritedCropBox) {
+        page.node.Parent()?.set(PDFName.of('CropBox'), pdfDoc.context.obj(options.inheritedCropBox));
+    }
+
     await writeFile(path, await pdfDoc.save());
 }
 
@@ -64,6 +84,7 @@ describe('page crop operations', () => {
             nativeProcesses: 1,
             ioWeight: 8,
         });
+        mocks.readFileCount = 0;
         mocks.nativePageOpsPath = null;
         process.env = {...originalEnv};
         tempDir = await mkdtemp(join(tmpdir(), 'page-crop-test-'));
@@ -83,18 +104,14 @@ describe('page crop operations', () => {
     it('appends the native crop in place without parsing the document in JavaScript', async () => {
         await createPdf(pdfPath);
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
-        let capturedArgs: string[] = [];
-        let capturedMutations: unknown = null;
-        mocks.runNativeToolCommand.mockImplementation(async (_binaryPath: string, args: string[]) => {
-            capturedArgs = [...args];
-            const mutationsPath = args[args.indexOf('--mutations-file') + 1]!;
-            capturedMutations = JSON.parse(await readFile(mutationsPath, 'utf8'));
-            await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\nnative crop');
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
+        let capturedRequest: TDesktopPageOpsRequest<'saveMutations'> | undefined;
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binaryPath: string, args: TDesktopPageOpsRequest) => {
+            if (args.kind !== 'saveMutations') {
+                throw new Error(`unexpected request ${args.kind}`);
+            }
+            capturedRequest = args;
+            await writeFile(args.outputPath, '%PDF-1.7\nnative crop');
+            return {report: {}};
         });
         const loadSpy = vi.spyOn(PDFDocument, 'load');
         let javaScriptParseCount = 0;
@@ -112,12 +129,8 @@ describe('page crop operations', () => {
         }
 
         expect(javaScriptParseCount).toBe(0);
-        expect(capturedArgs[0]).toBe('save-mutations');
-        expect(capturedArgs[capturedArgs.indexOf('--input') + 1]).toBe(pdfPath);
-        expect(capturedArgs[capturedArgs.indexOf('--output') + 1]).toBe(pdfPath);
-        expect(capturedArgs).toContain('--append');
-        expect(capturedArgs).toContain('--append-in-place');
-        expect(capturedMutations).toEqual({
+        expect(capturedRequest).toMatchObject({kind: 'saveMutations', inputPath: pdfPath, outputPath: pdfPath, mode: 'in-place'});
+        expect(capturedRequest?.mutations).toEqual({
             pageCrops: [
                 {
                     pageIndex: 0,
@@ -152,10 +165,10 @@ describe('page crop operations', () => {
         await createPdf(pdfPath);
         mocks.nativePageOpsPath = '/native/evb-pdf-page-ops';
         const unproven = markUnprovenNativeTermination(new Error('crop child hung'), 'crop child still alive');
-        mocks.runNativeToolCommand.mockImplementationOnce(
+        mocks.runDesktopPageOpsWasm.mockImplementationOnce(
             async (
                 _binaryPath: string,
-                _args: string[],
+                _args: TDesktopPageOpsRequest,
                 options: {brokerRun?: {onTerminationProof?: (proof: Promise<boolean>) => void}},
             ) => {
                 options.brokerRun?.onTerminationProof?.(Promise.resolve(false));

@@ -1,11 +1,14 @@
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {expect, it} from 'vitest';
 
 const root = join(import.meta.dirname, '..', '..', '..');
 
 function qualify(path: string) {
-    return spawnSync(process.execPath, ['--import', 'tsx', 'scripts/qualifyPdfPageOpsRaster.ts', path], {
+    const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
+    return spawnSync(process.execPath, ['--import', 'tsx', 'scripts/qualifyPdfPageOpsRaster.ts', path, digest], {
         cwd: root,
         encoding: 'utf8',
         timeout: 10_000,

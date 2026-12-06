@@ -1,17 +1,31 @@
 import {createHash} from 'node:crypto';
-
-import {existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {
+    existsSync,
+    linkSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-
 import UTIF from 'utif';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
-
-import {createPdfImageCombineHostWasmRunner, PdfImageCombineHostNativeError, runPdfImageCombineHostConvertImageInWorker, runPdfImageCombineHostInWorker, runPdfImageCombineHostProbeNetpbmInWorker, runPdfImageCombineHostTiffInWorker, tryResolvePdfImageCombineHostWasmPath, type IPdfImageCombineHostWasmRunner} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {
+    createPdfImageCombineHostWasmRunner,
+    PdfImageCombineHostNativeError,
+    runPdfImageCombineHostConvertImageInWorker,
+    runPdfImageCombineHostInWorker,
+    runPdfImageCombineHostProbeNetpbmInWorker,
+    runPdfImageCombineHostTiffInWorker,
+    tryResolvePdfImageCombineHostWasmPath,
+    type IPdfImageCombineHostWasmRunner,
+} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {loadStagedWasmFixture} from '../stagedWasmFixture';
-
 
 function createPgmBytes(width: number, height: number, value: number): Uint8Array {
     const header = Buffer.from(`P5\n${width} ${height}\n255\n`, 'ascii');
@@ -447,5 +461,4 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         expect(p6Stats.dominantColor).toEqual([220, 40, 20]);
         expect(listStagedTempFiles(workDir)).toEqual([]);
     });
-
 });

@@ -11,6 +11,7 @@ import {
     OPEN_BATCH_PROGRESS_SCHEMA,
     PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS,
     PDF_OPTIMIZE_PRESET_SCHEMA,
+    PDF_OPTIMIZE_DRAFT_MAX_DIMENSION,
     PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
     PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
     PDF_OPTIMIZE_PROGRESS_SCHEMA,
@@ -222,6 +223,12 @@ const inspectOptimizationArgs = saveFileStructuredArgs;
 const prepareOptimizedCandidateArgs = optimizeAsCopyArgs;
 const saveOptimizedCandidateArgs = v.strictTuple([documentRefSchema, optimizeCandidateIdSchema, optionalRevisionOptionsSchema]);
 const discardOptimizedCandidateArgs = v.strictTuple([optimizeCandidateIdSchema]);
+const captureOptimizeDraftSampleArgs = v.strictTuple([
+    documentRefSchema,
+    positiveSafeInteger,
+    requestIdSchema,
+    documentRevisionTokenSchema,
+]);
 const renderOptimizedPreviewPairArgs = v.strictTuple([documentRefSchema, optimizeCandidateIdSchema, positiveSafeInteger]);
 
 // Native mutation normalizers canonicalize PDF dates, identities, and cross-field mutation semantics.
@@ -506,6 +513,14 @@ const optimizePreviewPairSchema = v.pipe(
         `preview pair exceeds ${PDF_OPTIMIZE_PREVIEW_MAX_BYTES} bytes`,
     ),
 );
+const draftDimensionSchema = v.pipe(positiveSafeInteger, v.maxValue(PDF_OPTIMIZE_DRAFT_MAX_DIMENSION));
+const optimizeDraftSampleSchema = v.strictObject({
+    pageNumber: positiveSafeInteger,
+    dpi: v.pipe(v.number(), v.finite(), v.gtValue(0)),
+    width: draftDimensionSchema,
+    height: draftDimensionSchema,
+    png: v.pipe(uint8ArraySchema, v.minLength(1), v.maxLength(PDF_OPTIMIZE_PREVIEW_MAX_BYTES)),
+});
 const stagedOutputSchema = v.message(TYPED_STAGED_ARTIFACT_SCHEMA, 'invalid staged native PDF output');
 /** Why a native write refused, when the refusal is the document's state rather than a writer failure. */
 const NATIVE_SAVE_REFUSAL_REASONS = ['original-changed', 'source-unavailable'] as const satisfies ReadonlyArray<
@@ -564,6 +579,7 @@ const documentSaveResult = documentSaveResultSchema;
 const optimizeResult = optimizeResultSchema;
 const optimizeCandidateResult = optimizeCandidateResultSchema;
 const optimizeInspectionResult = optimizeInspectionSchema;
+const optimizeDraftSampleResult = v.nullable(optimizeDraftSampleSchema);
 const optimizePreviewPairResult = v.nullable(optimizePreviewPairSchema);
 const nativeSaveResult = nativeSaveResultSchema;
 const openingGeometryResult = v.nullable(PDF_OPENING_GEOMETRY_SCHEMA);
@@ -590,6 +606,7 @@ export {
     cancelOpenBatchArgs,
     cancellationResult,
     cancelRequestArgs,
+    captureOptimizeDraftSampleArgs,
     keptOriginalArgs,
     cloneStagedNativeMutationArgs,
     commitNativeMutationsArgs,
@@ -618,6 +635,7 @@ export {
     optimizeAsCopyArgs,
     optimizeCandidateResult,
     optimizeInspectionResult,
+    optimizeDraftSampleResult,
     optimizeInteractionArgs,
     optimizePreviewPairResult,
     optimizeProgress,
@@ -662,6 +680,7 @@ export type IPdfOptimizeOptions = v.InferOutput<typeof optimizeOptionsSchema>;
 export type IPdfOptimizeDiagnostics = v.InferOutput<typeof optimizeDiagnosticsSchema>;
 export type IPdfOptimizeCandidateResult = v.InferOutput<typeof optimizeCandidateResultSchema>;
 export type IPdfOptimizeInspection = v.InferOutput<typeof optimizeInspectionSchema>;
+export type IPdfOptimizeDraftSample = v.InferOutput<typeof optimizeDraftSampleSchema>;
 export type IPdfOptimizePreviewPair = v.InferOutput<typeof optimizePreviewPairSchema>;
 export type IPdfNativeNoteTextSaveResult = v.InferOutput<typeof nativeSaveResultSchema>;
 export type IPdfNativeSaveResult = IPdfNativeNoteTextSaveResult;

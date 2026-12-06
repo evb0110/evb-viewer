@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import type * as TBrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
 import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 
@@ -465,13 +466,13 @@ class SyncReadableBlob extends Blob {
 describe('browser qpdf engine worker', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
-        vi.doUnmock('https://viewer.test/wasm/evb-qpdf.mjs');
+        vi.doUnmock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`);
     });
 
     async function startEngine() {
         vi.resetModules();
         const moduleUrl = pathToFileURL(join(process.cwd(), 'public/wasm/evb-qpdf.mjs')).href;
-        vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', () => import(/* @vite-ignore */ moduleUrl));
+        vi.doMock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`, () => import(/* @vite-ignore */ moduleUrl));
         let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
         const posted: unknown[] = [];
         vi.stubGlobal('self', {

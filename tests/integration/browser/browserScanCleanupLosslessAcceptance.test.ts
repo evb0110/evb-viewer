@@ -1,5 +1,6 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, open, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
@@ -8,10 +9,9 @@ import type {Browser} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {scanCleanupLosslessFixture} from '@tests/helpers/scanCleanupLosslessFixture';
+import {SCAN_CLEANUP_LOAD_BUDGET, scanCleanupLosslessFixture} from '@tests/helpers/scanCleanupLosslessFixture';
 import type {IBrowserPageOpsWorkerResultMap} from '@contracts/browserPageOpsWorker';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
-
 const bundles = {
     'entry.js': 'tests/integration/browser/browserScanCleanupLosslessAcceptanceEntry.ts',
     'browserPageOps.worker.ts': 'tests/integration/browser/browserScanCleanupLosslessWorker.ts',
@@ -19,7 +19,7 @@ const bundles = {
     'browserScanCleanup.worker.ts': 'app/platform/browser-api/browserScanCleanup.worker.ts',
     'opfsStore.worker.ts': 'app/platform/browser/opfsStore.worker.ts',
 };
-const wasm = ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-raster-io', 'evb-qpdf'];
+const wasm = ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-raster-io', 'evb-qpdf'] as const;
 let browser: Browser;
 let server: Server;
 let temporaryDirectory: string;
@@ -44,9 +44,11 @@ beforeAll(async () => {
         }),
     );
     for (const name of wasm) {
-        files.set(`/wasm/${name}.wasm`, {path: `public/wasm/${name}.wasm`, contentType: 'application/wasm'});
+        files.set(browserWasmPath(`${name}.wasm`), {path: `public/wasm/${name}.wasm`, contentType: 'application/wasm'});
     }
-    files.set('/wasm/evb-qpdf.mjs', {path: 'public/wasm/evb-qpdf.mjs', contentType: 'text/javascript'});
+    files.set(browserWasmPath('evb-qpdf.mjs'), {path: 'public/wasm/evb-qpdf.mjs', contentType: 'text/javascript'});
+    await writeSparseFixture(join(temporaryDirectory, 'large-source.pdf'), {padding: SCAN_CLEANUP_LOAD_BUDGET});
+    await writeSparseFixture(join(temporaryDirectory, 'oversized-stream.pdf'), {pageStream: 2 ** 31 + 1});
     server = createServer((request, response) => {
         const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
         if (pathname === '/') {
@@ -124,6 +126,20 @@ async function scenario(name: string) {
         const page = await context.newPage();
         await page.goto(origin);
         await page.waitForFunction(() => typeof Reflect.get(globalThis, '__runScanCleanupLossless') === 'function');
+        if (['split-large', 'overlay', 'noop', 'too-large'].includes(name)) {
+            // The supervised Chromium runs on this host. Give Chromium the local path without uploading the sparse holes.
+            const client = await context.newCDPSession(page);
+            try {
+                const {root} = await client.send('DOM.getDocument');
+                const {nodeId} = await client.send('DOM.querySelector', {nodeId: root.nodeId, selector: '#fixture'});
+                await client.send('DOM.setFileInputFiles', {
+                    files: [resolve(temporaryDirectory, name === 'too-large' ? 'oversized-stream.pdf' : 'large-source.pdf')],
+                    nodeId,
+                });
+            } finally {
+                await client.detach();
+            }
+        }
         const {result, evidence} = await page.evaluate(async (input) => {
             const result = await (Reflect.get(globalThis, '__runScanCleanupLossless') as (name: string) => Promise<IScenarioResult>)(input);
             return {result, evidence: Reflect.get(globalThis, '__scanCleanupEvidence') as IEvidence};
@@ -136,6 +152,18 @@ async function scenario(name: string) {
         return {result, evidence};
     } finally {
         await context.close();
+    }
+}
+
+async function writeSparseFixture(file: string, options: Parameters<typeof scanCleanupLosslessFixture>[0]) {
+    const {segments} = scanCleanupLosslessFixture(options);
+    const handle = await open(file, 'w');
+    try {
+        for (const {at, bytes} of segments) {
+            await handle.write(bytes, 0, bytes.length, at);
+        }
+    } finally {
+        await handle.close();
     }
 }
 
@@ -178,37 +206,34 @@ function provenance(pdf: PDFDocument) {
 }
 
 describe('P3-07c Lossless Scan Cleanup in Chromium', () => {
-    it.each([{name: 'split-small', keepsFiles: true}])(
-        'rewrites and stamps a small Lossless PDF (store: $name)',
-        async ({name, keepsFiles}) => {
-            const {result, evidence} = await scenario(name);
-            expect(result.error).toBeUndefined();
-            expect(evidence.keepsFiles).toBe(keepsFiles);
-            expect(evidence.writerResults).toEqual([
-                expect.objectContaining({status: 'written', appendedTo: 0, pageCount: 1, length: result.size}),
-            ]);
-            expect(result.scratchDuring).toBe(1);
-            expect(result.scratchBytes).toBe(keepsFiles ? result.size : null);
-            const bytes = Buffer.from(result.tail);
-            const file = join(temporaryDirectory, `${name}.pdf`);
-            await writeFile(file, bytes);
-            await checkQpdf(file);
-            const pdf = await PDFDocument.load(bytes);
-            expect(pdf.getPages().map((page) => page.getSize())).toEqual([{width: 240, height: 160}]);
-            expect(provenance(pdf)).toMatchObject({
-                sourceSha256: createHash('sha256').update(fixtureBytes()).digest('hex'),
-                effectiveOptions: {perSourcePage: [{sourcePage: 1, options: {qualityPath: 'lossless', preserveOriginalQuality: true}}]},
-                buildIds: {
-                    assemblerBackend: 'browser-wasm-pdf-page-ops',
-                    transportMode: 'source-preserved',
-                    nativeBinarySha256s: {
-                        pdfPageOps: await shaOfWasm('evb-pdf-page-ops'),
-                        scanCleanup: await shaOfWasm('evb-scan-cleanup'),
-                    },
-                },
-            });
-        },
-    );
+    it.each([
+        {name: 'split-small', keepsFiles: true},
+        {name: 'memory', keepsFiles: false},
+    ])('rewrites and stamps a small Lossless PDF (store: $name)', async ({name, keepsFiles}) => {
+        const {result, evidence} = await scenario(name);
+        expect(result.error).toBeUndefined();
+        expect(evidence.keepsFiles).toBe(keepsFiles);
+        expect(evidence.writerResults).toEqual([
+            expect.objectContaining({status: 'written', appendedTo: 0, pageCount: 1, length: result.size}),
+        ]);
+        expect(result.scratchDuring).toBe(1);
+        expect(result.scratchBytes).toBe(keepsFiles ? result.size : null);
+        const bytes = Buffer.from(result.tail);
+        const file = join(temporaryDirectory, `${name}.pdf`);
+        await writeFile(file, bytes);
+        await checkQpdf(file);
+        const pdf = await PDFDocument.load(bytes);
+        expect(pdf.getPages().map((page) => page.getSize())).toEqual([{width: 240, height: 160}]);
+        expect(provenance(pdf)).toMatchObject({
+            sourceSha256: createHash('sha256').update(fixtureBytes()).digest('hex'),
+            effectiveOptions: {perSourcePage: [{sourcePage: 1, options: {qualityPath: 'lossless', preserveOriginalQuality: true}}]},
+            buildIds: {
+                assemblerBackend: 'browser-wasm-pdf-page-ops',
+                transportMode: 'source-preserved',
+                nativeBinarySha256s: {pdfPageOps: await shaOfWasm('evb-pdf-page-ops'), scanCleanup: await shaOfWasm('evb-scan-cleanup')},
+            },
+        });
+    });
 
     it('terminates a canceled split worker while it owns an exclusive handle and removes scratch', async () => {
         const {result, evidence} = await scenario('cancel');

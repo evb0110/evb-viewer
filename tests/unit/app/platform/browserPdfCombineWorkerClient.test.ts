@@ -13,6 +13,7 @@ vi.mock('@app/utils/failureReporter', () => ({captureRendererFailure: failureRep
 
 class FakeWorker {
     public static lastInstance: FakeWorker | null = null;
+    public static instances: FakeWorker[] = [];
     public static responder:
         | ((
               worker: FakeWorker,
@@ -33,6 +34,7 @@ class FakeWorker {
 
     public constructor(_scriptUrl: string | URL, _options?: WorkerOptions) {
         FakeWorker.lastInstance = this;
+        FakeWorker.instances.push(this);
     }
 
     public addEventListener(type: string, handler: EventListenerOrEventListenerObject | null) {
@@ -111,11 +113,127 @@ describe('browserPdfCombineWorkerClient', () => {
         vi.unstubAllGlobals();
         vi.useRealTimers();
         FakeWorker.lastInstance = null;
+        FakeWorker.instances = [];
         FakeWorker.responder = null;
         failureReporter.capture.mockClear();
         vi.stubGlobal('window', {});
         vi.stubGlobal('navigator', {hardwareConcurrency: 4});
         vi.stubGlobal('Worker', FakeWorker);
+    });
+
+    it('waits for weighted admission before copying input and parks one charge per completed combine', async () => {
+        vi.stubGlobal('navigator', {hardwareConcurrency: 2, deviceMemory: 4});
+        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        const releaseOcr = await admission.acquire({category: 'ocr', priority: 'batch'});
+        const mib = 1024 ** 2;
+        const input = Uint8Array.of(0, 1, 2, 0).subarray(1, 3);
+        const copy = vi.spyOn(input, 'slice');
+        FakeWorker.responder = () => {};
+        const payload = {inputs: [{fileName: 'sample.pdf', data: input}]};
+        const first = runBrowserPdfCombineWorkerRequest('combinePdfs', payload);
+        expect(admission.snapshot()).toMatchObject({active: 1, queuedBatch: 1, activeResidentBytes: 0});
+        expect(FakeWorker.instances).toHaveLength(0);
+        expect(copy).not.toHaveBeenCalled();
+
+        releaseOcr();
+        await vi.waitFor(() => expect(FakeWorker.lastInstance?.postMessageCalls).toHaveLength(1));
+        const worker = FakeWorker.lastInstance!;
+        const data = new TextEncoder().encode('%PDF-combined');
+        const reply = (index: number, peakMiB: number) => {
+            const request = worker.postMessageCalls[index]?.message as {id: number; type: string};
+            worker.dispatchMessage({
+                id: request.id,
+                type: request.type,
+                ok: true,
+                data,
+                memory: {scope: 'image-combine', generation: 1, peakLinearBytes: peakMiB * mib, retainedLinearBytes: 0},
+            });
+        };
+        expect(admission.snapshot()).toMatchObject({active: 1, activeByCategory: {'pdf-image-combine': 1}, activeResidentBytes: 256 * mib});
+        reply(0, 160);
+        await expect(first).resolves.toEqual({data});
+        expect(admission.snapshot()).toMatchObject({active: 0, parkedLanes: 1, parkedResidentBytes: 160 * mib});
+
+        const second = runBrowserPdfCombineWorkerRequest('combinePdfs', payload);
+        expect(worker.postMessageCalls).toHaveLength(2);
+        expect(FakeWorker.instances).toHaveLength(1);
+        expect(admission.snapshot()).toMatchObject({active: 1, parkedLanes: 0, activeResidentBytes: 256 * mib});
+        reply(1, 96);
+        await expect(second).resolves.toEqual({data});
+        expect(admission.snapshot()).toMatchObject({active: 0, parkedLanes: 1, parkedResidentBytes: 160 * mib});
+    });
+
+    it('starts a fresh batch lane when the previous peak alone exceeds its ceiling', async () => {
+        vi.stubGlobal('navigator', {hardwareConcurrency: 2, deviceMemory: 4});
+        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        const mib = 1024 ** 2;
+        const payload = {inputs: [{fileName: 'oversized.pdf', data: Uint8Array.of(1)}]};
+        const data = new TextEncoder().encode('%PDF-combined');
+        FakeWorker.responder = (worker, {id, type}) =>
+            queueMicrotask(() =>
+                worker.dispatchMessage({
+                    id,
+                    type,
+                    ok: true,
+                    data,
+                    memory: {
+                        scope: 'image-combine',
+                        generation: 1,
+                        peakLinearBytes: (FakeWorker.instances.length === 1 ? 300 : 96) * mib,
+                        retainedLinearBytes: 0,
+                    },
+                }),
+            );
+        await expect(runBrowserPdfCombineWorkerRequest('combinePdfs', payload)).resolves.toEqual({data});
+        expect(admission.snapshot()).toMatchObject({active: 0, parkedResidentBytes: 300 * mib});
+        const terminate = vi.spyOn(FakeWorker.lastInstance!, 'terminate');
+        const controller = new AbortController();
+        const next = runBrowserPdfCombineWorkerRequest('combinePdfs', payload, controller.signal);
+        void next.catch(() => undefined);
+        try {
+            expect(terminate).toHaveBeenCalledOnce();
+            await expect(next).resolves.toEqual({data});
+            expect(FakeWorker.instances).toHaveLength(2);
+            expect(admission.snapshot()).toMatchObject({active: 0, queuedBatch: 0, parkedResidentBytes: 96 * mib});
+        } finally {
+            controller.abort();
+        }
+    });
+
+    it('expires a queued combine at its caller deadline before spawning or transferring', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('navigator', {hardwareConcurrency: 2, deviceMemory: 4});
+            const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
+            const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+            const releaseOcr = await admission.acquire({category: 'ocr', priority: 'batch'});
+            try {
+                const input = Uint8Array.of(0, 1, 0).subarray(1, 2);
+                const copy = vi.spyOn(input, 'slice');
+                const run = runBrowserPdfCombineWorkerRequest(
+                    'combinePdfs',
+                    {
+                        inputs: [{fileName: 'sample.pdf', data: input}],
+                    },
+                    undefined,
+                    {timeoutMs: 100},
+                );
+                const settled = vi.fn();
+                void run.then(() => settled('resolved'), settled);
+                expect(admission.snapshot().queuedBatch).toBe(1);
+                await vi.advanceTimersByTimeAsync(100);
+                expect(settled).toHaveBeenCalledWith(expect.objectContaining({message: expect.stringContaining('after 100ms')}));
+                expect(admission.snapshot()).toMatchObject({active: 1, queuedBatch: 0, activeResidentBytes: 0});
+                expect(FakeWorker.instances).toHaveLength(0);
+                expect(copy).not.toHaveBeenCalled();
+            } finally {
+                releaseOcr();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('posts cloned PDF buffers to the worker and returns the combined result', async () => {

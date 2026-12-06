@@ -67,6 +67,7 @@ describe('finishBrowserPdfCandidate', () => {
 
         await expect(finishBrowserPdfCandidate(source, {fileName: 'kept.pdf'})).resolves.toBe(candidate);
 
+        expect(qpdfMock.runBrowserQpdfCommand.mock.calls[0]?.[2]).toMatchObject({priority: 'batch'});
         const rewriteInput = qpdfMock.runBrowserQpdfCommand.mock.calls[0]?.[1] as Uint8Array;
         expect(rewriteInput).not.toBe(source);
         expect(rewriteInput.buffer).not.toBe(source.buffer);

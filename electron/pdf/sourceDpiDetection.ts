@@ -1,3 +1,4 @@
+import {isWasmIntegrityError, WasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {webcrypto} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
@@ -60,10 +61,11 @@ async function assertPageOpsIdentityUnchanged(wasmPath: string, identity: string
 async function verifyIdentifiedRasterCapabilities(wasmPath: string, identity: string, qualifiedDigest: string | null): Promise<boolean> {
     if (qualifiedDigest !== null) {
         const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', await readFile(wasmPath))).toString('hex');
-        if (digest === qualifiedDigest) {
-            await assertPageOpsIdentityUnchanged(wasmPath, identity);
-            return true;
+        if (digest !== qualifiedDigest) {
+            throw new WasmIntegrityError('page-ops', 'SHA-256 mismatch');
         }
+        await assertPageOpsIdentityUnchanged(wasmPath, identity);
+        return true;
     }
     const capable = await probeDesktopPageOpsRasterCapabilities(wasmPath, identity);
     await assertPageOpsIdentityUnchanged(wasmPath, identity);
@@ -106,7 +108,10 @@ export async function verifyPdfPageOpsRasterCapabilities(wasmPath?: string | nul
     }
     try {
         return await pending;
-    } catch {
+    } catch (error) {
+        if (isWasmIntegrityError(error)) {
+            throw error;
+        }
         return false;
     }
 }

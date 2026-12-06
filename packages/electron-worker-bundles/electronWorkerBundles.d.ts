@@ -2,6 +2,8 @@ export type TWorkerBundleId =
     | 'pdf-search'
     | 'pdf-text'
     | 'pdf-page-ops'
+    | 'pdf-image-combine-staged-host'
+    | 'pdf-image-combine-prepare'
     | 'djvu-engine'
     | 'ocr-engine-host'
     | 'ocr-engine'

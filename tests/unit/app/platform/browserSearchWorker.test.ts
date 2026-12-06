@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import searchConformanceCorpus from '@contracts/searchConformanceCorpus.json';
@@ -13,7 +14,7 @@ async function loadWorker() {
         'fetch',
         vi.fn(async (input: string | URL | Request) => {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-            if (!url.includes('/wasm/evb-pdf-search.wasm')) {
+            if (!url.endsWith(browserWasmPath('evb-pdf-search.wasm'))) {
                 return new Response('Not found', {status: 404});
             }
             return new Response(wasmBytes.slice(), {
@@ -107,27 +108,87 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
             },
         });
 
-        expect(response).toEqual({
-            id: 7,
-            type: 'matchPageText',
+        expect(response).toMatchObject({id: 7, type: 'matchPageText', ok: true});
+        expect(response.data).toEqual({
+            matches: [
+                {
+                    pageMatchIndex: 0,
+                    startOffset: 0,
+                    endOffset: 1,
+                },
+                {
+                    pageMatchIndex: 1,
+                    startOffset: 2,
+                    endOffset: 3,
+                },
+            ],
+            truncated: true,
+            matchCount: 3,
+            matchingMs: expect.any(Number),
+        });
+    });
+
+    it('samples cold binding and warm reuse on the terminal reply', async () => {
+        const {dispatch, postMessage} = await loadWorker();
+        const payload = {
+            pages: [
+                {pageNumber: 1, text: 'hit'},
+                {pageNumber: 2, text: 'hit'},
+            ],
+            query: 'hit',
+            options: {matchCase: true, wholeWord: false, useRegex: false},
+            maxMatches: 3,
+        };
+        const cold = await dispatch({id: 60, type: 'matchPageBatch', payload});
+        expect(cold).toMatchObject({
+            id: 60,
             ok: true,
-            data: {
-                matches: [
-                    {
-                        pageMatchIndex: 0,
-                        startOffset: 0,
-                        endOffset: 1,
-                    },
-                    {
-                        pageMatchIndex: 1,
-                        startOffset: 2,
-                        endOffset: 3,
-                    },
-                ],
-                truncated: true,
-                matchCount: 3,
-                matchingMs: expect.any(Number),
+            scope: 'search',
+            generation: 1,
+            peakLinearBytes: expect.any(Number),
+            retainedLinearBytes: expect.any(Number),
+            telemetry: {
+                phases: {
+                    queueMs: null,
+                    downloadMs: expect.any(Number),
+                    compileReadyMs: expect.any(Number),
+                    instantiateMs: expect.any(Number),
+                    executeMs: expect.any(Number),
+                    releaseMs: null,
+                },
+                io: {
+                    hostReadCalls: 0,
+                    hostReadBytes: 0,
+                    hostWriteCalls: 0,
+                    hostWriteBytes: 0,
+                    physicalReadCalls: 0,
+                    physicalReadBytes: 0,
+                    physicalWriteCalls: 0,
+                    physicalWriteBytes: 0,
+                    readAheadBytes: 0,
+                    overlapReadBytes: 0,
+                },
+                trapped: false,
+                trap: null,
             },
+        });
+        expect(cold.peakLinearBytes).toBeGreaterThan(0);
+        expect(cold.peakLinearBytes).toBe(cold.retainedLinearBytes);
+        expect(cold.data.pages.map(({pageNumber}: {pageNumber: number}) => pageNumber)).toEqual([1, 2]);
+        expect(cold.data).not.toHaveProperty('telemetry');
+        expect(cold.data).not.toHaveProperty('scope');
+        for (const [message] of postMessage.mock.calls.slice(0, -1)) {
+            expect(message).not.toHaveProperty('telemetry');
+            expect(message).not.toHaveProperty('generation');
+        }
+
+        const warm = await dispatch({id: 61, type: 'matchPageBatch', payload});
+        expect(warm).toMatchObject({
+            scope: 'search',
+            generation: 1,
+            peakLinearBytes: cold.retainedLinearBytes,
+            retainedLinearBytes: cold.retainedLinearBytes,
+            telemetry: {phases: {downloadMs: null, compileReadyMs: 0, instantiateMs: null}},
         });
     });
 
@@ -147,20 +208,25 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
                 maxMatches: 500,
             },
         });
-        expect(response).toEqual({
+        expect(response).toMatchObject({
             id: 8,
             type: 'matchPageText',
             ok: true,
-            data: {
-                matches: fixture.expectedMatches.map(({startOffset, endOffset}, pageMatchIndex) => ({
-                    pageMatchIndex,
-                    startOffset,
-                    endOffset,
-                })),
-                truncated: false,
-                matchCount: fixture.expectedMatches.length,
-                matchingMs: expect.any(Number),
-            },
+            scope: 'search',
+            generation: expect.any(Number),
+            peakLinearBytes: expect.any(Number),
+            retainedLinearBytes: expect.any(Number),
+            telemetry: {phases: {executeMs: expect.any(Number)}, trapped: false, trap: null},
+        });
+        expect(response.data).toEqual({
+            matches: fixture.expectedMatches.map(({startOffset, endOffset}, pageMatchIndex) => ({
+                pageMatchIndex,
+                startOffset,
+                endOffset,
+            })),
+            truncated: false,
+            matchCount: fixture.expectedMatches.length,
+            matchingMs: expect.any(Number),
         });
     });
 
@@ -240,12 +306,8 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
                 resultOffset: 0,
             },
         });
-        expect(stale).toEqual({
-            id: 22,
-            type: 'search',
-            ok: true,
-            data: {stale: true},
-        });
+        expect(stale).toMatchObject({id: 22, type: 'search', ok: true});
+        expect(stale.data).toEqual({stale: true});
     });
 
     it('returns a typed protocol code for an unsafe regex before matching', async () => {
@@ -271,6 +333,20 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
             ok: false,
             error: 'Invalid search regex: pattern is too complex for document search',
             errorCode: 'SEARCH_REGEX_LIMIT',
+            scope: 'search',
+            generation: 0,
+            peakLinearBytes: 0,
+            retainedLinearBytes: 0,
+            telemetry: expect.objectContaining({
+                phases: {
+                    queueMs: null,
+                    downloadMs: null,
+                    compileReadyMs: null,
+                    instantiateMs: null,
+                    executeMs: expect.any(Number),
+                    releaseMs: null,
+                },
+            }),
         });
     });
 

@@ -80,13 +80,7 @@ export async function insertPagesFromSourcePaths(
 
     try {
         await runPageStructureCommand(
-            'insert-pages',
-            sourcePath,
-            targetPath,
-            {
-                sources: [sourcePdfPath],
-                afterPage,
-            },
+            {kind: 'insertPages', inputPath: sourcePath, outputPath: targetPath, sourcePaths: [sourcePdfPath], afterPage},
             options,
         );
     } finally {

@@ -1,11 +1,9 @@
 import {te} from '@electron/te';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {stat, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {stat} from 'node:fs/promises';
 import type {IPageOpsMetadataSnapshot, IPageIdentityDelta} from '@contracts/electronApiPageOps';
 import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
-import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
+import {splitPdfNativeMutationSetIntoBoundedChunks, type TPdfNativeMutationChunk} from '@pdf-core/nativePdfMutationPolicy';
+import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
 import {normalizePageLabelRanges} from '@pdf-core/pdfPageLabels';
 import {isEqual} from 'es-toolkit/predicate';
 import {createPageIdentityDeltaPageMapper} from '@contracts/electronApiPageOps';
@@ -15,11 +13,20 @@ import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import {readNativePdfCatalogPart} from '@electron/features/page-ops/main/readNativePdfCatalog';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {decodeMetadataSnapshot} from '@contracts/pageOpsPlatformFeature';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 
 const PAGE_METADATA_REMAP_TIMEOUT_MS = 2 * 60 * 1000;
+
+/** The page labels and outline a metadata chunk carries; these chunks hold nothing else. */
+function toMetadataToolPayload({bookmarks, pageLabels, continuation}: TPdfNativeMutationChunk): TDesktopPageOpsMutations {
+    return {
+        ...(bookmarks === undefined ? {} : {bookmarks}),
+        ...(pageLabels === undefined ? {} : {pageLabels}),
+        ...(continuation === undefined ? {} : {continuation}),
+    };
+}
 
 function remapBookmarkItems(
     items: readonly IPdfBookmarkEntry[],
@@ -105,44 +112,39 @@ export async function resolvePageMetadataSourceTargets(
     if (!needsResolution(metadata.bookmarks ?? [])) {
         return metadata;
     }
-    return usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (tempDir) => {
-        const mutationsPath = join(tempDir, 'targets.json');
-        const bookmarks: IPdfBookmarkEntry[] = [];
-        for (const chunk of splitPdfNativeMutationSetIntoBoundedChunks({
-            bookmarks: {
-                totalPages: await getPdfPageCount(sourcePath, options),
-                untitledLabel: metadata.untitledBookmarkLabel,
-                items: metadata.bookmarks?.slice() ?? [],
+    const bookmarks: IPdfBookmarkEntry[] = [];
+    for (const chunk of splitPdfNativeMutationSetIntoBoundedChunks({
+        bookmarks: {
+            totalPages: await getPdfPageCount(sourcePath, options),
+            untitledLabel: metadata.untitledBookmarkLabel,
+            items: metadata.bookmarks?.slice() ?? [],
+        },
+    })) {
+        const snapshot = await runDesktopPageOpsWasm(
+            binaryPath,
+            {kind: 'readCatalogWithMutations', inputPath: sourcePath, mutations: toMetadataToolPayload(chunk)},
+            {
+                ...options,
+                timeoutMs: PAGE_METADATA_REMAP_TIMEOUT_MS,
+                maxResponseBytes: 64 * 1024 * 1024,
+                commandLabel: 'evb-pdf-page-ops(source-bookmark-targets)',
             },
-        })) {
-            await writeFile(mutationsPath, JSON.stringify(chunk), 'utf8');
-            const result = await runNativeToolCommand(
-                binaryPath,
-                ['read-document-catalog', '--input', sourcePath, '--mutations-file', mutationsPath],
-                {
-                    ...options,
-                    timeoutMs: PAGE_METADATA_REMAP_TIMEOUT_MS,
-                    maxStdoutBytes: 64 * 1024 * 1024,
-                    rejectOnStdoutTruncation: true,
-                    commandLabel: 'evb-pdf-page-ops(source-bookmark-targets)',
-                },
-            );
-            const resolved = decodeMetadataSnapshot({
-                ...JSON.parse(result.stdout),
-                untitledBookmarkLabel: metadata.untitledBookmarkLabel,
-            });
-            if (!resolved.bookmarks) {
-                throw new Error('Native bookmark target resolution returned no bookmarks');
-            }
-            const level = (chunk.continuation?.bookmarkPath ?? []).reduce<readonly IPdfBookmarkEntry[]>(
-                (items, index) => items[index]!.items,
-                bookmarks,
-            );
-            // Decoding owns these arrays; the contract exposes readonly views.
-            (level as IPdfBookmarkEntry[]).push(...resolved.bookmarks);
+        );
+        const resolved = decodeMetadataSnapshot({
+            ...snapshot,
+            untitledBookmarkLabel: metadata.untitledBookmarkLabel,
+        });
+        if (!resolved.bookmarks) {
+            throw new Error('Native bookmark target resolution returned no bookmarks');
         }
-        return Object.assign({}, metadata, {bookmarks});
-    });
+        const level = (chunk.continuation?.bookmarkPath ?? []).reduce<readonly IPdfBookmarkEntry[]>(
+            (items, index) => items[index]!.items,
+            bookmarks,
+        );
+        // Decoding owns these arrays; the contract exposes readonly views.
+        (level as IPdfBookmarkEntry[]).push(...resolved.bookmarks);
+    }
+    return Object.assign({}, metadata, {bookmarks});
 }
 
 /** Whether `ranges` label the pages as the source's own label tree does. An unreadable tree differs. */
@@ -382,38 +384,28 @@ export async function applyPageMetadataRemap(input: {
     if (!binaryPath) {
         throw new Error('Cannot safely remap PDF page metadata because the native page tool is unavailable');
     }
-    await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (tempDir) => {
-        const mutationsPath = join(tempDir, 'mutations.json');
-        const workingCopyStat = await stat(input.workingCopyPath, {bigint: true});
-        if (!workingCopyStat.isFile() || workingCopyStat.nlink !== 1n) {
-            throw new Error('Page metadata remap requires an exclusively owned working-copy inode');
-        }
-        const mutationChunks = splitPdfNativeMutationSetIntoBoundedChunks(mutations);
-        for (const [chunkIndex, mutationChunk] of mutationChunks.entries()) {
-            const chunkMutationsPath = chunkIndex === 0 ? mutationsPath : join(tempDir, `mutations-${chunkIndex}.json`);
-            await writeFile(chunkMutationsPath, JSON.stringify(mutationChunk), 'utf8');
-            await runNativeToolCommand(
-                binaryPath,
-                [
-                    'save-mutations',
-                    '--input',
-                    input.workingCopyPath,
-                    '--output',
-                    input.workingCopyPath,
-                    '--mutations-file',
-                    chunkMutationsPath,
-                    '--modified-at',
-                    createNativeModifiedAt(),
-                    '--append',
-                    '--append-in-place',
-                ],
-                {
-                    timeoutMs: PAGE_METADATA_REMAP_TIMEOUT_MS,
-                    commandLabel: 'evb-pdf-page-ops(page-metadata-remap)',
-                    signal: input.signal,
-                    cancelGroup: input.cancelGroup,
-                },
-            );
-        }
-    });
+    const workingCopyStat = await stat(input.workingCopyPath, {bigint: true});
+    if (!workingCopyStat.isFile() || workingCopyStat.nlink !== 1n) {
+        throw new Error('Page metadata remap requires an exclusively owned working-copy inode');
+    }
+    // Chunks append in order; each takes its own modification time as it is written.
+    for (const mutationChunk of splitPdfNativeMutationSetIntoBoundedChunks(mutations)) {
+        await runDesktopPageOpsWasm(
+            binaryPath,
+            {
+                kind: 'saveMutations',
+                inputPath: input.workingCopyPath,
+                outputPath: input.workingCopyPath,
+                mutations: toMetadataToolPayload(mutationChunk),
+                modifiedAt: createNativeModifiedAt(),
+                mode: 'in-place',
+            },
+            {
+                timeoutMs: PAGE_METADATA_REMAP_TIMEOUT_MS,
+                commandLabel: 'evb-pdf-page-ops(page-metadata-remap)',
+                signal: input.signal,
+                cancelGroup: input.cancelGroup,
+            },
+        );
+    }
 }

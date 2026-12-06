@@ -8,6 +8,9 @@ import {LOCALE_MESSAGES} from '@i18n-app';
 import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
 import type {IPdfOptimizeInspection, IPdfOptimizeResult} from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {createStaleRevisionError} from '@contracts/documentMutationErrors';
+import type {TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
 import {
     formatPdfOptimizeReduction,
     useDocumentWorkspaceOptimizeDialog,
@@ -39,6 +42,16 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
 vi.mock('@app/utils/platformDocuments', () => ({
     getDocumentMenuCapability: () => ({onPdfOptimizeProgress: () => () => undefined}),
 }));
+
+const encoder = vi.fn<(options: TPdfOptimizeDraftOptions) => Promise<Uint8Array | null>>();
+vi.mock('@app/modules/workspace-shell/composables/pdfOptimizeDraftEncoder', () => ({
+    createPdfOptimizeDraftEncoder: () => encoder,
+}));
+
+const SAMPLE = {pageNumber: 1, width: 200, height: 300, dpi: 96, png: new Uint8Array([1])};
+function quality(jpegQuality: number): TPdfOptimizeDraftOptions {
+    return {jpegQuality, imageScale: 1, maxDpi: null, colorMode: 'original'};
+}
 
 const INSPECTION: IPdfOptimizeInspection = {
     pageCount: 3,
@@ -111,10 +124,21 @@ type TOptimizeSaveService = Parameters<typeof useDocumentWorkspaceOptimizeDialog
 
 function createSaveService() {
     const current = ref(true);
+    const source = ref({
+        sessionKey: 'session-1',
+        sessionPath: requireDocumentRef('browser://documents/work.pdf'),
+        revisionToken: requireDocumentRevisionToken('rev-1'),
+    });
+    const editGeneration = ref(0);
     return {
         current,
+        source,
+        editGeneration,
         service: {
             canSave: computed(() => false),
+            optimizeDraftSource: computed(() => source.value),
+            optimizeCandidateEditGeneration: editGeneration,
+            capturePdfOptimizeDraftSample: vi.fn<TOptimizeSaveService['capturePdfOptimizeDraftSample']>(async () => SAMPLE),
             isOptimizedPdfCandidateCurrent: vi.fn<TOptimizeSaveService['isOptimizedPdfCandidateCurrent']>(() => current.value),
             inspectPdfForOptimization: vi.fn<TOptimizeSaveService['inspectPdfForOptimization']>(async () => INSPECTION),
             prepareOptimizedPdfCandidate: vi.fn<TOptimizeSaveService['prepareOptimizedPdfCandidate']>(async () => ({
@@ -130,13 +154,13 @@ function createSaveService() {
 
 const activeUnmounts = new Set<() => void>();
 
-function mountDialogState(service: ReturnType<typeof createSaveService>['service']) {
+function mountDialogState(service: ReturnType<typeof createSaveService>['service'], readEditState = () => '') {
     let state!: ReturnType<typeof useDocumentWorkspaceOptimizeDialog>;
     const host = document.createElement('div');
     const app = createApp(
         defineComponent({
             setup() {
-                state = useDocumentWorkspaceOptimizeDialog(service);
+                state = useDocumentWorkspaceOptimizeDialog(service, readEditState);
                 return () => null;
             },
         }),
@@ -159,6 +183,7 @@ async function flush() {
 
 beforeEach(() => {
     toastAdd.mockReset();
+    encoder.mockReset().mockImplementation(async ({jpegQuality}) => new Uint8Array([jpegQuality]));
 });
 
 afterEach(() => {
@@ -292,5 +317,96 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         expect(state.optimizeDialogOpen.value).toBe(true);
         pending.resolve({outcome: 'cancelled'});
         await flush();
+    });
+});
+
+describe('live Optimize draft', () => {
+    it.each(['reply', 'error'])('drops an obsolete encode %s and encodes only the latest queued quality', async (completion) => {
+        const {service} = createSaveService();
+        const {state} = mountDialogState(service);
+        const sample = createDeferred<typeof SAMPLE>();
+        const first = createDeferred<Uint8Array>();
+        service.capturePdfOptimizeDraftSample.mockReturnValueOnce(sample.promise);
+        encoder.mockReturnValueOnce(first.promise);
+        state.openOptimizePdfForInteractionDialog();
+        await flush();
+
+        state.handleOptimizeDraftOptions(quality(80));
+        sample.resolve(SAMPLE);
+        await flush();
+        expect(encoder).toHaveBeenCalledExactlyOnceWith(quality(80));
+        state.handleOptimizeDraftOptions(quality(45));
+        state.handleOptimizeDraftOptions(quality(65));
+        state.handleSaveOptimizedCopy();
+        expect(state.optimizeDraft.value?.frame).toBeNull();
+        expect(service.saveOptimizedPdfCandidate).not.toHaveBeenCalled();
+        expect(service.capturePdfOptimizeDraftSample).toHaveBeenCalledOnce();
+
+        if (completion === 'reply') {
+            first.resolve(new Uint8Array([80]));
+        } else {
+            first.reject(new Error('obsolete'));
+        }
+        await flush();
+        expect(encoder.mock.calls).toEqual([[quality(80)], [quality(65)]]);
+        expect(state.optimizeDraft.value).toMatchObject({status: 'ready', frame: {jpeg: new Uint8Array([65])}});
+        state.handleOptimizeDraftOptions(quality(55));
+        expect(state.optimizeDraft.value?.frame).toBeNull();
+        await flush();
+        expect(state.optimizeDraft.value?.frame?.jpeg).toEqual(new Uint8Array([55]));
+    });
+
+    it.each(['revision', 'edit', 'close and reopen', 'Ready'])('invalidates an in-flight draft on %s', async (event) => {
+        const {service, source, editGeneration} = createSaveService();
+        const {state} = mountDialogState(service);
+        const first = createDeferred<Uint8Array>();
+        encoder.mockReturnValueOnce(first.promise);
+        state.openOptimizePdfForInteractionDialog();
+        await flush();
+        state.handleOptimizeDraftOptions(quality(80));
+        await flush();
+        const [, , signal] = service.capturePdfOptimizeDraftSample.mock.calls[0]!;
+
+        if (event === 'revision') {
+            source.value = {...source.value, revisionToken: requireDocumentRevisionToken('rev-2')};
+        } else if (event === 'edit') {
+            editGeneration.value += 1;
+        } else if (event === 'close and reopen') {
+            state.handleOptimizeDialogOpenChange(false);
+            state.openOptimizePdfForInteractionDialog();
+            await flush();
+            state.handleOptimizeDraftOptions(quality(45));
+            await flush();
+        } else {
+            const session = readySession('staged-copy');
+            service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session});
+            await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+            state.handleSaveOptimizedCopy();
+            expect(service.saveOptimizedPdfCandidate).toHaveBeenCalledExactlyOnceWith(session);
+        }
+
+        expect(signal.aborted).toBe(true);
+        first.resolve(new Uint8Array([80]));
+        await flush();
+        if (event === 'close and reopen') {
+            expect(state.optimizeDraft.value?.frame?.jpeg).toEqual(new Uint8Array([45]));
+        } else {
+            expect(state.optimizeDraft.value).toBeNull();
+        }
+        if (event === 'revision' || event === 'edit') {
+            expect(state.optimizeNotice.value?.kind).toBe('documentChanged');
+        }
+    });
+
+    it('reports a stale platform revision as document changed', async () => {
+        const {service} = createSaveService();
+        const {state} = mountDialogState(service);
+        service.capturePdfOptimizeDraftSample.mockRejectedValueOnce(createStaleRevisionError({}));
+        state.openOptimizePdfForInteractionDialog();
+        await flush();
+        state.handleOptimizeDraftOptions(quality(80));
+        await flush();
+        expect(state.optimizeDraft.value).toBeNull();
+        expect(state.optimizeNotice.value?.kind).toBe('documentChanged');
     });
 });

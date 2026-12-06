@@ -27,7 +27,7 @@ import {PDF_PATH_PRINT_LAYOUT_MAX_SOURCE_BYTES} from '@contracts/shared';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {createExplicitPageSelection, materializePageSelection, pageSelectionCount} from '@pdf-core/pdfPageSelection';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {readDocumentBytes} from '@app/utils/documentBytes';
+import {readDocumentBytesIfBelowLimit} from '@app/utils/documentBytes';
 import {useFailureToast, type IFailurePresentation} from '@app/composables/useFailureToast';
 import {isPathPdfSource} from '@app/modules/pdf-viewer/public';
 import type {IPrintableSourceBlob, IPrintableSourcePath} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
@@ -983,14 +983,30 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                         closePrintDialogForSystemDialog();
                     },
                 });
-                assertPrintRunCurrent(printOwner);
                 if (driverResult.status === 'printable-pdf') {
-                    // A browser store document is printed from its file by range; it stays until printed.
+                    // The lease is this run's from here, superseded or not: it is released once, after preparation and
+                    // PDF.js disposal settle. A browser store document is printed from its file by range; the frame
+                    // then holds its own page images, so the document can go once the handoff returns.
                     try {
+                        assertPrintRunCurrent(printOwner);
                         const documentRef = driverResult.documentRef;
-                        const printablePdf = isBrowserLegacyDocumentRef(documentRef)
-                            ? (await (await import('@app/platform/browser-api/public')).openBrowserPrintableRevision(documentRef)).blob
-                            : await readDocumentBytes(documentRef, {signal});
+                        let printablePdf: Blob | Uint8Array;
+                        let assertPrintableCurrent: (() => Promise<void>) | undefined;
+                        if (isBrowserLegacyDocumentRef(documentRef)) {
+                            const {openBrowserPrintableRevision} = await import('@app/platform/browser-api/public');
+                            const revision = await openBrowserPrintableRevision(documentRef);
+                            printablePdf = revision.blob;
+                            assertPrintableCurrent = revision.assertCurrent;
+                        } else {
+                            // Bytes cross to a native dialog only within the direct IPC cap; a larger ref needs a path-native handoff.
+                            const bytes = await readDocumentBytesIfBelowLimit(documentRef, IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES, {signal});
+                            if (!bytes) {
+                                throw new Error(
+                                    `The prepared print PDF exceeds the ${IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES} byte direct print limit`,
+                                );
+                            }
+                            printablePdf = bytes;
+                        }
                         assertPrintRunCurrent(printOwner);
                         await printPdfDataWithNativeHandoff(
                             printablePdf,
@@ -998,6 +1014,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                             signal,
                             printRunId,
                             printOwner,
+                            assertPrintableCurrent,
                         );
                     } finally {
                         await driverResult.release().catch((error: unknown) => {
@@ -1008,6 +1025,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                     }
                     return;
                 }
+                assertPrintRunCurrent(printOwner);
                 if (driverResult.status === 'completed') {
                     if (nativePrintHandoff.started !== true) {
                         closePrintDialogForSystemDialog();

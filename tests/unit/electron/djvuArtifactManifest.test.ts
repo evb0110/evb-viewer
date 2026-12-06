@@ -214,6 +214,9 @@ describe('DjVu artifact manifests', () => {
         ];
         try {
             vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', wasmV1Path);
+            vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {
+                'pdf-image-combine-host': createHash('sha256').update(readFileSync(wasmV1Path)).digest('hex'),
+            });
             const first = await openDjvuArtifactJob(sourcePath, ranges, {artifactKind: 'compact-page'});
             writeFileSync(first.manifest.ranges[0]!.outputPath, 'old-recipe-pixels');
             await first.updateRange(0, {status: 'verified'});
@@ -225,6 +228,9 @@ describe('DjVu artifact manifests', () => {
             await same.close();
 
             vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', wasmV2Path);
+            vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {
+                'pdf-image-combine-host': createHash('sha256').update(readFileSync(wasmV2Path)).digest('hex'),
+            });
             const changed = await openDjvuArtifactJob(sourcePath, ranges, {artifactKind: 'compact-page'});
             try {
                 expect(changed.manifest.ranges[0]!.status).toBe('pending');
@@ -234,6 +240,7 @@ describe('DjVu artifact manifests', () => {
             }
         } finally {
             vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
         }
     });
 

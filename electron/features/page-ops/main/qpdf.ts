@@ -3,7 +3,7 @@ import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import {runDesktopQpdfWasm, type IRunDesktopQpdfWasmOptions} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {getPdfPageCount, QPDF_OUTPUT_SUCCESS_EXIT_CODES, QPDF_TIMEOUT_MS} from '@electron/pdf/pdfPageCount';
 
 // qpdf runs what the native page engine does not do: image export's page
@@ -43,18 +43,17 @@ export async function verifyPdfStructureStrict(pdfPath: string, options: IQpdfOp
             if (!pageOpsPath) {
                 throw error;
             }
-            const {stdout} = await runNativeToolCommand(pageOpsPath, ['pdf-conformance', '--input', pdfPath, '--strict'], {
-                timeoutMs: QPDF_TIMEOUT_MS,
-                allowedExitCodes: [0],
-                maxStdoutBytes: 64 * 1024,
-                rejectOnStdoutTruncation: true,
-                commandLabel: 'evb-pdf-page-ops(strict-structure-check)',
-                ...options,
-            });
-            const parsed = JSON.parse(stdout) as Record<string, unknown>;
-            if (typeof parsed.isEncrypted !== 'boolean' || typeof parsed.isSigned !== 'boolean') {
-                throw new Error('evb-pdf-page-ops(strict-structure-check) returned invalid conformance payload');
-            }
+            // The runner validates the conformance facts; a decoded reply is the check.
+            await runDesktopPageOpsWasm(
+                pageOpsPath,
+                {kind: 'conformance', inputPath: pdfPath, strict: true},
+                {
+                    timeoutMs: QPDF_TIMEOUT_MS,
+                    maxResponseBytes: 64 * 1024,
+                    commandLabel: 'evb-pdf-page-ops(strict-structure-check)',
+                    ...options,
+                },
+            );
             return;
         }
         throw error;

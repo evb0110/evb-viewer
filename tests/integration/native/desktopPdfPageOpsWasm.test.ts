@@ -1,4 +1,10 @@
-import {access, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {
+    mkdir,
+    mkdtemp,
+    readFile,
+    rm,
+    writeFile,
+} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
@@ -11,7 +17,7 @@ import {
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
 import {createPdfConformanceProfile, scanPdfMarkerEvidence} from '@pdf-core/pdfConformanceHelpers';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {cancelNativeCommandGroupAndWait} from '@electron/native-tools/runNativeCommand';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
@@ -149,42 +155,31 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         await expect(pending).rejects.toThrow(/canceled|aborted/iu);
     }, TIMEOUT_MS);
 
-    it('cleans up rewritten decrypt output on receipt write failure while preserving non-rewritten outputs', async () => {
-        tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-decrypt-receipt-'));
+    it('preserves the encrypted source and all existing output when decrypt publication fails', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-decrypt-publish-'));
         const wasmPath = resolveNativePageOpsPath()!;
         const plainPdf = join(tempRoot, 'plain.pdf');
-        await createMultiPagePdf(plainPdf, 2);
-
         const encryptedPdf = join(tempRoot, 'encrypted.pdf');
-        await runQpdf({command: 'fixture-encrypt', userPassword: 'secret123', ownerPassword: 'owner456', revision: 6, inputPath: plainPdf, outputPath: encryptedPdf});
-        const passwordFile = join(tempRoot, 'pw.txt');
-        await writeFile(passwordFile, 'secret123\n', 'utf8');
+        await createMultiPagePdf(plainPdf, 2);
+        await runQpdf({
+            command: 'fixture-encrypt', userPassword: 'secret123', ownerPassword: 'owner456',
+            revision: 6, inputPath: plainPdf, outputPath: encryptedPdf,
+        });
+        const encrypted = await readFile(encryptedPdf);
 
-        // Blocking the receipt path with a directory forces atomicWriteFileSync's rename to fail.
-        const rewrittenOut = join(tempRoot, 'rewritten-out.pdf');
-        await mkdir(`${rewrittenOut}.decrypt.json`);
-        await expect(runNativeToolCommand(wasmPath, [
-            'decrypt',
-            '--input',
-            encryptedPdf,
-            '--output',
-            rewrittenOut,
-            '--password-file',
-            passwordFile,
-        ])).rejects.toThrow(/(?:EISDIR|EPERM|EACCES|ENOTEMPTY|EEXIST).*rename.*rewritten-out\.pdf\.decrypt\.json/u);
-        await expect(access(rewrittenOut)).rejects.toMatchObject({code: 'ENOENT'});
+        const blockedOutput = join(tempRoot, 'blocked.pdf');
+        await mkdir(blockedOutput);
+        await writeFile(join(blockedOutput, 'retained'), 'existing-content');
+        await expect(runDesktopPageOpsWasm(wasmPath, {
+            kind: 'decrypt', inputPath: encryptedPdf, outputPath: blockedOutput, passwordBytes: new TextEncoder().encode('secret123'),
+        })).rejects.toThrow(/rename/u);
+        expect(await readFile(encryptedPdf)).toEqual(encrypted);
+        expect(await readFile(join(blockedOutput, 'retained'), 'utf8')).toBe('existing-content');
 
-        // Non-rewritten decrypt leaves any pre-existing file at --output untouched when receipt publication fails.
         const preservedOut = join(tempRoot, 'preserved-out.pdf');
-        await writeFile(preservedOut, 'pre-existing-content', 'utf8');
-        await mkdir(`${preservedOut}.decrypt.json`);
-        await expect(runNativeToolCommand(wasmPath, [
-            'decrypt',
-            '--input',
-            plainPdf,
-            '--output',
-            preservedOut,
-        ])).rejects.toThrow(/(?:EISDIR|EPERM|EACCES|ENOTEMPTY|EEXIST).*rename.*preserved-out\.pdf\.decrypt\.json/u);
+        await writeFile(preservedOut, 'pre-existing-content');
+        await expect(runDesktopPageOpsWasm(wasmPath, {kind: 'decrypt', inputPath: plainPdf, outputPath: preservedOut}))
+            .resolves.toMatchObject({outcome: 'opened'});
         expect(await readFile(preservedOut, 'utf8')).toBe('pre-existing-content');
     }, TIMEOUT_MS);
 

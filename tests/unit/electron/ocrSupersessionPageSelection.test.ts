@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -16,8 +17,8 @@ const probe = vi.hoisted(() => {
         cleanupCalls: [] as number[],
         destroyCount: 0,
         numPages: 2_000,
-        visibilityInvocations: [] as string[][],
-        visibilityMaxStdoutBytes: 0,
+        visibilityInvocations: [] as Array<TDesktopPageOpsRequest<'ocrTextVisibility' | 'closeOcrTextVisibilitySession'>>,
+        visibilityMaxResponseBytes: 0,
         textByPage: new Map<number, string>(),
         unsupportedActualTextPages: new Set<number>(),
         failOpen: null as string | null,
@@ -27,65 +28,48 @@ const probe = vi.hoisted(() => {
         visibilityFailure: null as string | null,
         failBbox: false,
     };
-    const runNativeToolCommand = async (_command: string, args: string[], options?: Record<string, unknown>) => {
-        if (args[0] === 'ocr-text-visibility') {
-            state.visibilityInvocations.push(args);
-            if (args.includes('--close-session')) {
-                return {stdout: '', stderr: '', exitCode: 0};
-            }
-            if (state.visibilityFailure !== null) {
-                throw new Error(state.visibilityFailure);
-            }
-            if (args.includes('--strip-evb-ocr-increment')) {
-                if (state.stripIncrementBase64 === null) {
-                    throw new Error('strip increment unavailable');
-                }
-                return {
-                    stdout: JSON.stringify({
-                        format: 'evb-pdf-ocr-text-visibility',
-                        schemaVersion: 4,
-                        pages: [],
-                        stripIncrementBase64: state.stripIncrementBase64,
-                    }),
-                    stderr: '',
-                    exitCode: 0,
-                };
-            }
-            const {readFile} = await import('node:fs/promises');
-            const pagesFile = await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8');
-            const stdout = JSON.stringify({
-                format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 4,
-                pages: pagesFile
-                    .trim()
-                    .split('\n')
-                    .map(Number)
-                    .map((pageNumber) => ({
-                        pageNumber,
-                        evbOcrLayer: false,
-                        paintedText: false,
-                        hiddenText: false,
-                        uncertain: null,
-                        unsupported: null,
-                        evbOcrLines: null,
-                        imageCoverage: 0,
-                        bitonalImageCoverage: 0,
-                        rotation: 0,
-                        ...state.visibilityByPage.get(pageNumber),
-                    })),
-            });
-            state.visibilityMaxStdoutBytes = Math.max(state.visibilityMaxStdoutBytes, Buffer.byteLength(stdout));
-            const limit = typeof options?.maxStdoutBytes === 'number' ? options.maxStdoutBytes : Infinity;
-            if (Buffer.byteLength(stdout) > limit) {
-                throw new Error(`stdout exceeded ${limit} bytes`);
-            }
-            return {
-                stdout,
-                stderr: '',
-                exitCode: 0,
-            };
+    const runDesktopPageOpsWasm = async (
+        _command: string,
+        request: TDesktopPageOpsRequest<'ocrTextVisibility' | 'closeOcrTextVisibilitySession'>,
+        options?: {maxResponseBytes?: number},
+    ) => {
+        state.visibilityInvocations.push(request);
+        if (request.kind === 'closeOcrTextVisibilitySession') {
+            return {closed: true};
         }
-        throw new Error(`Unexpected native tool invocation: ${args.join(' ')}`);
+        if (state.visibilityFailure !== null) {
+            throw new Error(state.visibilityFailure);
+        }
+        if (request.stripEvbOcrIncrement) {
+            if (state.stripIncrementBase64 === null) {
+                throw new Error('strip increment unavailable');
+            }
+            return {format: 'evb-pdf-ocr-text-visibility', schemaVersion: 4, pages: [], stripIncrementBase64: state.stripIncrementBase64};
+        }
+        const report = {
+            format: 'evb-pdf-ocr-text-visibility',
+            schemaVersion: 4,
+            pages: request.pages.map((pageNumber) => ({
+                pageNumber,
+                evbOcrLayer: false,
+                paintedText: false,
+                hiddenText: false,
+                uncertain: null,
+                unsupported: null,
+                evbOcrLines: null,
+                imageCoverage: 0,
+                bitonalImageCoverage: 0,
+                rotation: 0,
+                ...state.visibilityByPage.get(pageNumber),
+            })),
+        };
+        const responseBytes = Buffer.byteLength(JSON.stringify(report));
+        state.visibilityMaxResponseBytes = Math.max(state.visibilityMaxResponseBytes, responseBytes);
+        const limit = options?.maxResponseBytes ?? Infinity;
+        if (responseBytes > limit) {
+            throw new Error(`response exceeded ${limit} bytes`);
+        }
+        return report;
     };
     const getDocument = (params: Record<string, unknown>) => {
         state.getDocumentCalls.push(params);
@@ -165,12 +149,12 @@ const probe = vi.hoisted(() => {
     };
     return {
         state,
-        runNativeToolCommand,
+        runDesktopPageOpsWasm,
         getDocument,
     };
 });
 
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: probe.runNativeToolCommand}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({runDesktopPageOpsWasm: probe.runDesktopPageOpsWasm}));
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {
     const actual = await importOriginal<typeof import('pdfjs-dist/legacy/build/pdf.mjs')>();
     return {
@@ -270,7 +254,7 @@ afterEach(async () => {
     probe.state.destroyCount = 0;
     probe.state.numPages = 2_000;
     probe.state.visibilityInvocations = [];
-    probe.state.visibilityMaxStdoutBytes = 0;
+    probe.state.visibilityMaxResponseBytes = 0;
     probe.state.textByPage = new Map();
     probe.state.unsupportedActualTextPages = new Set();
     probe.state.failOpen = null;

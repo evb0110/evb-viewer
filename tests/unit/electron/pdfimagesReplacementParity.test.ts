@@ -8,13 +8,8 @@ import {promisify} from 'node:util';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFRawStream} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
-import {
-    createPdfPageOpsWasmRunner,
-    executeDesktopPageOpsCommand,
-    loadPdfPageOpsWasmModule,
-    resolvePdfPageOpsWasmPath,
-} from '@node-runtime/pdfPageOpsWasmRunner';
-import {resolveScanCleanupCompactSourceBudget} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
+import {createPdfPageOpsWasmRunner, loadPdfPageOpsWasmModule, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsLegacyArgv';
 import {detectSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
 import {extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
@@ -23,6 +18,7 @@ import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerive
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {resolveOcrPipelinePaths} from '@electron/features/ocr/main/paths';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {resolveScanCleanupCompactSourceBudget} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
 import {scalePdfSourceDpiForUserUnit} from '@pdf-core/popplerPageGeometry';
 import {resolveExternalPdfOracle} from '../../helpers/externalPdfOracle';
 import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -33,21 +29,6 @@ const execFileAsync = promisify(execFile);
 const ORACLE_PDFIMAGES = resolveExternalPdfOracle('pdfimages');
 const ORACLE_PDFTOPPM = resolveExternalPdfOracle('pdftoppm');
 const WASM_PATH = resolvePdfPageOpsWasmPath();
-
-function makeAutoScanCleanupOptions(): IScanCleanupOptions {
-    return {
-        outputMode: 'auto',
-        binarization: 'auto',
-        matchPageSize: false,
-        cropContent: true,
-        marginsMm: {top: 10, right: 10, bottom: 10, left: 10},
-        dewarp: false,
-        deskew: true,
-        splitPages: 'auto',
-        preserveOriginalQuality: false,
-        pageOverrides: {},
-    } as unknown as IScanCleanupOptions;
-}
 
 function parseExternalPdfImagesListOutput(output: string) {
     const lines = output
@@ -333,6 +314,21 @@ function addPlainImagePage(doc: PDFDocument, widthPt: number, heightPt: number, 
     );
     page.node.set(PDFName.of('Resources'), context.obj({XObject: context.obj({Im: imgRef})}));
     page.node.set(PDFName.of('Contents'), context.register(context.stream(`q ${widthPt} 0 0 ${heightPt} 0 0 cm /Im Do Q\n`)));
+}
+
+function makeAutoScanCleanupOptions(): IScanCleanupOptions {
+    return {
+        outputMode: 'auto',
+        binarization: 'auto',
+        matchPageSize: false,
+        cropContent: true,
+        marginsMm: {top: 10, right: 10, bottom: 10, left: 10},
+        dewarp: false,
+        deskew: true,
+        splitPages: 'auto',
+        preserveOriginalQuality: false,
+        pageOverrides: {},
+    } as unknown as IScanCleanupOptions;
 }
 
 describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extraction)', () => {
@@ -1201,74 +1197,6 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
             expect(existsSync(bgOut)).toBe(false);
             expect(existsSync(fgOut)).toBe(false);
             expect(existsSync(maskOut)).toBe(false);
-        }
-    });
-
-    it('runs Operation 47 (render-scan-cleanup-raster) on wrapped 16x24 JP2 backgrounds with compatibility: exact and 0/1,152 channel diffs vs pdftoppm -r 72', async () => {
-        expect(WASM_PATH).toBeTruthy();
-        const scratch = await createScratchDir();
-        const wasmModule = await loadPdfPageOpsWasmModule(WASM_PATH!);
-        const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
-
-        for (const [label, jp2Bytes] of [
-            ['jpx1', REAL_JP2_16X24_BG1],
-            ['jpx2', REAL_JP2_16X24_BG2],
-        ] as const) {
-            const jp2Path = join(scratch, `${label}.jp2`);
-            const wrapperPath = join(scratch, `${label}.pdf`);
-            await writeFile(jp2Path, jp2Bytes);
-            await wrapJp2FilesIntoPdf([jp2Path], wrapperPath, 16, 24);
-
-            const wasmPpmPath = join(scratch, `${label}-op47.ppm`);
-            const op47Res = executeDesktopPageOpsCommand(wasmRunner, [
-                'render-scan-cleanup-raster',
-                '--input',
-                wrapperPath,
-                '--output',
-                wasmPpmPath,
-                '--request-json',
-                JSON.stringify({
-                    pageNumber: 1,
-                    dpi: 72,
-                    renderBox: 'cropBox',
-                    includeAnnotations: false,
-                    maxPixels: 384,
-                }),
-            ]);
-            const report = JSON.parse(op47Res.stdout) as {
-                status: string;
-                format: string;
-                width: number;
-                height: number;
-                compatibility: string;
-                byteLength: number;
-            };
-            expect(report.status, label).toBe('rendered');
-            expect(report.format, label).toBe('ppm');
-            expect(report.width, label).toBe(16);
-            expect(report.height, label).toBe(24);
-            expect(report.compatibility, label).toBe('exact');
-
-            const wasmPpmBytes = await readFile(wasmPpmPath);
-            expect(wasmPpmBytes.byteLength).toBe(report.byteLength);
-            const parsedWasm = parseBinaryPpm(wasmPpmBytes);
-            expect(parsedWasm.width).toBe(16);
-            expect(parsedWasm.height).toBe(24);
-            expect(parsedWasm.pixels.byteLength).toBe(1152);
-
-            {
-                const oraclePrefix = join(scratch, `${label}-oracle`);
-                await execFileAsync(ORACLE_PDFTOPPM, ['-singlefile', '-r', '72', wrapperPath, oraclePrefix]);
-                const oraclePpm = parseBinaryPpm(await readFile(`${oraclePrefix}.ppm`));
-                expect(oraclePpm.pixels.byteLength).toBe(1152);
-                let diffs = 0;
-                for (let i = 0; i < 1152; i += 1) {
-                    if (parsedWasm.pixels[i] !== oraclePpm.pixels[i]) {
-                        diffs += 1;
-                    }
-                }
-                expect(diffs, `${label} channel diffs vs pdftoppm -r 72`).toBe(0);
-            }
         }
     });
 

@@ -141,6 +141,8 @@ export async function runNativeToolCommand(
     args: string[],
     options: IRunNativeToolCommandOptions = {},
 ): Promise<IProcessResult> {
+    // PW-09b deletes this branch: only Scan Cleanup and diagnostics still send PageOps argv here.
+    // Desktop callers pass typed requests to `runDesktopPageOpsWasm`.
     if (isPdfPageOpsWasmPath(command)) {
         try {
             return await runDesktopPageOpsWasm(command, args, {

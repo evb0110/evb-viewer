@@ -34,7 +34,8 @@ const scssPreprocessorOptions = {
     additionalData: `@use "${fileURLToPath(new URL('app/assets/css/transitions', import.meta.url)).replaceAll('\\', '/')}" as *;\n`,
 };
 
-const unitTestSetupFiles = ['tests/setup.ts'];
+const desktopWasmPinsSetup = 'tests/setupDesktopWasmPins.ts';
+const unitTestSetupFiles = ['tests/setup.ts', desktopWasmPinsSetup];
 const appUnitTestSetupFiles = [...unitTestSetupFiles, 'tests/setupApp.ts'];
 export const unitSlowTestThresholdMs = 300;
 export const electronE2ETeardownTimeoutMs = 30_000;
@@ -85,6 +86,9 @@ function createUnitTestProject(
         maxWorkers?: number;
     } = {},
 ) {
+    const sourceRunImageCombine = (
+        [vitestProjectNames.integrationWasm, vitestProjectNames.nativeIntegration, vitestProjectNames.unitElectron] as readonly string[]
+    ).includes(name);
     return {
         plugins: [...(vueComponents ? [Vue()] : []), ...(autoImport ? [createUnitAutoImportPlugin()] : [])],
         resolve: vitestResolveConfig,
@@ -110,7 +114,11 @@ function createUnitTestProject(
                   }
                 : {}),
             ...(processCss ? {css: true} : {}),
-            setupFiles: setupFiles ?? unitTestSetupFiles,
+            ...(sourceRunImageCombine ? {globalSetup: ['tests/helpers/stageImageCombineWorkers.ts']} : {}),
+            setupFiles: [
+                ...(setupFiles ?? unitTestSetupFiles),
+                ...(sourceRunImageCombine ? ['tests/helpers/useStagedImageCombineWorkers.ts'] : []),
+            ],
         },
     } satisfies TestProjectConfiguration;
 }
@@ -141,7 +149,7 @@ function createElectronE2ETestProject({name, directory}: {name: string; director
             name,
             include: [`${directory}/*.e2e.test.ts`],
             globalSetup: ['tests/e2e/electron/globalSetup.ts'],
-            setupFiles: ['tests/e2e/electron/helpers/workerXvfbSetup.ts'],
+            setupFiles: ['tests/e2e/electron/helpers/workerXvfbSetup.ts', desktopWasmPinsSetup],
             globals: false,
             pool: 'forks',
             fileParallelism: maxWorkers > 1,

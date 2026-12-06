@@ -301,10 +301,7 @@ async function getOptionalDjvuPageCount(inputPath: string, signal?: AbortSignal)
 async function mergePdfChunks(chunkPaths: string[], outputPath: string, signal?: AbortSignal, brokerRun?: IJobBrokerRunContext) {
     const [first, ...rest] = chunkPaths;
     await runPageStructureCommand(
-        'merge-pages',
-        first!,
-        outputPath,
-        {sources: rest},
+        {kind: 'mergePages', inputPath: first!, outputPath, sourcePaths: rest},
         {
             ...(signal ? {signal} : {}),
             ...(brokerRun ? {brokerRun} : {}),

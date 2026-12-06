@@ -171,13 +171,13 @@ export function installPickerHandleFixture() {
     });
 }
 
-export async function openPdfFromChooser(page: Page, fixture: Parameters<FileChooser['setFiles']>[0]) {
+export async function openPdfFromChooser(page: Page, fixture: Parameters<FileChooser['setFiles']>[0], origin = lifecycle.origin) {
     await page.addInitScript(() => {
         Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
         Reflect.set(window, 'showSaveFilePicker', undefined);
         window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
     });
-    await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+    await page.goto(origin, {waitUntil: 'domcontentloaded'});
     await waitForOpenFileReady(page);
     keepFileChooserInterceptionEnabled(page);
     const chooser = page.waitForEvent('filechooser');

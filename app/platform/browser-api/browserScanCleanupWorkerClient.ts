@@ -13,11 +13,8 @@ import {
 } from '@app/platform/browser-api/browserWorkerClient';
 import {browserHeavyWorkerAdmission, type TBrowserHeavyWorkerPriority} from '@app/platform/browser-api/browserWorkerAdmission';
 import {settleBrowserWorkerResult, type IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
-import {
-    BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH,
-    BROWSER_SCAN_CLEANUP_WASM_PATH,
-    type IScanCleanupWasmSubPageProgress,
-} from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
+import {type IScanCleanupWasmSubPageProgress} from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import {readScanCleanupEngineWorkerThreads} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {
     MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES,
@@ -287,6 +284,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
     const engines = getOwner();
     // Final page conversion preempts retiring preview/detection workers immediately
     // so it never waits out a 5-second drain window for an aggregate batch slot.
+    const requireEngineIdentity = onEngineIdentity !== undefined && !ENGINELESS_REQUESTS.has(type);
     if (type === 'render-page') {
         engines.resetDrainingWorkers();
     }
@@ -306,10 +304,9 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
                             id,
                             {
                                 requestType: type,
-                                onEngineIdentity:
-                                    onEngineIdentity === undefined
-                                        ? undefined
-                                        : (sha256: string) => onEngineIdentity(sha256, engineRoleOfWorker(workerName)),
+                                onEngineIdentity: requireEngineIdentity
+                                    ? (sha256: string) => onEngineIdentity(sha256, engineRoleOfWorker(workerName))
+                                    : undefined,
                                 onProgress,
                                 resolveData: (data) => {
                                     if (!isBrowserScanCleanupWorkerResult(type, data)) {
@@ -328,6 +325,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
                                     id,
                                     type,
                                     payload,
+                                    ...(requireEngineIdentity ? {requireEngineIdentity: true} : {}),
                                 },
                                 [...transferablesOf(payload)],
                             );

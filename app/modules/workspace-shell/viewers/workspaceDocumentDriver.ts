@@ -235,6 +235,8 @@ async function prepareDjvuPrint(
             command.signal,
         );
         if (printablePdfPath) {
+            // Canceled after projection: the caller never receives the lease, so the catch below releases it.
+            throwIfDriverPrintAborted(command.signal);
             const documentRef = printablePdfPath;
             return {
                 status: 'printable-pdf',

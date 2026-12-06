@@ -1,3 +1,5 @@
+import type {IPdfConformanceFactsWire} from '@contracts/pdfPageOpsWire.generated';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import type * as TNodeFsPromises from 'node:fs/promises';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
@@ -9,7 +11,7 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 const mocks = vi.hoisted(() => {
     const broker = {current: null as TJobBrokerModule.JobBroker | null};
     const loggerWarn = vi.fn();
-    const runNativeToolCommand = vi.fn();
+    const runDesktopPageOpsWasm = vi.fn();
     let rangeBytes: Buffer<ArrayBufferLike> = Buffer.from('%PDF-1.7\n', 'latin1');
     let factsBytes: Buffer<ArrayBufferLike> = Buffer.from(
         JSON.stringify({
@@ -67,7 +69,7 @@ const mocks = vi.hoisted(() => {
         broker,
         sparseMarkerResults: false,
         loggerWarn,
-        runNativeToolCommand,
+        runDesktopPageOpsWasm,
         rangeBytes,
         setRangeBytes,
         setFactsBytes,
@@ -142,19 +144,17 @@ vi.mock('pdf-lib', () => {
 
 vi.mock('electron', () => ({app: {getPath: vi.fn(() => '/tmp')}}));
 
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: async (...args: unknown[]) => {
-        const result = (await mocks.runNativeToolCommand(...args)) as {stdout: string} | undefined;
-        return (args[1] as string[])[0] === 'pdf-conformance'
-            ? {
-                  ...result,
-                  stdout: mocks.readFacts(),
-              }
-            : result;
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: async (path: string, request: TDesktopPageOpsRequest, options: unknown) => {
+        await mocks.runDesktopPageOpsWasm(path, request, options);
+        if (request.kind !== 'conformance') {
+            throw new Error(`Unexpected PageOps request: ${request.kind}`);
+        }
+        return JSON.parse(mocks.readFacts());
     },
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', command, options),
+    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runDesktopPageOpsWasm('/mock/qpdf', command, options),
 }));
 vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/mock/page-ops'}));
 vi.mock('@electron/utils/createLogger', () => ({
@@ -204,7 +204,7 @@ function createNativeStructuralFacts(
 describe('analyzePdfConformanceFileDirect', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.runNativeToolCommand.mockResolvedValue({
+        mocks.runDesktopPageOpsWasm.mockResolvedValue({
             stdout: '',
             stderr: '',
             exitCode: 0,
@@ -215,6 +215,27 @@ describe('analyzePdfConformanceFileDirect', () => {
             isFile: () => true,
             size: 9,
         });
+    });
+
+    it('keeps marker reads disabled when markerEvidence is structural-only', async () => {
+        mocks.setFactsBytes(createNativeStructuralFacts({encrypted: false}));
+
+        const result = await analyzePdfConformanceFileDirect('/tmp/structural-only.pdf', {
+            markerEvidence: 'structural-only',
+        });
+
+        expect(result).toMatchObject({
+            isSigned: false,
+            isEncrypted: false,
+            pdfaLevel: null,
+            canIncrementalSave: true,
+        });
+        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledWith(
+            '/mock/page-ops',
+            {kind: 'conformance', inputPath: '/tmp/structural-only.pdf'},
+            expect.any(Object),
+        );
+        expect(mocks.open).not.toHaveBeenCalled();
     });
 
     it('retains tagged, AcroForm, XFA, /NeedsRendering, and save restriction semantics', async () => {
@@ -249,7 +270,7 @@ describe('analyzePdfConformanceFileDirect', () => {
 
     it('consumes authoritative structural facts from repaired output after qpdf corrupt-xref repair without merging raw markers', async () => {
         const corruptXrefError = Object.assign(new Error('corrupt xref table'), {code: 'corrupt-xref'});
-        mocks.runNativeToolCommand
+        mocks.runDesktopPageOpsWasm
             .mockRejectedValueOnce(corruptXrefError)
             .mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0})
             .mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0});
@@ -259,11 +280,11 @@ describe('analyzePdfConformanceFileDirect', () => {
 
         expect(result.isEncrypted).toBe(false);
         expect(result.pdfaLevel).toBe('PDF/A-2B');
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledTimes(3);
-        expect(mocks.runNativeToolCommand).toHaveBeenNthCalledWith(
+        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledTimes(3);
+        expect(mocks.runDesktopPageOpsWasm).toHaveBeenNthCalledWith(
             3,
             '/mock/page-ops',
-            ['pdf-conformance', '--input', expect.stringContaining('repaired.pdf')],
+            {kind: 'conformance', inputPath: expect.stringContaining('repaired.pdf')},
             expect.any(Object),
         );
         expect(mocks.open).not.toHaveBeenCalled();
@@ -273,7 +294,7 @@ describe('analyzePdfConformanceFileDirect', () => {
 describe('validatePdfFile', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.runNativeToolCommand.mockResolvedValue({
+        mocks.runDesktopPageOpsWasm.mockResolvedValue({
             stdout: '',
             stderr: '',
             exitCode: 0,
@@ -286,8 +307,8 @@ describe('validatePdfFile', () => {
     });
 
     it('keeps a qpdf timeout invalid when structural fallback cannot load the PDF', async () => {
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('qpdf(validate-pdf) timed out after 30000ms'));
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('bad xref'));
+        mocks.runDesktopPageOpsWasm.mockRejectedValueOnce(new Error('qpdf(validate-pdf) timed out after 30000ms'));
+        mocks.runDesktopPageOpsWasm.mockRejectedValueOnce(new Error('bad xref'));
 
         const result = await validatePdfFile('/tmp/broken.pdf');
 
@@ -306,7 +327,7 @@ describe('validatePdfFile', () => {
 describe('validatePdfFileForOpening', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.runNativeToolCommand.mockResolvedValue({
+        mocks.runDesktopPageOpsWasm.mockResolvedValue({
             stdout: '882\n',
             stderr: '',
             exitCode: 0,
@@ -314,7 +335,7 @@ describe('validatePdfFileForOpening', () => {
     });
 
     it('rejects a malformed page count', async () => {
-        mocks.runNativeToolCommand.mockResolvedValueOnce({
+        mocks.runDesktopPageOpsWasm.mockResolvedValueOnce({
             stdout: 'not-a-page-count\n',
             stderr: '',
             exitCode: 0,
@@ -329,7 +350,7 @@ describe('validatePdfFileForOpening', () => {
     });
 
     it('keeps qpdf opening failures fail-closed', async () => {
-        mocks.runNativeToolCommand.mockRejectedValueOnce(new Error('damaged xref table'));
+        mocks.runDesktopPageOpsWasm.mockRejectedValueOnce(new Error('damaged xref table'));
 
         await expect(validatePdfFileForOpening('/tmp/broken.pdf')).resolves.toEqual({
             isValid: false,
@@ -351,7 +372,7 @@ describe('native reader termination refusal', () => {
             const failure = markUnprovenNativeTermination(new Error('Native read is not settled'), 'native reader still owns its input');
             const controller = new AbortController();
             controller.abort(new Error('Caller closed the document'));
-            mocks.runNativeToolCommand.mockRejectedValueOnce(failure);
+            mocks.runDesktopPageOpsWasm.mockRejectedValueOnce(failure);
             await expect(validate('/tmp/input.pdf', {signal: controller.signal})).rejects.toBe(failure);
             expect(getUnprovenNativeTerminationDetail(failure)).toBe('native reader still owns its input');
         },
@@ -362,9 +383,9 @@ describe('native reader termination refusal', () => {
             new Error('qpdf(validate-pdf) timed out after 30000ms'),
             'primary qpdf tree remains alive',
         );
-        mocks.runNativeToolCommand.mockRejectedValueOnce(failure);
+        mocks.runDesktopPageOpsWasm.mockRejectedValueOnce(failure);
         await expect(validatePdfFile('/tmp/input.pdf')).rejects.toBe(failure);
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledOnce();
+        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledOnce();
     });
 });
 
@@ -392,7 +413,7 @@ describe('conformance admission through the main handler', () => {
         >();
         let activeCalls = 0;
         const calls: Array<{
-            resolve: (result: {stdout: string; stderr: string; exitCode: number}) => void;
+            resolve: (result: IPdfConformanceFactsWire) => void;
             reject: (error: unknown) => void;
             onTerminationProof?: (proof: Promise<boolean>) => void;
             signal?: AbortSignal;
@@ -400,10 +421,10 @@ describe('conformance admission through the main handler', () => {
         vi.resetModules();
         vi.doMock('fs/promises', () => fs);
         vi.doMock('@electron/resources/jobBroker', () => ({mainJobBroker: broker}));
-        vi.doMock('@electron/native-tools/runNativeToolCommand', () => ({
-            runNativeToolCommand: (
+        vi.doMock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+            runDesktopPageOpsWasm: (
                 _command: string,
-                _args: string[],
+                _request: TDesktopPageOpsRequest,
                 options?: {
                     brokerRun?: {onTerminationProof?: (proof: Promise<boolean>) => void};
                     onTerminationProof?: (proof: Promise<boolean>) => void;
@@ -490,11 +511,7 @@ describe('conformance admission through the main handler', () => {
             },
             run: (path: string) => handleAnalyzePdfConformance({senderId: 13}, path),
             finish(index: number) {
-                calls[index]!.resolve({
-                    stdout: factsJson,
-                    stderr: '',
-                    exitCode: 0,
-                });
+                calls[index]!.resolve(JSON.parse(factsJson) as IPdfConformanceFactsWire);
             },
             async close() {
                 for (const operation of operations.values()) {
@@ -503,7 +520,7 @@ describe('conformance admission through the main handler', () => {
                 for (const name of [
                     'fs/promises',
                     '@electron/resources/jobBroker',
-                    '@electron/native-tools/runNativeToolCommand',
+                    '@electron/native-tools/pdfPageOpsWorkerClient',
                     '@electron/file-access/documentStore',
                     '@electron/file-access/workingCopyQuarantine',
                     '@electron/features/documents/main/documentFilePathResolution',

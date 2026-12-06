@@ -22,7 +22,7 @@ const outputDirectory = resolve(process.env.EVB_E2E_LARGE_OPEN_ARTIFACT_DIR || '
 /** A real PDF graph, not a padded tiny graph: the old all-object JSON reader
  * charges over 256 MiB for 200,000 arrays of 24 integer values. The sparse
  * stream crosses the 512 MiB file switch without retaining a large buffer. */
-function createStructureDensePdf(directory: string) {
+function createStructureDensePdf(directory: string, includeScrollLink = false) {
     const path = join(directory, 'structure-dense-21601-pages.pdf');
     const fd = openSync(path, 'w');
     const offsets = [0];
@@ -56,7 +56,12 @@ function createStructureDensePdf(directory: string) {
                     : page === PAGE_COUNT
                       ? '/MediaBox [0 0 500 900] /CropBox [0 0 480 880] /Rotate 0 /UserUnit 1.5'
                       : '';
-            const annotations = page === PAGE_COUNT ? ` /Annots [${annotationId} 0 R]` : '';
+            const annotations =
+                page === PAGE_COUNT
+                    ? ` /Annots [${annotationId} 0 R]`
+                    : includeScrollLink && page === 2
+                      ? ` /Annots [${annotationId + 1} 0 R]`
+                      : '';
             object(
                 pageId(page),
                 `<< /Type /Page /Parent 2 0 R ${shape} /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageId(page) + 1} 0 R${annotations} >>`,
@@ -68,10 +73,17 @@ function createStructureDensePdf(directory: string) {
             annotationId,
             `<< /Type /Annot /Subtype /Text /Rect [80 600 104 624] /P ${pageId(PAGE_COUNT)} 0 R /Contents (${NOTE_SENTINEL}) /T (EVB regression) /NM (structure-dense-note) /Name /Comment /F 4 >>`,
         );
-        for (let index = 0; index < 200_000; index += 1) {
-            object(annotationId + 1 + index, `[${Array.from({length: 24}, (_, value) => value).join(' ')}]`);
+        if (includeScrollLink) {
+            object(
+                annotationId + 1,
+                `<< /Type /Annot /Subtype /Link /Rect [50 480 350 525] /Border [0 0 0] /Dest [${pageId(4)} 0 R /Fit] >>`,
+            );
         }
-        const streamId = annotationId + 200_001;
+        const extraObjectCount = includeScrollLink ? 1 : 0;
+        for (let index = 0; index < 200_000; index += 1) {
+            object(annotationId + 1 + extraObjectCount + index, `[${Array.from({length: 24}, (_, value) => value).join(' ')}]`);
+        }
+        const streamId = annotationId + 200_001 + extraObjectCount;
         offsets[streamId] = position;
         const streamLength = 513 * 1024 * 1024;
         append(`${streamId} 0 obj\n<< /Length ${streamLength} >>\nstream\n`);
@@ -137,9 +149,6 @@ async function readPaintedPage(page: Page, pageNumber: number) {
     );
 }
 
-/** A minimized or occluded window reports itself hidden and gets no animation
- * frames until it is shown, which then runs the held callbacks. Hidden
- * automation windows never throttle, so the page is given that state here. */
 describe('Electron E2E - large object-dense PDF opening', () => {
     it(
         'keeps a 21601-page PDF responsive and its toolbar accurate after scrollbar drags and wheel scrolling',

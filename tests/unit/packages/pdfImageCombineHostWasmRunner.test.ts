@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -12,10 +13,14 @@ beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'combine-host-compile-'));
     wasmPath = join(directory, 'host.wasm');
     await writeFile(wasmPath, wasmHeader);
+    vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {
+        'pdf-image-combine-host': createHash('sha256').update(wasmHeader).digest('hex'),
+    });
 });
 
 afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     await rm(directory, {recursive: true, force: true});
 });
 

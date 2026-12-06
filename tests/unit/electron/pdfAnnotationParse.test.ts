@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type * as TViMockOriginalModule2 from '@electron/utils/abort';
 import type * as TMainOperationLifecycleModule from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type {IPdfAnnotationParseOptions} from '@contracts/pdfAnnotationParseTypes';
@@ -21,7 +22,6 @@ import {beginPdfAnnotationParse, parsePdfAnnotations} from '@electron/features/d
 
 const mocks = vi.hoisted(() => ({
     assertWorkingCopyRevisionCurrent: vi.fn(),
-    cancelNativeCommandGroup: vi.fn(),
     createLogger: vi.fn(),
     getAppTempDir: vi.fn(),
     getWorkingCopyRevision: vi.fn(),
@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
     registerNativePdfSenderCleanup: vi.fn(),
     resolveExistingReadablePdfPath: vi.fn(),
     resolveNativePageOpsPath: vi.fn(),
-    runNativeToolCommand: vi.fn(),
+    runDesktopPageOpsWasm: vi.fn(),
     runWithWorkingCopyReadBacking: vi.fn(),
 }));
 
@@ -48,11 +48,8 @@ vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
     resolveNativePageOpsPath: (...args: unknown[]) => mocks.resolveNativePageOpsPath(...args),
 }));
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
-}));
-vi.mock('@electron/native-tools/runNativeCommand', () => ({
-    cancelNativeCommandGroup: (...args: unknown[]) => mocks.cancelNativeCommandGroup(...args),
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: (...args: unknown[]) => mocks.runDesktopPageOpsWasm(...args),
 }));
 vi.mock('@electron/operation-lifecycle/mainOperationLifecycle', async (importOriginal) => ({
     ...(await importOriginal<typeof TMainOperationLifecycleModule>()),
@@ -147,10 +144,10 @@ describe('PDF annotation parse main session', () => {
             signal: new AbortController().signal,
             complete: vi.fn(),
         }));
-        mocks.runNativeToolCommand.mockImplementation(async (_nativePath: string, args: string[]) => {
-            const outputIndex = args.indexOf('--output');
-            sidecarPath = args[outputIndex + 1]!;
+        mocks.runDesktopPageOpsWasm.mockImplementation(async (_nativePath: string, request: TDesktopPageOpsRequest<'parseAnnotations'>) => {
+            sidecarPath = request.outputPath;
             await writeFile(sidecarPath, sidecarText);
+            return {written: true};
         });
     });
 
@@ -205,14 +202,16 @@ describe('PDF annotation parse main session', () => {
             signal: AbortSignal;
             cancelGroup: string;
         }>();
-        mocks.runNativeToolCommand.mockImplementation(async (_nativePath: string, args: string[], options) => {
-            sidecarPath = args[args.indexOf('--output') + 1]!;
-            await writeFile(sidecarPath, 'partial native output');
-            nativeStarted.resolve(options);
-            await new Promise((_resolve, reject) => {
-                options.signal.addEventListener('abort', () => reject(options.signal.reason), {once: true});
-            });
-        });
+        mocks.runDesktopPageOpsWasm.mockImplementation(
+            async (_nativePath: string, request: TDesktopPageOpsRequest<'parseAnnotations'>, options) => {
+                sidecarPath = request.outputPath;
+                await writeFile(sidecarPath, 'partial native output');
+                nativeStarted.resolve(options);
+                await new Promise((_resolve, reject) => {
+                    options.signal.addEventListener('abort', () => reject(options.signal.reason), {once: true});
+                });
+            },
+        );
         const controller = new AbortController();
         try {
             const pending = getRawElectronPlatformApi()!.documentWorkingCopy.parsePdfAnnotations(
@@ -228,7 +227,6 @@ describe('PDF annotation parse main session', () => {
             controller.abort();
             await rejected;
             expect(native.signal.aborted).toBe(true);
-            expect(mocks.cancelNativeCommandGroup).toHaveBeenCalledWith(native.cancelGroup);
             await expect(mainReplies[0]).rejects.toThrow(/canceled/iu);
             expect(existsSync(dirname(sidecarPath))).toBe(false);
             expect(lifecycle.snapshotMainOperations()).toEqual([]);

@@ -1,3 +1,4 @@
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {join} from 'node:path';
 import {createPdfConformanceProfile} from '@pdf-core/pdfConformanceHelpers';
 import type {IPdfConformanceProfile} from '@contracts/pdfConformance';
@@ -5,7 +6,7 @@ import type {IPdfConformanceFactsWire} from '@contracts/pdfPageOpsWire.generated
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
@@ -17,24 +18,12 @@ import {
     PdfConformanceCapabilityError,
     type TPdfConformanceCapabilityErrorCode,
 } from '@electron/features/documents/main/pdfConformanceCapabilityError';
-import * as v from 'valibot';
 
 const PDF_CONFORMANCE_STRUCTURAL_DIAGNOSTIC_MAX_BYTES = 1 * 1024 * 1024;
 const PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS = 10 * 60 * 1000;
 
 const PDF_CONFORMANCE_NATIVE_COMMAND_LABEL = 'evb-pdf-page-ops(pdf-conformance)';
 const PDF_CONFORMANCE_FACTS_MAX_BYTES = 64 * 1024;
-
-const pdfConformanceFactsSchema = v.object({
-    isSigned: v.boolean(),
-    isEncrypted: v.boolean(),
-    isTagged: v.boolean(),
-    hasAcroForm: v.boolean(),
-    hasXfa: v.boolean(),
-    needsRendering: v.nullable(v.boolean()),
-    pdfaLevel: v.nullable(v.string()),
-    pdfaMetadataReason: v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']),
-});
 
 export interface IPdfConformancePathAnalysisOptions {
     signal?: AbortSignal;
@@ -74,23 +63,24 @@ async function readPdfConformanceFactsFromPath(
         throw capabilityError('native-unavailable', 'The native PDF conformance structural reader is unavailable');
     }
     const runConformanceCommand = (targetPath: string) =>
-        runNativeToolCommand(nativePath, ['pdf-conformance', '--input', targetPath, ...(options.strict ? ['--strict'] : [])], {
-            timeoutMs: options.timeoutMs ?? PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS,
-            maxStdoutBytes: PDF_CONFORMANCE_FACTS_MAX_BYTES,
-            maxStderrBytes: PDF_CONFORMANCE_STRUCTURAL_DIAGNOSTIC_MAX_BYTES,
-            rejectOnStdoutTruncation: true,
-            allowedExitCodes: [0],
-            commandLabel: PDF_CONFORMANCE_NATIVE_COMMAND_LABEL,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
-        });
+        runDesktopPageOpsWasm(
+            nativePath,
+            {kind: 'conformance', inputPath: targetPath, ...(options.strict ? {strict: true} : {})},
+            {
+                timeoutMs: options.timeoutMs ?? PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS,
+                maxResponseBytes: PDF_CONFORMANCE_FACTS_MAX_BYTES,
+                commandLabel: PDF_CONFORMANCE_NATIVE_COMMAND_LABEL,
+                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+                ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            },
+        );
 
-    let stdout: string;
+    let facts: IPdfConformanceFactsWire;
     try {
         try {
-            ({stdout} = await runConformanceCommand(filePath));
+            facts = await runConformanceCommand(filePath);
         } catch (error) {
             if (options.strict || isAbortError(error) || !(hasNativeErrorCode(error) && error.code === 'corrupt-xref')) {
                 throw error;
@@ -98,7 +88,7 @@ async function readPdfConformanceFactsFromPath(
             // Damaged cross-reference tables that the structural indexer refuses can still be
             // recovered by qpdf without decrypting or decompressing streams; structural facts
             // on the repaired file are authoritative.
-            ({stdout} = await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (scratchDir) => {
+            facts = await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (scratchDir) => {
                 const repairedPath = join(scratchDir, 'repaired.pdf');
                 await runDesktopQpdfWasm(
                     {command: 'conformance-repair', inputPath: filePath, outputPath: repairedPath},
@@ -115,10 +105,10 @@ async function readPdfConformanceFactsFromPath(
                     },
                 );
                 return runConformanceCommand(repairedPath);
-            }));
+            });
         }
     } catch (error) {
-        if (isAbortError(error)) {
+        if (isWasmIntegrityError(error) || isAbortError(error)) {
             throw error;
         }
         const message = getErrorMessage(error);
@@ -130,17 +120,7 @@ async function readPdfConformanceFactsFromPath(
         throw capabilityError(code, `Native PDF conformance structure was unavailable for "${filePath}": ${message}`, error);
     }
     throwIfAborted(options.signal);
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(stdout);
-    } catch (error) {
-        throw capabilityError('native-failure', `Native PDF conformance facts are not valid JSON: ${getErrorMessage(error)}`, error);
-    }
-    const facts = v.safeParse(pdfConformanceFactsSchema, parsed, {abortEarly: true});
-    if (!facts.success) {
-        throw capabilityError('native-failure', 'Native PDF conformance output has an invalid structural facts payload');
-    }
-    return facts.output;
+    return facts;
 }
 
 export async function analyzePdfConformancePath(

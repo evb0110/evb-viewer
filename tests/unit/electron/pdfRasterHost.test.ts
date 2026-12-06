@@ -3,7 +3,8 @@ import {existsSync} from 'node:fs';
 import {copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, win32} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
+import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {
     assertExclusiveRendererPid,
@@ -22,10 +23,11 @@ import {
 import {JobBroker} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {encodePnm} from '@ocr-core/ppmRaster';
-import type {TPdfRasterMainToRendererMessage, TPdfRasterRendererToMainMessage} from '@contracts/pdfRasterJob';
+import {type TPdfRasterMainToRendererMessage, type TPdfRasterRendererToMainMessage} from '@contracts/pdfRasterJob';
 
 interface IMockDownloadBehavior {
     bytes: Uint8Array;
+    delayMs?: number;
 }
 
 interface IMockRendererPort {
@@ -36,25 +38,44 @@ interface IMockElectronState {
     appReady: boolean;
     nextWebContentsId: number;
     nextPid: number;
+    sessionFromPathCalls: number;
     browserWindowCalls: number;
     destroyedWindows: number;
     loadUrlImpl: ((url: string) => Promise<void>) | null;
     onMainMessage: ((message: TPdfRasterMainToRendererMessage, port: IMockRendererPort) => void) | null;
     downloadPayloads: Map<string, IMockDownloadBehavior>;
+    downloadCancelCount: number;
     receivedMainMessages: TPdfRasterMainToRendererMessage[];
+    failRmPredicate: ((targetPath: string) => boolean) | null;
 }
 
 const mockState = vi.hoisted<IMockElectronState>(() => ({
     appReady: false,
     nextWebContentsId: 100,
     nextPid: 50_000,
+    sessionFromPathCalls: 0,
     browserWindowCalls: 0,
     destroyedWindows: 0,
     loadUrlImpl: null,
     onMainMessage: null,
     downloadPayloads: new Map(),
+    downloadCancelCount: 0,
     receivedMainMessages: [],
+    failRmPredicate: null,
 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...actual,
+        rm: (async (targetPath: Parameters<typeof actual.rm>[0], options?: Parameters<typeof actual.rm>[1]) => {
+            if (mockState.failRmPredicate?.(String(targetPath))) {
+                throw new Error(`EACCES: simulated rm failure for ${String(targetPath)}`);
+            }
+            return actual.rm(targetPath, options);
+        }) as typeof actual.rm,
+    };
+});
 
 vi.mock('electron', async () => {
     const {EventEmitter} = await import('node:events');
@@ -167,6 +188,7 @@ vi.mock('electron', async () => {
                 const payload = mockState.downloadPayloads.get(url);
                 let savePath = '';
                 let state: 'progressing' | 'completed' | 'cancelled' | 'interrupted' = 'progressing';
+                let finishTimer: ReturnType<typeof setTimeout> | null = null;
                 const item = new EventEmitter() as TEventEmitter & {
                     getURL: () => string;
                     setSavePath: (path: string) => void;
@@ -184,7 +206,12 @@ vi.mock('electron', async () => {
                     if (state !== 'progressing') {
                         return;
                     }
+                    mockState.downloadCancelCount += 1;
                     state = 'cancelled';
+                    if (finishTimer !== null) {
+                        clearTimeout(finishTimer);
+                        finishTimer = null;
+                    }
                     queueMicrotask(() => {
                         item.emit('done', {}, 'cancelled');
                     });
@@ -196,6 +223,7 @@ vi.mock('electron', async () => {
                     return;
                 }
                 const finishDownload = () => {
+                    finishTimer = null;
                     if (state !== 'progressing') {
                         return;
                     }
@@ -207,7 +235,11 @@ vi.mock('electron', async () => {
                         item.emit('done', {}, 'completed');
                     });
                 };
-                queueMicrotask(finishDownload);
+                if ((payload.delayMs ?? 0) > 0) {
+                    finishTimer = setTimeout(finishDownload, payload.delayMs);
+                } else {
+                    queueMicrotask(finishDownload);
+                }
             };
             this.webContents = wc;
         }
@@ -240,7 +272,10 @@ vi.mock('electron', async () => {
         BrowserWindow: MockBrowserWindow,
         MessageChannelMain: MockMessageChannelMain,
         session: {
-            fromPath: () => new MockSession(),
+            fromPath: () => {
+                mockState.sessionFromPathCalls += 1;
+                return new MockSession();
+            },
         },
         webContents: {getAllWebContents: () => []},
     };
@@ -280,12 +315,15 @@ function createTestBroker() {
 
 function resetMockState() {
     mockState.appReady = false;
+    mockState.sessionFromPathCalls = 0;
     mockState.browserWindowCalls = 0;
     mockState.destroyedWindows = 0;
     mockState.loadUrlImpl = null;
     mockState.onMainMessage = null;
     mockState.downloadPayloads.clear();
+    mockState.downloadCancelCount = 0;
     mockState.receivedMainMessages.length = 0;
+    mockState.failRmPredicate = null;
 }
 
 afterEach(async () => {
@@ -965,6 +1003,9 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             scratchRoot: fixtures.scratchRoot,
             broker,
         });
+        // Creating the view parks the PageOps worker's memory in this broker.
+        const parkedSnapshot = broker.getSnapshot();
+        expect(parkedSnapshot.parked.standaloneBytes).toBeGreaterThan(0);
 
         const jobA = await openPdfRasterJob({
             sourcePath: view.path,
@@ -979,7 +1020,13 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 isRecordedProcessRunning: async () => false,
             },
         });
-        expect(broker.getSnapshot().active).toBe(1);
+        onTestFinished(async () => {
+            await jobA.close({keepStagedOutputs: false});
+            await view.dispose();
+            await shutdownPdfPageOpsWorkers();
+        });
+        const withLiveConsumer = broker.getSnapshot();
+        expect(withLiveConsumer.active).toBe(parkedSnapshot.active + 1);
         const windowsBeforeB = mockState.browserWindowCalls;
 
         // Start disposing while consumer A is still live.
@@ -1009,7 +1056,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         });
         expect(mockState.browserWindowCalls).toBe(windowsBeforeB);
         // Only consumer A's lease remains active; consumer B did not leak a lease!
-        expect(broker.getSnapshot().active).toBe(1);
+        expect(broker.getSnapshot()).toEqual(withLiveConsumer);
         expect(existsSync(view.stageDir)).toBe(true);
 
         // Also verify enclosing brokerRun settles its termination proof cleanly when rejected on disposal.
@@ -1041,7 +1088,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 });
             },
         );
-        expect(broker.getSnapshot().active).toBe(1);
+        expect(broker.getSnapshot()).toEqual(withLiveConsumer);
         expect(existsSync(view.stageDir)).toBe(true);
 
         // Closing consumer A lets dispose() complete and remove the stage cleanly.
@@ -1049,7 +1096,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         const disposed = await disposePromise;
         expect(disposed).toEqual({removed: true, terminationProven: true});
         expect(existsSync(view.stageDir)).toBe(false);
-        expect(broker.getSnapshot().active).toBe(0);
+        expect(broker.getSnapshot()).toEqual(parkedSnapshot);
     });
 
     it('S9: poisons PdfRasterFlightGate on unproven exclusive hold, rejects queued & subsequent acquires promptly, and recovers when late exit proves true', async () => {

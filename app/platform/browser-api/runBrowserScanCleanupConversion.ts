@@ -1,3 +1,4 @@
+import {isWasmSha256} from '@contracts/precompiledWasmModule';
 import type {
     INativeScanCleanupPageMetadataV3,
     TScanCleanupProgress,
@@ -254,6 +255,9 @@ function createEngineIdentities() {
     const identities: Partial<Record<TEngineRole, string>> = {};
     let conflict: string | null = null;
     const observe = (role: TEngineRole) => (sha256: string) => {
+        if (!isWasmSha256(sha256)) {
+            throw new ScanCleanupContractError(`The browser ${role} engine did not identify its module`);
+        }
         const known = identities[role];
         if (known !== undefined && known !== sha256) {
             conflict = role;

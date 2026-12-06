@@ -5,6 +5,8 @@ import type {
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
 import {isPdfOptimizePreset, PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA} from '@contracts/electronApiDocuments';
+import {captureOptimizeDraftSampleArgs, cancelRequestArgs} from '@contracts/documentsPlatformFeatureSchemas';
+import type {TRequestId} from '@contracts/shared';
 import {getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {buildPdfSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
 import {getOptimizedPdfName} from '@app/platform/browser-api/browserFileName';
@@ -24,8 +26,12 @@ type TBrowserOptimizeMethods = Required<
         | 'discardOptimizedPdfCandidate'
         | 'cancelPdfOptimize'
         | 'renderOptimizedPdfPreviewPair'
+        | 'capturePdfOptimizeDraftSample'
+        | 'cancelPdfOptimizeDraftSample'
     >
 >;
+
+const draftCaptures = new Map<TRequestId, AbortController>();
 
 /** The optimizer loads on first use; these methods are bound eagerly. */
 function loadOptimizer() {
@@ -106,4 +112,29 @@ export const browserOptimizeMethods: TBrowserOptimizeMethods = {
     cancelPdfOptimize: async (requestId) => (await loadOptimizer()).cancelBrowserPdfOptimize(requestId),
     renderOptimizedPdfPreviewPair: async (path, candidateId, pageNumber) =>
         (await loadOptimizer()).renderBrowserOptimizedPdfPreviewPair(path, candidateId, pageNumber),
+    capturePdfOptimizeDraftSample: async (...args) => {
+        const [path, pageNumber, requestId, revisionToken] = v.parse(captureOptimizeDraftSampleArgs, args);
+        if (draftCaptures.has(requestId)) {
+            return null;
+        }
+        const controller = new AbortController();
+        draftCaptures.set(requestId, controller);
+        try {
+            const {captureBrowserPdfOptimizeDraftSample} = await loadOptimizer();
+            return await captureBrowserPdfOptimizeDraftSample(path, pageNumber, revisionToken, controller.signal);
+        } catch (error) {
+            if (controller.signal.aborted) {
+                return null;
+            }
+            throw error;
+        } finally {
+            draftCaptures.delete(requestId);
+        }
+    },
+    cancelPdfOptimizeDraftSample: async (...args) => {
+        const [requestId] = v.parse(cancelRequestArgs, args);
+        const controller = draftCaptures.get(requestId);
+        controller?.abort();
+        return {canceled: controller !== undefined};
+    },
 };

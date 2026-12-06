@@ -1,5 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {beforeSendSentryEvent, scrubSentryEvent} from '@contracts/diagnostics/scrubSentryEvent';
+import {beforeSendSentryEvent, scrubSentryEvent, scrubSentryFramePath} from '@contracts/diagnostics/scrubSentryEvent';
+import {privacyCanaries} from '@tests/helpers/diagnosticsPrivacyFixture';
+import {genuineAppFrame, sentryPrivacyFixture} from '@tests/helpers/sentryPrivacyFixture';
 
 // Shaped like what @sentry/electron 7 builds in main for a logger.error with an
 // ENOENT cause, before beforeSend runs.
@@ -205,6 +207,10 @@ describe('scrubSentryEvent', () => {
         }
     });
 
+    it('scrubs a local JavaScript file in a directory named _nuxt', () => {
+        expect(scrubSentryFramePath('~/Docs/_nuxt/pw02c-private-note.js')).toBe('<external>');
+    });
+
     it('removes every part of a multiword document path from exception text', () => {
         const event = {
             exception: {
@@ -250,5 +256,41 @@ describe('scrubSentryEvent', () => {
         );
 
         expect(hint.attachments).toEqual([]);
+    });
+});
+
+describe('Sentry privacy canaries', () => {
+    it('projects nested metadata and app-marker lookalikes while retaining controlled diagnostics', () => {
+        const {event, attachments} = sentryPrivacyFixture();
+        const hint = {attachments};
+        const result = beforeSendSentryEvent(event, hint);
+        const serialized = JSON.stringify(result);
+        for (const canary of privacyCanaries) {
+            expect(serialized).not.toContain(canary);
+        }
+        expect(serialized).not.toContain('bad-pdf-header-only-v1');
+        expect(serialized).not.toContain('replayReceipt');
+        expect(hint.attachments).toEqual([]);
+        expect(result).toMatchObject({
+            message: 'Application error',
+            release: 'evb-viewer-desktop@1.2.3',
+            tags: {diagnostic_code: 'MAIN_SAVE_FAILED'},
+            contexts: {
+                app: {app_version: '1.2.3'},
+                runtime: {name: 'Electron'},
+                browser: {version: '140.0.1'},
+                os: {name: 'macOS'},
+            },
+            sdk: {
+                name: 'sentry.javascript.electron',
+                version: '7.20.0',
+                integrations: ['NormalizePaths'],
+                packages: [{name: 'npm:@sentry/electron', version: '7.20.0'}],
+            },
+        });
+        expect(result.exception.values[0]?.stacktrace.frames.slice(0, 2)).toEqual([
+            {filename: genuineAppFrame, abs_path: genuineAppFrame, function: 'persistDocument', lineno: 1},
+            {filename: '<external>', abs_path: '<external>'},
+        ]);
     });
 });

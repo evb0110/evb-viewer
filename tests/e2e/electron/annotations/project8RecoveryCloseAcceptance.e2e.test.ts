@@ -6,7 +6,7 @@ import {createReadStream, existsSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {appendFile, readFile, rename} from 'node:fs/promises';
 import {afterEach, describe, expect, it} from 'vitest';
-import {createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
+import {createLargeScannedFixturePdf, createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
 import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {getActiveWorkspaceWorkingCopyPath, readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
@@ -34,6 +34,7 @@ interface IRecoveredSession {
 
 interface ICreateRecoveredSessionOptions {
     replacementSourcePath?: string;
+    largeHistory?: boolean;
 }
 
 interface IRecoveryDirtyState {
@@ -51,7 +52,9 @@ const RECOVERED_ANNOTATION_TEXT = 'Project 8 recovered annotation';
 
 async function createRecoveredSession(label: string, options: ICreateRecoveredSessionOptions = {}): Promise<IRecoveredSession> {
     const fileName = `project8-close-${label}-${Date.now()}.pdf`;
-    const pdfPath = await createMultiPageTextFixturePdf(fileName, 2);
+    const pdfPath = options.largeHistory
+        ? await createLargeScannedFixturePdf(fileName, 2, 9 * 1024 * 1024)
+        : await createMultiPageTextFixturePdf(fileName, 2);
     const sessionName = `e2e-project8-close-${label}-${Date.now()}`;
     let session = await startElectronE2ESession(sessionName, {
         clean: true,

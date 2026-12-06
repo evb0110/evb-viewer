@@ -1,26 +1,24 @@
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
 import {createPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
 
 /**
  * Qualifies one staged `evb-pdf-page-ops.wasm` for Scan Cleanup raster
  * detection. Prints `{"sha256":"…"}` for the exact bytes that passed the
  * witnesses; any failure exits nonzero with the path and witness error.
  *
- * Usage: node --import tsx scripts/qualifyPdfPageOpsRaster.ts <staged-wasm-path>
+ * Usage: node --import tsx scripts/qualifyPdfPageOpsRaster.ts <staged-wasm-path> <expected-sha256>
  */
 async function main() {
     const args = process.argv.slice(2);
-    if (args.length !== 1 || !args[0]) {
-        throw new Error('Usage: qualifyPdfPageOpsRaster.ts <staged-wasm-path>');
+    if (args.length !== 2 || !args[0] || !args[1]) {
+        throw new Error('Usage: qualifyPdfPageOpsRaster.ts <staged-wasm-path> <expected-sha256>');
     }
     const wasmPath = resolve(args[0]);
     try {
-        const bytes = await readFile(wasmPath);
-        const sha256 = createHash('sha256').update(bytes).digest('hex');
-        const runner = createPdfPageOpsWasmRunner(await WebAssembly.compile(bytes));
+        const {module, sha256} = await loadVerifiedWasmModule({role: 'page-ops', filePath: wasmPath, expectedSha256: args[1]});
+        const runner = createPdfPageOpsWasmRunner(module);
         try {
             await assertPdfPageOpsRasterCapabilities(runner);
         } finally {

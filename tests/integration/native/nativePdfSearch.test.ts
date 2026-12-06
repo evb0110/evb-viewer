@@ -1,4 +1,8 @@
-
+import {once} from 'node:events';
+import {Worker} from 'node:worker_threads';
+import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {WasmJobCollector, wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
+import type {TPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
 import {
     mkdtemp,
     readFile,
@@ -7,8 +11,13 @@ import {
     rm,
     writeFile,
 } from 'node:fs/promises';
-
-import {degrees, PDFDocument, PDFName, PDFString, StandardFonts} from 'pdf-lib';
+import {
+    degrees,
+    PDFDocument,
+    PDFName,
+    PDFString,
+    StandardFonts,
+} from 'pdf-lib';
 import {tmpdir} from 'node:os';
 import {
     join,
@@ -27,16 +36,25 @@ import {
     type ISearchIndexCoverage,
     type ISearchIndexResponse,
 } from '@contracts/searchIndexWire';
-
+import {
+    createPdfSearchWasmRunner,
+    loadPdfSearchWasmModule,
+} from '@electron/features/search/pdfSearchWasmRunner';
+import {executePdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
 import * as pdfSearchWorkerClient from '@electron/features/search/pdfSearchWorkerClient';
-import {runPdfSearchWorkerCommand, shutdownPdfSearchWorkers} from '@electron/features/search/pdfSearchWorkerClient';
-import {searchIndexedDocument, type IProvisionalSearchMatches} from '@electron/features/search/searchIndex';
+import {
+    runPdfSearchWorkerCommand,
+    shutdownPdfSearchWorkers,
+} from '@electron/features/search/pdfSearchWorkerClient';
+import {
+    searchIndexedDocument,
+    type IProvisionalSearchMatches,
+} from '@electron/features/search/searchIndex';
 import {pdfSearchDocument} from '@electron/features/search/main/ipc';
 import {readPdfPageTexts, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
 import {readDocumentTextSnapshot} from '@electron/features/ocr/main/documentText';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import * as nativeToolCommands from '@electron/native-tools/runNativeToolCommand';
-
 import {
     createDocument,
     type IDocumentStore,
@@ -76,6 +94,99 @@ afterAll(() => {
 });
 
 describe('evb-pdf-search.wasm unified desktop worker', () => {
+    it('reports private Search memory and actual index I/O on both terminal reply shapes', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'evb-search-telemetry-'));
+        const indexPath = join(directory, 'private.idx');
+        const wasmModule = await loadPdfSearchWasmModule();
+        const worker = new Worker(resolve('dist-electron', WORKER_BUNDLES_BY_ID['pdf-search'].fileName), {workerData: {wasmModule}});
+        const documentRevision = 'rev-1';
+        let id = 0;
+        async function run(command: TPdfSearchWorkerCommand) {
+            const response = once(worker, 'message');
+            worker.postMessage({id: ++id, command});
+            const [reply] = await response;
+            expect(reply).toHaveProperty('id', id);
+            return reply;
+        }
+        const statCommand = {op: 'stat', indexPath, documentRevision} as const;
+        try {
+            const error = await run({...statCommand, indexPath: directory});
+            expect(error).toMatchObject({
+                ok: false, nativeErrorCode: 'io', scope: 'search', generation: 0, peakLinearBytes: 0, retainedLinearBytes: 0,
+                telemetry: {phases: {instantiateMs: null, executeMs: expect.any(Number)}},
+            });
+            const indexed = await run({
+                ...statCommand, op: 'index', maxPageTextBytes: 1024, maxTotalTextBytes: 1024,
+                pagesBuffer: encodePdfSearchPagesPayload([{pageNumber: 1, text: 'PW02b desktop search'}]),
+            });
+            const indexBytes = (await readFile(indexPath)).byteLength;
+            expect(indexed).toMatchObject({
+                ok: true, scope: 'search', generation: 1, peakLinearBytes: expect.any(Number), retainedLinearBytes: expect.any(Number),
+                data: {pageCount: 1, pagesWritten: 1},
+                telemetry: {
+                    phases: {instantiateMs: expect.any(Number), executeMs: expect.any(Number)},
+                    io: {hostReadCalls: 0, hostWriteCalls: 1, hostWriteBytes: indexBytes, physicalWriteBytes: indexBytes},
+                },
+            });
+            expect(indexed.peakLinearBytes).toBeGreaterThan(0);
+            expect(indexed.retainedLinearBytes).toBe(indexed.peakLinearBytes);
+            expect(indexed.data).not.toHaveProperty('scope');
+            expect(indexed.data).not.toHaveProperty('telemetry');
+
+            const cached = await run(statCommand);
+            expect(cached).toMatchObject({
+                ok: true, generation: 1,
+                telemetry: {phases: {instantiateMs: null}, io: {hostReadCalls: 0, physicalReadCalls: 0, hostWriteCalls: 0}},
+            });
+            expect(cached.retainedLinearBytes).toBeGreaterThan(0);
+            expect(cached.peakLinearBytes).toBeGreaterThanOrEqual(indexed.retainedLinearBytes);
+
+            worker.postMessage({control: 'evict', indexPath});
+            const reloaded = await run(statCommand);
+            expect(reloaded).toMatchObject({
+                ok: true, generation: 1, data: cached.data,
+                telemetry: {io: {hostReadCalls: 1, hostReadBytes: indexBytes, physicalReadBytes: indexBytes, hostWriteCalls: 0}},
+            });
+
+            await shutdownPdfSearchWorkers();
+            wasmJobTelemetryRing.clear();
+            expect(await runPdfSearchWorkerCommand(statCommand)).toEqual(cached.data);
+            const [record] = wasmJobTelemetryRing.snapshot();
+            expect(record).toMatchObject({
+                engine: 'search', host: 'desktop', outcome: 'ok', trap: null,
+                phases: {
+                    queueMs: expect.any(Number), downloadMs: null, compileReadyMs: expect.any(Number),
+                    instantiateMs: expect.any(Number), executeMs: expect.any(Number), releaseMs: expect.any(Number),
+                },
+                io: {hostReadCalls: 1, hostReadBytes: indexBytes},
+            });
+            expect(JSON.stringify(record)).not.toContain('private');
+        } finally {
+            await Promise.all([worker.terminate(), shutdownPdfSearchWorkers()]);
+            await rm(directory, {recursive: true, force: true});
+        }
+    });
+
+    it('keeps the Search request peak on high-water disposal and advances the next binding', async () => {
+        const runner = createPdfSearchWasmRunner(await loadPdfSearchWasmModule(), {highWaterBytes: 1});
+        const command = {
+            op: 'searchPages', documentRevision: 'rev-1', query: 'hit', limit: 5, contextChars: 10,
+            matchCase: true, wholeWord: false, useRegex: false,
+            pagesBuffer: encodePdfSearchPagesPayload([{pageNumber: 1, text: 'hit'}]),
+        } as const;
+        for (const generation of [1, 2]) {
+            const telemetry = new WasmJobCollector();
+            runner.beginRequest(telemetry);
+            expect(await executePdfSearchWorkerCommand(runner, command, {telemetry})).toMatchObject({
+                results: [{pageNumber: 1}],
+            });
+            const sample = runner.finishRequest();
+            expect(sample).toMatchObject({scope: 'search', generation, retainedLinearBytes: 0});
+            expect(sample.peakLinearBytes).toBeGreaterThan(65536);
+            expect(telemetry.summary()).toMatchObject({phases: {instantiateMs: expect.any(Number)}, io: {hostReadCalls: 0}});
+        }
+    });
+
     it('matches a leading-space literal across blank layout space and multibyte text across a line break', async () => {
         const blank = ' '.repeat(256 * 1024);
         const pages = [
@@ -254,7 +365,6 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
         expect(recovered.results).toHaveLength(1);
         expectNativeCommandSlotsFree();
     });
-
 });
 
 describe('native PDF search integration', () => {

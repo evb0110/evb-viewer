@@ -15,6 +15,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import esbuild from 'esbuild';
 import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
+import {assertBrowserWasmMap, BROWSER_WASM_CONTENT_DIRECTORY} from './stage-browser-wasm.mjs';
 import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
 import {activePdfjsManifest, readActivePdfjsSnapshot} from './package-pdfjs.cjs';
 import {describeReleaseVersion} from './lib/release-version.mjs';
@@ -47,9 +48,6 @@ const EXCLUDED_WORKSPACE_ENTRIES = new Set([
     'robots.txt',
     'sitemap.xml',
     'workspace',
-    // The extension loads the revisioned OCR pair rather than the mutable aliases.
-    'wasm/evb-tesseract.mjs',
-    'wasm/evb-tesseract.wasm',
 ]);
 /** @type {Record<string, string>} */
 const CHROME_LOCALE_BY_APP_LOCALE = {
@@ -130,8 +128,9 @@ function isPackagedName(name) {
  * replaced as a whole and loads only the current one (assets.json[0]).
  * @param {string} sourceRoot
  * @param {string} targetRoot
+ * @param {ReadonlySet<string>} [wasmKeys]
  */
-export function copyWorkspaceOutput(sourceRoot, targetRoot) {
+export function copyWorkspaceOutput(sourceRoot, targetRoot, wasmKeys = new Set()) {
     const currentSnapshot = readActivePdfjsSnapshot(sourceRoot);
     const snapshotRoot = `pdf/${currentSnapshot}`;
     cpSync(sourceRoot, targetRoot, {
@@ -142,6 +141,11 @@ export function copyWorkspaceOutput(sourceRoot, targetRoot) {
                 relative === '' ||
                 (isPackagedName(path.basename(source)) &&
                     !EXCLUDED_WORKSPACE_ENTRIES.has(relative) &&
+                    (!relative.startsWith('wasm/') ||
+                        relative === BROWSER_WASM_CONTENT_DIRECTORY ||
+                        wasmKeys.has(relative) ||
+                        (relative.startsWith(`${BROWSER_WASM_CONTENT_DIRECTORY}/`) &&
+                            [...wasmKeys].some((key) => key.startsWith(`${relative}/`)))) &&
                     (!relative.startsWith('pdf/') ||
                         relative === PDFJS_ASSET_MANIFEST ||
                         relative === snapshotRoot ||
@@ -152,22 +156,29 @@ export function copyWorkspaceOutput(sourceRoot, targetRoot) {
     writeFileSync(path.join(targetRoot, PDFJS_ASSET_MANIFEST), activePdfjsManifest(currentSnapshot));
 }
 
-/** @param {string} root */
-export function assertPackagedWasmAbi(root) {
-    for (const {relativePath, abi} of REQUIRED_WEB_WASM_ASSETS) {
-        if (!abi) {
-            continue;
-        }
-        const label = `Chrome extension asset ${relativePath}`;
+/**
+ * @param {string} root
+ * @param {ReadonlyArray<{key: string, sourcePath: string, sha256: string}>} members
+ */
+export function assertPackagedWasmAbi(root, members) {
+    const abiBySourcePath = new Map(REQUIRED_WEB_WASM_ASSETS.map(({relativePath, abi}) => [`public/${relativePath}`, abi]));
+    for (const {key, sourcePath, sha256} of members) {
+        const label = `Chrome extension asset ${key}`;
         let bytes;
         try {
-            bytes = readFileSync(path.join(root, relativePath));
+            bytes = readFileSync(path.join(root, key));
         } catch (error) {
-            throw new Error(`${label}: expected a readable WASM binary, got ${error instanceof Error ? error.message : String(error)}`, {
+            throw new Error(`${label}: expected a readable file, got ${error instanceof Error ? error.message : String(error)}`, {
                 cause: error,
             });
         }
-        assertWasmBinaryAbi(bytes, abi, label);
+        const abi = abiBySourcePath.get(sourcePath);
+        if (abi) {
+            assertWasmBinaryAbi(bytes, abi, label);
+        }
+        if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
+            throw new Error(`${label} differs from the browser WASM map`);
+        }
     }
 }
 
@@ -349,7 +360,10 @@ async function main() {
         recursive: true,
     });
     mkdirSync(unpackedRoot, {recursive: true});
-    copyWorkspaceOutput(nuxtPublicRoot, unpackedRoot);
+    const wasmMembers = assertBrowserWasmMap(projectRoot)
+        .filter(({mv3}) => mv3)
+        .flatMap(({members}) => members);
+    copyWorkspaceOutput(nuxtPublicRoot, unpackedRoot, new Set(wasmMembers.map(({key}) => key)));
     externalizeInlineScripts(path.join(unpackedRoot, 'index.html'));
 
     cpSync(path.join(extensionSourceRoot, 'static'), unpackedRoot, {recursive: true});
@@ -367,7 +381,7 @@ async function main() {
     writeFileSync(path.join(unpackedRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 4)}\n`);
     assertLoadableNames(unpackedRoot);
     assertStoreReadableScripts(unpackedRoot);
-    assertPackagedWasmAbi(unpackedRoot);
+    assertPackagedWasmAbi(unpackedRoot, wasmMembers);
 
     const zipPath = path.join(outputRoot, `evb-viewer-chrome-${manifest.version_name ?? manifest.version}.zip`);
     run('zip', ['-q', '-r', '-X', zipPath, '.'], {cwd: unpackedRoot});

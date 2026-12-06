@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {spawn, type ChildProcess} from 'node:child_process';
 import {constants as fsConstants, existsSync} from 'node:fs';
 import {access, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
@@ -24,12 +25,12 @@ import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactMan
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {
     createPdfPageOpsWasmRunner,
-    executeDesktopPageOpsCommand,
     isPdfPageOpsWasmPath,
     loadPdfPageOpsWasmModule,
     resolvePdfPageOpsWasmPath,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
+import {executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsLegacyArgv';
 import {
     getScanCleanupEngineIdentitySync,
     resolveScanCleanupSingleWasmPath,
@@ -496,7 +497,16 @@ export async function runCliNativeToolCommand(
     if (isPdfPageOpsWasmPath(command)) {
         let runnerPromise = cliPageOpsRunners.get(command);
         if (!runnerPromise) {
-            runnerPromise = loadPdfPageOpsWasmModule(command).then((mod) => createPdfPageOpsWasmRunner(mod));
+            runnerPromise = readFile(command)
+                .then((bytes) => createHash('sha256').update(bytes).digest('hex'))
+                .then((sha256) => loadPdfPageOpsWasmModule(command, undefined, sha256))
+                .then((mod) => createPdfPageOpsWasmRunner(mod));
+            const pending = runnerPromise;
+            void pending.catch(() => {
+                if (cliPageOpsRunners.get(command) === pending) {
+                    cliPageOpsRunners.delete(command);
+                }
+            });
             cliPageOpsRunners.set(command, runnerPromise);
         }
         const runner = await runnerPromise;

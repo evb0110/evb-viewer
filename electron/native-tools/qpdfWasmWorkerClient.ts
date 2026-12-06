@@ -4,8 +4,9 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {isAbortError} from '@contracts/isAbortError';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import {readWasmLinearMemorySample, type IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {createTempSiblingPath, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
 import {
@@ -22,12 +23,29 @@ import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
     mergeTerminationProofSinks,
+    type IJobBrokerParkedMemory,
     type IJobBrokerRunContext,
+    type JobBroker,
     type IJobResourceVector,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
+import {
+    DesktopWasmLaneMemory,
+    DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES,
+    resolveDesktopWasmLaneBroker,
+} from '@electron/native-tools/desktopWasmLaneMemory';
 import {createAbortError} from '@electron/utils/abort';
+import {
+    cancelCommandGroup,
+    cancelCommandGroupAndWait,
+    isCommandCancelGroupCanceled,
+    registerCommandCancelBatchHook,
+    registerCommandCancelHandler,
+    trackCommandExitProof,
+} from '@electron/native-tools/commandCancellationScope';
+import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_WARM_WORKERS = 2;
@@ -36,9 +54,27 @@ const DEFAULT_QPDF_TIMEOUT_MS = 15 * 60 * 1_000;
 const QPDF_WASM_RESOURCES: Readonly<IJobResourceVector> = {
     cpuTokens: 1,
     estimatedResidentBytes: 128 * 1024 * 1024,
-    nativeProcesses: 1,
+    nativeProcesses: 0,
     ioWeight: 1,
 };
+
+/** The engine a desktop qpdf command last ran on, as admitted. Read by the local replay receipt only. */
+export interface IDesktopQpdfEngineAdmission {
+    mode: 'desktop-node-wasm';
+    /** CPU tokens the job broker admits a qpdf job with; the engine runs one thread per token. */
+    threads: number;
+    wasmPath: string;
+}
+
+let lastEngineAdmission: IDesktopQpdfEngineAdmission | null = null;
+
+function recordEngineAdmission(wasmPath: string) {
+    lastEngineAdmission = {
+        mode: 'desktop-node-wasm',
+        threads: QPDF_WASM_RESOURCES.cpuTokens,
+        wasmPath,
+    };
+}
 
 interface IWorkerReply extends Partial<IWasmLinearMemorySample> {
     id: number;
@@ -47,6 +83,7 @@ interface IWorkerReply extends Partial<IWasmLinearMemorySample> {
     error?: string;
     nativeErrorCode?: TNativeErrorCode;
     exitCode?: number;
+    telemetry?: unknown;
 }
 
 interface IWarmQpdfWorker {
@@ -54,6 +91,8 @@ interface IWarmQpdfWorker {
     worker: Worker;
     busy: boolean;
     closed: boolean;
+    exited: boolean;
+    memory: DesktopWasmLaneMemory;
     idleTimer: NodeJS.Timeout | null;
     terminationPromise: Promise<boolean> | null;
 }
@@ -75,6 +114,10 @@ export interface IRunDesktopQpdfWasmOptions {
 
 interface IQueuedQpdfTask {
     wasmPath: string;
+    laneBroker?: JobBroker | null;
+    lane?: IWarmQpdfWorker;
+    brokerRun?: IJobBrokerRunContext | undefined;
+    accountMemory?: (entry: IWarmQpdfWorker, bytes: number) => boolean;
     command: TQpdfCommand;
     options: IRunDesktopQpdfWasmOptions;
     deadlineMs: number | null;
@@ -86,6 +129,7 @@ interface IQueuedQpdfTask {
     reject: (reason: unknown) => void;
     onAbort?: () => void;
     onCancelGroup?: () => Promise<boolean>;
+    job: WasmJob;
 }
 
 function getAbortReason(signal: AbortSignal) {
@@ -140,17 +184,46 @@ function buildWorkerExecuteOptions(
 
 function createQpdfWorkerPool() {
     const workers = new Set<IWarmQpdfWorker>();
+    const unregisterReclaimers = new Map<JobBroker, () => void>();
+
+    function ownWorkerMemory(broker: JobBroker) {
+        if (!unregisterReclaimers.has(broker)) {
+            unregisterReclaimers.set(
+                broker,
+                broker.registerMemoryReclaimer(() => {
+                    const oldest = [...workers].find(
+                        (entry) => entry.memory.broker === broker && !entry.busy && entry.memory.token?.pinned === false,
+                    );
+                    if (oldest !== undefined) {
+                        void destroyWorker(oldest);
+                    }
+                }),
+            );
+        }
+    }
+
     let startingWorkers = 0;
     let shuttingDown = false;
     let suspendPumpDepth = 0;
     const activeAdmissionCancels = new Set<(reason: unknown) => Promise<boolean>>();
     const activeStartupCancels = new Set<(reason: unknown) => Promise<boolean>>();
     const activeDispatchCancels = new Set<(reason: unknown) => Promise<boolean>>();
-    const pendingGroupProofs = new Map<string, Set<Promise<boolean>>>();
     const pendingCleanupPromises = new Set<Promise<unknown>>();
     const queue: IQueuedQpdfTask[] = [];
-    const activeCancelHandlers = new Map<string, Set<() => Promise<boolean>>>();
+    const cancelRegistrations = new Map<() => Promise<boolean>, () => void>();
     let nextRequestId = 0;
+    // One group cancellation runs all its handlers before anything queued behind them starts.
+    registerCommandCancelBatchHook({
+        begin: () => {
+            suspendPumpDepth += 1;
+        },
+        end: () => {
+            suspendPumpDepth -= 1;
+            if (suspendPumpDepth === 0) {
+                pumpQueue();
+            }
+        },
+    });
 
     function trackPendingCleanup<T>(promise: Promise<T>): Promise<T> {
         pendingCleanupPromises.add(promise);
@@ -176,51 +249,23 @@ function createQpdfWorkerPool() {
     }
 
     function trackPendingGroupProof(cancelGroup: string | undefined, proof: Promise<boolean>) {
-        if (!cancelGroup) {
-            return;
-        }
-        let proofs = pendingGroupProofs.get(cancelGroup);
-        if (!proofs) {
-            proofs = new Set();
-            pendingGroupProofs.set(cancelGroup, proofs);
-        }
-        proofs.add(proof);
-        void proof.finally(() => {
-            const current = pendingGroupProofs.get(cancelGroup);
-            if (!current) {
-                return;
-            }
-            current.delete(proof);
-            if (current.size === 0) {
-                pendingGroupProofs.delete(cancelGroup);
-            }
-        });
+        trackCommandExitProof(cancelGroup, proof);
     }
 
     function registerCancel(cancelGroup: string | undefined, handler: () => Promise<boolean>) {
         if (!cancelGroup) {
             return;
         }
-        let handlers = activeCancelHandlers.get(cancelGroup);
-        if (!handlers) {
-            handlers = new Set();
-            activeCancelHandlers.set(cancelGroup, handlers);
-        }
-        handlers.add(handler);
+        cancelRegistrations.get(handler)?.();
+        cancelRegistrations.set(
+            handler,
+            registerCommandCancelHandler(cancelGroup, () => handler()),
+        );
     }
 
-    function unregisterCancel(cancelGroup: string | undefined, handler: () => Promise<boolean>) {
-        if (!cancelGroup) {
-            return;
-        }
-        const handlers = activeCancelHandlers.get(cancelGroup);
-        if (!handlers) {
-            return;
-        }
-        handlers.delete(handler);
-        if (handlers.size === 0) {
-            activeCancelHandlers.delete(cancelGroup);
-        }
+    function unregisterCancel(_cancelGroup: string | undefined, handler: () => Promise<boolean>) {
+        cancelRegistrations.get(handler)?.();
+        cancelRegistrations.delete(handler);
     }
 
     function resolveWorkerScriptPath() {
@@ -249,7 +294,10 @@ function createQpdfWorkerPool() {
         workers.delete(entry);
         const termination = trackPendingCleanup(
             entry.worker.terminate().then(
-                () => true,
+                () => {
+                    entry.memory.release();
+                    return true;
+                },
                 () => false,
             ),
         );
@@ -277,7 +325,10 @@ function createQpdfWorkerPool() {
         }
         while (!shuttingDown && suspendPumpDepth === 0 && queue.length > 0) {
             const next = queue[0]!;
-            const idleSamePath = [...workers].find((entry) => !entry.busy && !entry.closed && entry.wasmPath === next.wasmPath);
+            const broker = resolveDesktopWasmLaneBroker(next.options.brokerRun);
+            const idleSamePath = [...workers].find(
+                (entry) => entry.memory.broker === broker && !entry.busy && !entry.closed && entry.wasmPath === next.wasmPath,
+            );
             const idleAny = idleSamePath ?? [...workers].find((entry) => !entry.busy && !entry.closed);
             const activeSlots = workers.size + startingWorkers;
             if (!idleSamePath && activeSlots >= MAX_WARM_WORKERS) {
@@ -310,15 +361,110 @@ function createQpdfWorkerPool() {
                 continue;
             }
             if (idleSamePath) {
-                dispatchToWorker(idleSamePath, next);
+                launch(next, idleSamePath);
                 continue;
             }
-            startingWorkers += 1;
-            void startWorkerAndDispatch(next);
+            launch(next);
         }
     }
 
-    async function startWorkerAndDispatch(task: IQueuedQpdfTask) {
+    function launch(task: IQueuedQpdfTask, warm?: IWarmQpdfWorker) {
+        if (warm === undefined) {
+            startingWorkers += 1;
+        } else {
+            task.lane = warm;
+            warm.busy = true;
+            clearIdleTimer(warm);
+        }
+        const options = task.options;
+        const {resolve, reject} = task;
+        let started = false;
+        const broker = resolveDesktopWasmLaneBroker(options.brokerRun);
+        const pending = runWithBrokerAdmission(
+            options,
+            task.effectiveTimeoutMs,
+            task.deadlineMs,
+            task.job,
+            (proof, context) => {
+                if (isTaskExpired(task)) {
+                    task.timedOut = true;
+                    throw createTaskTimeoutError(task);
+                }
+                task.laneBroker = context?.broker ?? null;
+                if (proof !== undefined) {
+                    task.options.onTerminationProof = proof;
+                }
+                let retiring: Promise<boolean> | undefined;
+                if (context !== undefined) {
+                    ownWorkerMemory(context.broker);
+                    const enclosed = context === options.brokerRun;
+                    const budget = Math.min(QPDF_WASM_RESOURCES.estimatedResidentBytes, context.lease.resources.estimatedResidentBytes);
+                    // A covered owner can take an idle lane directly, even
+                    // when its previous parent still holds its own reservation.
+                    if (
+                        enclosed &&
+                        warm !== undefined &&
+                        !warm.closed &&
+                        !warm.exited &&
+                        warm.memory.attach(context, budget, warm.memory.bytes)
+                    ) {
+                        retiring = destroyWorker(warm);
+                        proof?.(retiring);
+                        trackPendingGroupProof(task.options.cancelGroup, retiring);
+                    }
+                    task.accountMemory = (entry, bytes) => entry.memory.stage(context, budget, enclosed, bytes);
+                }
+                return new Promise<IDesktopQpdfResult>((complete, fail) => {
+                    task.resolve = complete;
+                    task.reject = fail;
+                    started = true;
+                    if (warm !== undefined && !warm.closed && !warm.exited) {
+                        dispatchToWorker(warm, task);
+                        return;
+                    }
+                    if (warm !== undefined) {
+                        workers.delete(warm);
+                        warm.closed = true;
+                        // The token was released on exit. Use this admission
+                        // for a cold replacement within the same deadline.
+                        startingWorkers += 1;
+                    }
+                    void startWorkerAndDispatch(task, retiring);
+                });
+            },
+            warm?.memory.token,
+        );
+        const releaseLane = () => {
+            clearTaskDeadline(task);
+            if (!started && warm === undefined) {
+                startingWorkers -= 1;
+            }
+            const entry = task.lane;
+            if (entry !== undefined && !entry.closed && !entry.exited) {
+                entry.busy = false;
+                // Reclaim the worker that has been idle longest first.
+                workers.delete(entry);
+                workers.add(entry);
+                scheduleIdleEviction(entry);
+                broker?.recheck();
+            }
+            pumpQueue();
+        };
+        void pending.then(
+            (value) => {
+                releaseLane();
+                resolve(value);
+            },
+            (error: unknown) => {
+                releaseLane();
+                reject(error);
+            },
+        );
+    }
+
+    async function startWorkerAndDispatch(task: IQueuedQpdfTask, retiring?: Promise<boolean>) {
+        const {job} = task;
+        job.end('queueMs');
         const workerPath = resolveWorkerScriptPath();
         let entry: IWarmQpdfWorker | null = null;
         let slotReleased = false;
@@ -348,7 +494,7 @@ function createQpdfWorkerPool() {
             clearTaskDeadline(task);
             cleanupStartupCancel();
             releaseStartupSlot();
-            const proof = Promise.resolve(true);
+            const proof = retiring ?? Promise.resolve(true);
             task.options.onTerminationProof?.(proof);
             task.reject(reason);
             pumpQueue();
@@ -381,7 +527,20 @@ function createQpdfWorkerPool() {
         }
 
         try {
+            if (retiring !== undefined) {
+                if (!(await retiring)) {
+                    throw markUnprovenNativeTermination(
+                        new Error('Warm qpdf worker termination could not be confirmed'),
+                        'WASM worker termination could not be confirmed',
+                    );
+                }
+                if (startupSettled) {
+                    return;
+                }
+            }
+            job.begin('compileReadyMs');
             const wasmModule = await loadQpdfWasmModule(task.wasmPath);
+            job.end('compileReadyMs');
             if (startupSettled || shuttingDown || isTaskExpired(task)) {
                 if (!startupSettled) {
                     const expired = isTaskExpired(task);
@@ -411,9 +570,23 @@ function createQpdfWorkerPool() {
                 worker,
                 busy: true,
                 closed: false,
+                exited: false,
                 idleTimer: null,
                 terminationPromise: null,
+                memory: new DesktopWasmLaneMemory(task.laneBroker ?? null),
             };
+            task.lane = entry;
+            const lane = entry;
+            worker.once('exit', () => {
+                lane.exited = true;
+                lane.memory.release();
+                if (!lane.busy && !lane.closed) {
+                    lane.closed = true;
+                    clearIdleTimer(lane);
+                    workers.delete(lane);
+                    pumpQueue();
+                }
+            });
             startupSettled = true;
             cleanupStartupCancel();
             workers.add(entry);
@@ -427,6 +600,7 @@ function createQpdfWorkerPool() {
                 return;
             }
             startupSettled = true;
+            job.markFailure('startup-error');
             clearTaskDeadline(task);
             cleanupStartupCancel();
             releaseStartupSlot();
@@ -442,6 +616,10 @@ function createQpdfWorkerPool() {
         entry.busy = true;
         entry.worker.ref();
         clearIdleTimer(entry);
+        const {job} = task;
+        job.end('queueMs');
+        job.setIfUnset('compileReadyMs', 0);
+        recordEngineAdmission(entry.wasmPath);
         const requestId = ++nextRequestId;
         const outputPath = getDesktopQpdfOutputPath(task.command, task.options.cwd);
         const stagedOutputPath = outputPath === null ? undefined : createTempSiblingPath(outputPath);
@@ -461,7 +639,7 @@ function createQpdfWorkerPool() {
             unregisterCancel(task.options.cancelGroup, onCancelGroup);
         };
 
-        const finishSuccess = (data: IDesktopQpdfResult) => {
+        const finishSuccess = (data: IDesktopQpdfResult, retire: boolean) => {
             if (settled) {
                 void trackPendingCleanup(cleanupStagedOutput(stagedOutputPath));
                 return;
@@ -474,6 +652,27 @@ function createQpdfWorkerPool() {
                 void finishError(new Error('qpdf WASM worker pool shut down'), true);
                 return;
             }
+            if (retire) {
+                // The reply has settled the command. Only the retirement proof
+                // can fail it now, while cancellation can still block publication.
+                entry.worker.off('message', onMessage);
+                entry.worker.off('error', onError);
+                entry.worker.off('exit', onExit);
+                const proof = destroyWorker(entry);
+                job.releaseAfter(proof);
+                task.options.onTerminationProof?.(proof);
+                trackPendingGroupProof(task.options.cancelGroup, proof);
+                void proof.then((terminated) => {
+                    if (terminated) {
+                        finishSuccess(data, false);
+                    } else {
+                        const error = new Error('qpdf WASM worker retirement termination could not be confirmed');
+                        markUnprovenNativeTermination(error, error.message);
+                        void finishError(error, true);
+                    }
+                });
+                return;
+            }
             if (outputPath !== null && stagedOutputPath) {
                 try {
                     renameSync(stagedOutputPath, outputPath);
@@ -483,14 +682,10 @@ function createQpdfWorkerPool() {
                 }
             }
             settled = true;
+            job.begin('releaseMs');
             cleanup();
-            entry.busy = false;
+            job.end('releaseMs');
             task.resolve(data);
-            if (queue.length > 0 && !shuttingDown) {
-                pumpQueue();
-            } else {
-                scheduleIdleEviction(entry);
-            }
         };
 
         const finishError = (error: unknown, terminateWorker: boolean): Promise<boolean> => {
@@ -500,8 +695,10 @@ function createQpdfWorkerPool() {
             settled = true;
             cleanup();
             if (terminateWorker) {
+                const exitProof = destroyWorker(entry);
+                job.releaseAfter(exitProof);
                 const proof = trackPendingCleanup(
-                    destroyWorker(entry).then(async (terminated) => {
+                    exitProof.then(async (terminated) => {
                         if (terminated) {
                             await cleanupStagedOutput(stagedOutputPath);
                         }
@@ -519,8 +716,8 @@ function createQpdfWorkerPool() {
             }
             const proof = trackPendingCleanup(cleanupStagedOutput(stagedOutputPath).then(() => true));
             terminationProofPromise = proof;
-            entry.busy = false;
-            scheduleIdleEviction(entry);
+            job.begin('releaseMs');
+            job.end('releaseMs');
             void proof.finally(() => {
                 task.reject(error);
                 pumpQueue();
@@ -531,21 +728,31 @@ function createQpdfWorkerPool() {
         const cancelDispatched = (reason: unknown) => finishError(reason, true);
 
         const onMessage = (reply: IWorkerReply) => {
-            if (!reply || typeof reply !== 'object' || reply.id !== requestId) {
+            if (entry.closed || !reply || typeof reply !== 'object' || reply.id !== requestId) {
                 return;
             }
+            job.merge(reply.telemetry);
+            const memory = readWasmLinearMemorySample(reply, 'qpdf');
+            let retire = memory === null;
+            if (memory !== null) {
+                entry.memory.bytes = Math.max(DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES, entry.memory.bytes, memory.peakLinearBytes);
+                retire = task.accountMemory?.(entry, entry.memory.bytes) ?? false;
+            }
             if (reply.ok && reply.data) {
-                finishSuccess(reply.data);
+                finishSuccess(reply.data, retire);
             } else {
-                void finishError(decodeWorkerError(reply), false);
+                job.markFailure(job.didTrap ? 'trap' : 'native-error');
+                void finishError(decodeWorkerError(reply), retire);
             }
         };
 
         const onError = (error: Error) => {
+            job.markFailure('worker-exit');
             void finishError(error, true);
         };
 
         const onExit = (code: number) => {
+            job.markFailure('worker-exit');
             void finishError(new Error(`evb-qpdf.wasm worker exited unexpectedly with code ${code}`), true);
         };
 
@@ -592,14 +799,37 @@ function createQpdfWorkerPool() {
         wasmPath: string,
         command: TQpdfCommand,
         options: IRunDesktopQpdfWasmOptions,
+        job: WasmJob,
     ): Promise<IDesktopQpdfResult> {
         options.signal?.throwIfAborted();
+        job.end('queueMs');
+        job.begin('compileReadyMs');
         const [wasmModule, factory] = await Promise.all([
             loadQpdfWasmModule(wasmPath),
             loadQpdfModuleFactory(resolveDesktopQpdfMjsPath(wasmPath)),
         ]);
+        job.end('compileReadyMs');
         options.signal?.throwIfAborted();
-        const result = await executeDesktopQpdfCommand(wasmModule, factory, command, buildWorkerExecuteOptions(options, undefined, false));
+        recordEngineAdmission(wasmPath);
+        job.begin('executeMs');
+        let result: IDesktopQpdfResult;
+        try {
+            result = await executeDesktopQpdfCommand(
+                wasmModule,
+                factory,
+                command,
+                buildWorkerExecuteOptions(options, undefined, false),
+                undefined,
+                job,
+            );
+        } catch (error) {
+            if (!isAbortError(error)) {
+                job.markFailure(job.didTrap ? 'trap' : 'native-error');
+            }
+            throw error;
+        } finally {
+            job.end('executeMs');
+        }
         options.signal?.throwIfAborted();
         return result;
     }
@@ -608,7 +838,12 @@ function createQpdfWorkerPool() {
         options: IRunDesktopQpdfWasmOptions,
         effectiveTimeoutMs: number,
         deadlineMs: number | null,
-        execute: (effectiveTerminationProof: TTerminationProofSink | undefined) => Promise<IDesktopQpdfResult>,
+        job: WasmJob,
+        execute: (
+            effectiveTerminationProof: TTerminationProofSink | undefined,
+            context?: IJobBrokerRunContext,
+        ) => Promise<IDesktopQpdfResult>,
+        resumeParked?: IJobBrokerParkedMemory,
     ): Promise<IDesktopQpdfResult> {
         const configuredBroker = getConfiguredMainJobBroker();
         const heldLease = getActiveJobBrokerLease(options.brokerRun, configuredBroker ?? undefined);
@@ -617,7 +852,7 @@ function createQpdfWorkerPool() {
                 ? options.onTerminationProof
                 : mergeTerminationProofSinks(options.brokerRun?.onTerminationProof, options.onTerminationProof);
         if (heldLease !== undefined || configuredBroker === null) {
-            return execute(callerTerminationProof);
+            return execute(callerTerminationProof, heldLease === undefined ? undefined : options.brokerRun);
         }
         if (shuttingDown) {
             throw new Error('qpdf WASM worker pool shut down');
@@ -661,6 +896,7 @@ function createQpdfWorkerPool() {
         if (deadlineMs !== null) {
             const waitMs = Math.max(0, deadlineMs - Date.now());
             admissionTimer = setTimeout(() => {
+                job.markFailure('timeout');
                 void cancelDuringAdmission(new Error(`${options.commandLabel ?? 'qpdf'} timed out after ${effectiveTimeoutMs}ms`));
             }, waitMs);
             admissionTimer.unref();
@@ -674,12 +910,13 @@ function createQpdfWorkerPool() {
                     admissionClass: 'leaf',
                     resources: QPDF_WASM_RESOURCES,
                     signal: admissionController.signal,
+                    ...(resumeParked === undefined ? {} : {resumeParked}),
                 },
-                ({onTerminationProof}) => {
+                (context) => {
                     admitted = true;
                     admissionSettled = true;
                     cleanupAdmission();
-                    return execute(mergeTerminationProofSinks(onTerminationProof, callerTerminationProof));
+                    return execute(mergeTerminationProofSinks(context.onTerminationProof, callerTerminationProof), context);
                 },
             );
         } catch (error) {
@@ -700,11 +937,25 @@ function createQpdfWorkerPool() {
     }
 
     function run(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions = {}): Promise<IDesktopQpdfResult> {
+        const job = new WasmJob('qpdf', 'desktop');
+        job.begin('queueMs');
+        const pending = runJob(command, options, job);
+        void pending.then(
+            () => job.finish('ok'),
+            (error: unknown) => job.finish(job.failureOutcome(isAbortError(error) ? 'canceled' : 'startup-error')),
+        );
+        return pending;
+    }
+
+    function runJob(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions, job: WasmJob): Promise<IDesktopQpdfResult> {
         if (shuttingDown) {
             return Promise.reject(new Error('qpdf WASM worker pool shut down'));
         }
         if (options.signal?.aborted) {
             return Promise.reject(getAbortReason(options.signal));
+        }
+        if (isCommandCancelGroupCanceled(options.cancelGroup)) {
+            return Promise.reject(createAbortError('Operation canceled'));
         }
         const commandSnapshot = structuredClone(command);
         const wasmPath =
@@ -719,134 +970,100 @@ function createQpdfWorkerPool() {
         const workerPath = resolveWorkerScriptPath();
         const effectiveTimeoutMs = options.timeoutMs === undefined ? DEFAULT_QPDF_TIMEOUT_MS : options.timeoutMs;
         const deadlineMs = effectiveTimeoutMs > 0 ? Date.now() + effectiveTimeoutMs : null;
-        return runWithBrokerAdmission(options, effectiveTimeoutMs, deadlineMs, (effectiveTerminationProof) => {
-            if (shuttingDown) {
-                return Promise.reject(new Error('qpdf WASM worker pool shut down'));
+        if (shuttingDown) {
+            return Promise.reject(new Error('qpdf WASM worker pool shut down'));
+        }
+        if (options.signal?.aborted) {
+            return Promise.reject(getAbortReason(options.signal));
+        }
+        if (deadlineMs !== null && Date.now() >= deadlineMs) {
+            job.markFailure('timeout');
+            return Promise.reject(new Error(`${options.commandLabel ?? 'qpdf'} timed out after ${effectiveTimeoutMs}ms`));
+        }
+        if (!existsSync(workerPath)) {
+            if (process.env.VITEST === 'true' && !__dirname.includes('app.asar')) {
+                return runWithBrokerAdmission(options, effectiveTimeoutMs, deadlineMs, job, (proof) =>
+                    runInlineFallback(
+                        wasmPath,
+                        commandSnapshot,
+                        {...options, ...(proof === undefined ? {} : {onTerminationProof: proof})},
+                        job,
+                    ),
+                );
             }
-            if (options.signal?.aborted) {
-                return Promise.reject(getAbortReason(options.signal));
-            }
-            if (deadlineMs !== null && Date.now() >= deadlineMs) {
-                return Promise.reject(new Error(`${options.commandLabel ?? 'qpdf'} timed out after ${effectiveTimeoutMs}ms`));
-            }
-            const {brokerRun: _brokerRun, onTerminationProof: _callerTerminationProof, ...restOptions} = options;
-            const taskOptions: IRunDesktopQpdfWasmOptions = {
-                ...restOptions,
-                ...(effectiveTerminationProof === undefined ? {} : {onTerminationProof: effectiveTerminationProof}),
+            return Promise.reject(new Error(`evb-qpdf.wasm worker is missing: ${workerPath}`));
+        }
+        return new Promise<IDesktopQpdfResult>((resolve, rejectJob) => {
+            const reject = (reason: unknown) => {
+                if (task.timedOut) {
+                    job.markFailure('timeout');
+                }
+                rejectJob(reason);
             };
-            if (!existsSync(workerPath)) {
-                if (process.env.VITEST === 'true' && !__dirname.includes('app.asar')) {
-                    return runInlineFallback(wasmPath, commandSnapshot, taskOptions);
-                }
-                return Promise.reject(new Error(`evb-qpdf.wasm worker is missing: ${workerPath}`));
-            }
-            return new Promise((resolve, reject) => {
-                const task: IQueuedQpdfTask = {
-                    wasmPath,
-                    command: commandSnapshot,
-                    options: taskOptions,
-                    deadlineMs,
-                    effectiveTimeoutMs,
-                    deadlineTimer: null,
-                    timedOut: false,
-                    cancelActive: null,
-                    resolve,
-                    reject,
-                };
-                const removeFromQueue = (reason: unknown): Promise<boolean> => {
-                    const index = queue.indexOf(task);
-                    if (index >= 0) {
-                        queue.splice(index, 1);
-                        clearTaskDeadline(task);
-                        task.cancelActive = null;
-                        if (task.onAbort) {
-                            task.options.signal?.removeEventListener('abort', task.onAbort);
-                        }
-                        if (task.onCancelGroup) {
-                            unregisterCancel(task.options.cancelGroup, task.onCancelGroup);
-                        }
-                        const proof = Promise.resolve(true);
-                        task.options.onTerminationProof?.(proof);
-                        reject(reason);
-                        return proof;
+            const task: IQueuedQpdfTask = {
+                wasmPath,
+                command: commandSnapshot,
+                options: {...options},
+                deadlineMs,
+                effectiveTimeoutMs,
+                deadlineTimer: null,
+                timedOut: false,
+                cancelActive: null,
+                resolve,
+                reject,
+                job,
+            };
+            const removeFromQueue = (reason: unknown): Promise<boolean> => {
+                const index = queue.indexOf(task);
+                if (index >= 0) {
+                    queue.splice(index, 1);
+                    clearTaskDeadline(task);
+                    task.cancelActive = null;
+                    if (task.onAbort) {
+                        task.options.signal?.removeEventListener('abort', task.onAbort);
                     }
-                    return Promise.resolve(true);
+                    if (task.onCancelGroup) {
+                        unregisterCancel(task.options.cancelGroup, task.onCancelGroup);
+                    }
+                    const proof = Promise.resolve(true);
+                    task.options.onTerminationProof?.(proof);
+                    reject(reason);
+                    return proof;
+                }
+                return Promise.resolve(true);
+            };
+            task.cancelActive = removeFromQueue;
+            if (deadlineMs !== null) {
+                const remainingMs = Math.max(1, deadlineMs - Date.now());
+                task.deadlineTimer = setTimeout(() => {
+                    task.timedOut = true;
+                    task.deadlineTimer = null;
+                    const timeoutError = new Error(`${options.commandLabel ?? 'qpdf'} timed out after ${effectiveTimeoutMs}ms`);
+                    void task.cancelActive?.(timeoutError);
+                }, remainingMs);
+                task.deadlineTimer.unref();
+            }
+            if (options.signal) {
+                task.onAbort = () => {
+                    void removeFromQueue(getAbortReason(options.signal!));
                 };
-                task.cancelActive = removeFromQueue;
-                if (deadlineMs !== null) {
-                    const remainingMs = Math.max(1, deadlineMs - Date.now());
-                    task.deadlineTimer = setTimeout(() => {
-                        task.timedOut = true;
-                        task.deadlineTimer = null;
-                        const timeoutError = new Error(`${options.commandLabel ?? 'qpdf'} timed out after ${effectiveTimeoutMs}ms`);
-                        void task.cancelActive?.(timeoutError);
-                    }, remainingMs);
-                    task.deadlineTimer.unref();
-                }
-                if (options.signal) {
-                    task.onAbort = () => {
-                        void removeFromQueue(getAbortReason(options.signal!));
-                    };
-                    options.signal.addEventListener('abort', task.onAbort, {once: true});
-                }
-                if (options.cancelGroup) {
-                    task.onCancelGroup = () => removeFromQueue(createAbortError('Operation canceled'));
-                    registerCancel(options.cancelGroup, task.onCancelGroup);
-                }
-                queue.push(task);
-                pumpQueue();
-            });
+                options.signal.addEventListener('abort', task.onAbort, {once: true});
+            }
+            if (options.cancelGroup) {
+                task.onCancelGroup = () => removeFromQueue(createAbortError('Operation canceled'));
+                registerCancel(options.cancelGroup, task.onCancelGroup);
+            }
+            queue.push(task);
+            pumpQueue();
         });
-    }
-
-    function cancelGroup(cancelGroup: string) {
-        const handlers = activeCancelHandlers.get(cancelGroup);
-        if (!handlers || handlers.size === 0) {
-            return false;
-        }
-        suspendPumpDepth += 1;
-        try {
-            for (const handler of [...handlers]) {
-                void handler();
-            }
-        } finally {
-            suspendPumpDepth -= 1;
-            if (suspendPumpDepth === 0) {
-                pumpQueue();
-            }
-        }
-        return true;
-    }
-
-    async function cancelGroupAndWait(cancelGroup: string): Promise<boolean | null> {
-        const handlers = activeCancelHandlers.get(cancelGroup);
-        const existingProofs = pendingGroupProofs.get(cancelGroup);
-        if ((!handlers || handlers.size === 0) && (!existingProofs || existingProofs.size === 0)) {
-            return null;
-        }
-        const proofs: Array<Promise<boolean>> = [];
-        if (existingProofs) {
-            proofs.push(...existingProofs);
-        }
-        if (handlers) {
-            suspendPumpDepth += 1;
-            try {
-                for (const handler of [...handlers]) {
-                    proofs.push(handler());
-                }
-            } finally {
-                suspendPumpDepth -= 1;
-                if (suspendPumpDepth === 0) {
-                    pumpQueue();
-                }
-            }
-        }
-        const results = await Promise.all(proofs);
-        return results.every(Boolean);
     }
 
     async function shutdown(): Promise<void> {
         shuttingDown = true;
+        for (const unregister of unregisterReclaimers.values()) {
+            unregister();
+        }
+        unregisterReclaimers.clear();
         const shutdownError = new Error('qpdf WASM worker pool shut down');
         const cleanupPromises: Array<Promise<unknown>> = [];
         // Drain admission waiters and queued tasks before canceling in-flight work
@@ -885,8 +1102,6 @@ function createQpdfWorkerPool() {
 
     return {
         run,
-        cancelGroup,
-        cancelGroupAndWait,
         shutdown,
     };
 }
@@ -912,12 +1127,16 @@ export function runDesktopQpdfWasm(command: TQpdfCommand, options: IRunDesktopQp
     return qpdfWorkerPool.run(command, options);
 }
 
+export function readDesktopQpdfEngineAdmission(): IDesktopQpdfEngineAdmission | null {
+    return lastEngineAdmission === null ? null : {...lastEngineAdmission};
+}
+
 export function cancelDesktopQpdfWasmGroup(cancelGroup: string) {
-    return qpdfWorkerPool.cancelGroup(cancelGroup);
+    return cancelCommandGroup(cancelGroup);
 }
 
 export function cancelDesktopQpdfWasmGroupAndWait(cancelGroup: string): Promise<boolean | null> {
-    return qpdfWorkerPool.cancelGroupAndWait(cancelGroup);
+    return cancelCommandGroupAndWait(cancelGroup);
 }
 
 export function shutdownQpdfWasmWorkers(): Promise<void> {

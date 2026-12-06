@@ -201,6 +201,8 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'file:discardOptimizedPdfCandidate': ['candidate-fixture'],
     'file:cancelPdfOptimize': ['optimize-request-1'],
     'file:renderOptimizedPdfPreviewPair': ['/tmp/fixture.pdf', 'candidate-fixture', 1],
+    'file:capturePdfOptimizeDraftSample': ['/tmp/fixture.pdf', 1, 'draft-request-1', 'drt1:fixture'],
+    'file:cancelPdfOptimizeDraftSample': ['draft-request-1'],
     'file:applyPdfNativeMutationsToWorkingCopy': [
         '/tmp/fixture.pdf',
         {
@@ -377,7 +379,6 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'host:writeBugReportBundle': [
         {
             reportJson: '{}',
-            sourcePath: '',
         },
     ],
     'agent:setMcpIntegrationEnabled': [true],

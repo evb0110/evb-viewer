@@ -131,6 +131,10 @@ export async function showWorkspace(page: Page) {
             .count(),
         'OCR is unavailable in this context',
     ).toBe(0);
+    await showScanCleanupSurface(page);
+}
+
+export async function showScanCleanupSurface(page: Page) {
     const trigger = page.locator('#editor-global-toolbar-host').getByRole('button', {
         name: 'Scan cleanup',
         exact: true,

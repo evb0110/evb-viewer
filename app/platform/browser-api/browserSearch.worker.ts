@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {
     getBrowserSearchWorkerRequestId,
     parseBrowserSearchWorkerRequest,
@@ -6,7 +7,7 @@ import {
     type TBrowserSearchWorkerRequestType,
     type TBrowserSearchWorkerResponse,
 } from '@app/platform/browser-api/browserSearchWorker.types';
-import {createNativeWasmToolLoader} from '@app/platform/browser/nativeWasmTool';
+import {createNativeWasmToolLoader, type INativeWasmRequestObserver} from '@app/platform/browser/nativeWasmTool';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {getErrorMessage} from '@app/utils/error';
 import {isRecord} from '@contracts/runtimeGuards';
@@ -23,6 +24,7 @@ import {
     SEARCH_INDEX_TEXT_BUDGET,
 } from '@contracts/searchIndexWire';
 import {SearchRegexLimitError, validateSearchQuery} from '@pdf-core/pdfSearchCore';
+import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
 const textEncoder = new TextEncoder();
@@ -117,7 +119,7 @@ function storeCachedWorkerIndex(documentKey: string, documentRevision: string, i
 }
 
 const pdfSearchWasm = createNativeWasmToolLoader({
-    path: '/wasm/evb-pdf-search.wasm',
+    path: browserWasmPath('evb-pdf-search.wasm'),
     prefix: PDF_SEARCH_WASM_EXPORT_PREFIX,
     runExport: 'run',
     label: 'PDF search WASM',
@@ -125,8 +127,8 @@ const pdfSearchWasm = createNativeWasmToolLoader({
     maxOutputBytes: PDF_SEARCH_WASM_MAX_OUTPUT_BYTES,
 });
 
-async function runWasm(request: Uint8Array) {
-    const outcome = await pdfSearchWasm.call(request);
+async function runWasm(request: Uint8Array, observer: INativeWasmRequestObserver) {
+    const outcome = await pdfSearchWasm.call(request, undefined, observer);
     if (outcome.status === 'failed') {
         // Release cached index bytes on WASM failure/memory pressure.
         evictWorkerIndexCache();
@@ -135,7 +137,10 @@ async function runWasm(request: Uint8Array) {
     return outcome.output;
 }
 
-async function handleIndexRequest(request: IBrowserSearchWorkerRequest<'index'>): Promise<{
+async function handleIndexRequest(
+    request: IBrowserSearchWorkerRequest<'index'>,
+    observer: INativeWasmRequestObserver,
+): Promise<{
     data: IBrowserSearchWorkerResultMap['index'];
     transfer: Transferable[];
 }> {
@@ -155,6 +160,7 @@ async function handleIndexRequest(request: IBrowserSearchWorkerRequest<'index'>)
             },
             pagesBuffer,
         ),
+        observer,
     );
     const decoded = decodePdfSearchIndexWasmOutput(output);
     if (
@@ -171,7 +177,10 @@ async function handleIndexRequest(request: IBrowserSearchWorkerRequest<'index'>)
     };
 }
 
-async function handleSearchRequest(request: IBrowserSearchWorkerRequest<'search'>): Promise<IBrowserSearchWorkerResultMap['search']> {
+async function handleSearchRequest(
+    request: IBrowserSearchWorkerRequest<'search'>,
+    observer: INativeWasmRequestObserver,
+): Promise<IBrowserSearchWorkerResultMap['search']> {
     const {documentKey, indexBytes, documentRevision, query, options, limit, contextChars, resultOffset} = request.payload;
     validateSearchQuery(query, options);
     const cacheEpoch = workerIndexCacheEvictionEpoch;
@@ -180,7 +189,7 @@ async function handleSearchRequest(request: IBrowserSearchWorkerRequest<'search'
         return {cacheMiss: true};
     }
     // Warm the WASM instance before signaling start so cold download/compile never spends the timeout.
-    await pdfSearchWasm.load();
+    await pdfSearchWasm.load(observer);
     self.postMessage({
         id: request.id,
         started: true,
@@ -200,6 +209,7 @@ async function handleSearchRequest(request: IBrowserSearchWorkerRequest<'search'
             },
             effectiveIndexBytes,
         ),
+        observer,
     );
     const decoded = decodePdfSearchJsonOutput(output);
     if (isStaleSearchIndexAnswer(decoded)) {
@@ -224,6 +234,7 @@ async function runMatchPageWasm(
     options: {matchCase: boolean; wholeWord: boolean; useRegex: boolean},
     maxMatches: number,
     resultOffset: number | 'last' | undefined,
+    observer: INativeWasmRequestObserver,
 ) {
     const output = await runWasm(
         encodePdfSearchWasmRequest(
@@ -238,6 +249,7 @@ async function runMatchPageWasm(
             },
             textEncoder.encode(text),
         ),
+        observer,
     );
     const parsed = v.safeParse(PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA, decodePdfSearchJsonOutput(output), {abortEarly: true});
     if (!parsed.success) {
@@ -248,6 +260,7 @@ async function runMatchPageWasm(
 
 async function handleMatchPageTextRequest(
     request: IBrowserSearchWorkerRequest<'matchPageText'>,
+    observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['matchPageText']> {
     const {text, query, options, maxMatches, resultOffset} = request.payload;
     validateSearchQuery(query, options);
@@ -259,13 +272,13 @@ async function handleMatchPageTextRequest(
             matchingMs: 0,
         };
     }
-    await pdfSearchWasm.load();
+    await pdfSearchWasm.load(observer);
     const startedAtMs = Date.now();
     self.postMessage({
         id: request.id,
         started: true,
     } satisfies TBrowserSearchWorkerResponse);
-    const parsed = await runMatchPageWasm(text, query, options, maxMatches, resultOffset);
+    const parsed = await runMatchPageWasm(text, query, options, maxMatches, resultOffset, observer);
     return {
         ...parsed,
         matchingMs: Date.now() - startedAtMs,
@@ -274,6 +287,7 @@ async function handleMatchPageTextRequest(
 
 async function handleMatchPageBatchRequest(
     request: IBrowserSearchWorkerRequest<'matchPageBatch'>,
+    observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['matchPageBatch']> {
     const {pages, query, options, maxMatches, resultOffset} = request.payload;
     validateSearchQuery(query, options);
@@ -288,7 +302,7 @@ async function handleMatchPageBatchRequest(
             matchingMs: 0,
         };
     }
-    await pdfSearchWasm.load();
+    await pdfSearchWasm.load(observer);
     const startedAtMs = Date.now();
     self.postMessage({
         id: request.id,
@@ -312,7 +326,7 @@ async function handleMatchPageBatchRequest(
         if (resultOffset !== 'last' && pageMaxMatches <= 0) {
             break;
         }
-        const matched = await runMatchPageWasm(page.text, query, options, pageMaxMatches, pageOffset);
+        const matched = await runMatchPageWasm(page.text, query, options, pageMaxMatches, pageOffset, observer);
         pageResults.push({
             pageNumber: page.pageNumber,
             ...matched,
@@ -353,24 +367,33 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         return;
     }
 
+    // Browser Search touches no files, so its I/O sample is zero rather than unobserved.
+    const telemetry = new WasmJobCollector();
+    telemetry.observeIo();
+    const observer = pdfSearchWasm.beginRequest(telemetry);
+    telemetry.begin('executeMs');
+    const readDiagnostics = () => {
+        telemetry.end('executeMs');
+        return {...pdfSearchWasm.readMemorySample(observer, 'search'), telemetry: telemetry.summary()};
+    };
     try {
         let data: IBrowserSearchWorkerResultMap[TBrowserSearchWorkerRequestType];
         let transfer: Transferable[] = [];
         switch (request.type) {
             case 'index': {
-                const outcome = await handleIndexRequest(request);
+                const outcome = await handleIndexRequest(request, observer);
                 data = outcome.data;
                 transfer = outcome.transfer;
                 break;
             }
             case 'search':
-                data = await handleSearchRequest(request);
+                data = await handleSearchRequest(request, observer);
                 break;
             case 'matchPageText':
-                data = await handleMatchPageTextRequest(request);
+                data = await handleMatchPageTextRequest(request, observer);
                 break;
             case 'matchPageBatch':
-                data = await handleMatchPageBatchRequest(request);
+                data = await handleMatchPageBatchRequest(request, observer);
                 break;
         }
         self.postMessage(
@@ -379,6 +402,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                 type: request.type,
                 ok: true,
                 data,
+                ...readDiagnostics(),
             } as TBrowserSearchWorkerResponse,
             transfer,
         );
@@ -388,6 +412,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             ok: false,
             error: getErrorMessage(error),
             ...(error instanceof SearchRegexLimitError ? {errorCode: 'SEARCH_REGEX_LIMIT' as const} : {}),
+            ...readDiagnostics(),
         } satisfies TBrowserSearchWorkerResponse);
     }
 });

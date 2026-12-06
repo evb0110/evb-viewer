@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -212,15 +213,15 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
             };
         });
 
-        mocks.runPageStructureCommand.mockImplementationOnce(
-            async (command: string, firstChunk: string, finalOutput: string, args: {sources?: string[]}) => {
-                expect(command).toBe('merge-pages');
-                expect(firstChunk).toContain('direct-chunk-0001.pdf');
-                expect(args.sources).toHaveLength(1);
-                expect(args.sources?.[0]).toContain('direct-chunk-0002.pdf');
-                await writeFile(finalOutput, '%PDF-1.4\n%merged\n%%EOF\n', 'utf8');
-            },
-        );
+        mocks.runPageStructureCommand.mockImplementationOnce(async (request: TDesktopPageOpsRequest<'mergePages'>) => {
+            expect(request).toEqual({
+                kind: 'mergePages',
+                inputPath: expect.stringMatching(/direct-chunk-0001\.pdf$/u),
+                outputPath,
+                sourcePaths: [expect.stringMatching(/direct-chunk-0002\.pdf$/u)],
+            });
+            await writeFile(request.outputPath, '%PDF-1.4\n%merged\n%%EOF\n', 'utf8');
+        });
 
         const result = await convertDjvuToPdfFile('/tmp/book.djvu', outputPath, 'job-batched', {
             subsample: 1,

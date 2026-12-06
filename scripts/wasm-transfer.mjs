@@ -4,6 +4,7 @@ import {copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSy
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
+import {browserWasmCohorts} from './stage-browser-wasm.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
     getPrebuiltWasmPublicPaths,
@@ -174,10 +175,19 @@ export function assertTransferredWasm(root) {
 /** @param {string} sourceRoot @param {string} outputRoot */
 export function assertTransferredWasmOutput(sourceRoot, outputRoot) {
     const manifest = /** @type {ITransferManifest} */ (readJson(sourceRoot, VERIFIED_WASM_RECEIPT));
-    for (const entry of manifest.files.filter(({path: relative}) => relative.startsWith('public/wasm/'))) {
-        const relative = entry.path.slice('public/'.length);
-        if (!isDeepStrictEqual({...entry, path: relative}, fileEntry(outputRoot, relative))) {
-            throw new Error(`Build changed transferred WASM: ${relative}`);
+    const files = new Map(manifest.files.map((entry) => [entry.path, entry]));
+    const cohorts = browserWasmCohorts((sourcePath) => {
+        const entry = files.get(sourcePath);
+        if (!entry) {
+            throw new Error(`Transfer receipt is missing browser WASM source: ${sourcePath}`);
+        }
+        return entry.sha256;
+    });
+    for (const {members} of cohorts) {
+        for (const {key, sha256, sourcePath} of members) {
+            if (fileEntry(outputRoot, key).sha256 !== sha256) {
+                throw new Error(`Build changed transferred WASM: ${sourcePath} (${key})`);
+            }
         }
     }
 }

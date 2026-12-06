@@ -1,4 +1,5 @@
-import {readFile} from 'node:fs/promises';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import {readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {
@@ -46,6 +47,11 @@ const mocks = vi.hoisted(() => ({
     drawnPages: new Set<number>(),
     trustedMrcPages: new Set<number>(),
     combineCalls: [] as number[],
+    drawnPagePadding: 0,
+    pageOpsCalls: [] as string[],
+    fileOutput: null as {root: string; mergePaths: string[]; mergeError?: Error} | null,
+    sourceReads: [] as {operation: string; blob: Blob}[],
+    staleSources: new Set<Blob>(),
 }));
 
 vi.mock('@app/platform/browser-api/browserScanCleanupWorkerClient', () => ({
@@ -86,7 +92,7 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
             options?.onEngineIdentity?.(COMBINE_SHA);
             const pageNumber = Number(/^p(\d+)-/u.exec(payload.inputs[0]!.fileName)![1]);
             mocks.combineCalls.push(pageNumber);
-            return {data: await createDrawnPage(pageNumber)};
+            return {data: await createDrawnPage(pageNumber, mocks.drawnPagePadding)};
         },
     ),
 }));
@@ -97,6 +103,14 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
     runBrowserPageOpsWorkerRequest: vi.fn(
         async (type: string, payload: Record<string, unknown>, options?: {onEngineIdentity?: (sha: string) => void}) => {
             options?.onEngineIdentity?.(PAGE_OPS_SHA);
+            mocks.pageOpsCalls.push(type);
+            if (type === 'sha256SourceFile' || type === 'splitPagesFile' || type === 'overlayTextFile') {
+                const blob = cast<Blob>(payload.source);
+                mocks.sourceReads.push({operation: type, blob});
+                if (mocks.staleSources.has(blob)) {
+                    throw new DOMException('The revision file is stale', 'NotReadableError');
+                }
+            }
             if (type === 'renderScanCleanupRaster') {
                 const header = new TextEncoder().encode('P6\n10 10\n255\n');
                 const ppm = new Uint8Array(header.byteLength + 10 * 10 * 3);
@@ -107,16 +121,34 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
                 };
             }
             if (type === 'pageStructure') {
-                return mergeInMemory(payload.edit as TPageStructureEdit, payload.sources as Blob[]);
+                const output = payload.output;
+                if (typeof output === 'string') {
+                    mocks.fileOutput?.mergePaths.push(output);
+                }
+                const result = await mergeInMemory(payload.edit as TPageStructureEdit, payload.sources as Blob[]);
+                return writeFileOutput(output, result, mocks.fileOutput?.mergeError);
             }
             if (type === 'splitPagesFile' || type === 'overlayTextFile') {
-                return runScanCleanupPageOpsInMemory(type, {...payload, output: null});
+                const result = await runScanCleanupPageOpsInMemory(type, {...payload, output: null});
+                return writeFileOutput(payload.output, result);
             }
             const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
             return tryRunBrowserPageOpsWithWasm(type as Parameters<typeof tryRunBrowserPageOpsWithWasm>[0], payload as never);
         },
     ),
 }));
+
+async function writeFileOutput<T extends object>(output: unknown, result: T, failure?: Error) {
+    if (typeof output !== 'string' || !('data' in result) || !(result.data instanceof Uint8Array)) {
+        return result;
+    }
+    const {data, ...written} = result;
+    await writeFile(join(mocks.fileOutput!.root, output), data);
+    if (failure) {
+        throw failure;
+    }
+    return written;
+}
 
 // The qpdf client runs the real engine worker; the check reads its Blob first,
 // as the worker's `FileReaderSync` would.
@@ -155,7 +187,7 @@ beforeAll(async () => {
 
 afterAll(() => {
     vi.unstubAllGlobals();
-    vi.doUnmock('https://viewer.test/wasm/evb-qpdf.mjs');
+    vi.doUnmock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`);
 });
 
 function toArrayBuffer(bytes: Uint8Array) {
@@ -280,11 +312,34 @@ function compactRasterRows(pageCount: number) {
 }
 
 /** A drawn cleanup page as the image combiner writes it: one image-free page with its marker. */
-async function createDrawnPage(pageNumber: number) {
+async function createDrawnPage(pageNumber: number, padding: number) {
     const document = await PDFDocument.create();
     const page = document.addPage([PAGE_POINTS, PAGE_POINTS]);
-    const content = document.context.register(document.context.flateStream(`/D${String(pageNumber)} BMC EMC`));
+    const paint = padding > 0 ? `q ${String(PAGE_POINTS)} 0 0 ${String(PAGE_POINTS)} 0 0 cm /Noise Do Q ` : '';
+    const content = document.context.register(document.context.flateStream(`${paint}/D${String(pageNumber)} BMC EMC`));
     page.node.set(PDFName.of('Contents'), content);
+    if (padding > 0) {
+        // Incompressible image data: the drawn page is far larger than its source.
+        const noise = new Uint8Array(padding);
+        let state = pageNumber;
+        for (let index = 0; index < noise.length; index += 1) {
+            state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+            noise[index] = state >>> 24;
+        }
+        page.node.setXObject(
+            PDFName.of('Noise'),
+            document.context.register(
+                document.context.stream(noise, {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 1,
+                    Height: 1,
+                    ColorSpace: 'DeviceGray',
+                    BitsPerComponent: 8,
+                }),
+            ),
+        );
+    }
     return new Uint8Array(await document.save({useObjectStreams: false}));
 }
 
@@ -362,7 +417,7 @@ const autoOptions = cast<IScanCleanupOptions>({
 
 /** The pinned qpdf engine's worker, in this process, behind the client's `Worker`. */
 async function startQpdfEngine() {
-    vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', () => import(/* @vite-ignore */ qpdfMjsUrl));
+    vi.doMock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`, () => import(/* @vite-ignore */ qpdfMjsUrl));
     let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
     const reply: {current: ((message: unknown) => void) | null} = {current: null};
     vi.stubGlobal('self', {
@@ -391,7 +446,16 @@ async function startQpdfEngine() {
     vi.stubGlobal('Worker', InProcessQpdfWorker);
 }
 
-async function runConversion(sourceBytes: Uint8Array, pageCount: number, options: {incompleteRasterPages?: number[]} = {}) {
+async function runConversion(
+    sourceBytes: Uint8Array,
+    pageCount: number,
+    options: {
+        incompleteRasterPages?: number[];
+        sourceBlob?: Blob;
+        refreshSource?: () => Promise<Blob>;
+        readSource?: () => Promise<Uint8Array>;
+    } = {},
+) {
     const {runBrowserScanCleanupConversion} = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
     const pageSizes = Array.from({length: pageCount}, (_, index) => ({
         pageNumber: index + 1,
@@ -419,10 +483,11 @@ async function runConversion(sourceBytes: Uint8Array, pageCount: number, options
             incompleteRasterPages: new Set(options.incompleteRasterPages ?? []),
             rasterFacts: reduceScanCleanupRasterRows(compactRasterRows(pageCount)),
             annotatedPages: new Set(),
-            source: new SyncReadableBlob(sourceBytes),
+            source: options.sourceBlob ?? new SyncReadableBlob(sourceBytes),
+            ...(options.refreshSource === undefined ? {} : {refreshSource: options.refreshSource}),
             pdf: cast({}),
         },
-        readSource: async () => sourceBytes.slice(),
+        readSource: options.readSource ?? (async () => sourceBytes.slice()),
         signal: new AbortController().signal,
         onProgress: () => undefined,
     });
@@ -486,6 +551,11 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
         mocks.drawnPages.clear();
         mocks.trustedMrcPages.clear();
         mocks.combineCalls.length = 0;
+        mocks.pageOpsCalls.length = 0;
+        mocks.drawnPagePadding = 0;
+        mocks.fileOutput = null;
+        mocks.sourceReads.length = 0;
+        mocks.staleSources.clear();
     });
 
     it('interleaves retained and drawn pages in output order with coalesced content, single annotations and remapped links', async () => {

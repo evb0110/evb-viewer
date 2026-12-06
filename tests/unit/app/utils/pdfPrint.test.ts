@@ -376,4 +376,123 @@ describe('pdfPrint', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('drains an aborted range before its caller releases the Blob, with no stale render or delivery', async () => {
+        vi.stubGlobal('document', undefined);
+        const heldRead = Promise.withResolvers<void>();
+        const reading = Promise.withResolvers<void>();
+        const disposed = Promise.withResolvers<void>();
+        const events: string[] = [];
+        const environment = createPrintEnvironment();
+        const controller = new AbortController();
+        const source = new Blob([new Uint8Array(4 * 1024 * 1024)]);
+        const readWhole = vi.spyOn(source, 'arrayBuffer').mockRejectedValue(new Error('Read by range'));
+        const slice = source.slice.bind(source);
+        const lengths: number[] = [];
+        vi.spyOn(source, 'slice').mockImplementation((begin, end) => {
+            const part = slice(begin, end);
+            lengths.push(part.size);
+            if (lengths.length === 3) {
+                const read = part.arrayBuffer.bind(part);
+                vi.spyOn(part, 'arrayBuffer').mockImplementationOnce(async () => {
+                    reading.resolve();
+                    await heldRead.promise;
+                    const bytes = await read();
+                    events.push('range settled');
+                    return bytes;
+                });
+            }
+            return part;
+        });
+        const delivered = vi.fn();
+        const page = environment.createPage(360, 240);
+        const getPage = vi.fn(async () => page);
+        const loaded = Promise.withResolvers<{numPages: number; getPage: typeof getPage}>();
+        const destroy = vi.fn(async () => {
+            events.push('task destroyed');
+            disposed.resolve();
+        });
+        let chunkSize = 0;
+        pdfjsModule.getDocument.mockImplementationOnce(
+            (init: {
+                range: {requestDataRange(begin: number, end: number): void; onDataRange: typeof delivered};
+                rangeChunkSize: number;
+            }) => {
+                chunkSize = init.rangeChunkSize;
+                init.range.onDataRange = delivered;
+                init.range.requestDataRange(chunkSize, 3 * chunkSize);
+                return {destroy, promise: loaded.promise};
+            },
+        );
+        const print = renderPdfPagesForBrowserPrint(environment.targetDocument, source, {signal: controller.signal}).finally(() => {
+            events.push('caller released');
+        });
+        const outcome = print.catch((error: unknown) => error);
+        try {
+            await Promise.race([
+                reading.promise,
+                print.then(() => {
+                    throw new Error('Print completed before the requested range started');
+                }),
+            ]);
+            controller.abort();
+            await disposed.promise;
+            expect(events).toEqual(['task destroyed']);
+            loaded.resolve({numPages: 1, getPage});
+            heldRead.resolve();
+            expect(await outcome).toMatchObject({name: 'AbortError'});
+            expect(events).toEqual(['task destroyed', 'range settled', 'caller released']);
+            expect(destroy).toHaveBeenCalledTimes(1);
+            expect(lengths).toHaveLength(3);
+            expect(Math.max(...lengths)).toBe(chunkSize);
+            expect(readWhole).not.toHaveBeenCalled();
+            expect(delivered).not.toHaveBeenCalled();
+            expect(getPage).not.toHaveBeenCalled();
+            expect(environment.images).toHaveLength(0);
+        } finally {
+            heldRead.resolve();
+            await outcome;
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps the original initialization error and drains the other initial read before releasing', async () => {
+        vi.stubGlobal('document', undefined);
+        const tail = Promise.withResolvers<ArrayBuffer>();
+        const tailStarted = Promise.withResolvers<void>();
+        const headFailed = Promise.withResolvers<void>();
+        const source = new Blob([new Uint8Array(4 * 1024 * 1024)]);
+        const failure = new Error('Head failed');
+        const slice = source.slice.bind(source);
+        vi.spyOn(source, 'slice').mockImplementation((begin, end) => {
+            const part = slice(begin, end);
+            vi.spyOn(part, 'arrayBuffer').mockImplementationOnce(async () => {
+                if (begin === 0) {
+                    headFailed.resolve();
+                    throw failure;
+                }
+                tailStarted.resolve();
+                return tail.promise;
+            });
+            return part;
+        });
+        const release = vi.fn();
+        const outcome = renderPdfPagesForBrowserPrint(createPrintEnvironment().targetDocument, source)
+            .finally(release)
+            .catch((error: unknown) => error);
+        try {
+            await Promise.all([tailStarted.promise, headFailed.promise]);
+            // Let the head rejection propagate while the source's tail stays blocked.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(release).not.toHaveBeenCalled();
+            tail.reject(new Error('Tail failed too'));
+            expect(await outcome).toBe(failure);
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(pdfjsModule.getDocument).not.toHaveBeenCalled();
+        } finally {
+            tail.resolve(new ArrayBuffer(0));
+            await outcome;
+            vi.unstubAllGlobals();
+        }
+    });
 });
