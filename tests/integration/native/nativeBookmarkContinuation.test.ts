@@ -26,7 +26,7 @@ import {normalizePdfNativeMutationSet} from '@contracts/nativePdfMutations';
 import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 
 const NATIVE_BOOKMARK_TIMEOUT_MS = 180_000;
 
@@ -81,24 +81,15 @@ describe('native bookmark continuation integration', () => {
         const chunks = splitPdfNativeMutationSetIntoBoundedChunks(mutations);
         expect(chunks).toHaveLength(3);
 
-        for (const [
-            index,
-            chunk,
-        ] of chunks.entries()) {
-            const mutationsPath = join(tempRoot, `mutations-${index}.json`);
-            await writeFile(mutationsPath, `${JSON.stringify(chunk)}\n`, 'utf8');
-            await runNativeToolCommand(binaryPath!, [
-                'save-mutations',
-                '--input',
-                workingPath,
-                '--output',
-                workingPath,
-                '--mutations-file',
-                mutationsPath,
-                '--modified-at',
-                'D:20260829120500+04\'00\'',
-                '--append',
-            ], {
+        for (const chunk of chunks) {
+            await runDesktopPageOpsWasm(binaryPath!, {
+                kind: 'saveMutations',
+                inputPath: workingPath,
+                outputPath: workingPath,
+                mutations: chunk,
+                modifiedAt: 'D:20260829120500+04\'00\'',
+                mode: 'staged',
+            }, {
                 timeoutMs: NATIVE_BOOKMARK_TIMEOUT_MS,
             });
         }

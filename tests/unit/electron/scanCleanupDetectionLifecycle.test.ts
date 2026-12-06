@@ -2091,7 +2091,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
                         );
                         return realHostBatch(batchInput);
                     },
-                    runCommand: vi.fn(),
+                    runQpdf: vi.fn(),
                     runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
                         await writeDetectionMetadata(manifestPath);
                         for (let pageNumber = 1; pageNumber <= 16; pageNumber += 1) {

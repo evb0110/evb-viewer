@@ -8,12 +8,11 @@ import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, StandardFonts, degrees
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {afterAll, afterEach, describe, expect, it} from 'vitest';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import {decodePdfOcrTextVisibilityReport} from '@contracts/pdfOcrTextVisibility';
 import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {createPdfjsNodeDocumentOptions, extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 import {filterOcrLayerPaintedWords} from '@ocr-core/paintedTextBoxes';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
@@ -190,11 +189,11 @@ async function applyOcrLayers(
             return {pageNumber, source};
         }),
     );
-    const instructions = join(workDir, `${prefix}-instructions.json`);
-    await writeFile(instructions, JSON.stringify({pages}));
-    await runNativeToolCommand(pageOps, ['ocr-text-layer', '--input', inputPath, '--output', outputPath, '--instructions-file', instructions], {
-        commandLabel: 'evb-pdf-page-ops(ocr-text-layer)',
-    });
+    await runDesktopPageOpsWasm(
+        pageOps,
+        {kind: 'ocrTextLayer', inputPath, outputPath, instructions: {pages}},
+        {commandLabel: 'evb-pdf-page-ops(ocr-text-layer)'},
+    );
 }
 
 async function readPageFontRefs(pdfPath: string, pageNumber: number) {
@@ -266,25 +265,27 @@ describe('OCR text layers the page tool writes', () => {
                 return {pageNumber: index + 1, source};
             }),
         );
-        const instructions = join(tempRoot, 'instructions.json');
-        await writeFile(instructions, JSON.stringify({pages}));
-        await runNativeToolCommand(pageOps!, ['ocr-text-layer', '--input', input, '--output', output, '--instructions-file', instructions], {
-            commandLabel: 'evb-pdf-page-ops(ocr-text-layer)',
-        });
+        await runDesktopPageOpsWasm(
+            pageOps!,
+            {kind: 'ocrTextLayer', inputPath: input, outputPath: output, instructions: {pages}},
+            {commandLabel: 'evb-pdf-page-ops(ocr-text-layer)'},
+        );
 
         const expected = PAGES.map(({layer}) => ocrPageLayerText(layer));
         // PDF.js shows a right-to-left word one code at a time; EVB joins the
         // glyphs of each word, the marks included, and nothing else.
         expect((await extractTextWithPdfjs(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
 
-        const pagesFile = join(tempRoot, 'pages.txt');
-        await writeFile(pagesFile, `1-${PAGES.length}\n`);
-        const {stdout} = await runNativeToolCommand(
+        const report = await runDesktopPageOpsWasm(
             pageOps!,
-            ['ocr-text-visibility', '--input', output, '--pages-file', pagesFile, '--with-evb-ocr-text'],
+            {
+                kind: 'ocrTextVisibility',
+                inputPath: output,
+                pages: Array.from({length: PAGES.length}, (_, index) => index + 1),
+                withEvbOcrText: true,
+            },
             {commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)'},
         );
-        const report = decodePdfOcrTextVisibilityReport(JSON.parse(stdout));
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expected);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText)).toBe(true);
     });
@@ -390,14 +391,16 @@ describe('OCR text layers the page tool writes', () => {
         expect([...pureAstralPageFonts.keys()]).toEqual(['EVBOcr_astral']);
 
         // Verify native ocr-text-visibility report strings and flags.
-        const pagesFile = join(tempRoot, 'astral-pages.txt');
-        await writeFile(pagesFile, `1-${astralPages.length}\n`);
-        const {stdout} = await runNativeToolCommand(
+        const report = await runDesktopPageOpsWasm(
             pageOps!,
-            ['ocr-text-visibility', '--input', output, '--pages-file', pagesFile, '--with-evb-ocr-text'],
+            {
+                kind: 'ocrTextVisibility',
+                inputPath: output,
+                pages: Array.from({length: astralPages.length}, (_, index) => index + 1),
+                withEvbOcrText: true,
+            },
             {commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)'},
         );
-        const report = decodePdfOcrTextVisibilityReport(JSON.parse(stdout));
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expected);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText && !page.hiddenText && page.uncertain === null)).toBe(true);
 
@@ -529,14 +532,16 @@ describe('OCR text layers the page tool writes', () => {
             expect(defaultOut.stdout.replace(/\s+/gu, ' ').trim()).toBe(expectedRun3[pageNumber - 1]);
         }
 
-        const pagesFile = join(tempRoot, 'run3-pages.txt');
-        await writeFile(pagesFile, '1-3\n');
-        const {stdout} = await runNativeToolCommand(
+        const report = await runDesktopPageOpsWasm(
             pageOps!,
-            ['ocr-text-visibility', '--input', run3Path, '--pages-file', pagesFile, '--with-evb-ocr-text'],
+            {
+                kind: 'ocrTextVisibility',
+                inputPath: run3Path,
+                pages: Array.from({length: 3}, (_, index) => index + 1),
+                withEvbOcrText: true,
+            },
             {commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)'},
         );
-        const report = decodePdfOcrTextVisibilityReport(JSON.parse(stdout));
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expectedRun3);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText && !page.hiddenText)).toBe(true);
     });

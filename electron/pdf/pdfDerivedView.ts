@@ -16,7 +16,6 @@ import {
     type IRunDesktopPageOpsWasmOptions,
     type TRunDesktopPageOps,
 } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runNativeToolCommand, type IRunNativeToolCommandOptions} from '@electron/native-tools/runNativeToolCommand';
 import {readPdfNativePageGeometry, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
 import {
     chainJobBrokerRunContext,
@@ -98,7 +97,6 @@ export interface ICreatePdfDerivedViewOptions {
     minFreeDiskHeadroomBytes?: number;
     timeoutMs?: number;
     /** Optional test hooks for page-ops execution or filesystem free-space probes. */
-    runCommand?: typeof runNativeToolCommand;
     runPageOps?: TRunDesktopPageOps;
     pageOpsBinaryPath?: string | null;
     readFreeSpaceBytes?: (dirPath: string) => Promise<number | null>;
@@ -499,15 +497,13 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             },
         };
     };
-    // PW-09b: the page-size reader still speaks argv through the Scan Cleanup core.
-    const baseRunCommand = options.runCommand ?? runNativeToolCommand;
-    const runTrackedPageOps = (command: string, args: string[], cmdOptions: IRunNativeToolCommandOptions = {}) =>
-        baseRunCommand(command, args, trackedRunOptions(cmdOptions));
     const runPageOps: TRunDesktopPageOps = options.runPageOps ?? runDesktopPageOpsWasm;
+    const runTrackedPageOps: TRunDesktopPageOps = (wasmPath, request, cmdOptions = {}) =>
+        runPageOps(wasmPath, request, trackedRunOptions(cmdOptions));
     const runTrackedTypedPageOps = <K extends TDesktopPageOpsKind>(
         request: TDesktopPageOpsRequest<K>,
         cmdOptions: IRunDesktopPageOpsWasmOptions = {},
-    ) => runPageOps(pageOpsBinary, request, trackedRunOptions(cmdOptions));
+    ) => runTrackedPageOps(pageOpsBinary, request, cmdOptions);
 
     const assertOriginalSourceCurrent = async () => {
         await options.assertRevisionCurrent?.();
@@ -551,7 +547,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
                 pdfPageOpsBinary: pageOpsBinary,
                 tempDir: stageDir,
                 ...(options.signal === undefined ? {} : {signal: options.signal}),
-                runCommand: runTrackedPageOps,
+                runPageOps: runTrackedPageOps,
             });
             for (const page of selectedPages) {
                 if (page > sourcePages.length) {
@@ -585,7 +581,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
                 pdfPageOpsBinary: pageOpsBinary,
                 tempDir: stageDir,
                 ...(options.signal === undefined ? {} : {signal: options.signal}),
-                runCommand: runTrackedPageOps,
+                runPageOps: runTrackedPageOps,
             });
             verifyRemoveCropGeometry(sourcePages, stagedPages, selectedPageSet);
             await assertOriginalSourceCurrent();

@@ -7,9 +7,9 @@ import type {
     IScanCleanupPageRasterSource,
     TScanCleanupDetectSourceDpi,
     TScanCleanupLog,
-    TScanCleanupRunCommand,
-    IScanCleanupRunCommandOptions,
+    TScanCleanupRunPageOps,
 } from '@evb/scan-cleanup/core/types';
+import type {TScanCleanupInspectSelector} from '@contracts/desktopPdfPageOps';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {isScanCleanupCompactLayeredRaster} from '@evb/scan-cleanup/core/types';
 import {decodeInspectedScanCleanupDocument, type IInspectedScanCleanupDocument} from '@evb/scan-cleanup/core/pdfMrcLayerSelection';
@@ -35,7 +35,7 @@ export interface IDetectSourceDpiOptions {
 const PDF_PAGE_OPS_WASM_FILE_NAME = 'evb-pdf-page-ops.wasm';
 const PAGE_OPS_INSPECT_WINDOW_PAGES = 256;
 const PAGE_OPS_INSPECT_TIMEOUT_MS = 2 * 60 * 1000;
-const PAGE_OPS_INSPECT_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
+const PAGE_OPS_INSPECT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 let nextInspectSessionId = 0;
 
 function allocateInspectSessionId() {
@@ -213,11 +213,10 @@ export function createScanCleanupPageRasterSource({
 async function inspectSourceDpiWithPageOps(input: {
     pdfPath: string;
     pageOpsBinary: string;
-    log: TSourceDpiLog;
     signal?: AbortSignal;
     pages?: readonly number[];
     onProgress?: (completedPages: number, totalPages: number) => void;
-    runCommand: TScanCleanupRunCommand;
+    runPageOps: TScanCleanupRunPageOps;
 }): Promise<{
     rows: IScanCleanupRasterRow[];
     incompletePages: number[];
@@ -233,23 +232,20 @@ async function inspectSourceDpiWithPageOps(input: {
     const seenPages = new Set<number>();
     let totalPages: number | null = null;
 
-    const runWindow = async (selectorArgs: string[], label: string) => {
+    const runWindow = async (selector: TScanCleanupInspectSelector, label: string) => {
         input.signal?.throwIfAborted();
         openedSession = true;
-        const commandOptions: IScanCleanupRunCommandOptions = {
-            commandLabel: `evb-pdf-page-ops(${label})`,
-            timeoutMs: PAGE_OPS_INSPECT_TIMEOUT_MS,
-            maxStdoutBytes: PAGE_OPS_INSPECT_MAX_STDOUT_BYTES,
-            rejectOnStdoutTruncation: true,
-            log: input.log,
-            ...(input.signal === undefined ? {} : {signal: input.signal}),
-        };
-        const result = await input.runCommand(
+        const inspected = await input.runPageOps(
             input.pageOpsBinary,
-            ['inspect-scan-cleanup-pdf', '--input', input.pdfPath, ...selectorArgs, '--session-id', String(sessionId)],
-            commandOptions,
+            {kind: 'inspectScanCleanupPdf', inputPath: input.pdfPath, selector, sessionId},
+            {
+                commandLabel: `evb-pdf-page-ops(${label})`,
+                timeoutMs: PAGE_OPS_INSPECT_TIMEOUT_MS,
+                maxResponseBytes: PAGE_OPS_INSPECT_MAX_RESPONSE_BYTES,
+                ...(input.signal === undefined ? {} : {signal: input.signal}),
+            },
         );
-        return decodeInspectedScanCleanupDocument(JSON.parse(result.stdout) as unknown);
+        return decodeInspectedScanCleanupDocument(inspected);
     };
 
     const collectPages = (inspected: IInspectedScanCleanupDocument) => {
@@ -286,7 +282,7 @@ async function inspectSourceDpiWithPageOps(input: {
                         ? firstPage + PAGE_OPS_INSPECT_WINDOW_PAGES - 1
                         : Math.min(totalPages, firstPage + PAGE_OPS_INSPECT_WINDOW_PAGES - 1);
                 const inspected = await runWindow(
-                    ['--pages-range', `${String(firstPage)}:${String(lastPage)}`],
+                    {kind: 'range', first: firstPage, last: lastPage},
                     `inspect-scan-cleanup-pdf,pages=${String(firstPage)}-${String(lastPage)}`,
                 );
                 totalPages = inspected.pageCount;
@@ -310,7 +306,7 @@ async function inspectSourceDpiWithPageOps(input: {
             for (let offset = 0; offset < validPages.length; offset += PAGE_OPS_INSPECT_WINDOW_PAGES) {
                 const windowPages = validPages.slice(offset, offset + PAGE_OPS_INSPECT_WINDOW_PAGES);
                 const inspected = await runWindow(
-                    ['--pages', windowPages.join(',')],
+                    {kind: 'pages', pages: windowPages},
                     `inspect-scan-cleanup-pdf,pages=${String(windowPages[0])}-${String(windowPages.at(-1))}`,
                 );
                 totalPages = inspected.pageCount;
@@ -332,14 +328,12 @@ async function inspectSourceDpiWithPageOps(input: {
     } finally {
         if (openedSession && !terminationUnproven) {
             await Promise.resolve(
-                input.runCommand(
+                input.runPageOps(
                     input.pageOpsBinary,
-                    ['inspect-scan-cleanup-pdf', '--input', input.pdfPath, '--close-session', String(sessionId)],
+                    {kind: 'closeScanCleanupSession', sessionId},
                     {
                         commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf:close)',
                         timeoutMs: 5_000,
-                        maxStdoutBytes: 1024,
-                        log: input.log,
                     },
                 ),
             ).catch((closeError: unknown) => {
@@ -363,7 +357,7 @@ export async function detectSourceDpiDetails(
     signal?: AbortSignal,
     pages?: readonly number[],
     onProgress?: (completedPages: number, totalPages: number) => void,
-    runCommand?: TScanCleanupRunCommand,
+    runPageOps?: TScanCleanupRunPageOps,
     options?: IDetectSourceDpiOptions,
 ): Promise<ISourceDpiDetectionResult> {
     if (signal?.aborted) {
@@ -383,18 +377,17 @@ export async function detectSourceDpiDetails(
         incompletePagesByResult.set(emptyResult, requested.length > 0 ? requested : [1]);
         return emptyResult;
     }
-    if (runCommand === undefined) {
-        throw new Error('PDF DPI detection requires a command runner');
+    if (runPageOps === undefined) {
+        throw new Error('PDF DPI detection requires a PageOps runner');
     }
 
     const inspected = await inspectSourceDpiWithPageOps({
         pdfPath,
         pageOpsBinary,
-        log,
         ...(signal === undefined ? {} : {signal}),
         ...(pages === undefined ? {} : {pages}),
         ...(onProgress === undefined ? {} : {onProgress}),
-        runCommand,
+        runPageOps,
     });
     const reduced = reduceScanCleanupRasterRows(inspected.rows);
     const completeWholeDocument = pages === undefined && inspected.incompletePages.length === 0 && (inspected.totalPages ?? 0) > 0;
@@ -412,8 +405,8 @@ export async function detectSourceDpi(
     log: TSourceDpiLog,
     signal?: AbortSignal,
     pages?: readonly number[],
-    runCommand?: TScanCleanupRunCommand,
+    runPageOps?: TScanCleanupRunPageOps,
     options?: IDetectSourceDpiOptions,
 ) {
-    return (await detectSourceDpiDetails(pdfPath, log, signal, pages, undefined, runCommand, options)).documentDpi;
+    return (await detectSourceDpiDetails(pdfPath, log, signal, pages, undefined, runPageOps, options)).documentDpi;
 }

@@ -134,14 +134,10 @@ it('records PageOps worker timing and read/write counts at the local owner', asy
     try {
         const input = join(dir, 'PW02b-private.pdf');
         const output = join(dir, 'subset.pdf');
-        const pages = join(dir, 'pages.txt');
         await createMultiPagePdf(input, 2);
-        await writeFile(pages, '2');
-        const args = ['delete-pages', '--input', input, '--output', output, '--pages-file', pages];
         for (let run = 0; run < 2; run += 1) {
-            const result = await runDesktopPageOpsWasm(stagedPath, args);
-            expect(result.exitCode).toBe(0);
-            expect(result).not.toHaveProperty('telemetry');
+            const result = await runDesktopPageOpsWasm(stagedPath, {kind: 'deletePages', inputPath: input, outputPath: output, pages: [2]});
+            expect(result).toEqual({written: true});
         }
         const [cold, warm] = wasmJobTelemetryRing.snapshot();
         expect(cold).toMatchObject({

@@ -15,6 +15,7 @@ import {
     createCliRenderers,
     resolveCliNativeToolPath,
     runCliNativeToolCommand,
+    runCliPageOps,
     runCliScanCleanupSidecar,
 } from '@scripts/scanCleanupCliAdapters';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
@@ -113,7 +114,7 @@ describe.skipIf(scanCleanupBinary === null)(
             for await (const chunk of readPdfPageSizeChunks(sourcePdfPath, {
                 pdfPageOpsBinary,
                 tempDir: temporaryRoot,
-                runCommand: runCliNativeToolCommand,
+                runPageOps: runCliPageOps,
                 log: () => undefined,
             })) {
                 pageSizes.push(...chunk.pages);

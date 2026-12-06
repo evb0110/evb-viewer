@@ -38,6 +38,7 @@ import type {
     TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
 import {resolveSourceDpi} from '@evb/scan-cleanup/core/types';
+import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
@@ -166,51 +167,6 @@ function findScratchFile(root: string, fileName: string) {
             .map((entry) => join(entry.parentPath, entry.name))
             .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0] ?? null
     );
-}
-
-// These conversion controls are rasters; the native read must not write an
-// assembler output or invent positioned source text on their refused pages.
-async function rasterTextVisibilityResult(args: readonly string[]) {
-    if (args[0] === 'annotation-index') {
-        await writeFile(
-            args[args.indexOf('--output') + 1]!,
-            `${JSON.stringify({
-                format: 'evb-pdf-annotation-name-index',
-                schemaVersion: 1,
-                pageCount: 200_000,
-                chunkBytes: 4 * 1024 * 1024,
-            })}\n`,
-        );
-        return {
-            exitCode: 0,
-            stderr: '',
-            stdout: '',
-        };
-    }
-    if (args[0] !== 'ocr-text-visibility') {
-        return null;
-    }
-    const pages = (await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8')).trim().split('\n').map(Number);
-    return {
-        exitCode: 0,
-        stderr: '',
-        stdout: JSON.stringify({
-            format: 'evb-pdf-ocr-text-visibility',
-            schemaVersion: 4,
-            pages: pages.map((pageNumber) => ({
-                pageNumber,
-                evbOcrLayer: false,
-                paintedText: false,
-                hiddenText: false,
-                uncertain: null,
-                unsupported: null,
-                evbOcrLines: null,
-                imageCoverage: 0,
-                bitonalImageCoverage: 0,
-                rotation: 0,
-            })),
-        }),
-    };
 }
 
 function outputMetadata() {
@@ -386,21 +342,17 @@ async function conversionRegressionFixture(
             }
         },
         runCommand: async (_binary, args) => {
-            const visibility = await rasterTextVisibilityResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] !== '--check') {
-                const outputIndex = args.indexOf('--output');
-                const output = outputIndex >= 0 ? args[outputIndex + 1]! : args.at(-1)!;
-                await writeFile(output, '%PDF-adapter-output');
-            }
+            const outputIndex = args.indexOf('--output');
+            const output = outputIndex >= 0 ? args[outputIndex + 1]! : args.at(-1)!;
+            await writeFile(output, '%PDF-adapter-output');
             return {
                 exitCode: 0,
                 stdout: '',
                 stderr: '',
             };
         },
+        runPageOps: writingPageOps(),
+        runQpdf: writingQpdf,
     };
     const workerPaths: IScanCleanupWorkerPaths = {
         ...paths(root),
@@ -513,7 +465,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         const fixture = await conversionRegressionFixture(1_025, undefined, pipeline.runScanCleanupConversion, {
             provenanceStampSupport: true,
         });
-        const baseRunCommand = fixture.dependencies.runCommand;
+        const baseRunPageOps = fixture.dependencies.runPageOps;
         let overlay: {
             pages: Array<{
                 sourcePageIndex: number;
@@ -521,12 +473,12 @@ describe('scan-cleanup-core conversion coverage', () => {
             }>;
             provenanceStampHex?: string;
         } | null = null;
-        fixture.dependencies.runCommand = async (binary, args, commandOptions) => {
-            if (args[0] === 'overlay-text') {
-                overlay = JSON.parse(await readFile(args[args.indexOf('--instructions-file') + 1]!, 'utf8'));
+        fixture.dependencies.runPageOps = pageOpsPort(async (wasmPath, request, commandOptions) => {
+            if (request.kind === 'overlayText') {
+                overlay = request.instructions as typeof overlay;
             }
-            return baseRunCommand(binary, args, commandOptions);
-        };
+            return baseRunPageOps(wasmPath, request, commandOptions);
+        });
         const summary = await fixture.run({sourcePageNumbers: [1, 2, 1_025]});
         expect(summary.outputPages).toBe(3);
         expect(overlay).not.toBeNull();
@@ -555,14 +507,14 @@ describe('scan-cleanup-core conversion coverage', () => {
     it('keeps the run provenance out of the overlay for an assembler without stamp support', async () => {
         const pipeline = await loadScanCleanupPipelineWithBatchPages(2);
         const fixture = await conversionRegressionFixture(1_025, undefined, pipeline.runScanCleanupConversion);
-        const baseRunCommand = fixture.dependencies.runCommand;
+        const baseRunPageOps = fixture.dependencies.runPageOps;
         const overlays: Array<Record<string, unknown>> = [];
-        fixture.dependencies.runCommand = async (binary, args, commandOptions) => {
-            if (args[0] === 'overlay-text') {
-                overlays.push(JSON.parse(await readFile(args[args.indexOf('--instructions-file') + 1]!, 'utf8')));
+        fixture.dependencies.runPageOps = pageOpsPort(async (wasmPath, request, commandOptions) => {
+            if (request.kind === 'overlayText') {
+                overlays.push(request.instructions);
             }
-            return baseRunCommand(binary, args, commandOptions);
-        };
+            return baseRunPageOps(wasmPath, request, commandOptions);
+        });
         const summary = await fixture.run({sourcePageNumbers: [1, 1_025]});
         expect(summary.outputPages).toBe(2);
         expect(overlays).toHaveLength(1);
@@ -969,7 +921,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         if (contents !== undefined) {
             await writeFile(sidecarPath, contents);
         }
-        const runCommand: IRunScanCleanupPipelineDependencies['runCommand'] = vi.fn(async () => ({
+        const runQpdf: IRunScanCleanupPipelineDependencies['runQpdf'] = vi.fn(async () => ({
             exitCode: 0,
             stdout: '',
             stderr: '',
@@ -983,7 +935,7 @@ describe('scan-cleanup-core conversion coverage', () => {
                 qpdfBinary: '/qpdf',
                 signal: new AbortController().signal,
                 log: vi.fn<TScanCleanupLog>(),
-                runCommand,
+                runQpdf,
             }),
         ).rejects.toMatchObject({
             code: 'SCAN_CLEANUP_STREAMING_EVIDENCE_INVALID',
@@ -1035,6 +987,8 @@ describe('scan-cleanup-core conversion coverage', () => {
             renderPagePpm: vi.fn(),
             runSidecar: vi.fn(),
             runCommand,
+            runPageOps: pageOpsPort(vi.fn()),
+            runQpdf: vi.fn(),
             getAvailableScratchBytes: vi.fn(async () => null),
         };
         await expect(
@@ -1077,13 +1031,12 @@ describe('scan-cleanup-core conversion coverage', () => {
         const sourcePdfPath = join(root, 'source.pdf');
         await writeFile(sourcePdfPath, '%PDF-source');
         const log = vi.fn<TScanCleanupLog>();
-        const runCommand = vi.fn(async (_command: string, args: string[]) => {
-            await writePageSizeSidecar(args[args.indexOf('--output') + 1]!, [sidecarPage(1), sidecarPage(2)]);
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
+        const runPageOps = vi.fn<TPageOpsTestDouble>(async (_wasmPath, request) => {
+            if (request.kind !== 'pageSizes') {
+                throw new Error(`Unexpected PageOps request ${request.kind}`);
+            }
+            await writePageSizeSidecar(request.outputPath, [sidecarPage(1), sidecarPage(2)]);
+            return {written: true} as never;
         });
         const chunks: IPdfPageSizeChunk[] = [];
         for await (const chunk of readPdfPageSizeChunks(sourcePdfPath, {
@@ -1091,7 +1044,7 @@ describe('scan-cleanup-core conversion coverage', () => {
             qpdfBinary: '/qpdf',
             tempDir: root,
             log,
-            runCommand,
+            runPageOps: pageOpsPort(runPageOps),
         })) {
             chunks.push(chunk);
         }
@@ -1180,17 +1133,6 @@ describe('scan-cleanup-core conversion coverage', () => {
             }
         });
         const runCommand = vi.fn(async (_command: string, args: string[]) => {
-            const visibility = await rasterTextVisibilityResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             const outputIndex = args.indexOf('--output');
             if (outputIndex >= 0) {
                 await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
@@ -1218,6 +1160,8 @@ describe('scan-cleanup-core conversion coverage', () => {
             renderPagePpm,
             runSidecar,
             runCommand,
+            runPageOps: writingPageOps(),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: vi.fn(async () => null),
             hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
         };
@@ -1478,17 +1422,6 @@ describe('scan-cleanup-core conversion coverage', () => {
                 }
             });
             const runCommand = vi.fn(async (command: string, args: string[]) => {
-                const visibility = await rasterTextVisibilityResult(args);
-                if (visibility) {
-                    return visibility;
-                }
-                if (args[0] === '--check') {
-                    return {
-                        exitCode: 0,
-                        stdout: '',
-                        stderr: '',
-                    };
-                }
                 const outputIndex = args.indexOf('--output');
                 const outputPath = outputIndex >= 0 ? args[outputIndex + 1] : args.at(-1);
                 if (outputPath !== undefined) {
@@ -1530,6 +1463,8 @@ describe('scan-cleanup-core conversion coverage', () => {
                 ),
                 runSidecar,
                 runCommand,
+                runPageOps: writingPageOps(),
+                runQpdf: writingQpdf,
                 getAvailableScratchBytes: vi.fn(async () => null),
                 hashNativeBinary,
             };
@@ -1745,28 +1680,13 @@ describe('scan-cleanup-core conversion coverage', () => {
         });
         // Each overlay run reports the output pages its instructions name.
         const overlayOutputPages: number[][] = [];
+        const runPageOps = vi.fn<TPageOpsTestDouble>(async (wasmPath, request, commandOptions) => {
+            if (request.kind === 'overlayText') {
+                overlayOutputPages.push(request.instructions.pages.map((page) => page.outputPageIndex));
+            }
+            return writingPageOps()(wasmPath, request, commandOptions);
+        });
         const runCommand = vi.fn(async (_command: string, args: string[]) => {
-            const visibility = await rasterTextVisibilityResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (args[0] === '--empty') {
-                // qpdf merges batch outputs into the path after `--`, the last argument.
-                await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
-            }
-            if (args[0] === 'overlay-text') {
-                const instructions = JSON.parse(await readFile(args[args.indexOf('--instructions-file') + 1]!, 'utf8')) as {
-                    pages: Array<{outputPageIndex: number}>;
-                };
-                overlayOutputPages.push(instructions.pages.map((page) => page.outputPageIndex));
-            }
             const outputIndex = args.indexOf('--output');
             if (outputIndex >= 0) {
                 await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
@@ -1793,6 +1713,8 @@ describe('scan-cleanup-core conversion coverage', () => {
             renderPagePpm,
             runSidecar,
             runCommand,
+            runPageOps: pageOpsPort(runPageOps),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: vi.fn(async () => null),
             hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
         };
@@ -1850,16 +1772,14 @@ describe('scan-cleanup-core conversion coverage', () => {
             );
         // The overlay writes the source text into a larger file, and keeps the staged file's modification time.
         const overlayText = '%PDF-1.7\n% source text\n%%EOF\n';
-        const runCommand = vi.fn(async (_command: string, args: string[]) => {
-            const outputPath = args[args.indexOf('--output') + 1]!;
-            await writeFile(outputPath, overlayText);
+        const runPageOps = vi.fn<TPageOpsTestDouble>(async (_wasmPath, request) => {
+            if (request.kind !== 'overlayText') {
+                throw new Error(`Unexpected PageOps request ${request.kind}`);
+            }
+            await writeFile(request.outputPath, overlayText);
             const stagedNow = await stat(stagedPdfPath);
-            await utimes(outputPath, stagedNow.atime, stagedNow.mtime);
-            return {
-                exitCode: 0,
-                stdout: JSON.stringify({accessibilityTagsRemoved: true}),
-                stderr: '',
-            };
+            await utimes(request.outputPath, stagedNow.atime, stagedNow.mtime);
+            return {written: true, report: {accessibilityTagsRemoved: true, textOmittedSourcePages: []}} as never;
         });
         const dependencies: IRunScanCleanupPipelineDependencies = {
             getPageCount: vi.fn(),
@@ -1868,7 +1788,9 @@ describe('scan-cleanup-core conversion coverage', () => {
             renderPage: vi.fn(),
             renderPagePpm: vi.fn(),
             runSidecar: vi.fn(),
-            runCommand,
+            runCommand: vi.fn(),
+            runPageOps: pageOpsPort(runPageOps),
+            runQpdf: vi.fn(),
             getAvailableScratchBytes: vi.fn(async () => null),
         };
         const overlay = () =>
@@ -2006,27 +1928,18 @@ describe('scan-cleanup-core conversion coverage', () => {
                 }
             }),
             runCommand: vi.fn(async (command, args) => {
-                const visibility = await rasterTextVisibilityResult(args);
-                if (visibility) {
-                    return visibility;
-                }
-                if (args[0] === '--check') {
-                    return {
-                        exitCode: 0,
-                        stdout: '',
-                        stderr: '',
-                    };
-                }
                 const outputIndex = args.indexOf('--output');
                 if (outputIndex >= 0) {
                     await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
                 }
                 return {
-                    exitCode: command === '/qpdf' ? 0 : 0,
+                    exitCode: 0,
                     stdout: '',
                     stderr: '',
                 };
             }),
+            runPageOps: writingPageOps(),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: vi.fn(async () => null),
             hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
         };
@@ -2150,6 +2063,8 @@ describe('scan-cleanup-core conversion coverage', () => {
                     stdout: '',
                     stderr: '',
                 })),
+                runPageOps: writingPageOps(),
+                runQpdf: writingQpdf,
                 getAvailableScratchBytes: vi.fn(async () => null),
                 hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
             };

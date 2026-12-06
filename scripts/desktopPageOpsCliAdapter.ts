@@ -20,14 +20,12 @@ import {
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
 
-export type {IPageOpsProcessResult};
-
 /**
- * PW-09b DELETES THIS MODULE. It translates the retired `evb-pdf-page-ops`
- * argv into typed Desktop PageOps requests for the callers that still speak
- * argv (Scan Cleanup through `runNativeToolCommand`, and diagnostic scripts),
- * runs the typed runner, and serializes the old stdout. New callers use
- * `runDesktopPageOpsWasm(wasmPath, request)` directly.
+ * The `evb-pdf-page-ops` diagnostic CLI frontend. It translates the retired
+ * argv syntax into one typed Desktop PageOps request, runs the typed runner,
+ * and serializes the old stdout and file side effects. Only
+ * `scripts/runPdfPageOpsWasmCli.ts` speaks argv; Desktop and Scan Cleanup
+ * callers pass typed requests to `runDesktopPageOpsWasm` or the runner.
  */
 
 const MAX_COLLECTION_ITEMS = 100_000;
@@ -593,13 +591,13 @@ interface ILegacyPageOpsEffects {
     textBoxAppearance?: {outputPath: string; metadataFile: string};
 }
 
-export interface ILegacyPageOpsInvocation {
+interface ILegacyPageOpsInvocation {
     request: TDesktopPageOpsRequest;
     effects: ILegacyPageOpsEffects;
 }
 
 /** Translates one retired `evb-pdf-page-ops` argv into a typed request. */
-export function decodeLegacyPageOpsArgv(args: readonly string[]): ILegacyPageOpsInvocation {
+function decodeLegacyPageOpsArgv(args: readonly string[]): ILegacyPageOpsInvocation {
     const parsed = parseDesktopPageOpsCliArgs(args);
     const inputPath = parsed.inputPath;
     const none: ILegacyPageOpsEffects = {};
@@ -940,10 +938,7 @@ function atomicWriteFileSync(targetPath: string, data: Uint8Array | string) {
 }
 
 /** Serializes a typed reply as the retired CLI printed it, and performs its file side effects. */
-export function encodeLegacyPageOpsStdout(
-    invocation: ILegacyPageOpsInvocation,
-    data: IDesktopPageOpsReplyMap[TDesktopPageOpsKind],
-): string {
+function encodeLegacyPageOpsStdout(invocation: ILegacyPageOpsInvocation, data: IDesktopPageOpsReplyMap[TDesktopPageOpsKind]): string {
     const {request, effects} = invocation;
     switch (request.kind) {
         case 'saveMutations':
@@ -993,7 +988,7 @@ export function encodeLegacyPageOpsStdout(
     }
 }
 
-export interface IExecuteLegacyDesktopPageOpsOptions {
+interface IExecuteLegacyDesktopPageOpsOptions {
     stagedOutputPath?: string;
     stagedOutputPaths?: string[];
 }

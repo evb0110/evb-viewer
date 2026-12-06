@@ -1,4 +1,4 @@
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {
     createPdfPageSizeStore as createCorePdfPageSizeStore,
     readPdfPageSizeChunks as readCorePdfPageSizeChunks,
@@ -10,9 +10,9 @@ import type {IReadPdfPageSizesOptions as ICoreReadPdfPageSizesOptions} from '@ev
 
 export type {IPdfPageSize, IPdfPageSizeChunk, IPdfPageSizeStore};
 
-export interface IReadPdfPageSizesOptions extends Omit<ICoreReadPdfPageSizesOptions, 'log' | 'runCommand'> {
+export interface IReadPdfPageSizesOptions extends Omit<ICoreReadPdfPageSizesOptions, 'log' | 'runPageOps'> {
     log?: ICoreReadPdfPageSizesOptions['log'];
-    runCommand?: typeof runNativeToolCommand;
+    runPageOps?: TRunDesktopPageOps;
 }
 
 /**
@@ -25,7 +25,7 @@ export async function readPdfNativePageGeometry(pdfPath: string, options: IReadP
         ...options,
         nativeMetadataOnly: true,
         log: options.log ?? (() => undefined),
-        runCommand: options.runCommand ?? runNativeToolCommand,
+        runPageOps: options.runPageOps ?? runDesktopPageOpsWasm,
     })) {
         pages.push(...chunk.pages);
     }
@@ -42,6 +42,6 @@ export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSiz
     return createCorePdfPageSizeStore(pdfPath, {
         ...options,
         log: options.log ?? (() => undefined),
-        runCommand: options.runCommand ?? runNativeToolCommand,
+        runPageOps: options.runPageOps ?? runDesktopPageOpsWasm,
     });
 }

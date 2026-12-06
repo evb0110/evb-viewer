@@ -8,6 +8,7 @@ import {removeTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory'
 import {cast} from '@tests/helpers/cast';
 import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import {pageOpsPort} from '@tests/helpers/scanCleanupTestPorts';
 
 /*
  * The compact MRC layers browser Scan Cleanup reuses, read by the real
@@ -336,7 +337,7 @@ interface IDesktopMrcBatch {
 /** Desktop's `extractPdfMrcLayersBatch` over the same PDF: its page-ops runner and host image combiner, in this process. */
 async function runDesktopMrcBatch(bytes: Uint8Array, pageNumbers: readonly number[]): Promise<IDesktopMrcBatch> {
     const {extractPdfMrcLayersBatch} = await import('@evb/scan-cleanup/adapters/extractPdfMrcLayers');
-    const {runCliNativeToolCommand} = await import('@scripts/scanCleanupCliAdapters');
+    const {runCliNativeToolCommand, runCliPageOps} = await import('@scripts/scanCleanupCliAdapters');
     const {getSharedPdfImageCombineHostWasmRunner, resolvePdfImageCombineHostWasmPath} =
         await import('@node-runtime/pdfImageCombineHostWasmRunner');
     const directory = await mkdtemp(join(scratch, 'desktop-'));
@@ -361,12 +362,13 @@ async function runDesktopMrcBatch(bytes: Uint8Array, pageNumbers: readonly numbe
                 defaultDpi: input.dpi,
             });
         },
-        runCommand: (command, args, options) => {
-            if (args[0] === 'extract-mrc-layer') {
-                descriptors.push(JSON.parse(args[args.indexOf('--request-json') + 1]!));
+        runPageOps: pageOpsPort((wasmPath, request, options) => {
+            if (request.kind === 'extractMrcLayer') {
+                descriptors.push(request.instructions);
             }
-            return runCliNativeToolCommand(command, args, options);
-        },
+            return runCliPageOps(wasmPath, request, options);
+        }),
+        runCommand: runCliNativeToolCommand,
         log: () => undefined,
         rasterConcurrency: 1,
     });

@@ -1,16 +1,10 @@
 import type {IScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/compactManifest';
 import type {IRenderedCleanupOutputPage} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import {
-    type TScanCleanupRunCommand,
-    type TScanCleanupLog,
-    assertCanonicalPdfPageSizes,
-    type IPdfPageSize,
-} from '@evb/scan-cleanup/core/types';
+import {type TScanCleanupRunPageOps, assertCanonicalPdfPageSizes, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {resolveScanCleanupMatchedCanvasPlacement} from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {decodePdfOcrTextVisibilityReport} from '@contracts/pdfOcrTextVisibility';
 import type {TScanCleanupSummary} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {getErrorMessage} from '@contracts/getErrorMessage';
 
 /**
  * Inspect only the source pages the geometric plan refused. The job owns the
@@ -43,36 +37,26 @@ export function reduceScanCleanupSourceTextOmission(
 
 export async function inspectScanCleanupSourceTextOmission(input: {
     pdfPath: string;
-    pagesPath: string;
+    pages: readonly number[];
     pdfPageOpsBinary: string;
-    qpdfBinary: string;
     signal: AbortSignal;
-    runCommand: TScanCleanupRunCommand;
-    log: TScanCleanupLog;
+    runPageOps: TScanCleanupRunPageOps;
 }): Promise<TScanCleanupSummary['sourceTextOmission']> {
-    const result = await input.runCommand(
+    // The runner decodes the report against its schema; a failure reaches the
+    // existing job owner, including native termination proof.
+    const report = await input.runPageOps(
         input.pdfPageOpsBinary,
-        ['ocr-text-visibility', '--input', input.pdfPath, '--pages-file', input.pagesPath],
+        {kind: 'ocrTextVisibility', inputPath: input.pdfPath, pages: input.pages},
         {
             signal: input.signal,
             commandLabel: 'evb-pdf-page-ops(ocr-text-visibility:scan-cleanup)',
             timeoutMs: 2 * 60 * 1000,
             // Covers the existing native 200,000-page admission bound without
-            // retaining recognized strings or an unbounded stdout capture.
-            maxStdoutBytes: 64 * 1024 * 1024,
-            rejectOnStdoutTruncation: true,
-            log: input.log,
+            // retaining recognized strings or an unbounded report.
+            maxResponseBytes: 64 * 1024 * 1024,
         },
     );
-    try {
-        return reduceScanCleanupSourceTextOmission(decodePdfOcrTextVisibilityReport(JSON.parse(result.stdout)));
-    } catch (error) {
-        input.signal.throwIfAborted();
-        // Only successful-command evidence is optional. Command failures must
-        // reach the existing job owner, including native termination proof.
-        input.log('warn', `Could not inspect omitted scan cleanup source text: ${getErrorMessage(error)}`);
-        return undefined;
-    }
+    return reduceScanCleanupSourceTextOmission(report);
 }
 
 export interface IScanCleanupTextLayerPlan {

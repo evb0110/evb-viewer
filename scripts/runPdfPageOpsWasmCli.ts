@@ -8,7 +8,7 @@ import {
     loadPdfPageOpsWasmModule,
     resolvePdfPageOpsWasmPath,
 } from '@node-runtime/pdfPageOpsWasmRunner';
-import {executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsLegacyArgv';
+import {executeDesktopPageOpsCommand} from '@scripts/desktopPageOpsCliAdapter';
 import {computeNativeBuildId} from '@scripts/native-build-id.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');

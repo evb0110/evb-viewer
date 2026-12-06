@@ -8,6 +8,7 @@ import type {IRenderedCleanupOutputPage} from '@evb/scan-cleanup/core/assembleCo
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {describe, expect, it, vi} from 'vitest';
+import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
 
 const pageSize: IPdfPageSize = {
     pageNumber: 1,
@@ -519,20 +520,12 @@ describe('scan-cleanup source text omission evidence', () => {
             evbOcrLayer?: boolean;
             uncertain?: string;
         }>,
-    ) =>
-        inspectScanCleanupSourceTextOmission({
-            pdfPath: '/source.pdf',
-            pagesPath: '/refused-pages.txt',
-            pdfPageOpsBinary: '/page-ops',
-            qpdfBinary: '/qpdf',
-            signal: new AbortController().signal,
-            log: vi.fn(),
-            runCommand: async () => ({
-                exitCode: 0,
-                stderr: '',
-                stdout: JSON.stringify({
-                    format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 4,
+    ) => {
+        const runPageOps = vi.fn<TPageOpsTestDouble>(
+            async () =>
+                ({
+                    format: 'evb-pdf-ocr-text-visibility' as const,
+                    schemaVersion: 4 as const,
                     pages: pages.map((page) => ({
                         evbOcrLayer: false,
                         paintedText: false,
@@ -545,9 +538,23 @@ describe('scan-cleanup source text omission evidence', () => {
                         rotation: 0,
                         ...page,
                     })),
-                }),
-            }),
+                }) as never,
+        );
+        return inspectScanCleanupSourceTextOmission({
+            pdfPath: '/source.pdf',
+            pages: pages.map((page) => page.pageNumber),
+            pdfPageOpsBinary: '/page-ops',
+            signal: new AbortController().signal,
+            runPageOps: pageOpsPort(runPageOps),
+        }).then((result) => {
+            expect(runPageOps).toHaveBeenCalledWith(
+                '/page-ops',
+                {kind: 'ocrTextVisibility', inputPath: '/source.pdf', pages: pages.map((page) => page.pageNumber)},
+                expect.objectContaining({commandLabel: 'evb-pdf-page-ops(ocr-text-visibility:scan-cleanup)'}),
+            );
+            return result;
         });
+    };
 
     it('reports observed text on refused source pages without claiming loss on raster or unknown pages', async () => {
         await expect(
@@ -598,35 +605,13 @@ describe('scan-cleanup source text omission evidence', () => {
         await expect(
             inspectScanCleanupSourceTextOmission({
                 pdfPath: '/source.pdf',
-                pagesPath: '/refused-pages.txt',
+                pages: [1],
                 pdfPageOpsBinary: '/page-ops',
-                qpdfBinary: '/qpdf',
                 signal: new AbortController().signal,
-                log: vi.fn(),
-                runCommand: async () => {
+                runPageOps: pageOpsPort(async () => {
                     throw error;
-                },
+                }),
             }),
         ).rejects.toBe(error);
-    });
-
-    it('keeps invalid successful evidence from inventing a notice but propagates job cancellation', async () => {
-        const controller = new AbortController();
-        const input = {
-            pdfPath: '/source.pdf',
-            pagesPath: '/refused-pages.txt',
-            pdfPageOpsBinary: '/page-ops',
-            qpdfBinary: '/qpdf',
-            signal: controller.signal,
-            log: vi.fn(),
-            runCommand: async () => ({
-                exitCode: 0,
-                stderr: '',
-                stdout: 'invalid report',
-            }),
-        };
-        await expect(inspectScanCleanupSourceTextOmission(input)).resolves.toBeUndefined();
-        controller.abort(new Error('job canceled'));
-        await expect(inspectScanCleanupSourceTextOmission(input)).rejects.toThrow('job canceled');
     });
 });

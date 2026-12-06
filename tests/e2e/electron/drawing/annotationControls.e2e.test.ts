@@ -2124,18 +2124,14 @@ describe('Electron E2E - annotation controls', () => {
         expect.soft(unclipped.outside, `${script} saved layout keeps every glyph inside its box`).toBe(0);
         // EVB's print output draws the saved appearance as saved.
         const printed = join(evidence, 'printed.pdf');
-        const {runNativeToolCommand} = await import('@electron/native-tools/runNativeToolCommand');
-        await runNativeToolCommand(resolveNativePageOpsPath()!, [
-            'print-layout',
-            '--input',
-            saved,
-            '--output',
-            printed,
-            '--view-mode',
-            'single',
-            '--orientation',
-            'portrait',
-        ]);
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        await runDesktopPageOpsWasm(resolveNativePageOpsPath()!, {
+            kind: 'printLayout',
+            inputPath: saved,
+            outputPath: printed,
+            viewMode: 'single',
+            orientation: 'portrait',
+        });
         const printedPdf = await PDFDocument.load(readFileSync(printed));
         const printedStreams = printedPdf.context
             .enumerateIndirectObjects()

@@ -1230,33 +1230,23 @@ export function fixtureBookmark(title: string, pageIndex: number, items: IPdfBoo
 /** Writes catalog metadata into a fixture through the app's own writer. */
 async function writeFixtureCatalog(filePath: string, catalog: Pick<IPdfNativeMutationSet, 'bookmarks' | 'pageLabels'>) {
     const {resolveNativePageOpsPath} = await import('@electron/features/page-ops/public/nativePageOpsPath');
-    const {runNativeToolCommand} = await import('@electron/native-tools/runNativeToolCommand');
+    const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
     const pageOps = resolveNativePageOpsPath();
     if (!pageOps) {
         throw new Error(`pdf-page-ops is required to write fixture catalog metadata: ${filePath}`);
     }
-    const mutationsPath = `${filePath}.catalog.json`;
-    writeFileSync(mutationsPath, JSON.stringify(catalog));
-    try {
-        await runNativeToolCommand(
-            pageOps,
-            [
-                'save-mutations',
-                '--input',
-                filePath,
-                '--output',
-                filePath,
-                '--mutations-file',
-                mutationsPath,
-                '--modified-at',
-                'D:20260101000000Z',
-                '--append',
-            ],
-            {commandLabel: 'pdf-page-ops E2E fixture catalog'},
-        );
-    } finally {
-        rmSync(mutationsPath, {force: true});
-    }
+    await runDesktopPageOpsWasm(
+        pageOps,
+        {
+            kind: 'saveMutations',
+            inputPath: filePath,
+            outputPath: filePath,
+            mutations: catalog,
+            modifiedAt: 'D:20260101000000Z',
+            mode: 'staged',
+        },
+        {commandLabel: 'pdf-page-ops E2E fixture catalog'},
+    );
 }
 
 export async function createOutlinePageLabelFixturePdf(filename: string, bookmarks: IPdfBookmarkEntry[] = OUTLINE_FIXTURE_BOOKMARKS) {

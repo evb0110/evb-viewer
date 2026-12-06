@@ -1,10 +1,10 @@
 import {createAbortError} from '@contracts/isAbortError';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {getErrorMessage} from '@electron/utils/error';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
 import {createPdfPageSizeStore, type IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import type {IPdfPageSize, ISourceDpiDetectionResult, TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
+import type {IPdfPageSize, ISourceDpiDetectionResult, TScanCleanupRunPageOps} from '@evb/scan-cleanup/core/types';
 import {resolvePdfPhysicalPageSize, scalePdfSourceDpiForUserUnit} from '@pdf-core/popplerPageGeometry';
 
 export interface IOcrPageSizeInches {
@@ -52,7 +52,7 @@ export interface IOcrPageSizeSourceInput {
     tempDir: string;
     signal?: AbortSignal;
     log?: TWorkerLog;
-    runCommand?: TScanCleanupRunCommand;
+    runPageOps?: TScanCleanupRunPageOps;
 }
 
 export interface IOcrPageSizeSource {
@@ -134,7 +134,7 @@ export function createOcrPageSizeSource(input: IOcrPageSizeSourceInput): IOcrPag
                 tempDir: input.tempDir,
                 ...(input.signal === undefined ? {} : {signal: input.signal}),
                 log: input.log ?? (() => undefined),
-                runCommand: input.runCommand ?? runNativeToolCommand,
+                runPageOps: input.runPageOps ?? runDesktopPageOpsWasm,
                 nativeMetadataOnly: true,
             }),
         };

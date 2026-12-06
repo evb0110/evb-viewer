@@ -5,17 +5,15 @@ import type * as FsPromises from 'node:fs/promises';
 import {decode} from 'fast-png';
 import type * as RasterLayerDimensions from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
+import {pageOpsPort} from '@tests/helpers/scanCleanupTestPorts';
 
 const mocks = vi.hoisted(() => ({
     readPngDimensions: vi.fn(),
     readPpmDimensions: vi.fn(),
     rm: vi.fn(),
     stat: vi.fn(),
-    runCommand: vi.fn(),
     writePngFromPpm: vi.fn(),
 }));
-
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runCommand}));
 
 vi.mock('@evb/scan-cleanup/core/rasterLayerDimensions', () => ({
     readPngDimensions: mocks.readPngDimensions,
@@ -302,15 +300,14 @@ describe('scanCleanupHostRaster (P2-10)', () => {
             {
                 pageOpsWasmPath: '/wasm/evb-pdf-page-ops.wasm',
                 openRasterJob: openExact as never,
-                runCommand: vi.fn(async (_cmd: string, args: string[]) => {
-                    const outIdx = args.indexOf('--output');
-                    if (outIdx >= 0) {
-                        await actualFs.writeFile(args[outIdx + 1]!, ppm20x10);
+                runPageOps: pageOpsPort(async (_wasmPath, request) => {
+                    if (request.kind !== 'renderScanCleanupRaster') {
+                        throw new Error(`unexpected PageOps request ${request.kind}`);
                     }
+                    await actualFs.writeFile(request.outputPath, ppm20x10);
                     return {
-                        exitCode: 0,
-                        stderr: '',
-                        stdout: JSON.stringify({
+                        written: true,
+                        report: {
                             version: 1,
                             status: 'rendered',
                             compatibility: 'exact',
@@ -318,9 +315,9 @@ describe('scanCleanupHostRaster (P2-10)', () => {
                             width: 20,
                             height: 10,
                             byteLength: ppm20x10.byteLength,
-                        }),
-                    };
-                }) as never,
+                        },
+                    } as never;
+                }),
             },
         );
         expect(exactResult.backend).toBe('exact-scan');
@@ -346,21 +343,20 @@ describe('scanCleanupHostRaster (P2-10)', () => {
             {
                 pageOpsWasmPath: '/wasm/evb-pdf-page-ops.wasm',
                 openRasterJob: openFallback as never,
-                runCommand: vi.fn(async (_cmd: string, args: string[]) => {
-                    if (args[0] === 'inspect-scan-cleanup-images') {
-                        return {exitCode: 0, stderr: '', stdout: JSON.stringify({version: 1, pages: []})};
+                runPageOps: pageOpsPort(async (_wasmPath, request) => {
+                    if (request.kind === 'inspectScanCleanupPdf') {
+                        return {pageCount: 1, pages: []} as never;
                     }
                     return {
-                        exitCode: 0,
-                        stderr: '',
-                        stdout: JSON.stringify({
+                        written: false,
+                        report: {
                             version: 1,
                             status: 'fallback',
                             compatibility: 'unsupported',
                             reason: 'vector-content',
-                        }),
-                    };
-                }) as never,
+                        },
+                    } as never;
+                }),
             },
         );
         expect(fallbackResult.backend).toBe('host');

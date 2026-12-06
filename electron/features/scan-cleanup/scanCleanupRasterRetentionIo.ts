@@ -403,13 +403,13 @@ export async function renderUnretainedRawRaster(
     }
     const plan = resolveScanCleanupPopplerPageRender(pageSize, dpi);
     const popplerSourcePdfPath =
-        pageSize !== undefined && dependencies.runCommand !== undefined && dependencies.getQpdfBinary !== undefined
+        pageSize !== undefined && dependencies.runQpdf !== undefined && dependencies.getQpdfBinary !== undefined
             ? await prepareScanCleanupPopplerRotationPdf({
                   sourcePdfPath: document.sourcePdfPath,
                   scratchDir: await document.dir,
                   pages: [{pageNumber, rotation: pageSize.rotation, popplerRotation: pageSize.popplerRotation}],
                   qpdfBinary: dependencies.getQpdfBinary(),
-                  runCommand: dependencies.runCommand,
+                  runQpdf: dependencies.runQpdf,
                   signal,
                   log: logScanCleanupMessage,
               })

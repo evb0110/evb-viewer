@@ -26,7 +26,8 @@ import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativ
 import {copyFileAtomic} from '@electron/file-access/documentFileWriteAtomic';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type {TDesktopPageOpsMutations, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 
 const NATIVE_INTEGRATION_TIMEOUT_MS = 120_000;
 
@@ -55,8 +56,8 @@ async function createTinyPdf(path: string) {
     await writeFile(path, await document.save());
 }
 
-async function expectCommandFailure(command: string, args: string[]) {
-    await expect(runNativeToolCommand(command, args, {
+async function expectPageOpsFailure(wasmPath: string, request: TDesktopPageOpsRequest) {
+    await expect(runDesktopPageOpsWasm(wasmPath, request, {
         timeoutMs: NATIVE_INTEGRATION_TIMEOUT_MS,
     })).rejects.toMatchObject({code: expect.anything()});
 }
@@ -77,16 +78,14 @@ describe('native PDF save integration', () => {
     it('saves a real tiny PDF with page-ops WASM, validates qpdf, publishes atomically, and reopens after failure', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-pdf-save-'));
         const inputPath = join(tempRoot, 'input.pdf');
-        const mutationsPath = join(tempRoot, 'mutations.json');
         const nativeOutputPath = join(tempRoot, 'native-output.pdf');
         const publishedPath = join(tempRoot, 'published.pdf');
-        const malformedMutationsPath = join(tempRoot, 'malformed-mutations.json');
         const failedOutputPath = join(tempRoot, 'failed-output.pdf');
         const nativeBinaryPath = resolveNativePageOpsPath();
         expect(nativeBinaryPath).not.toBeNull();
         await access(nativeBinaryPath!);
         await createTinyPdf(inputPath);
-        await writeFile(mutationsPath, `${JSON.stringify({freeTextNotes: [{
+        const mutations = {freeTextNotes: [{
             author: 'native-integration',
             color: null,
             createdAt: 1,
@@ -99,19 +98,16 @@ describe('native PDF save integration', () => {
             pageIndex: 0,
             stableKey: 'native-integration:note',
             text: 'native integration annotation',
-        }]})}\n`, 'utf8');
+        }]} as TDesktopPageOpsMutations;
 
-        await runNativeToolCommand(nativeBinaryPath!, [
-            'save-mutations',
-            '--input',
+        await runDesktopPageOpsWasm(nativeBinaryPath!, {
+            kind: 'saveMutations',
             inputPath,
-            '--output',
-            nativeOutputPath,
-            '--mutations-file',
-            mutationsPath,
-            '--modified-at',
-            'D:20260829000000Z',
-        ], {
+            outputPath: nativeOutputPath,
+            mutations,
+            modifiedAt: 'D:20260829000000Z',
+            mode: 'staged',
+        }, {
             timeoutMs: NATIVE_INTEGRATION_TIMEOUT_MS,
         });
         expect((await stat(nativeOutputPath)).size).toBeGreaterThan((await stat(inputPath)).size);
@@ -124,18 +120,14 @@ describe('native PDF save integration', () => {
         await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({getPageCount: expect.any(Function)});
         const publishedBeforeFailure = await readFile(publishedPath);
 
-        await writeFile(malformedMutationsPath, '{"unknown":true}\n', 'utf8');
-        await expectCommandFailure(nativeBinaryPath!, [
-            'save-mutations',
-            '--input',
+        await expectPageOpsFailure(nativeBinaryPath!, {
+            kind: 'saveMutations',
             inputPath,
-            '--output',
-            failedOutputPath,
-            '--mutations-file',
-            malformedMutationsPath,
-            '--modified-at',
-            'D:20260829000000Z',
-        ]);
+            outputPath: failedOutputPath,
+            mutations: {unknown: true} as never,
+            modifiedAt: 'D:20260829000000Z',
+            mode: 'staged',
+        });
         await expect(access(failedOutputPath)).rejects.toMatchObject({code: 'ENOENT'});
 
         await expect(copyFileAtomic(failedOutputPath, publishedPath, {durable: true})).rejects.toBeTruthy();

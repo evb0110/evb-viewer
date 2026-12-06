@@ -25,12 +25,12 @@ import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactMan
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {
     createPdfPageOpsWasmRunner,
-    isPdfPageOpsWasmPath,
+    executeDesktopPageOpsRequest,
     loadPdfPageOpsWasmModule,
     resolvePdfPageOpsWasmPath,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
-import {executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsLegacyArgv';
+import {buildQpdfCommandArgs} from '@pdf-core/qpdfCommands';
 import {
     getScanCleanupEngineIdentitySync,
     resolveScanCleanupSingleWasmPath,
@@ -45,6 +45,8 @@ import type {
     TScanCleanupRenderPage,
     TScanCleanupRunCommand,
     IScanCleanupRunCommandOptions,
+    TScanCleanupRunPageOps,
+    TScanCleanupRunQpdf,
     TScanCleanupRunSidecar,
     TScanCleanupSidecarProgress,
 } from '@evb/scan-cleanup/core/types';
@@ -486,6 +488,42 @@ function terminateCliChild(child: ChildProcess) {
 
 const cliPageOpsRunners = new Map<string, Promise<IPdfPageOpsWasmRunner>>();
 
+function getCliPageOpsRunner(wasmPath: string) {
+    let runnerPromise = cliPageOpsRunners.get(wasmPath);
+    if (!runnerPromise) {
+        runnerPromise = readFile(wasmPath)
+            .then((bytes) => createHash('sha256').update(bytes).digest('hex'))
+            .then((sha256) => loadPdfPageOpsWasmModule(wasmPath, undefined, sha256))
+            .then((mod) => createPdfPageOpsWasmRunner(mod));
+        const pending = runnerPromise;
+        void pending.catch(() => {
+            if (cliPageOpsRunners.get(wasmPath) === pending) {
+                cliPageOpsRunners.delete(wasmPath);
+            }
+        });
+        cliPageOpsRunners.set(wasmPath, runnerPromise);
+    }
+    return runnerPromise;
+}
+
+/** The CLI's PageOps port: one typed request on an in-process runner for the PageOps WASM at `wasmPath`. */
+export const runCliPageOps: TScanCleanupRunPageOps = async (wasmPath, request, options) => {
+    options?.signal?.throwIfAborted();
+    const runner = await getCliPageOpsRunner(wasmPath);
+    options?.signal?.throwIfAborted();
+    const result = executeDesktopPageOpsRequest(runner, request);
+    options?.signal?.throwIfAborted();
+    return result;
+};
+
+/** The CLI's qpdf port: the named command becomes argv for the OS qpdf at `qpdfBinary`. */
+export const runCliQpdf: TScanCleanupRunQpdf = (qpdfBinary, command, options) =>
+    runCliNativeToolCommand(
+        qpdfBinary,
+        buildQpdfCommandArgs(command, {input: (path) => path, output: 'outputPath' in command ? command.outputPath : ''}),
+        options,
+    );
+
 export async function runCliNativeToolCommand(
     command: string,
     args: string[],
@@ -493,34 +531,6 @@ export async function runCliNativeToolCommand(
 ): Promise<IScanCleanupProcessResult> {
     if (options.signal?.aborted) {
         throw options.signal.reason;
-    }
-    if (isPdfPageOpsWasmPath(command)) {
-        let runnerPromise = cliPageOpsRunners.get(command);
-        if (!runnerPromise) {
-            runnerPromise = readFile(command)
-                .then((bytes) => createHash('sha256').update(bytes).digest('hex'))
-                .then((sha256) => loadPdfPageOpsWasmModule(command, undefined, sha256))
-                .then((mod) => createPdfPageOpsWasmRunner(mod));
-            const pending = runnerPromise;
-            void pending.catch(() => {
-                if (cliPageOpsRunners.get(command) === pending) {
-                    cliPageOpsRunners.delete(command);
-                }
-            });
-            cliPageOpsRunners.set(command, runnerPromise);
-        }
-        const runner = await runnerPromise;
-        if (options.signal?.aborted) {
-            throw options.signal.reason;
-        }
-        const result = executeDesktopPageOpsCommand(runner, args);
-        if (options.signal?.aborted) {
-            throw options.signal.reason;
-        }
-        if (result.stdout.length > 0) {
-            options.onStdout?.(result.stdout);
-        }
-        return result;
     }
     return new Promise<IScanCleanupProcessResult>((resolve, reject) => {
         const child = spawn(command, args, {
@@ -920,7 +930,7 @@ function encodeRgbPpmFromRgba(rgba: Uint8ClampedArray, width: number, height: nu
 }
 
 export interface ICreateCliPdfjsRenderersOptions {
-    runCommand?: TScanCleanupRunCommand;
+    runPageOps?: TScanCleanupRunPageOps;
     pdfPageOpsBinary?: string;
     tempDir?: string;
 }
@@ -946,7 +956,7 @@ export function createCliPdfjsRenderers(
     const cMapUrl = `${join(pdfjsRoot, 'cmaps')}/`;
     const standardFontDataUrl = `${join(pdfjsRoot, 'standard_fonts')}/`;
     const wasmUrl = `${join(pdfjsRoot, 'wasm')}/`;
-    const runCommand = options.runCommand ?? runCliNativeToolCommand;
+    const runPageOps = options.runPageOps ?? runCliPageOps;
     const documents = new Map<string, Promise<{doc: PDFDocumentProxy; loadingTask: PDFDocumentLoadingTask}>>();
     const mediaBoxDerivedPdfs = new Map<string, Promise<string>>();
     let ownedScratchDir: Promise<string> | null = null;
@@ -981,12 +991,7 @@ export function createCliPdfjsRenderers(
         return pending;
     };
 
-    const resolveMediaBoxPdfPath = (
-        sourcePdfPath: string,
-        pageCount: number,
-        log: TScanCleanupLog,
-        signal: AbortSignal | undefined,
-    ): Promise<string> => {
+    const resolveMediaBoxPdfPath = (sourcePdfPath: string, pageCount: number, signal: AbortSignal | undefined): Promise<string> => {
         let pending = mediaBoxDerivedPdfs.get(sourcePdfPath);
         if (!pending) {
             pending = (async () => {
@@ -1001,17 +1006,18 @@ export function createCliPdfjsRenderers(
                 }
                 const scratchDir = await getScratchDir();
                 derivedCounter += 1;
-                const pagesFilePath = join(scratchDir, `pages-${String(derivedCounter)}.txt`);
                 const uncroppedPath = join(scratchDir, `mediabox-${String(derivedCounter)}.pdf`);
-                const pageLines = Array.from({length: pageCount}, (_, index) => String(index + 1)).join('\n');
-                await writeFile(pagesFilePath, `${pageLines}\n`, 'utf8');
-                await runCommand(
+                await runPageOps(
                     pdfPageOpsBinary,
-                    ['remove-crop', '--input', sourcePdfPath, '--pages-file', pagesFilePath, '--output', uncroppedPath],
+                    {
+                        kind: 'removeCrop',
+                        inputPath: sourcePdfPath,
+                        outputPath: uncroppedPath,
+                        pages: Array.from({length: pageCount}, (_, index) => index + 1),
+                    },
                     {
                         commandLabel: 'evb-pdf-page-ops(cli-remove-crop)',
                         ...(signal === undefined ? {} : {signal}),
-                        log,
                     },
                 );
                 return uncroppedPath;
@@ -1046,7 +1052,7 @@ export function createCliPdfjsRenderers(
             if (renderBox === 'mediabox') {
                 const {doc: sourceDoc} = await openDocument(sourcePdfPath);
                 signal?.throwIfAborted();
-                effectivePdfPath = await resolveMediaBoxPdfPath(sourcePdfPath, sourceDoc.numPages, log, signal);
+                effectivePdfPath = await resolveMediaBoxPdfPath(sourcePdfPath, sourceDoc.numPages, signal);
                 signal?.throwIfAborted();
             }
             const {doc} = await openDocument(effectivePdfPath);

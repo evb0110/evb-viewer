@@ -1556,13 +1556,9 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             '--instructions-file',
             instructionsPath,
         ];
-        if (defaultPageOpsBinary.toLowerCase().endsWith('.wasm')) {
-            await run(process.execPath, ['--import', 'tsx', join(projectRoot, 'scripts', 'runPdfPageOpsWasmCli.ts'), ...pageOpsArgs], {
-                env: {EVB_PDF_PAGE_OPS_PATH: defaultPageOpsBinary},
-            });
-        } else {
-            await run(defaultPageOpsBinary, pageOpsArgs);
-        }
+        await run(process.execPath, ['--import', 'tsx', join(projectRoot, 'scripts', 'runPdfPageOpsWasmCli.ts'), ...pageOpsArgs], {
+            env: {EVB_PDF_PAGE_OPS_PATH: defaultPageOpsBinary},
+        });
         const qpdfArgs = ['--empty', '--coalesce-contents', '--pages'];
         let preservedPageNumber = 0;
         for (const [index, instruction] of compactSourceInstructions.entries()) {

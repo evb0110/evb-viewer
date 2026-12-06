@@ -8,7 +8,6 @@ import {PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {
     createPdfDerivedView,
     estimatePdfDecryptDerivedViewMemoryBytes,
@@ -407,18 +406,19 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
 
             // Direct I1 on the encrypted input fails with typed `encrypted`.
             await expect(
-                runNativeToolCommand(pageOpsBinary, ['inspect-scan-cleanup-pdf', '--input', ENCRYPTED_FIXTURE_PATH, '--pages', '1'], {
-                    commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)',
-                }),
+                runDesktopPageOpsWasm(
+                    pageOpsBinary,
+                    {kind: 'inspectScanCleanupPdf', inputPath: ENCRYPTED_FIXTURE_PATH, selector: {kind: 'pages', pages: [1]}},
+                    {commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)'},
+                ),
             ).rejects.toMatchObject({code: 'encrypted'});
 
             // Run I1 inspect-scan-cleanup-pdf on the decrypted derived view!
-            const inspectResult = await runNativeToolCommand(
+            const parsed = (await runDesktopPageOpsWasm(
                 pageOpsBinary,
-                ['inspect-scan-cleanup-pdf', '--input', view.path, '--pages', '1'],
+                {kind: 'inspectScanCleanupPdf', inputPath: view.path, selector: {kind: 'pages', pages: [1]}},
                 {commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)'},
-            );
-            const parsed = JSON.parse(inspectResult.stdout) as {
+            )) as {
                 pageCount?: number;
                 pages?: Array<{pageNumber?: number; rasterInventoryIncompleteReason?: string}>;
             };

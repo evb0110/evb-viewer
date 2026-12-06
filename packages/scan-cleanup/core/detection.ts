@@ -32,7 +32,7 @@ import {
     type IScanCleanupRasterRenderLimits,
     type TScanCleanupLog,
     type TScanCleanupRenderPage,
-    type TScanCleanupRunCommand,
+    type TScanCleanupRunQpdf,
     type TScanCleanupRunSidecar,
 } from '@evb/scan-cleanup/core/types';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
@@ -251,7 +251,7 @@ export interface IScanCleanupDetectionDependencies {
     getAvailableScratchBytes?: typeof readAvailableScratchBytes;
     getPdftoppmBinary: () => string;
     getQpdfBinary?: () => string;
-    runCommand?: TScanCleanupRunCommand;
+    runQpdf?: TScanCleanupRunQpdf;
     resolveBinary: () => string | null;
     renderPage: TScanCleanupRenderPage;
     renderPagePpm: TScanCleanupRenderPage;
@@ -412,7 +412,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
         const batchPageRecords = await readDetectionPageSizeBatch(pageSizeStore, batchPageNumbers);
         const batchPageByNumber = new Map(batchPageRecords.map((record) => [record.page.pageNumber, record.page]));
         const popplerSourcePdfPath =
-            dependencies.runCommand !== undefined && dependencies.getQpdfBinary !== undefined
+            dependencies.runQpdf !== undefined && dependencies.getQpdfBinary !== undefined
                 ? await prepareScanCleanupPopplerRotationPdf({
                       sourcePdfPath: request.sourcePdfPath,
                       scratchDir: scratch,
@@ -422,7 +422,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                           popplerRotation: record.page.popplerRotation,
                       })),
                       qpdfBinary: dependencies.getQpdfBinary(),
-                      runCommand: dependencies.runCommand,
+                      runQpdf: dependencies.runQpdf,
                       signal,
                       log,
                   })

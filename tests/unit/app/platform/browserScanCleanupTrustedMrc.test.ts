@@ -818,7 +818,7 @@ async function desktopInkCalibration(bytes: Uint8Array, pageCount: number) {
     const {mkdtemp, rm, writeFile} = await import('node:fs/promises');
     const {tmpdir} = await import('node:os');
     const {extractPdfMrcLayersBatch} = await import('@evb/scan-cleanup/adapters/extractPdfMrcLayers');
-    const {runCliNativeToolCommand} = await import('@scripts/scanCleanupCliAdapters');
+    const {runCliNativeToolCommand, runCliPageOps} = await import('@scripts/scanCleanupCliAdapters');
     const {getSharedPdfImageCombineHostWasmRunner, resolvePdfImageCombineHostWasmPath} =
         await import('@node-runtime/pdfImageCombineHostWasmRunner');
     const {resolveScanCleanupInkCalibration} = await import('@contracts/scan-cleanup/scanCleanupInkCalibration');
@@ -846,6 +846,7 @@ async function desktopInkCalibration(bytes: Uint8Array, pageCount: number) {
                 defaultDpi: input.dpi,
             });
         },
+        runPageOps: runCliPageOps,
         runCommand: runCliNativeToolCommand,
         log: () => undefined,
         rasterConcurrency: 1,

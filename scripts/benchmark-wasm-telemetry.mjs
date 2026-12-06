@@ -157,24 +157,38 @@ try {
         chrome: process.versions['chrome'] ?? null,
         v8: process.versions.v8,
     };
+    const mutationSet = {
+        notes: [
+            {
+                author: 'benchmark',
+                color: '#ffff00',
+                createdAt: 1,
+                markerRect: {left: 0.1, top: 0.1, width: 0.1, height: 0.1},
+                open: false,
+                pageIndex: 0,
+                stableKey: 'pw-02b-benchmark-note',
+                text: 'PW-02b benchmark append',
+            },
+        ],
+    };
     const mutations = join(workDir, 'mutation.json');
-    writeFileSync(
-        mutations,
-        JSON.stringify({
-            notes: [
-                {
-                    author: 'benchmark',
-                    color: '#ffff00',
-                    createdAt: 1,
-                    markerRect: {left: 0.1, top: 0.1, width: 0.1, height: 0.1},
-                    open: false,
-                    pageIndex: 0,
-                    stableKey: 'pw-02b-benchmark-note',
-                    text: 'PW-02b benchmark append',
-                },
-            ],
-        }),
-    );
+    writeFileSync(mutations, JSON.stringify(mutationSet));
+    const modifiedAt = 'D:20260829120000Z';
+    /**
+     * The pinned pre-telemetry client takes the retired argv; HEAD takes the
+     * typed request. Both write the same identity bindings file.
+     * @param {typeof variants[number]} variant @param {string[]} legacyArgs @param {object} request @param {string} [bindingsPath]
+     */
+    async function runVariant(variant, legacyArgs, request, bindingsPath) {
+        if (variant === 'baseline') {
+            return clients.baseline.runDesktopPageOpsWasm(wasmPath, legacyArgs);
+        }
+        const data = await clients.instrumented.runDesktopPageOpsWasm(wasmPath, request);
+        if (bindingsPath !== undefined) {
+            writeFileSync(bindingsPath, JSON.stringify(data.report));
+        }
+        return {exitCode: 0, stdout: '', stderr: ''};
+    }
     try {
         for (const [fixture, payloadBytes] of /** @type {const} */ ([
             ['small', 1],
@@ -195,7 +209,7 @@ try {
                 '--identity-bindings-file',
                 bindings,
                 '--modified-at',
-                'D:20260829120000Z',
+                modifiedAt,
                 '--append',
                 '--append-in-place',
             ];
@@ -213,7 +227,12 @@ try {
                     truncateSync(input, size);
                     truncateSync(bindings, 0);
                     const started = performance.now();
-                    const result = await client.runDesktopPageOpsWasm(wasmPath, args);
+                    const result = await runVariant(
+                        variant,
+                        args,
+                        {kind: 'saveMutations', inputPath: input, outputPath: input, mutations: mutationSet, modifiedAt, mode: 'in-place'},
+                        bindings,
+                    );
                     time += performance.now() - started;
                     const appended = statSync(input).size - size;
                     if (result.exitCode !== 0 || appended <= 0 || appended > 64 * 1024) {
@@ -269,7 +288,11 @@ try {
             writeFileSync(bindings, '');
             // Prime compilation, binding, worker transport, and the file cache before pairing.
             for (const variant of variants) {
-                await clients[variant].runDesktopPageOpsWasm(wasmPath, ['page-geometry', '--input', input, '--page', '1']);
+                await runVariant(variant, ['page-geometry', '--input', input, '--page', '1'], {
+                    kind: 'pageGeometry',
+                    inputPath: input,
+                    pageNumber: 1,
+                });
                 clients[variant].wasmJobTelemetryRing?.clear();
                 await sample(variant);
             }

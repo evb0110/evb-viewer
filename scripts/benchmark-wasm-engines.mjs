@@ -197,8 +197,7 @@ async function prepareCorpus(/** @type {string} */ workDir) {
         stdin: {
             resolveDir: root,
             contents: `
-                export {createPdfPageOpsWasmRunner} from './packages/node-runtime/pdfPageOpsWasmRunner.ts';
-                export {executeDesktopPageOpsCommand} from './packages/node-runtime/pdfPageOpsLegacyArgv.ts';
+                export {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest} from './packages/node-runtime/pdfPageOpsWasmRunner.ts';
                 export {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from './electron/native-tools/pdfPageOpsWorkerClient.ts';
                 export {encodeScanCleanupWasmRenderPreviewRequest} from './packages/contracts/scan-cleanup/browserScanCleanupWasm.ts';
                 export {createOcrScanCleanupOptions} from './packages/contracts/scan-cleanup/ocrPreprocessing.ts';
@@ -345,19 +344,16 @@ function hashTrial({path, sha256: expected}) {
 
 /** @param {ITrial} trial @returns {Promise<ISample>} */
 async function pageOpsTrial({path, workDir, variant}) {
-    const {createPdfPageOpsWasmRunner, executeDesktopPageOpsCommand, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} =
+    const {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} =
         await loadHelpers(workDir);
     const order = variant === 'large' ? [0, 1, 0] : [0, 0, 0];
     /** @param {number} page @param {string} output */
-    const args = (page, output) => [
-        'render-scan-cleanup-raster',
-        '--input',
-        join(workDir, `page-${page}.pdf`),
-        '--output',
-        output,
-        '--request-json',
-        JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 48_000_000}),
-    ];
+    const request = (page, output) => ({
+        kind: 'renderScanCleanupRaster',
+        inputPath: join(workDir, `page-${page}.pdf`),
+        outputPath: output,
+        instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 48_000_000},
+    });
     const residentBefore = process.memoryUsage.rss();
     const workerIds = /** @type {number[]} */ ([]);
     /** @param {Worker} worker */
@@ -373,7 +369,7 @@ async function pageOpsTrial({path, workDir, variant}) {
             /** @type {Promise<boolean> | undefined} */
             let retirement;
             const started = performance.now();
-            await runDesktopPageOpsWasm(path, args(page, pathOut), {
+            await runDesktopPageOpsWasm(path, request(page, pathOut), {
                 /** @param {Promise<boolean>} proof */
                 onTerminationProof: (proof) => {
                     retirement = proof;
@@ -398,7 +394,7 @@ async function pageOpsTrial({path, workDir, variant}) {
             const pathOut = join(workDir, `runner-${index}.ppm`);
             const started = performance.now();
             runner.beginRequestMemorySample();
-            executeDesktopPageOpsCommand(runner, args(page, pathOut));
+            executeDesktopPageOpsRequest(runner, request(page, pathOut));
             const memory = runner.readWorkerMemoryDisposition();
             if (memory.retireWorker) {
                 runner.dispose();

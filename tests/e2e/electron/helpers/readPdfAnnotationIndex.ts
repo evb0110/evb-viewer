@@ -51,7 +51,7 @@ function parseObjectRef(value: unknown): IPdfAnnotationObjectRef | null {
  */
 export async function readPdfAnnotationIndex(filePath: string): Promise<IPdfAnnotationIndex> {
     const {resolveNativePageOpsPath} = await import('@electron/features/page-ops/public/nativePageOpsPath');
-    const {runNativeToolCommand} = await import('@electron/native-tools/runNativeToolCommand');
+    const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
     const pageOps = resolveNativePageOpsPath();
     if (!pageOps) {
         throw new Error('pdf-page-ops is required to read a PDF annotation index');
@@ -59,9 +59,11 @@ export async function readPdfAnnotationIndex(filePath: string): Promise<IPdfAnno
     const directory = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'evb-annotation-index-'));
     const outputPath = join(directory, 'index.jsonl');
     try {
-        await runNativeToolCommand(pageOps, ['annotation-index', '--input', filePath, '--output', outputPath], {
-            commandLabel: 'pdf-page-ops E2E annotation index',
-        });
+        await runDesktopPageOpsWasm(
+            pageOps,
+            {kind: 'annotationNameIndex', inputPath: filePath, outputPath},
+            {commandLabel: 'pdf-page-ops E2E annotation index'},
+        );
         const [header, ...lines] = readFileSync(outputPath, 'utf8')
             .split('\n')
             .filter((line) => line.trim().length > 0)

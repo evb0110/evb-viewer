@@ -1,7 +1,13 @@
 import {randomUUID} from 'node:crypto';
 import {chmod, lstat, mkdtemp, readdir, rename, rm, stat} from 'node:fs/promises';
 import {basename, dirname, join, resolve as resolvePath} from 'node:path';
-import type {IPdfMrcLayers, TScanCleanupCombineImagesToPdf, TScanCleanupLog, TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
+import type {
+    IPdfMrcLayers,
+    TScanCleanupCombineImagesToPdf,
+    TScanCleanupLog,
+    TScanCleanupRunCommand,
+    TScanCleanupRunPageOps,
+} from '@evb/scan-cleanup/core/types';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {isAbortError} from '@contracts/isAbortError';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
@@ -64,14 +70,6 @@ async function readableFileWithExactSize(path: string, expectedSize?: number) {
     }
 }
 
-function parseOptionalJson(stdout: string): unknown {
-    const trimmed = stdout.trim();
-    if (trimmed.length === 0) {
-        return null;
-    }
-    return JSON.parse(trimmed) as unknown;
-}
-
 /**
  * Extracts reusable MRC layers in batches using range-backed I1 inventory
  * (`inspect-scan-cleanup-pdf`), I2 bounded raw stream copying
@@ -89,6 +87,8 @@ export async function extractPdfMrcLayersBatch(input: {
     pdfPageOpsBinary?: string | null;
     pdfImageCombineBinary: string;
     combineImagesToPdf?: TScanCleanupCombineImagesToPdf;
+    runPageOps: TScanCleanupRunPageOps;
+    /** Runs a native `pdfImageCombineBinary` when no `combineImagesToPdf` is supplied. */
     runCommand: TScanCleanupRunCommand;
     log: TScanCleanupLog;
     rasterConcurrency: number;
@@ -101,7 +101,6 @@ export async function extractPdfMrcLayersBatch(input: {
         return extracted;
     }
     const commandOptions = {
-        log: input.log,
         timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
         ...(input.signal === undefined ? {} : {signal: input.signal}),
     };
@@ -151,6 +150,7 @@ export async function extractPdfMrcLayersBatch(input: {
                 ['--output', backgroundPdfPath, '--dpi', '72', '--', ...available.map((candidate) => candidate.backgroundPath)],
                 {
                     ...commandOptions,
+                    log: input.log,
                     commandLabel: wrapLabel,
                 },
             );
@@ -168,33 +168,27 @@ export async function extractPdfMrcLayersBatch(input: {
             const decodedPath = `${decodedPrefix}-${String(wrapperPageNumber)}.ppm`;
             let exactMatch = false;
             try {
-                const op47Result = await input.runCommand(
+                const {report: parsed} = await input.runPageOps(
                     pageOpsBinary,
-                    [
-                        'render-scan-cleanup-raster',
-                        '--input',
-                        backgroundPdfPath,
-                        '--output',
-                        decodedPath,
-                        '--request-json',
-                        JSON.stringify({
+                    {
+                        kind: 'renderScanCleanupRaster',
+                        inputPath: backgroundPdfPath,
+                        outputPath: decodedPath,
+                        instructions: {
                             pageNumber: wrapperPageNumber,
                             dpi: 72,
                             renderBox: 'cropBox',
                             includeAnnotations: false,
                             maxPixels: Math.max(1, expectedWidth * expectedHeight),
-                        }),
-                    ],
+                        },
+                    },
                     {
                         ...commandOptions,
                         commandLabel: `evb-pdf-page-ops(MRC-background-op47,page=${String(candidate.target.pageNumber)})`,
-                        maxStdoutBytes: 64 * 1024,
-                        rejectOnStdoutTruncation: true,
+                        maxResponseBytes: 64 * 1024,
                     },
                 );
-                const parsed = JSON.parse(op47Result.stdout) as unknown;
                 if (
-                    isRecord(parsed) &&
                     parsed.status === 'rendered' &&
                     parsed.format === 'ppm' &&
                     parsed.compatibility === 'exact' &&
@@ -277,19 +271,21 @@ export async function extractPdfMrcLayersBatch(input: {
             const decodedPrefix = join(outputDirectory, decodedPrefixName);
             let terminationUnproven = false;
             try {
-                const pageListCsv = targets.map((target) => String(target.pageNumber)).join(',');
-                const inspectedRaw = await input.runCommand(
+                const inspectedRaw = await input.runPageOps(
                     pageOpsBinary,
-                    ['inspect-scan-cleanup-pdf', '--input', input.pdfPath, '--pages', pageListCsv],
+                    {
+                        kind: 'inspectScanCleanupPdf',
+                        inputPath: input.pdfPath,
+                        selector: {kind: 'pages', pages: targets.map((target) => target.pageNumber)},
+                    },
                     {
                         ...commandOptions,
                         commandLabel: `evb-pdf-page-ops(MRC-batch-list,pages=${String(firstPage)}-${String(lastPage)})`,
                         timeoutMs: MRC_LISTING_TIMEOUT_MS,
-                        maxStdoutBytes: 32 * 1024 * 1024,
-                        rejectOnStdoutTruncation: true,
+                        maxResponseBytes: 32 * 1024 * 1024,
                     },
                 );
-                const inspected = decodeInspectedScanCleanupDocument(JSON.parse(inspectedRaw.stdout) as unknown);
+                const inspected = decodeInspectedScanCleanupDocument(inspectedRaw);
                 const pageByNumber = new Map(inspected.pages.map((page) => [page.pageNumber, page]));
                 const available = [];
                 for (const target of targets) {
@@ -310,26 +306,16 @@ export async function extractPdfMrcLayersBatch(input: {
                         outputPath: string,
                         descriptor: IPdfMrcLayerRequest,
                     ): Promise<{supported: true} | {supported: false; reason: string}> => {
-                        const layerResult = await input.runCommand(
+                        const {report: parsed} = await input.runPageOps(
                             pageOpsBinary,
-                            [
-                                'extract-mrc-layer',
-                                '--input',
-                                input.pdfPath,
-                                '--output',
-                                outputPath,
-                                '--request-json',
-                                JSON.stringify(descriptor),
-                            ],
+                            {kind: 'extractMrcLayer', inputPath: input.pdfPath, outputPath, instructions: descriptor},
                             {
                                 ...commandOptions,
                                 commandLabel: `evb-pdf-page-ops(MRC-extract-${descriptor.role},page=${String(target.pageNumber)})`,
-                                maxStdoutBytes: 64 * 1024,
-                                rejectOnStdoutTruncation: true,
+                                maxResponseBytes: 64 * 1024,
                             },
                         );
-                        const parsed = parseOptionalJson(layerResult.stdout);
-                        if (isRecord(parsed) && parsed.status === 'unsupported') {
+                        if (parsed.status === 'unsupported') {
                             return {
                                 supported: false,
                                 reason: typeof parsed.reason === 'string' ? parsed.reason : 'unsupported',
@@ -508,7 +494,7 @@ export async function extractPdfMrcLayers(input: {
     foregroundOutputPath: string;
     selectionMaskOutputPath: string;
     pdfPageOpsBinary?: string | null;
-    runCommand: TScanCleanupRunCommand;
+    runPageOps: TScanCleanupRunPageOps;
     log: TScanCleanupLog;
     signal?: AbortSignal;
 }): Promise<IPdfMrcLayers | null> {
@@ -522,7 +508,6 @@ export async function extractPdfMrcLayers(input: {
     }
     const backgroundFormat = input.backgroundOutputPath.toLowerCase().endsWith('.ppm') ? 'ppm' : 'png';
     const commandOptions = {
-        log: input.log,
         timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
         ...(input.signal === undefined ? {} : {signal: input.signal}),
     };
@@ -546,32 +531,24 @@ export async function extractPdfMrcLayers(input: {
     let terminationUnproven = false;
     try {
         input.signal?.throwIfAborted();
-        const result = await input.runCommand(
+        const {report: parsed} = await input.runPageOps(
             pageOpsBinary,
-            [
-                'extract-mrc-decoded',
-                '--input',
-                input.pdfPath,
-                '--page',
-                String(input.pageNumber),
-                '--background-output',
-                stageBgTarget,
-                '--foreground-output',
-                stageFgTarget,
-                '--selection-mask-output',
-                stageMaskTarget,
-                '--background-format',
+            {
+                kind: 'extractMrcDecodedTuple',
+                inputPath: input.pdfPath,
+                pageNumber: input.pageNumber,
+                backgroundOutputPath: stageBgTarget,
+                foregroundOutputPath: stageFgTarget,
+                selectionMaskOutputPath: stageMaskTarget,
                 backgroundFormat,
-            ],
+            },
             {
                 ...commandOptions,
                 commandLabel: `evb-pdf-page-ops(MRC-decoded,page=${String(input.pageNumber)})`,
-                maxStdoutBytes: 256 * 1024,
-                rejectOnStdoutTruncation: true,
+                maxResponseBytes: 256 * 1024,
             },
         );
-        const parsed = JSON.parse(result.stdout) as unknown;
-        if (!isRecord(parsed) || typeof parsed.status !== 'string') {
+        if (typeof parsed.status !== 'string') {
             throw new Error(`extract-mrc-decoded returned a malformed JSON envelope for page ${String(input.pageNumber)}`);
         }
         if (parsed.status === 'unsupported') {
