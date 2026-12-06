@@ -2095,6 +2095,7 @@ export default {
         checkingAction: 'A verificar...',
         unknownVersion: 'versão desconhecida',
         unknownError: 'erro desconhecido',
+        checkingStatus: 'A verificar atualizações...',
         preparingStatus: 'A preparar a atualização...',
         downloadingStatus: 'A atualizar para {version}: {percent}%',
         downloadedBytes: '{transferred} de {total} transferidos',

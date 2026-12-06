@@ -82,7 +82,7 @@ interface IWorkspaceDocumentLifecycleEffectsOptions extends Omit<
     documentAnnotations: TPdfDocumentAnnotations;
     metadata: ReturnType<typeof useMetadataSession>;
     documentRevisionInfo: Ref<IDocumentRevisionInfo | null>;
-    documentRevisionToken: Ref<TDocumentRevisionToken | null>;
+    documentRevisionToken: Readonly<Ref<TDocumentRevisionToken | null>>;
     pdfConformanceProfile?: Readonly<Ref<IPdfConformanceProfile | null>>;
     pdfDocument?: Readonly<Ref<IPdfDocument | null>>;
     /** OCR rewrites the document under every view of it; each keeps its page. */
@@ -150,7 +150,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     }
 
     function hasCurrentRevisionForPath(path: TDocumentRef) {
-        return workingCopyPath.value === path && documentRevisionInfo.value?.documentRef === path && documentRevisionToken.value !== null;
+        return workingCopyPath.value === path && documentRevisionInfo.value?.documentRef === path;
     }
 
     async function refreshDocumentRevision(path: TDocumentRef): Promise<boolean> {
@@ -178,10 +178,8 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         workingCopyPath,
         (path) => {
             revisionRefreshRequestId += 1;
-            const preparedRevision = documentRevisionInfo.value;
-            const preservesPreparedRevision =
-                path !== null && preparedRevision?.documentRef === path && documentRevisionToken.value === preparedRevision.token;
-            if (preservesPreparedRevision) {
+            // A revision adopted with its working copy (an open or a Save As) is already current.
+            if (path !== null && documentRevisionInfo.value?.documentRef === path) {
                 return;
             }
             documentRevisionInfo.value = null;

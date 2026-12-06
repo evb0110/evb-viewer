@@ -281,7 +281,7 @@ async function largeRead(mib: number) {
 
 /**
  * Hashing where the bytes are: a store file's witness and a Blob's come from the store worker, with no read
- * crossing to this window, and equal the witness hashed here. A compute worker's own handle on a revision file
+ * crossing to this window, and equal the witness hashed here, as does the one a Blob's copy in hashes as it writes. A compute worker's own handle on a revision file
  * reads it while the store worker holds it open, as `readableBlob` hands it over.
  */
 async function witnessInWorker() {
@@ -304,12 +304,14 @@ async function witnessInWorker() {
     const handed = await (await opfsFileHandle('acceptance-witness/r1.pdf')).getFile();
     const ofBlob = await port.witnessBlob(handed.slice(0, bytes.byteLength));
     const crossed = [...operations];
+    const copiedIn = await port.copyIn(new Blob([bytes]), 'acceptance-witness/r2.pdf', true);
     const read = async (offset: number, length: number) => bytes.subarray(offset, offset + length);
     const range = new Uint8Array(await handed.slice(4_000_000, 4_000_100).arrayBuffer());
     const result = {
         whole: whole === (await contentWitness(bytes.byteLength, read)),
         prefix: prefix === (await contentWitness(1000, read)),
         ofBlob: ofBlob === whole,
+        copiedIn: copiedIn === whole,
         crossed,
         handedRange: range.every((byte, index) => byte === bytes[4_000_000 + index]) && range.byteLength === 100,
     };

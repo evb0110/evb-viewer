@@ -4,7 +4,7 @@
 // enforces across windows too. Handle modes are not used; Firefox and WebKit ignore them. A PDF edit that
 // appends a revision runs here too, on the handle the document already holds, and so does content hashing:
 // a witness reads its bytes here, so the window neither receives nor hashes them.
-import {contentWitness} from '@document-store/contentWitness';
+import {contentWitness, createContentHasher} from '@document-store/contentWitness';
 import type {IStoreFile, IStorePort} from '@document-store/storePort';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {isStorageQuotaError} from '@app/utils/storageQuotaError';
@@ -90,8 +90,8 @@ async function openHandle(path: string, create = true) {
     return fileHandle.createSyncAccessHandle();
 }
 
-/** Copies into the new file `to`, reading `read` until it returns nothing, then flushes. */
-async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>) {
+/** Copies `chunks` into the new file `to`, then flushes; with `hasher`, returns the witness of what it wrote. */
+async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>, hasher?: ReturnType<typeof createContentHasher>) {
     if (openPaths.has(to)) {
         throw new Error(`Store file is open: ${to}`);
     }
@@ -103,12 +103,14 @@ async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>) {
         let offset = 0;
         for await (const chunk of chunks) {
             writeAll(target, chunk, offset);
+            await hasher?.update(chunk);
             offset += chunk.byteLength;
         }
         target.flush();
     } finally {
         target.close();
     }
+    return hasher?.finish();
 }
 
 async function* storeChunks(from: string, length?: number) {
@@ -364,7 +366,8 @@ const operations = {
             }
         }
     },
-    copyIn: (source: Blob | string, path: string) => writeNew(path, typeof source === 'string' ? storeChunks(source) : blobChunks(source)),
+    copyIn: (source: Blob | string, path: string, witness = false) =>
+        writeNew(path, typeof source === 'string' ? storeChunks(source) : blobChunks(source), witness ? createContentHasher() : undefined),
     async copyPrefix(from: string, to: string, length: number) {
         if (!Number.isSafeInteger(length) || length < 0) {
             throw new Error(`Invalid copy length: ${length}`);

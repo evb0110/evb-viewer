@@ -174,6 +174,8 @@ import {useAnnotationKeyboardCommands} from '@app/modules/pdf-viewer/annotations
 import type {IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool} from '@app/types/annotations';
 import {isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
+import type {IShapeDrawing} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 
 const {pageIndex} = defineProps<{pageIndex: number}>();
 
@@ -204,7 +206,21 @@ const planeStyle = computed(() => {
     };
 });
 const creatingTool = ref<Extract<TAnnotationTool, 'text' | 'note' | 'draw' | 'rectangle' | 'circle' | 'line' | 'arrow'> | null>(null);
-const shapeDraft = ref<IShapeAnnotation | null>(null);
+// The pointer gesture owns the drawing; `shapeDraft` is only what the preview
+// shows. Pointer samples extend the drawing at input rate, and the preview
+// reads it at most once per animation frame.
+let shapeDrawing: IShapeDrawing | null = null;
+const shapeDraft = shallowRef<IShapeAnnotation | null>(null);
+const shapeDraftFrame = createRafCoalescedCallback(() => {
+    shapeDraft.value = shapeDrawing?.shape() ?? null;
+});
+function endShapeDrawing() {
+    const drawing = shapeDrawing;
+    shapeDrawing = null;
+    shapeDraftFrame.cancel();
+    shapeDraft.value = null;
+    return drawing;
+}
 const newTextBoxIds = new Set<AnnotationId>();
 const autoSizeTextBoxIds = reactive(new Set<AnnotationId>());
 interface IPdfTextBoxAnnotationExpose {
@@ -899,13 +915,13 @@ function handleSurfacePointerDown(event: PointerEvent) {
         return;
     }
     const point = pointFromEvent(event);
-    const draft = point && isShapeTool(tool) ? creationTools.beginShape(pageIndex, tool, point) : null;
-    if (!point || (isShapeTool(tool) && !draft) || !pointerGesture.beginCreate(point, event)) {
+    if (!point || !pointerGesture.beginCreate(point, event)) {
         return;
     }
     surface.beginPointerInteraction(pageIndex);
     creatingTool.value = tool;
-    shapeDraft.value = draft;
+    shapeDrawing = isShapeTool(tool) ? creationTools.beginShape(pageIndex, tool, point) : null;
+    shapeDraft.value = shapeDrawing?.shape() ?? null;
     event.preventDefault();
     capturePointer(event);
 }
@@ -931,8 +947,9 @@ function handlePointerMove(event: PointerEvent) {
     if (!pointerGesture.update(point, event)) {
         return;
     }
-    if (shapeDraft.value && pointerGesture.start.value) {
-        shapeDraft.value = creationTools.updateShape(shapeDraft.value, point, pointerGesture.start.value);
+    if (shapeDrawing) {
+        shapeDrawing.extend(point.x, point.y);
+        shapeDraftFrame.schedule();
     }
     event.preventDefault();
 }
@@ -982,8 +999,7 @@ async function handlePointerUp(event: PointerEvent) {
     const completion = point ? pointerGesture.finish(point, event) : null;
     releasePointer(event);
     surface.endPointerInteraction(pageIndex);
-    const draft = shapeDraft.value;
-    shapeDraft.value = null;
+    const drawing = endShapeDrawing();
     const tool = creatingTool.value;
     creatingTool.value = null;
     if (!completion) {
@@ -1030,8 +1046,13 @@ async function handlePointerUp(event: PointerEvent) {
                     return;
                 }
                 if (isShapeTool(tool)) {
-                    const completedDraft = draft && point ? creationTools.updateShape(draft, point, completion.start) : draft;
-                    const created = completedDraft ? creationTools.finishShape(completedDraft) : null;
+                    if (!drawing) {
+                        return;
+                    }
+                    if (point) {
+                        drawing.extend(point.x, point.y);
+                    }
+                    const created = creationTools.finishShape(drawing);
                     if (created) {
                         surface.createShape(created);
                         surface.completeCreation(tool);
@@ -1115,7 +1136,7 @@ function cancelPointerGesture() {
     pointerGesture.cancel();
     surface.endPointerInteraction(pageIndex);
     creatingTool.value = null;
-    shapeDraft.value = null;
+    endShapeDrawing();
 }
 
 function handleSurfaceClick(event: MouseEvent) {
@@ -1246,5 +1267,6 @@ onBeforeUnmount(() => {
     unregisterPageInteraction?.();
     unregisterPageInteraction = null;
     pointerGesture.cancel();
+    endShapeDrawing();
 });
 </script>

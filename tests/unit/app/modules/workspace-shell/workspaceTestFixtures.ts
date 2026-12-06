@@ -1,8 +1,10 @@
 import {vi} from 'vitest';
 import {ref, type Ref} from 'vue';
-import type {
-    IDocumentMutationFrontier,
-    IWorkspaceDocumentController,
+import {pick} from 'es-toolkit/object';
+import {
+    getDocumentWorkspace,
+    type IDocumentMutationFrontier,
+    type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {cast} from '@tests/helpers/cast';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -112,6 +114,17 @@ export function bindTestDocumentFrontier(
     testDirtyFlags.set(controller, flag);
     controller.bindMutationFrontier({
         read: () => String(flag.value),
+        // The workspace a test mounts stands in for the host's save and history.
+        edit: () =>
+            pick(getDocumentWorkspace(controller)?.getToolbarSnapshot() ?? createDefaultWorkspaceToolbarSnapshot(), [
+                'canSave',
+                'canUndo',
+                'canRedo',
+                'isSaving',
+                'isSavingAs',
+                'isAnySaving',
+                'isHistoryBusy',
+            ]),
         prepare: async () => {},
         close: async () => {},
         ...frontier,
@@ -129,7 +142,6 @@ export function setTestDocumentDirty(controller: IWorkspaceDocumentController, d
         controller.commitFile({
             originalPath: identity.originalPath,
             revisionInfo: identity.revisionInfo,
-            revisionToken: identity.revisionInfo?.token ?? null,
             workingCopyPath: identity.workingCopyPath ?? identity.documentRef ?? requireDocumentRef('/test/working.pdf'),
         });
     }

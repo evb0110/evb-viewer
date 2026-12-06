@@ -173,6 +173,14 @@ describe('useAppUpdates', () => {
         pushToAskingWindow({phase: 'available'});
         expect(updates.dialog.value.open).toBe(true);
 
+        pushToAskingWindow({phase: 'checking'});
+        expect(updates.isCheckInProgress.value).toBe(true);
+        expect(updates.dialog.value.open).toBe(false);
+
+        pushToAskingWindow({phase: 'available'});
+        expect(updates.isCheckInProgress.value).toBe(false);
+        expect(updates.dialog.value.open).toBe(true);
+
         pushToAskingWindow({
             phase: 'downloading',
             percent: 10,

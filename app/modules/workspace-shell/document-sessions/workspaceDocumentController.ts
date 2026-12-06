@@ -19,6 +19,7 @@ import {
     type IWorkspaceDocumentView,
     type IWorkspaceDocumentViewRecord,
     type IWorkspaceDocumentViewSeed,
+    type TDocumentEditState,
 } from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
 import type {TWorkspaceCommandTarget} from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
 import {createSessionId, requireSessionId} from '@contracts/shared';
@@ -55,10 +56,16 @@ interface IWorkspaceDocumentCloseRequest {
 
 type TFrontierStep = (assertCurrent: () => void) => Promise<void>;
 
-/** What the document host lends its controller: its authored state and how to settle it. */
+/**
+ * What the document host lends its controller: its authored state, the edit
+ * state every view of it shows, and how to settle it. The controller adds the
+ * revision and the running operation, which it owns, to the frontier it reads.
+ */
 export interface IDocumentMutationFrontier {
+    /** The host's authored state, including edits made while already dirty and drafts outside the store. */
     read: () => string;
     isDirty: () => boolean;
+    edit: () => TDocumentEditState;
     prepare: TFrontierStep;
     close: TFrontierStep;
     /** What an accepted close resets, against the identity the document has before it retires. */
@@ -140,6 +147,7 @@ export interface IWorkspaceDocumentController {
     reportFailure(failure: IWorkspaceOpenFailure): void;
     dismissFailure(): void;
     bindMutationFrontier(frontier: IDocumentMutationFrontier): void;
+    /** The document's revision, running operation and authored state; it changes with any of them. */
     readMutationFrontier(): string | null;
     releaseJobs(): TEndDocumentJobRelease;
     prepareTransfer: TFrontierStep;
@@ -166,7 +174,6 @@ const EMPTY_FILE: TReadonlyWorkspaceDocumentFile = {
     originalPath: null,
     workingCopyPath: null,
     revisionInfo: null,
-    revisionToken: null,
     isDjvu: false,
     sourceSha256: null,
 };
@@ -324,12 +331,18 @@ export function createWorkspaceDocumentController(options: {
     let deferredReaderOpen = false;
     const file = shallowRef<TReadonlyWorkspaceDocumentFile>(EMPTY_FILE);
     const mutationFrontier = shallowRef<IDocumentMutationFrontier | null>(null);
+    const isLoaded = () => file.value.workingCopyPath !== null || file.value.isDjvu;
     const liveDirty = computed(() => mutationFrontier.value?.isDirty() === true);
+    // Every view shows the loaded document's edit state, mounted or not; until
+    // it loads, a view keeps the toolbar it retained or was restored with.
+    const editState = computed<TDocumentEditState | null>((previous) => {
+        const next = (isLoaded() && mutationFrontier.value?.edit()) || null;
+        return previous && next && isEqual(previous, next) ? previous : next;
+    });
     // A loaded document is as dirty as its host's frontier; until it loads,
     // a restored or moved tab keeps the dirty state the shell assigned it.
     const snapshot = computed<TReadonlyWorkspaceDocumentSnapshot>(() => {
-        const loaded = file.value.workingCopyPath !== null || file.value.isDjvu;
-        const dirty = loaded ? liveDirty.value : state.value.dirty;
+        const dirty = isLoaded() ? liveDirty.value : state.value.dirty;
         return dirty === state.value.dirty
             ? state.value
             : {
@@ -393,6 +406,7 @@ export function createWorkspaceDocumentController(options: {
         }
         const view = createWorkspaceDocumentView(viewTabId, {
             isDocumentFailed: () => snapshot.value.phase === 'failed',
+            editState,
             seed,
         });
         views.value = new Map(views.value).set(viewTabId, view);
@@ -552,10 +566,20 @@ export function createWorkspaceDocumentController(options: {
             ...file.value,
             ...patch,
         };
+        // A revision is its token at its working copy: one published again, as a
+        // page operation's result and then its change event, is the one held.
+        const held = file.value.revisionInfo;
+        if (
+            committed.revisionInfo &&
+            held?.token === committed.revisionInfo.token &&
+            held.documentRef === committed.revisionInfo.documentRef
+        ) {
+            committed.revisionInfo = held;
+        }
         // The source hash belongs to the bytes it was read from.
         if (
             !('sourceSha256' in patch) &&
-            (committed.workingCopyPath !== file.value.workingCopyPath || committed.revisionToken !== file.value.revisionToken)
+            (committed.workingCopyPath !== file.value.workingCopyPath || committed.revisionInfo?.token !== held?.token)
         ) {
             committed.sourceSha256 = null;
         }
@@ -890,7 +914,16 @@ export function createWorkspaceDocumentController(options: {
         bindMutationFrontier: (frontier) => {
             mutationFrontier.value = frontier;
         },
-        readMutationFrontier: () => mutationFrontier.value?.read() ?? null,
+        readMutationFrontier: () => {
+            const frontier = mutationFrontier.value;
+            return frontier
+                ? JSON.stringify({
+                      revision: file.value.revisionInfo?.token ?? null,
+                      operation: operationLease.activeKind.value,
+                      authored: frontier.read(),
+                  })
+                : null;
+        },
         releaseJobs: () => mutationFrontier.value?.release?.() ?? NO_DOCUMENT_JOB_RELEASE,
         prepareTransfer: async (assertCurrent) => {
             assertCurrent();

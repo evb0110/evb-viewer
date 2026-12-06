@@ -5,8 +5,9 @@ import {
     type IPdfConformanceIdleScheduler,
 } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
 import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken, type IDocumentRevisionInfo} from '@contracts/documentRevision';
+import {requireEpochMs} from '@contracts/timestamps';
 import type {TPdfSaveMode} from '@contracts/pdfConformance';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
@@ -60,6 +61,17 @@ function createIdleScheduler(): IPdfConformanceIdleScheduler {
     };
 }
 
+function revisionOf(documentRef: TDocumentRef, token: string): IDocumentRevisionInfo {
+    return {
+        version: 1,
+        token: requireDocumentRevisionToken(token),
+        documentRef,
+        authority: 'electron-working-copy',
+        contentRevision: 1,
+        mintedAt: requireEpochMs(1),
+    };
+}
+
 function createHarness(path = '/tmp/book.pdf') {
     const documentRef = requireDocumentRef(path);
     const state = createDocumentSessionState({
@@ -101,10 +113,10 @@ describe('createDocumentConformance', () => {
         const oldRead = deferred<typeof unsignedProfile>();
         const currentRead = deferred<typeof unsignedProfile>();
         mockReadPdfConformanceProfile.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(currentRead.promise);
-        state.documentRevisionToken.value = requireDocumentRevisionToken('drt1:7:1:old');
+        state.documentRevisionInfo.value = revisionOf(path, 'drt1:7:1:old');
         const oldSave = conformance.shouldForceSaveAsForWorkingCopy('rewrite', path);
         const oldRefused = expect(oldSave).rejects.toMatchObject({code: 'STALE_REVISION'});
-        state.documentRevisionToken.value = requireDocumentRevisionToken('drt1:7:2:new');
+        state.documentRevisionInfo.value = revisionOf(path, 'drt1:7:2:new');
         const currentSave = conformance.shouldForceSaveAsForWorkingCopy('rewrite', path);
         oldRead.resolve(unsignedProfile);
         await oldRefused;

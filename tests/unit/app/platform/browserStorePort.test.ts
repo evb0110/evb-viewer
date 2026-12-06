@@ -9,6 +9,8 @@ import {
     openStoreFileBlob,
 } from '@app/platform/browser/browserStorePort';
 import type {TOpfsRequest} from '@app/platform/browser/opfsStore.worker';
+import {contentWitness} from '@document-store/contentWitness';
+import {createDocument} from '@document-store/documentDirectory';
 
 class MockStoreWorker extends EventTarget {
     readonly sent: TOpfsRequest[] = [];
@@ -1458,5 +1460,37 @@ describe('OPFS worker append quiescence', () => {
         await repo.commitAppend(ref, token, lease!);
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('%PDF-rev-1|LAYER-1|LAYER-2|');
         await repo.release(ref);
+    });
+});
+
+describe('OPFS worker import copy', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('hashes an imported Blob in the worker as it copies it in, so the import reads nothing back', async () => {
+        const backing = new Map<string, Uint8Array>();
+        const worker = await createPairedOpfsWorker(backing);
+        const ops: string[] = [];
+        const post = worker.postMessage.bind(worker);
+        worker.postMessage = (message: unknown) => {
+            ops.push(String(Reflect.get(message as object, 'op')));
+            post(message);
+        };
+        const port = createWorkerStorePort(worker as unknown as Worker);
+        const bytes = Uint8Array.from({length: 3 * 64 * 1024 + 5}, (_, index) => (index * 7) % 251);
+        const publication = {witness: async () => null, source: async () => '', publish: async () => ({status: 'conflict' as const})};
+        const doc = await createDocument({port, publication}, {ext: 'pdf', source: new Blob([bytes]), imported: true});
+
+        expect(doc.state().current?.witness).toBe(
+            await contentWitness(bytes.byteLength, async (offset, length) => bytes.subarray(offset, offset + length)),
+        );
+        expect(ops).toContain('copyIn');
+        expect(ops).not.toContain('witness');
+        expect(backing.get(`documents/${doc.id}/r1.pdf`)).toEqual(bytes);
+        // A copy nobody asked to name hashes nothing.
+        expect(await port.copyIn(new Blob([bytes]), 'unnamed/r1.pdf')).toBeUndefined();
+        await doc.close();
     });
 });

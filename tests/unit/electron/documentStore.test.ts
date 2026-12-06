@@ -114,7 +114,7 @@ vi.mock('@electron/features/page-ops/public', async (importOriginal) => {
 });
 
 const store = await import('@electron/file-access/documentStore');
-const {SavePublicationError} = await import('@document-store/saveDocument');
+const {SavePublicationError} = await import('@document-store/documentDirectory');
 const {explainWriteRefusal} = await import('@electron/file-access/explainWriteRefusal');
 const checkpoints = await import('@electron/workspaceCheckpointStore');
 const {findKeptOriginal} = await import('@electron/file-access/keptOriginalNotices');
@@ -1044,35 +1044,6 @@ it('#1609 explains at undo time that opened bytes could not be retained, while S
     await expect(store.restoreOpenDocumentRevision(entry, opened, store.documentRevisionToken(entry))).rejects.toThrow(
         /opened.*(?:retain|keep|available)|(?:retain|keep).*opened/iu,
     );
-});
-
-it('saves an unchanged revision when a concurrent reader queues materialization before or during Save staging cleanup', async () => {
-    const {entry} = await openPdf();
-    const token = store.documentRevisionToken(entry);
-    expect(token).toBe('1');
-    expect(entry.doc.state().current).toBeNull();
-
-    // Queue a reader's materialize() while clearNextRevision() is executing inside doc.run,
-    // so Save resolves expectedId before materialize() finishes and enters doc.run behind it.
-    const realRun = entry.doc.run.bind(entry.doc);
-    let materializing: ReturnType<typeof entry.doc.materialize> | null = null;
-    let injected = false;
-    const runSpy = vi.spyOn(entry.doc, 'run').mockImplementation((task) =>
-        realRun(async () => {
-            if (!injected) {
-                injected = true;
-                materializing = entry.doc.materialize();
-            }
-            return task();
-        }),
-    );
-    try {
-        const saving = store.saveOpenDocument(entry, token);
-        expect(await saving).toMatchObject({status: 'saved', revision: {id: 1}});
-        expect(await materializing).toMatchObject({id: 1});
-    } finally {
-        runSpy.mockRestore();
-    }
 });
 
 describe('pinned document revisions', () => {

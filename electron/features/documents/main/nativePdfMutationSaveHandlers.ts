@@ -17,7 +17,7 @@ import type {IPdfValidationResult} from '@contracts/pdfConformance';
 import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
 import {normalizePdfNativeModifiedAt, normalizePdfNativeAnnotationIdentityBindings} from '@pdf-core';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {SavePublicationError} from '@document-store/saveDocument';
+import {SavePublicationError} from '@document-store/documentDirectory';
 import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';

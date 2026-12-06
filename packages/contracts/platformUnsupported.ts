@@ -13,11 +13,3 @@ export interface IPlatformOkResult<T> {
 }
 
 export type TPlatformResult<T> = IPlatformOkResult<T> | IPlatformUnsupportedResult;
-
-export function createPlatformUnsupportedResult(reason: TPlatformUnsupportedReason, message?: string): IPlatformUnsupportedResult {
-    return {
-        ok: false,
-        reason,
-        ...(message === undefined ? {} : {message}),
-    };
-}

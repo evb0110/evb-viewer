@@ -759,14 +759,13 @@ describe('agent page-edit revision successors', () => {
         vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
         vi.stubGlobal('useState', () => ref([]));
         const workingCopyPath = ref(requireDocumentRef('/tmp/document.pdf'));
-        const revisionToken = ref(requireDocumentRevisionToken('revision-1'));
         const pageOps = usePageOperations({
             workingCopyPath,
-            documentRevisionToken: revisionToken,
+            documentRevisionInfo: identity,
             ensureHistoryBaselineForMutation: async () => true,
+            // The reload commits the revision the operation adopted from its result.
             reloadWorkingCopyIntoHistory: async () => {
-                identity.value = createDocumentIdentity('revision-2', 2);
-                recommitIdentity(holder.session!, '/tmp/document.pdf', identity.value);
+                recommitIdentity(holder.session!, '/tmp/document.pdf', identity.value!);
                 return true;
             },
             clearOcrCache: () => {},

@@ -183,7 +183,13 @@ function formatWitness(size: number, digest: Uint8Array) {
     return `content-v2:${size}:${hex}`;
 }
 
-function createSyncChain() {
+/** A SHA-256 chain over 64 KiB blocks. Each `update` starts at a block boundary; only the content's last block may be shorter. */
+interface IBlockChain {
+    update(bytes: Uint8Array): void | Promise<void>;
+    digest(): Uint8Array;
+}
+
+function createSyncChain(): IBlockChain {
     const nodeCrypto = getNodeCrypto();
     if (nodeCrypto?.hash) {
         const scratch = new Uint8Array(DIGEST_BYTES + BLOCK_BYTES);
@@ -199,7 +205,7 @@ function createSyncChain() {
                     hasDigest = true;
                 }
             },
-            finish: (size: number) => formatWitness(size, hasDigest ? scratch.subarray(0, DIGEST_BYTES) : EMPTY_DIGEST),
+            digest: () => (hasDigest ? scratch.subarray(0, DIGEST_BYTES) : EMPTY_DIGEST),
         };
     }
     if (nodeCrypto?.createHash) {
@@ -216,7 +222,7 @@ function createSyncChain() {
                     digest = hash.digest();
                 }
             },
-            finish: (size: number) => formatWitness(size, digest),
+            digest: () => digest,
         };
     }
     const scratch = new Uint8Array(DIGEST_BYTES + BLOCK_BYTES + 128);
@@ -232,7 +238,25 @@ function createSyncChain() {
                 hasDigest = true;
             }
         },
-        finish: (size: number) => formatWitness(size, hasDigest ? scratch.subarray(0, DIGEST_BYTES) : EMPTY_DIGEST),
+        digest: () => (hasDigest ? scratch.subarray(0, DIGEST_BYTES) : EMPTY_DIGEST),
+    };
+}
+
+/** The chain on hardware-accelerated `crypto.subtle`, with one reused scratch buffer. */
+function createSubtleChain(subtle: SubtleCrypto): IBlockChain {
+    const scratch = new Uint8Array(DIGEST_BYTES + BLOCK_BYTES);
+    let hasDigest = false;
+    return {
+        async update(bytes: Uint8Array) {
+            for (let block = 0; block < bytes.byteLength; block += BLOCK_BYTES) {
+                const chunk = bytes.subarray(block, block + BLOCK_BYTES);
+                const start = hasDigest ? DIGEST_BYTES : 0;
+                scratch.set(chunk, start);
+                scratch.set(new Uint8Array(await subtle.digest('SHA-256', scratch.subarray(0, start + chunk.byteLength))), 0);
+                hasDigest = true;
+            }
+        },
+        digest: () => (hasDigest ? scratch.subarray(0, DIGEST_BYTES) : EMPTY_DIGEST),
     };
 }
 
@@ -251,46 +275,68 @@ export function contentWitnessSync(size: number, read: (offset: number, length: 
         }
         chain.update(bytes);
     }
-    return chain.finish(size);
+    return formatWitness(size, chain.digest());
+}
+
+/**
+ * The `content-v2` witness of bytes fed in order, in chunks of any size: what `contentWitness` reads from the same
+ * bytes, so a copy that already passes every byte in order names them without reading them again. Await each
+ * `update` before the next; `finish` names everything fed so far. Uses synchronous Node `crypto` on Node/Electron,
+ * hardware-accelerated `crypto.subtle` in secure browser contexts, and synchronous pure-JS SHA-256 otherwise.
+ */
+export function createContentHasher() {
+    const chain =
+        getNodeCrypto() !== null || typeof crypto === 'undefined' || !crypto.subtle ? createSyncChain() : createSubtleChain(crypto.subtle);
+    // Bytes of a block the chunks fed so far have not completed: a block is hashed only once it is whole or last.
+    const carry = new Uint8Array(BLOCK_BYTES);
+    let carried = 0;
+    let size = 0;
+    return {
+        async update(bytes: Uint8Array) {
+            size += bytes.byteLength;
+            let at = 0;
+            if (carried > 0) {
+                at = Math.min(BLOCK_BYTES - carried, bytes.byteLength);
+                carry.set(bytes.subarray(0, at), carried);
+                carried += at;
+                if (carried < BLOCK_BYTES) {
+                    return;
+                }
+                await chain.update(carry);
+                carried = 0;
+            }
+            const whole = at + Math.floor((bytes.byteLength - at) / BLOCK_BYTES) * BLOCK_BYTES;
+            if (whole > at) {
+                await chain.update(bytes.subarray(at, whole));
+            }
+            carry.set(bytes.subarray(whole));
+            carried = bytes.byteLength - whole;
+        },
+        async finish() {
+            if (carried > 0) {
+                await chain.update(carry.subarray(0, carried));
+                carried = 0;
+            }
+            return formatWitness(size, chain.digest());
+        },
+    };
 }
 
 /**
  * The full-content witness of `size` bytes: a SHA-256 chain over every 64 KiB block, independent of
- * file metadata. Equal witnesses mean equal bytes. Uses synchronous Node `crypto` on Node/Electron,
- * hardware-accelerated `crypto.subtle` with one reused scratch buffer in secure browser contexts,
- * and synchronous pure-JS SHA-256 when `crypto.subtle` is unavailable.
+ * file metadata. Equal witnesses mean equal bytes.
  */
 export async function contentWitness(size: number, read: (offset: number, length: number) => Promise<Uint8Array>) {
-    if (getNodeCrypto() !== null || typeof crypto === 'undefined' || !crypto.subtle) {
-        const chain = createSyncChain();
-        for (let offset = 0; offset < size; offset += READ_BYTES) {
-            const expected = Math.min(READ_BYTES, size - offset);
-            const bytes = await read(offset, expected);
-            if (bytes.byteLength !== expected) {
-                throw new Error(`Content ended at ${offset + bytes.byteLength} of ${size} bytes`);
-            }
-            chain.update(bytes);
-        }
-        return chain.finish(size);
-    }
-    const scratch = new Uint8Array(DIGEST_BYTES + BLOCK_BYTES);
-    let hasDigest = false;
+    const hasher = createContentHasher();
     for (let offset = 0; offset < size; offset += READ_BYTES) {
         const expected = Math.min(READ_BYTES, size - offset);
         const bytes = await read(offset, expected);
         if (bytes.byteLength !== expected) {
             throw new Error(`Content ended at ${offset + bytes.byteLength} of ${size} bytes`);
         }
-        for (let block = 0; block < bytes.byteLength; block += BLOCK_BYTES) {
-            const chunk = bytes.subarray(block, block + BLOCK_BYTES);
-            const start = hasDigest ? DIGEST_BYTES : 0;
-            scratch.set(chunk, start);
-            const out = await crypto.subtle.digest('SHA-256', scratch.subarray(0, start + chunk.byteLength));
-            scratch.set(new Uint8Array(out), 0);
-            hasDigest = true;
-        }
+        await hasher.update(bytes);
     }
-    return formatWitness(size, hasDigest ? scratch.subarray(0, DIGEST_BYTES) : EMPTY_DIGEST);
+    return hasher.finish();
 }
 
 /** The `content-v2:` fact of a witness, if it carries one. */

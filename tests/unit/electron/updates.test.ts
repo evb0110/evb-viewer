@@ -526,6 +526,46 @@ describe('updates robustness', () => {
         });
     });
 
+    it('emits checking immediately for a manual check while rollout metadata is still in flight, keeping automatic polls quiet', async () => {
+        const metadataDeferred = Promise.withResolvers<ReturnType<typeof createMetadataResponse>>();
+        mocks.fetch.mockImplementationOnce(() => metadataDeferred.promise);
+
+        const updates = await loadUpdatesModule();
+        const statuses: IAppUpdateStatus[] = [];
+        updates.initializeUpdates((statusFor) => {
+            statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)});
+        });
+
+        const manualCheck = updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        expect(statuses.at(-1)).toMatchObject({
+            phase: 'checking',
+            origin: 'manual',
+            requestedHere: true,
+        });
+
+        metadataDeferred.resolve(createMetadataResponse('1.0.0'));
+        await manualCheck;
+        expect(statuses.at(-1)).toMatchObject({
+            phase: 'no-update',
+            origin: 'manual',
+            requestedHere: true,
+        });
+
+        // Automatic background polls do not emit a checking state while querying metadata.
+        const autoDeferred = Promise.withResolvers<ReturnType<typeof createMetadataResponse>>();
+        mocks.fetch.mockImplementationOnce(() => autoDeferred.promise);
+        statuses.length = 0;
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await flushPromises();
+        expect(statuses.some((entry) => entry.phase === 'checking')).toBe(false);
+
+        autoDeferred.resolve(createMetadataResponse('1.0.0'));
+        await flushPromises();
+    });
+
     it('does not use the mirror as an alternate release authority', async () => {
         mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
             if (url === 'https://updates.example.test/latest') {

@@ -18,8 +18,12 @@ export interface IStorePort {
     writeAtomic(path: string, bytes: Uint8Array): Promise<void>;
     /** Opens for reading and writing, creating a missing file; a created entry is durable when resolved. */
     open(path: string): Promise<IStoreFile>;
-    /** Copies `source` to a new `path`, cloning where the platform can; durable when resolved. */
-    copyIn(source: TExternalSource, path: string): Promise<void>;
+    /**
+     * Copies `source` to a new `path`, cloning where the platform can; durable when resolved. With `witness`, a copy that
+     * passes the bytes in order returns their `content-v2` witness (`createContentHasher`), hashed as it writes them; a
+     * clone, which passes no bytes, returns nothing.
+     */
+    copyIn(source: TExternalSource, path: string, witness?: boolean): Promise<string | undefined>;
     /** Copies the store file `from` to a new path `to`, as `copyIn` does. */
     copy(from: string, to: string): Promise<void>;
     /** Copies and flushes exactly `length` bytes from the start of an existing file, rejecting a short read. */

@@ -158,6 +158,44 @@ export type TDocumentInit = ({ext: string} | {name: string}) & {id?: string} & (
         {destination: string} | {source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean}
     );
 
+export interface ISaveOptions {
+    /** The revision the caller's edits are based on; `null` when the document has no bytes of its own. */
+    expected: number | null;
+    /**
+     * `byteRevision` when the caller read `expected`. While it still holds, a `null` `expected` also accepts revision 1
+     * when that is an unchanged copy of the destination a reader made since.
+     */
+    byteRevision?: number;
+    /** Pending edits to write into the bytes first. */
+    commit?: TMutation;
+    /** A new destination: Save As. Its result becomes the document's destination. */
+    saveAs?: string;
+}
+
+export type TSaveResult =
+    | {
+          status: 'saved';
+          revision: IRevision | null;
+          keptOriginal?: string;
+          /** Confirmed true when the destination write succeeded, even if final manifest acknowledgement failed. */
+          externalWriteCommitted?: true;
+          /** Present when the destination write succeeded, but final manifest acknowledgement failed. */
+          acknowledgmentError?: unknown;
+          /** Surviving pending publish witness left on disk for recovery when acknowledgement failed. */
+          pendingPublish?: IPendingPublish;
+      }
+    | TStaleRevision
+    /** The destination changed since it was last read or written: offer Save As. */
+    | {
+          status: 'conflict';
+          keptOriginal?: string;
+          /** Present when staging cleanup could not clear the manifest; pendingPublish survives for recovery. */
+          acknowledgmentError?: unknown;
+          pendingPublish?: IPendingPublish;
+      }
+    /** There is no destination a plain Save can check: a new document, or one only ever downloaded. */
+    | {status: 'needs-save-as'};
+
 const extensionOf = (name: string) => /\.([A-Za-z0-9]{1,16})$/u.exec(name)?.[1]?.toLowerCase() ?? 'bin';
 
 /**
@@ -168,9 +206,37 @@ const extensionOf = (name: string) => /\.([A-Za-z0-9]{1,16})$/u.exec(name)?.[1]?
 export class DamagedDocumentError extends Error {}
 
 /**
+ * Publication failure carrying what the publication owner knows about the destination:
+ * `false` when failure happened before staging completed, `null` when the write outcome is unverified
+ * (with `pendingPublish` preserved for recovery), or `true` when post-publication bookkeeping failed.
+ */
+export class SavePublicationError extends Error {
+    readonly externalWriteCommitted: boolean | null;
+    readonly pendingPublish: IPendingPublish | undefined;
+    readonly code: string | undefined;
+    override readonly cause: unknown;
+
+    constructor(
+        cause: unknown,
+        options: {
+            externalWriteCommitted: boolean | null;
+            pendingPublish?: IPendingPublish | undefined;
+        },
+    ) {
+        super(cause instanceof Error ? cause.message : String(cause), {cause});
+        this.name = 'SavePublicationError';
+        this.externalWriteCommitted = options.externalWriteCommitted;
+        this.pendingPublish = options.pendingPublish;
+        this.code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined;
+        this.cause = cause;
+    }
+}
+
+/**
  * One document directory: `manifest.json` (the only commit point), revision files `r<id>.<ext>` that are
  * immutable up to the lengths the manifest names, and the immutable drafts file it names. Calls run one at a
- * time in call order.
+ * time in call order. It owns the Save and Save As transaction, from the publish intent it records to the
+ * destination and baseline it acknowledges; see `save`.
  *
  * Undo is a restore to a revision `history` keeps. History keeps the revisions the caller last asked to
  * retain, and the one the latest change replaced; a file nothing names is deleted.
@@ -474,6 +540,18 @@ export class DocumentDirectory {
     }
 
     /**
+     * Save, or Save As to `saveAs`, as one call in this directory's queue. It commits the pending edits as a mutation,
+     * so the work is durable whatever happens next, and settles what earlier publishes left. It records the publish
+     * intent, the file staged beside the destination and then the witness the destination is about to have, before the
+     * destination changes. The publication port publishes and checks the destination. Acknowledgement makes the
+     * destination's witness after the write the baseline; for Save As, it also makes the new file the destination, and
+     * hosts read where the document is saved from that. Conflicts and stale revisions are returned once; nothing retries.
+     */
+    save(options: ISaveOptions): Promise<TSaveResult> {
+        return this.run(() => this.applySave(options));
+    }
+
+    /**
      * Gives the document bytes of its own, copying the destination in when it has none, for readers that need a
      * file. The revision id stays what a caller expecting `null` meets as revision 1. `null` on a conflict; `asItIs`
      * as for `ensureCurrent`.
@@ -540,7 +618,7 @@ export class DocumentDirectory {
         return closed;
     }
 
-    // The members below are the steps `saveDocument` composes; application code uses the methods above.
+    // The members below are the steps `OpenDocument` composes inside `run`; application code uses the methods above.
 
     /** Runs `task` after every earlier call on this directory has settled; a damaged or refusing directory runs nothing. */
     run<T>(task: () => Promise<T>): Promise<T> {
@@ -574,7 +652,7 @@ export class DocumentDirectory {
         return this.file;
     }
 
-    staleRevision(expected: number | null): TStaleRevision | null {
+    private staleRevision(expected: number | null): TStaleRevision | null {
         const current = this.manifest.current ?? null;
         return (current?.id ?? null) === expected ? null : {status: 'stale-revision', current};
     }
@@ -734,13 +812,171 @@ export class DocumentDirectory {
         ];
     }
 
+    /** The transaction `save` queues; see there. */
+    private async applySave({expected, byteRevision, commit, saveAs}: ISaveOptions): Promise<TSaveResult> {
+        // A caller that saw no bytes of its own may meet the unchanged copy of the destination a reader made since;
+        // an unchanged `byteRevision` proves that is what revision 1 is.
+        const {current: seen} = this.manifest;
+        const base = expected === null && byteRevision === this.byteRevision && seen?.id === 1 && seen.foreign === undefined ? 1 : expected;
+        if (commit) {
+            const committed = await this.applyMutation(base, commit);
+            if (committed.status !== 'committed') {
+                return committed;
+            }
+        } else {
+            const stale = this.staleRevision(base);
+            if (stale) {
+                return stale;
+            }
+        }
+        // A pending publish for another destination comes from an unacknowledged Save As that reported
+        // adoption failure to the workspace. Move it to `unsettled` so recovery settles any temp/displaced
+        // leftovers on that path without silently switching this live document's destination or baseline.
+        const prePending = this.manifest.pendingPublish;
+        if (prePending && prePending.destination !== this.manifest.destination) {
+            const manifest = this.manifest;
+            const clearStagedWitness =
+                manifest.current !== undefined &&
+                prePending.witness !== undefined &&
+                sameWitness(manifest.current.witness, prePending.witness) &&
+                !sameWitness(prePending.witness, manifest.baseline);
+            await this.commit({
+                ...manifest,
+                current: clearStagedWitness ? {...manifest.current!, witness: undefined} : manifest.current,
+                pendingPublish: undefined,
+                unsettled: [...(manifest.unsettled ?? []), {...prePending, baseline: undefined}],
+            });
+        }
+        await this.resolvePending();
+        const {destination: saved, baseline} = this.manifest;
+        const destination = saveAs ?? saved;
+        if (destination === undefined || (saveAs === undefined && baseline === undefined)) {
+            return {status: 'needs-save-as'};
+        }
+        // Without bytes of its own the document still is its destination: a plain Save has nothing to write.
+        if (saveAs === undefined && !this.manifest.current) {
+            return {status: 'saved', revision: null};
+        }
+        // Save As publishes a destination another program changed as it is now; a plain Save refuses it below.
+        const current = await this.ensureCurrent(saveAs !== undefined);
+        if (!current) {
+            return {status: 'conflict'};
+        }
+        if (saveAs === undefined && sameWitness(current.witness, baseline)) {
+            return {status: 'saved', revision: current};
+        }
+        await this.keepDestinationRevision();
+        return this.publishRevision(current, destination, saveAs === undefined ? (baseline ?? null) : null, saveAs !== undefined);
+    }
+
+    /**
+     * Publishes `current` to `destination`, checked against `expected` unless it is `null`, and acknowledges the result.
+     * This publish's record: first the file it stages beside the destination, then the witness it stages. The current
+     * bytes carry the witness too, so recovery that adopts it leaves the document clean. An earlier publish still
+     * unresolved is kept to be settled, with the baseline its destination had.
+     */
+    private async publishRevision(current: IRevision, destination: string, expected: string | null, saveAs: boolean): Promise<TSaveResult> {
+        let own = undefined as IPendingPublish | undefined;
+        let attempted = undefined as IPendingPublish | undefined;
+        let staged = false;
+        const record = async (next: IPendingPublish, revision = current) => {
+            const manifest = this.manifest;
+            const earlier = manifest.pendingPublish === own ? undefined : manifest.pendingPublish;
+            attempted = next;
+            await this.commit({
+                ...manifest,
+                current: revision,
+                pendingPublish: next,
+                unsettled: earlier ? [...(manifest.unsettled ?? []), {...earlier, baseline: manifest.baseline}] : manifest.unsettled,
+            });
+            own = next;
+        };
+        let published: TPublishResult;
+        try {
+            published = await this.store.publication.publish(
+                destination,
+                {path: this.path(current.file), length: current.length, file: this.currentFile(), witness: current.witness},
+                expected,
+                async (witness) => {
+                    await record({...own, destination, witness}, {...current, witness});
+                    staged = true;
+                },
+                (temp) => record({destination, temp}),
+            );
+        } catch (error) {
+            if (!staged) {
+                // A publish that failed before staging its bytes left the destination as it was.
+                if (own && own.witness === undefined && this.manifest.pendingPublish === own) {
+                    await this.commit({...this.manifest, pendingPublish: undefined}).catch(() => undefined);
+                }
+                const surviving = this.manifest.pendingPublish;
+                const pendingPublish = surviving !== undefined && (surviving === own || surviving === attempted) ? surviving : undefined;
+                throw new SavePublicationError(error, {
+                    externalWriteCommitted: false,
+                    ...(pendingPublish === undefined ? {} : {pendingPublish}),
+                });
+            }
+            throw new SavePublicationError(error, {
+                externalWriteCommitted: null,
+                pendingPublish: this.manifest.pendingPublish ?? own,
+            });
+        }
+        const kept = published.keptOriginal === undefined ? {} : {keptOriginal: published.keptOriginal};
+        if (published.status === 'conflict') {
+            // The staged witness named a file the destination did not end up holding: `current` gets its own back.
+            if (staged) {
+                try {
+                    await this.commit({...this.manifest, current, pendingPublish: undefined});
+                } catch (acknowledgmentError) {
+                    const pendingPublish = this.manifest.pendingPublish;
+                    return {
+                        status: 'conflict',
+                        ...kept,
+                        acknowledgmentError,
+                        ...(pendingPublish === undefined ? {} : {pendingPublish}),
+                    };
+                }
+            }
+            return {status: 'conflict', ...kept};
+        }
+        // The current bytes are now the destination's: both carry its witness.
+        const revision = {
+            ...current,
+            witness: published.witness,
+            ...(current.foreign === 'staged' ? {foreign: 'committed' as const} : {}),
+        };
+        try {
+            await this.commit({...this.manifest, current: revision, destination, baseline: published.witness, pendingPublish: undefined});
+        } catch (acknowledgmentError) {
+            const pendingPublish = this.manifest.pendingPublish;
+            // For Save As, returning `saved` while the manifest still names an earlier destination would let the UI
+            // adopt the new path while a subsequent Save could fall back to the old destination. Report adoption as
+            // incomplete while preserving `externalWriteCommitted: true` and the surviving pending witness.
+            if (saveAs && this.manifest.destination !== destination) {
+                throw new SavePublicationError(acknowledgmentError, {
+                    externalWriteCommitted: true,
+                    ...(pendingPublish === undefined ? {} : {pendingPublish}),
+                });
+            }
+            return {
+                status: 'saved',
+                revision,
+                ...kept,
+                externalWriteCommitted: true,
+                acknowledgmentError,
+                ...(pendingPublish === undefined ? {} : {pendingPublish}),
+            };
+        }
+        return {status: 'saved', revision, ...kept};
+    }
+
     /**
      * Gives revision 1, which history keeps without a file while the destination holds it, a file of its own: a publish
      * is about to replace the destination's bytes or make another file the destination. Nothing when history keeps no
      * such revision, or when the destination no longer holds it or cannot be read: the publish goes ahead, and undo to
      * that revision is refused as before.
      */
-    async keepDestinationRevision() {
+    private async keepDestinationRevision() {
         const {manifest} = this;
         const {destination} = manifest;
         const kept = manifest.history.find((revision) => !hasFile(revision));
@@ -829,7 +1065,7 @@ export class DocumentDirectory {
      * adopting the latest when its destination holds what it published. A record whose destination cannot be read
      * now, for example held by another program, stays for the next open or Save.
      */
-    async resolvePending() {
+    private async resolvePending() {
         const {manifest} = this;
         const {pendingPublish: pending, unsettled = []} = manifest;
         if (!pending && unsettled.length === 0) {
@@ -981,18 +1217,22 @@ export class DocumentDirectory {
         return {name, value: after.replace};
     }
 
-    /** Creates a revision file from `source`; with `withWitness`, also returns the content witness of its bytes. */
+    /**
+     * Creates a revision file from `source`; with `withWitness`, also returns the content witness of its bytes: the one a
+     * copy hashed as it wrote them when it names the file's whole length, otherwise read from the file.
+     */
     private async createRevisionFile(name: string, source: TRevisionSource, withWitness = false) {
         const {port} = this.store;
         const path = this.path(name);
         try {
+            let copied: string | undefined;
             if (typeof source === 'object' && 'move' in source) {
                 if (!port.move) {
                     throw new Error('This store cannot take files in');
                 }
                 await port.move(source.move, path);
             } else if (typeof source !== 'function') {
-                await port.copyIn(source, path);
+                copied = await port.copyIn(source, path, withWitness);
             }
             const file = await port.open(path);
             try {
@@ -1001,7 +1241,11 @@ export class DocumentDirectory {
                     await file.flush();
                 }
                 const length = await file.size();
-                const witness = withWitness ? await file.witness(length) : undefined;
+                const witness = !withWitness
+                    ? undefined
+                    : copied?.startsWith(`content-v2:${length}:`)
+                      ? copied
+                      : await file.witness(length);
                 return {file, length, witness};
             } catch (error) {
                 await file.close().catch(() => undefined);

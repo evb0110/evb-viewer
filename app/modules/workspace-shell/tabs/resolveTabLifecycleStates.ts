@@ -4,7 +4,6 @@ import {parseTabId} from '@contracts/windowTabs';
 import type {THostResourceTier} from '@contracts/hostResourceProfile';
 import type {ITab} from '@app/types/tabs';
 import type {ITabLifecycleState, TTabTemperature} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
-import {isTabTemperatureReclaimCandidate, resolveTabTemperatureResidency} from '@app/modules/workspace-shell/memory/viewerResidencyPolicy';
 
 export function resolveTabLifecycleStates(options: {
     tabs: ITab[];
@@ -54,8 +53,6 @@ export function resolveTabLifecycleStates(options: {
         return {
             tabId: tab.id,
             temperature,
-            viewerResidency: resolveTabTemperatureResidency(temperature),
-            isReclaimCandidate: isTabTemperatureReclaimCandidate(temperature, {isSaveProtected: isProtected}),
             shouldMountHost: isHot || (isWarm && (options.documentTabIds.has(tab.id) || isProtected)),
         };
     });

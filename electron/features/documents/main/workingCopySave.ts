@@ -1,9 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {rm} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
-import {DamagedDocumentError} from '@document-store/documentDirectory';
+import {DamagedDocumentError, SavePublicationError, type TSaveResult} from '@document-store/documentDirectory';
 import {copyNewWorkingFile} from '@document-store/nodeStorePort';
-import {SavePublicationError, type TSaveResult} from '@document-store/saveDocument';
 import type {IPdfValidationResult} from '@contracts/pdfConformance';
 import type {IDocumentMutationRevisionOptions, TDocumentSaveResult} from '@contracts/electronApiDocuments';
 import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';

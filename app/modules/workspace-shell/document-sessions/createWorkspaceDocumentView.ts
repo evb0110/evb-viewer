@@ -9,6 +9,12 @@ import {
     type IViewNavigationHistoryState,
 } from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
 
+/** The document's edit state: whatever view shows the document shows it alike. */
+export type TDocumentEditState = Pick<
+    IWorkspaceToolbarSnapshot,
+    'canSave' | 'canUndo' | 'canRedo' | 'isSaving' | 'isSavingAs' | 'isAnySaving' | 'isHistoryBusy'
+>;
+
 /**
  * One tab's view of a document: what its workspace shows (toolbar projection,
  * page, zoom and panels) and the workspace mounted for it. The document
@@ -16,7 +22,10 @@ import {
  */
 export interface IWorkspaceDocumentView {
     readonly tabId: string;
-    /** The mounted workspace's toolbar; an unmounted view shows the copy it retained. */
+    /**
+     * The mounted workspace's toolbar; an unmounted view shows the copy it
+     * retained, with the document's current edit state.
+     */
     readonly toolbarSnapshot: Readonly<Ref<IWorkspaceToolbarSnapshot>>;
     readonly viewState: Readonly<ShallowRef<ITabViewSessionState>>;
     readonly readingAnchor: Readonly<ShallowRef<IPdfSemanticAnchor | null>>;
@@ -59,6 +68,8 @@ export function createWorkspaceDocumentView(
     options: {
         /** A failed document resolves mount waiters with null instead of waiting. */
         isDocumentFailed: () => boolean;
+        /** The loaded document's edit state, which the view shows over its own toolbar. */
+        editState: Readonly<Ref<TDocumentEditState | null>>;
         /** A view of a document another view already shows starts from that view. */
         seed?: IWorkspaceDocumentViewSeed | undefined;
     },
@@ -66,7 +77,9 @@ export function createWorkspaceDocumentView(
     const retainedToolbarSnapshot = shallowRef(options.seed?.toolbarSnapshot ?? createDefaultWorkspaceToolbarSnapshot());
     const mountedWorkspace = shallowRef<IWorkspaceExpose | null>(null);
     const toolbarSnapshot = computed<IWorkspaceToolbarSnapshot>((previous) => {
-        const next = mountedWorkspace.value?.getToolbarSnapshot() ?? retainedToolbarSnapshot.value;
+        const own = mountedWorkspace.value?.getToolbarSnapshot() ?? retainedToolbarSnapshot.value;
+        const editState = options.editState.value;
+        const next = editState ? {...own, ...editState} : own;
         return previous && isEqual(previous, next) ? previous : next;
     });
     const viewState = shallowRef(options.seed?.viewState ?? createTabViewSessionState(toolbarSnapshot.value));

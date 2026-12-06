@@ -1,4 +1,4 @@
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
+import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentInstanceId} from '@contracts/documentInstanceId';
 import type {IWorkspaceOpenFailure} from '@app/types/workspaceExpose';
@@ -26,9 +26,8 @@ export interface IWorkspaceDocumentTarget {
 export interface IWorkspaceDocumentFile {
     originalPath: TDocumentRef | null;
     workingCopyPath: TDocumentRef | null;
+    /** The document's one revision: every view, command and edit frontier reads this token. */
     revisionInfo: IDocumentRevisionInfo | null;
-    /** Leads `revisionInfo` only while a page operation adopts its result before reading the stamp. */
-    revisionToken: TDocumentRevisionToken | null;
     isDjvu: boolean;
     /** The working copy's SHA-256 at this revision, once Scan Cleanup has read it. */
     sourceSha256: string | null;

@@ -36,7 +36,6 @@ import {
     readCompleteSettingsSync,
     readStartupSettingsSnapshotSync,
     setMainDiagnosticsPreference,
-    waitForMainDiagnosticsReady,
 } from '@electron/features/diagnostics/public';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {createAppWindow, createWindow, configureNativeWindowCloseHandshake, hasWindows} from '@electron/window';
@@ -86,7 +85,7 @@ initializeAppTempNamespace(app.getPath('userData'));
 resetSettingsCacheAfterUserDataPathChange();
 const initialSettingsSnapshot = readStartupSettingsSnapshotSync();
 setMainDiagnosticsPreference(initialSettingsSnapshot?.settings.clientDiagnosticsPreference ?? 'unknown');
-const disarmStartupCrashMarker = installStartupCrashMarker();
+installStartupCrashMarker();
 
 const logger = createLogger('main');
 let shutdownCoordinator: ReturnType<typeof createShutdownCoordinator> | null = null;
@@ -695,7 +694,6 @@ process.on('warning', (warning) => {
         message: warning.message,
     });
 });
-disarmStartupCrashMarker();
 process.on('uncaughtException', (error) => {
     const receipt = captureMainFailure({
         code: 'MAIN_UNCAUGHT_EXCEPTION',
@@ -797,7 +795,6 @@ void runInitSequence({
     initializeResourceRuntime: async () => {
         const settings = await loadSettings();
         setMainDiagnosticsPreference(settings.clientDiagnosticsPreference);
-        await waitForMainDiagnosticsReady();
         const resourceProfile = initializeHostResourceProfile({
             app,
             performanceMode: readLaunchPerformanceMode(settings),

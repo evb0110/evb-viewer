@@ -5,6 +5,7 @@ import type {IAnnotationSettings, IShapeAnnotation, IShapePoint, TDrawableShapeT
 import type {IShapeAnnotationConstructionOptions} from '@app/types/shapeAnnotationConstructionOptions';
 import {generateManagedShapeStableKey} from '@app/modules/pdf-viewer/annotations/pdf-refs/generateManagedShapeStableKey';
 import {getPointMinMaxBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
+import type {IShapeBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/shapeBounds';
 import {toShapeRect} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
 import {getAllShapePoints} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
 import {getShapeStrokePointSets} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getShapeStrokePointSets';
@@ -45,26 +46,46 @@ function resolveShapeBounds(shape: Pick<IShapeAnnotation, 'x' | 'y' | 'width' | 
     };
 }
 
-function appendDrawPoint(points: IShapePoint[], x: number, y: number) {
-    const lastPoint = points[points.length - 1];
-    if (lastPoint && Math.hypot(lastPoint.x - x, lastPoint.y - y) < 0.001) {
-        return points;
-    }
+/**
+ * The geometry of a freehand stroke while it is drawn. It owns its point
+ * arrays and appends to them in place, and it widens its bounds with each
+ * kept point, so a sample costs one push instead of a copy of every earlier
+ * point. Coordinates stay full double precision: the committed stroke must be
+ * the exact points the pointer produced.
+ */
+interface IInkStrokeBuffer {
+    strokes: IShapePoint[][];
+    bounds: IShapeBounds;
+}
 
-    return [
-        ...points,
-        {
-            x,
-            y,
-        },
-    ];
+function pushInkPoint(buffer: IInkStrokeBuffer, stroke: IShapePoint[], point: IShapePoint) {
+    stroke.push(point);
+    const {bounds} = buffer;
+    bounds.minX = Math.min(bounds.minX, point.x);
+    bounds.minY = Math.min(bounds.minY, point.y);
+    bounds.maxX = Math.max(bounds.maxX, point.x);
+    bounds.maxY = Math.max(bounds.maxY, point.y);
+}
+
+function appendDrawPoint(buffer: IInkStrokeBuffer, stroke: IShapePoint[], x: number, y: number) {
+    const lastPoint = stroke[stroke.length - 1];
+    if (lastPoint && Math.hypot(lastPoint.x - x, lastPoint.y - y) < 0.001) {
+        return;
+    }
+    pushInkPoint(buffer, stroke, {
+        x,
+        y,
+    });
 }
 
 // A page-edge crossing is an exact endpoint, so the 0.001 sample filter must
 // not move it. Only an identical point is dropped.
-function appendBoundaryPoint(points: IShapePoint[], point: IShapePoint) {
-    const lastPoint = points[points.length - 1];
-    return lastPoint && lastPoint.x === point.x && lastPoint.y === point.y ? points : [...points, point];
+function appendBoundaryPoint(buffer: IInkStrokeBuffer, stroke: IShapePoint[], point: IShapePoint) {
+    const lastPoint = stroke[stroke.length - 1];
+    if (lastPoint && lastPoint.x === point.x && lastPoint.y === point.y) {
+        return;
+    }
+    pushInkPoint(buffer, stroke, point);
 }
 
 function isInsidePage(point: IShapeDrawingOrigin) {
@@ -95,22 +116,28 @@ function pageEdgeCrossing(inside: IShapeDrawingOrigin, outside: IShapeDrawingOri
  * The paths stay one shape, so selection, undo and save treat the gesture as
  * one mark instead of joining its pieces along the page edge.
  */
-function extendInkStrokes(strokes: IShapePoint[][], previous: IShapeDrawingOrigin, current: IShapeDrawingOrigin) {
+function extendInkStrokes(buffer: IInkStrokeBuffer, previous: IShapeDrawingOrigin, current: IShapeDrawingOrigin) {
     const wasInside = isInsidePage(previous);
     const isInside = isInsidePage(current);
-    const head = strokes.slice(0, -1);
-    const last = strokes[strokes.length - 1] ?? [];
+    const last = buffer.strokes[buffer.strokes.length - 1];
     if (wasInside && isInside) {
-        return [...head, appendDrawPoint(last, current.x, current.y)];
+        if (last) {
+            appendDrawPoint(buffer, last, current.x, current.y);
+        }
+        return;
     }
     if (wasInside) {
-        return [...head, appendBoundaryPoint(last, pageEdgeCrossing(previous, current))];
+        if (last) {
+            appendBoundaryPoint(buffer, last, pageEdgeCrossing(previous, current));
+        }
+        return;
     }
     if (isInside) {
-        const reentry = appendBoundaryPoint([], pageEdgeCrossing(current, previous));
-        return [...strokes, appendDrawPoint(reentry, current.x, current.y)];
+        const reentry: IShapePoint[] = [];
+        buffer.strokes.push(reentry);
+        appendBoundaryPoint(buffer, reentry, pageEdgeCrossing(current, previous));
+        appendDrawPoint(buffer, reentry, current.x, current.y);
     }
-    return strokes;
 }
 
 function getShapePathLength(points: IShapePoint[]) {
@@ -426,40 +453,24 @@ export function finishDrawingShape(shape: IShapeAnnotation): IShapeAnnotation | 
 }
 
 /**
- * `previousRawPoint` is the pointer's previous unclamped position. Freehand
- * strokes need it to find where the pointer crossed the page edge.
+ * A shape following one pointer gesture. `extend` takes each unclamped pointer
+ * position; a freehand stroke needs the unclamped previous position to find
+ * where the pointer crossed the page edge.
  */
-export function updateDrawingShapeForPoint(
-    shape: IShapeAnnotation,
-    rawOrigin: IShapeDrawingOrigin,
-    rawX: number,
-    rawY: number,
-    previousRawPoint: IShapeDrawingOrigin,
-): IShapeAnnotation {
-    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
-        return shape;
-    }
-    const drawOrigin = normalizeGeometryPoint(rawOrigin);
+export interface IShapeDrawing {
+    extend(rawX: number, rawY: number): void;
+    /**
+     * The shape as drawn so far. For a freehand stroke the returned point
+     * arrays are the live stroke's own and keep growing with later samples,
+     * so read it for one render or pass it to `finishDrawingShape` at the end
+     * of the gesture; do not keep it as a snapshot.
+     */
+    shape(): IShapeAnnotation;
+}
+
+function updateOutlineShapeForPoint(shape: IShapeAnnotation, drawOrigin: IShapePoint, rawX: number, rawY: number): IShapeAnnotation {
     const x = clampUnit(rawX);
     const y = clampUnit(rawY);
-    if (shape.type === 'polyline') {
-        const strokes = extendInkStrokes(getShapeStrokePointSets(shape), previousRawPoint, {
-            x: rawX,
-            y: rawY,
-        });
-        const points = strokes[0] ?? [];
-        return {
-            ...shape,
-            ...resolveShapeBounds({
-                ...shape,
-                points,
-                strokes,
-            }),
-            points,
-            strokes,
-        };
-    }
-
     if (isLineLikeShape(shape)) {
         return {
             ...shape,
@@ -478,5 +489,75 @@ export function updateDrawingShapeForPoint(
         y: minY,
         width: maxX - minX,
         height: maxY - minY,
+    };
+}
+
+function beginInkDrawing(initial: IShapeAnnotation, rawOrigin: IShapeDrawingOrigin): IShapeDrawing {
+    // `createDrawingShape` starts the stroke with the single point (x, y).
+    const buffer: IInkStrokeBuffer = {
+        strokes: getShapeStrokePointSets(initial).map((points) => [...points]),
+        bounds: {
+            minX: initial.x,
+            minY: initial.y,
+            maxX: initial.x,
+            maxY: initial.y,
+        },
+    };
+    let previous = rawOrigin;
+    let hasExtended = false;
+    return {
+        extend(rawX, rawY) {
+            const current = {
+                x: rawX,
+                y: rawY,
+            };
+            if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
+                extendInkStrokes(buffer, previous, current);
+                hasExtended = true;
+            }
+            previous = current;
+        },
+        shape() {
+            if (!hasExtended) {
+                return initial;
+            }
+            const rect = toShapeRect(buffer.bounds, 0.0001);
+            return {
+                ...initial,
+                x: rect.minX,
+                y: rect.minY,
+                width: rect.maxX - rect.minX,
+                height: rect.maxY - rect.minY,
+                points: buffer.strokes[0] ?? [],
+                strokes: [...buffer.strokes],
+            };
+        },
+    };
+}
+
+export function beginShapeDrawing(
+    pageIndex: TPageIndex,
+    tool: TDrawableShapeType,
+    rawX: number,
+    rawY: number,
+    settings: IAnnotationSettings,
+): IShapeDrawing {
+    const initial = createDrawingShape(pageIndex, tool, rawX, rawY, settings);
+    const rawOrigin = {
+        x: rawX,
+        y: rawY,
+    };
+    if (initial.type === 'polyline') {
+        return beginInkDrawing(initial, rawOrigin);
+    }
+    const drawOrigin = normalizeGeometryPoint(rawOrigin);
+    let current = initial;
+    return {
+        extend(rawX, rawY) {
+            if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
+                current = updateOutlineShapeForPoint(current, drawOrigin, rawX, rawY);
+            }
+        },
+        shape: () => current,
     };
 }

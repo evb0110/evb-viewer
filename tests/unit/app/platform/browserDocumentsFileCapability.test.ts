@@ -132,11 +132,6 @@ const browserDjvuCapabilityMock = vi.hoisted(() => ({
 const browserAnnotationParseMock = vi.hoisted(() => ({run: vi.fn()}));
 /** The bytes the engine appends after a document for a native edit. */
 const nativeEditTail = vi.hoisted(() => ({bytes: Uint8Array.of(2, 3)}));
-const utifMock = vi.hoisted(() => ({
-    decode: vi.fn(() => []),
-    decodeImage: vi.fn(),
-    toRGBA8: vi.fn(() => new Uint8Array()),
-}));
 const pdfjsModule = vi.hoisted(() => {
     class MockPdfDataRangeTransport {
         public onDataRange = vi.fn();
@@ -211,21 +206,6 @@ function withNativeEditTail(bytes: Uint8Array) {
     edited.set(nativeEditTail.bytes, bytes.byteLength);
     return edited;
 }
-vi.mock('utif', () => {
-    const decode = (...args: Parameters<typeof utifMock.decode>) => utifMock.decode(...args);
-    const decodeImage = (...args: Parameters<typeof utifMock.decodeImage>) => utifMock.decodeImage(...args);
-    const toRGBA8 = (...args: Parameters<typeof utifMock.toRGBA8>) => utifMock.toRGBA8(...args);
-    return {
-        decode,
-        decodeImage,
-        toRGBA8,
-        default: {
-            decode,
-            decodeImage,
-            toRGBA8,
-        },
-    };
-});
 vi.mock('pdfjs-dist', () => pdfjsModule);
 
 async function createPdfBytes(pageSize?: [number, number]) {
@@ -389,11 +369,6 @@ describe('createBrowserDocumentsFileCapability', () => {
         browserAnnotationParseMock.run.mockImplementation(async (type: string) =>
             type === 'decrypt' ? {outcome: 'unchanged', wasEncrypted: false} : undefined,
         );
-        utifMock.decode.mockReset();
-        utifMock.decode.mockReturnValue([]);
-        utifMock.decodeImage.mockReset();
-        utifMock.toRGBA8.mockReset();
-        utifMock.toRGBA8.mockReturnValue(new Uint8Array());
         pdfjsModule.getDocument.mockReset();
         pdfjsModule.getDocument.mockReturnValue(createLoadedPdfTask());
     });

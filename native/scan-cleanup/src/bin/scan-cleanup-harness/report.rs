@@ -127,7 +127,7 @@ fn markdown_report(report: &HarnessReport) -> String {
 
     output.push_str("\n## Non-comparable performance\n\n");
     output.push_str(&format!(
-        "Pipeline render wall time at a fixed {} Rayon thread: {:.3} ms total, {:.3} ms/page. Timing is intentionally outside the comparable JSON body.\n",
+        "Pipeline render wall time (Rayon pool size {}): {:.3} ms total, {:.3} ms/page. Timing is intentionally outside the comparable JSON body.\n",
         performance.rayon_threads,
         performance.total_wall_time_ms,
         performance.mean_wall_time_ms_per_page

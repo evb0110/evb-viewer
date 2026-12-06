@@ -28,11 +28,11 @@ import {
     type IDocumentStore,
     type IPublicationPort,
     openDocument,
+    SavePublicationError,
     type TDocumentInit,
     type TDraftsAfter,
 } from '@document-store/documentDirectory';
 import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
-import {SavePublicationError, saveDocument} from '@document-store/saveDocument';
 import type {IStoreFile, IStorePort} from '@document-store/storePort';
 import {readWorkspaceCheckpoints, removeWorkspaceCheckpoint, writeWorkspaceCheckpoint} from '@document-store/workspaceCheckpoint';
 
@@ -128,7 +128,7 @@ function crashingPort(port: IStorePort, at: (operation: string, target: string) 
             opened.add(file);
             return wrap(file, target);
         },
-        copyIn: async (source, target) => (check('copyIn', target), port.copyIn(source, target)),
+        copyIn: async (source, target, witness) => (check('copyIn', target), port.copyIn(source, target, witness)),
         copy: async (from, target) => (check('copy', target), port.copy(from, target)),
         move: async (from, target) => (check('move', target), port.move!(from, target)),
         remove: async (target) => (check('remove', target), port.remove(target)),
@@ -247,7 +247,7 @@ describe('document directory', () => {
             status: 'committed',
             revision: {id: 2},
         });
-        expect(await saveDocument(doc, {expected: 2})).toEqual({status: 'conflict'});
+        expect(await doc.save({expected: 2})).toEqual({status: 'conflict'});
         expect(await readFile(destination, 'utf8')).toBe('changed elsewhere');
         expect(await currentText(doc)).toBe('v2 from a tool');
     });
@@ -396,7 +396,7 @@ describe('recovery after a crash', () => {
             await expect(damaged.mutate(null, append('-more'))).rejects.toThrow(DamagedDocumentError);
             await expect(damaged.setDrafts(null, {note: 'kept'})).rejects.toThrow(DamagedDocumentError);
             await expect(damaged.restore(null, 1)).rejects.toThrow(DamagedDocumentError);
-            await expect(saveDocument(damaged, {expected: null})).rejects.toThrow(DamagedDocumentError);
+            await expect(damaged.save({expected: null})).rejects.toThrow(DamagedDocumentError);
             await damaged.close();
             expect(await files()).toEqual(before);
             expect(await readFile(destination, 'utf8')).toBe('saved');
@@ -593,7 +593,7 @@ describe('recovery after a crash', () => {
             ),
             doc.id,
         );
-        const unacknowledged = await saveDocument(crashed, {expected: 2});
+        const unacknowledged = await crashed.save({expected: 2});
         expect(unacknowledged).toMatchObject({
             status: 'saved',
             externalWriteCommitted: true,
@@ -610,7 +610,7 @@ describe('recovery after a crash', () => {
             baseline: await witnessOf(encode(adopted ? 'old new' : 'old')),
             dirty: !adopted,
         });
-        const saved = await saveDocument(reopened, {expected: 2});
+        const saved = await reopened.save({expected: 2});
         expect(saved.status).toBe(onDisk === 'foreign' ? 'conflict' : 'saved');
         expect(await readFile(destination, 'utf8')).toBe(onDisk === 'foreign' ? 'foreign' : 'old new');
     });
@@ -626,16 +626,42 @@ describe('save', () => {
         expect(doc.state()).toMatchObject({current: null, drafts: {note: 'unsaved'}, dirty: true});
         expect((await readdir(docDir(doc))).filter((name) => name.startsWith('r'))).toEqual([]);
 
-        const saved = await saveDocument(doc, {expected: null, commit: append('+note')});
+        const saved = await doc.save({expected: null, commit: append('+note')});
         expect(saved).toMatchObject({status: 'saved', revision: {id: 2}});
         expect(await readFile(destination, 'utf8')).toBe('v1+note');
         expect(doc.state()).toMatchObject({drafts: undefined, dirty: false});
-        expect(await saveDocument(doc, {expected: 2})).toMatchObject({status: 'saved'});
+        expect(await doc.save({expected: 2})).toMatchObject({status: 'saved'});
 
         await doc.restore(2, 1);
         expect(doc.state().dirty).toBe(true);
         await doc.restore(1, 2);
         expect(doc.state().dirty).toBe(false);
+    });
+
+    it('takes an unchanged copy a reader made after the caller read no bytes as the revision it saves, and nothing else', async () => {
+        const destination = path.join(workDir, 'paper.pdf');
+        await writeFile(destination, 'v1');
+        const doc = await create(store(), {ext: 'pdf', destination});
+        const {byteRevision} = doc.state();
+        const reading = doc.materialize();
+        expect(await doc.save({expected: null, byteRevision, commit: append('+note')})).toMatchObject({
+            status: 'saved',
+            revision: {id: 2},
+        });
+        expect(await reading).toMatchObject({id: 1});
+        expect(await readFile(destination, 'utf8')).toBe('v1+note');
+
+        // An edit queued first changes the bytes: the caller's `null` is stale, and the destination keeps that edit only.
+        const edited = await create(store(), {ext: 'pdf', destination});
+        const before = edited.state().byteRevision;
+        const editing = edited.mutate(null, rewrite('v2'));
+        expect(await edited.save({expected: null, byteRevision: before})).toMatchObject({status: 'stale-revision', current: {id: 2}});
+        await editing;
+        expect(await readFile(destination, 'utf8')).toBe('v1+note');
+        // Without the byte revision the caller read, `null` meets revision 1 as stale too.
+        const unguarded = await create(store(), {ext: 'pdf', destination});
+        await unguarded.materialize();
+        expect(await unguarded.save({expected: null})).toMatchObject({status: 'stale-revision', current: {id: 1}});
     });
 
     it('builds a Save of drafts without bytes on a destination changed since, refuses it, and Save As rescues the edit', async () => {
@@ -653,10 +679,10 @@ describe('save', () => {
             status: 'stale-revision',
             current: expect.objectContaining({id: 1, witness: undefined}),
         });
-        expect(await saveDocument(doc, {expected: 1, commit: append('+note')})).toEqual({status: 'conflict'});
+        expect(await doc.save({expected: 1, commit: append('+note')})).toEqual({status: 'conflict'});
         expect(await readFile(destination, 'utf8')).toBe('foreign v2');
         const copy = path.join(workDir, 'copy.pdf');
-        expect(await saveDocument(doc, {expected: 2, saveAs: copy})).toMatchObject({status: 'saved'});
+        expect(await doc.save({expected: 2, saveAs: copy})).toMatchObject({status: 'saved'});
         expect(await readFile(copy, 'utf8')).toBe('foreign v2+note');
         expect(await readFile(destination, 'utf8')).toBe('foreign v2');
     });
@@ -675,7 +701,7 @@ describe('save', () => {
             },
         };
         const doc = await create(store(undefined, publication), {ext: 'pdf', destination});
-        await expect(saveDocument(doc, {expected: null, commit: rewrite('v2')})).rejects.toThrow('copy failed');
+        await expect(doc.save({expected: null, commit: rewrite('v2')})).rejects.toThrow('copy failed');
         expect(recorded).toEqual([{destination, temp}]);
         expect(doc.state()).toMatchObject({current: {id: 2}});
         expect(doc.snapshot().pendingPublish).toBeUndefined();
@@ -690,7 +716,7 @@ describe('save', () => {
             await doc.mutate(null, rewrite('v2'));
             await doc.retain([1]);
             const copy = path.join(workDir, 'copy.pdf');
-            expect(await saveDocument(doc, {expected: 2, ...(saveAs ? {saveAs: copy} : {})})).toMatchObject({status: 'saved'});
+            expect(await doc.save({expected: 2, ...(saveAs ? {saveAs: copy} : {})})).toMatchObject({status: 'saved'});
             expect(await readFile(saveAs ? copy : destination, 'utf8')).toBe('v2');
             await doc.close();
 
@@ -730,7 +756,7 @@ describe('fork', () => {
         expect(source.state()).toMatchObject({current: {id: 2}, drafts: {note: 'unsaved'}});
         await fork.close();
         expect(await currentText(await open(store(), fork.id))).toBe('v1+a+fork');
-        expect(await saveDocument(source, {expected: 2})).toMatchObject({status: 'saved'});
+        expect(await source.save({expected: 2})).toMatchObject({status: 'saved'});
         expect(await readFile(destination, 'utf8')).toBe('v1+a');
     });
 });
@@ -924,7 +950,7 @@ it('rejects drafts queued behind a Save As that adopted externally modified byte
     };
     await writeFile(path.join(workDir, 'foreign-next.pdf'), 'foreign v2');
     await rename(path.join(workDir, 'foreign-next.pdf'), replacedPath);
-    const queuedSaveAs = saveDocument(replaced, {expected: null, saveAs: copyPath});
+    const queuedSaveAs = replaced.save({expected: null, saveAs: copyPath});
     expect(replaced.state().current).toBeNull();
     expect(replaced.state().baseline).toBe(originalGuard.baseline);
     const queuedTwoArgDraft = replaced.setDrafts(null, {note: 'stale queued 2-arg draft'});
@@ -1003,7 +1029,7 @@ it('rejects drafts while a foreign revision is staged and accepts them after Sav
 
     // Failed/conflicted publish keeps foreign: 'staged' and keeps rejecting drafts.
     failMode = 'conflict';
-    expect(await saveDocument(reopenedStaged, {expected: 1, saveAs: failCopy})).toEqual({status: 'conflict'});
+    expect(await reopenedStaged.save({expected: 1, saveAs: failCopy})).toEqual({status: 'conflict'});
     expect(reopenedStaged.state().current?.foreign).toBe('staged');
     expect(await reopenedStaged.setDrafts(1, {note: 'rejected after conflict'})).toMatchObject({
         status: 'stale-revision',
@@ -1011,7 +1037,7 @@ it('rejects drafts while a foreign revision is staged and accepts them after Sav
     });
 
     failMode = 'throw';
-    await expect(saveDocument(reopenedStaged, {expected: 1, saveAs: failCopy})).rejects.toThrow('publish failed before stage');
+    await expect(reopenedStaged.save({expected: 1, saveAs: failCopy})).rejects.toThrow('publish failed before stage');
     expect(reopenedStaged.state().current?.foreign).toBe('staged');
     expect(await reopenedStaged.setDrafts(1, {note: 'rejected after failed publish'})).toMatchObject({
         status: 'stale-revision',
@@ -1021,7 +1047,7 @@ it('rejects drafts while a foreign revision is staged and accepts them after Sav
     // Pause inside publish() AFTER record() commits staged witness + pendingPublish: foreign: 'staged' stays set.
     failMode = 'none';
     pauseAfterStage = {started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>()};
-    const saving = saveDocument(reopenedStaged, {expected: 1, saveAs: okCopy});
+    const saving = reopenedStaged.save({expected: 1, saveAs: okCopy});
     await pauseAfterStage.started.promise;
     expect(reopenedStaged.snapshot().pendingPublish).toBeDefined();
     expect(reopenedStaged.state().current?.foreign).toBe('staged');
@@ -1055,7 +1081,7 @@ it('refuses queued and later operations on a closed DocumentDirectory without to
 
         await expect(doc.ownCurrentFile()).rejects.toThrow(/is closed/u);
         await expect(doc.restore(2, 1)).rejects.toThrow(/is closed/u);
-        await expect(saveDocument(doc, {expected: 2, saveAs: path.join(workDir, 'out.pdf')})).rejects.toThrow(/is closed/u);
+        await expect(doc.save({expected: 2, saveAs: path.join(workDir, 'out.pdf')})).rejects.toThrow(/is closed/u);
 
         const manifestAfter = new TextDecoder().decode(await docStore.port.read(`documents/${doc.id}/manifest.json`));
         expect(manifestAfter).toBe(manifestBefore);
@@ -1086,7 +1112,7 @@ describe('save publication facts under fault injection', () => {
         const doc = await create(store(port, publication), {ext: 'pdf', destination});
         await doc.mutate(null, append('+edited'));
 
-        const saved = await saveDocument(doc, {expected: 2});
+        const saved = await doc.save({expected: 2});
         const expectedWitness = await witnessOf(encode('v1+edited'));
         expect(saved).toMatchObject({
             status: 'saved',
@@ -1103,7 +1129,7 @@ describe('save publication facts under fault injection', () => {
         expect(manifestOnDisk.pendingPublish).toEqual({destination, witness: expectedWitness});
 
         // The next save settles the surviving pending witness without a false conflict and clears dirty state.
-        const settled = await saveDocument(doc, {expected: 2});
+        const settled = await doc.save({expected: 2});
         expect(settled).toMatchObject({status: 'saved', revision: {id: 2, witness: expectedWitness}});
         expect(settled.status === 'saved' && settled.acknowledgmentError).toBeUndefined();
         expect(doc.snapshot().pendingPublish).toBeUndefined();
@@ -1129,7 +1155,7 @@ describe('save publication facts under fault injection', () => {
 
         let caught: unknown;
         try {
-            await saveDocument(doc, {expected: 2});
+            await doc.save({expected: 2});
         } catch (error) {
             caught = error;
         }
@@ -1172,7 +1198,7 @@ describe('save publication facts under fault injection', () => {
 
         let caught: unknown;
         try {
-            await saveDocument(doc, {expected: 2, saveAs: copy});
+            await doc.save({expected: 2, saveAs: copy});
         } catch (error) {
             caught = error;
         }
@@ -1191,7 +1217,7 @@ describe('save publication facts under fault injection', () => {
 
         // After another edit, plain Save settles leftovers without silently switching destination to `copy.pdf`.
         await doc.mutate(2, append('+followup'));
-        const plainSaved = await saveDocument(doc, {expected: 3});
+        const plainSaved = await doc.save({expected: 3});
         expect(plainSaved).toMatchObject({status: 'saved', revision: {id: 3}});
         expect(doc.state().destination).toBe(original);
         expect(await readFile(original, 'utf8')).toBe('v1+copy-edit+followup');
@@ -1227,7 +1253,7 @@ describe('save publication facts under fault injection', () => {
         const doc = await create(store(port, publication), {ext: 'pdf', destination});
         await doc.mutate(null, append('+edit'));
 
-        const result = await saveDocument(doc, {expected: 2});
+        const result = await doc.save({expected: 2});
         const expectedWitness = await witnessOf(encode('v1+edit'));
         expect(result).toMatchObject({
             status: 'conflict',
@@ -1312,6 +1338,100 @@ describe('revision-lineage text identity (ADR 0010)', () => {
 
         const futureVersionDoc = await open(store(), id);
         expect(futureVersionDoc.state().textIdentity).toBeNull();
+    });
+});
+
+describe('content-v2 witness hashed by the import copy', () => {
+    const BLOCK = 64 * 1024;
+    const bytesOf = (size: number) => Uint8Array.from({length: size}, (_, index) => (index * 13 + (index >>> 10)) & 0xff);
+    /** A store whose files count every witness read back from them. */
+    function countingStore() {
+        const readBacks: string[] = [];
+        const {port} = crashingPort(
+            createNodeStorePort(root),
+            (operation, target) => (operation === 'witness' && readBacks.push(target), false),
+            false,
+        );
+        return {readBacks, into: store(port)};
+    }
+
+    it.each([
+        ['empty', 0],
+        ['one block', BLOCK],
+        ['blocks and a partial block', BLOCK * 3 + 5],
+    ])('names an imported Blob (%s) by the witness its copy hashed, reading nothing back', async (_label, size) => {
+        const bytes = bytesOf(size);
+        const {readBacks, into} = countingStore();
+        const doc = await create(into, {ext: 'pdf', source: new Blob([bytes]), imported: true});
+        expect(doc.state().current).toMatchObject({length: size, witness: await witnessOf(bytes)});
+        expect(doc.snapshot().baseline).toBe(await witnessOf(bytes));
+        expect(readBacks).toEqual([]);
+        expect(new Uint8Array(await readFile(path.join(docDir(doc), 'r1.pdf')))).toEqual(bytes);
+    });
+
+    it('reads a cloned import back once, since a clone passes no bytes to hash', async () => {
+        const bytes = bytesOf(BLOCK + 1);
+        const source = path.join(workDir, 'picked.pdf');
+        await writeFile(source, bytes);
+        const {readBacks, into} = countingStore();
+        const doc = await create(into, {ext: 'pdf', source, imported: true});
+        expect(doc.state().current?.witness).toBe(await witnessOf(bytes));
+        expect(readBacks).toEqual([expect.stringMatching(/\/r1\.pdf$/u)]);
+    });
+
+    it('fails the import with the abort that stopped its copy and keeps no revision file', async () => {
+        const abort = new DOMException('The import was canceled', 'AbortError');
+        const failing = new Blob([bytesOf(BLOCK * 2)]);
+        failing.stream = () =>
+            new ReadableStream<Uint8Array<ArrayBuffer>>({
+                pull(controller) {
+                    controller.enqueue(bytesOf(BLOCK + 3));
+                    controller.error(abort);
+                },
+            });
+        await expect(createDocument(store(), {ext: 'pdf', source: failing, imported: true})).rejects.toBe(abort);
+        const left = await readdir(root, {recursive: true}).catch(() => []);
+        expect(left.filter((name) => name.endsWith('.pdf'))).toEqual([]);
+    });
+
+    it.each([
+        ['the published bytes', true],
+        ['bytes of the same size another program wrote', false],
+    ])('settles a crashed Save of an import by reading the destination back: %s', async (_label, intact) => {
+        const bytes = bytesOf(BLOCK * 2 + 9);
+        const destination = path.join(workDir, 'saved.pdf');
+        let published = false;
+        const crash = crashingPort(
+            createNodeStorePort(root),
+            (operation, target) => published && operation === 'writeAtomic' && target.endsWith('manifest.json'),
+        );
+        // Stages the revision's own witness, as browser publication does, instead of hashing the bytes again.
+        const publication: IPublicationPort = {
+            ...filePublication(),
+            async publish(_destination, source, _expected, stage) {
+                await stage(source.witness!);
+                await writeFile(destination, await source.file.readAt(0, source.length));
+                published = true;
+                return {status: 'published', witness: source.witness!};
+            },
+        };
+        const doc = await createDocument(store(crash.port, publication), {ext: 'pdf', source: new Blob([bytes]), imported: true});
+        const imported = doc.state().current!.witness!;
+        expect(imported).toBe(await witnessOf(bytes));
+        await expect(doc.save({expected: 1, saveAs: destination})).rejects.toMatchObject({
+            externalWriteCommitted: true,
+            pendingPublish: {destination, witness: imported},
+        });
+        await crash.kill();
+        if (!intact) {
+            await writeFile(destination, bytesOf(bytes.byteLength).reverse());
+        }
+
+        const reopened = await open(store(), doc.id);
+        expect(reopened.snapshot().pendingPublish).toBeUndefined();
+        // Adopted only when the bytes read back from the destination carry the witness the copy hashed.
+        expect(reopened.snapshot().destination ?? null).toBe(intact ? destination : null);
+        expect(reopened.snapshot().baseline).toBe(imported);
     });
 });
 

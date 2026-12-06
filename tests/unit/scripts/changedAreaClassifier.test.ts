@@ -16,6 +16,8 @@ interface IChangedAreaSelection {
     changed_electron_tests: Record<string, string[]>;
     changed_browser_tests: string[];
     lanes: string[];
+    rust_crates: string[];
+    rust_catastrophe: boolean;
     selected: string[];
     verifiedTree: boolean;
 }
@@ -49,6 +51,7 @@ interface IChangedAreaClassifierModule {
             fileExists?: (file: string) => boolean;
             hasBurnInChanges?: (file: string) => boolean;
             lanes?: IElectronLane[];
+            readCargoWorkspace?: () => {name: string; manifest_path: string; dependencies: {path?: string | null}[]}[];
             verifiedTree?: boolean;
         },
     ) => IChangedAreaSelection;
@@ -221,6 +224,53 @@ describe('changed-area classifier', () => {
             });
         },
     );
+
+    describe('Rust nextest selection', () => {
+        const scanCleanup = 'native/scan-cleanup/src/lib.rs';
+        const pdfSearch = 'native/pdf-search/src/lib.rs';
+        const readCargoWorkspace = () => [
+            {
+                name: 'evb-scan-cleanup',
+                manifest_path: resolve('native/scan-cleanup/Cargo.toml'),
+                dependencies: [{path: resolve('native/scan-primitives')}],
+            },
+            {name: 'evb-pdf-search', manifest_path: resolve('native/pdf-search/Cargo.toml'), dependencies: []},
+            {name: 'scan-primitives', manifest_path: resolve('native/scan-primitives/Cargo.toml'), dependencies: []},
+        ];
+        const pr = {event: 'pull_request', readCargoWorkspace};
+        const fullRust = {rust_crates: [], rust_catastrophe: true};
+
+        it('scopes leaf crate changes and runs catastrophe only with Scan Cleanup in the selection', () => {
+            expect(classifyChangedFiles([pdfSearch], pr)).toMatchObject({rust_crates: ['evb-pdf-search'], rust_catastrophe: false});
+            expect(classifyChangedFiles([scanCleanup, pdfSearch, pdfSearch], pr)).toMatchObject({
+                rust_crates: ['evb-pdf-search', 'evb-scan-cleanup'],
+                rust_catastrophe: true,
+            });
+        });
+
+        it.each([
+            'native/scan-primitives/src/lib.rs',
+            'native/protocol-fixtures/request.rs',
+            'native/pdf-image-combine/tests/fixtures/profile.icc',
+            'native/pdf-search/Cargo.toml',
+            'Cargo.lock',
+            'rust-toolchain.override',
+            'native/.cargo/config.toml',
+            'native/.config/nextest.toml',
+            'tests/fixtures/electron/pdf-preservation/signed.pdf',
+            'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
+        ])('keeps the whole Rust suite and catastrophe for %s', (file) => {
+            const result = classifyChangedFiles([pdfSearch, file], pr);
+            expect(result.selected).toContain('rust');
+            expect(result).toMatchObject(fullRust);
+        });
+
+        it('keeps the full default on push, dispatch, and an unavailable diff', () => {
+            expect(classifyChangedFiles([pdfSearch], {...pr, event: 'push'})).toMatchObject(fullRust);
+            expect(classifyChangedFiles([pdfSearch], {...pr, event: 'workflow_dispatch'})).toMatchObject(fullRust);
+            expect(classifyChangedFiles(null, pr)).toMatchObject(fullRust);
+        });
+    });
 
     it('keeps the real Windows witnesses when edited by themselves', () => {
         const processWitness = 'tests/unit/electron/utils/nativeChildProcess.test.ts';
@@ -422,7 +472,7 @@ describe('changed-area classifier', () => {
         }
         const workflowPath = resolve(process.cwd(), '.github/workflows/ci.yml');
         const {jobs} = getStaticYAMLValue(parseYAML(readFileSync(workflowPath, 'utf8'))) as {
-            jobs: Record<string, {needs?: string | string[]; steps: {name: string; run?: string}[]}>;
+            jobs: Record<string, {if?: string; needs?: string | string[]; steps: {name: string; run?: string}[]}>;
         };
         const gate = jobs.gates_ok!;
         const gateStep = gate.steps.find(({name}) => name === 'Require every applicable gate')!;
@@ -463,10 +513,21 @@ describe('changed-area classifier', () => {
         it.each([
             {event: 'pull_request', files: [OPTIMIZE_PREVIEW]},
             {event: 'push', files: [], verifiedTree: true},
+            {event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true},
             {event: 'workflow_dispatch', files: []},
         ])('allows selected successes and applicable skips for $event', ({event, files, verifiedTree}) => {
             const result = runGate(makeNeeds(files, event, verifiedTree), event);
             expect(result.status, result.stderr).toBe(0);
+        });
+
+        it('only bypasses the draft aggregate when the classifier was cancelled', () => {
+            expect(gate.if).toContain("needs.changed_areas.result == 'cancelled'");
+            expect(gate.if).toContain("github.event_name == 'pull_request'");
+            expect(gate.if).toContain("!contains(github.event.pull_request.labels.*.name, 'land')");
+            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
+            needs.changed_areas.result = 'cancelled';
+            expect(runGate(needs).status).toBe(1);
+            expect(runGate(needs, 'push').status).toBe(1);
         });
 
         it.each(['skipped', 'cancelled', 'failure', 'missing'])('rejects a selected job with result %s', (result) => {
@@ -568,6 +629,8 @@ describe('changed-area classifier', () => {
                 `browser_specs=${JSON.stringify(ALL_BROWSER_SPECS)}`,
                 `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
                 `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
+                'rust_crates=[]',
+                'rust_catastrophe=true',
             ]);
         } finally {
             removeTemporaryDirectorySync(root);
@@ -608,6 +671,27 @@ describe('changed-area classifier', () => {
             expect(classification.selected).toContain('scan_cleanup_oracles');
             expect(classification.selected).toContain('rust');
             expect(classification.verifiedTree).toBe(false);
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
+    it('runs the full Rust suite for a verified merge that changed a Rust crate', () => {
+        const root = createTempRepository();
+        try {
+            writeFileSync(join(root, 'README.md'), '# Fixture\n');
+            commitAll(root, 'add repository fixture');
+            const rustFile = 'native/pdf-search/src/lib.rs';
+            mkdirSync(resolve(root, rustFile, '..'), {recursive: true});
+            writeFileSync(join(root, rustFile), 'pub const SEARCH: bool = true;\n');
+            const head = commitAll(root, 'change a Rust leaf');
+
+            expect(runClassifierForRange(root, head, head, {event: 'push'})).toMatchObject({
+                selected: ['publication_policy', 'build_wasm', 'rust'],
+                verifiedTree: true,
+                rust_crates: [],
+                rust_catastrophe: true,
+            });
         } finally {
             removeTemporaryDirectorySync(root);
         }

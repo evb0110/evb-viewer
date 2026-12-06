@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {SavePublicationError} from '@document-store/saveDocument';
+import {SavePublicationError} from '@document-store/documentDirectory';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireEpochMs} from '@contracts/timestamps';

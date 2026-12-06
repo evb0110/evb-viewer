@@ -58,7 +58,7 @@ import {clamp} from 'es-toolkit/math';
 import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import {formatBytes} from '@app/utils/formatters';
 
-type TUpdateStatusKind = 'preparing' | 'downloading' | 'ready' | 'restarting' | 'failed';
+type TUpdateStatusKind = 'checking' | 'preparing' | 'downloading' | 'ready' | 'restarting' | 'failed';
 
 const {status} = defineProps<{status: IAppUpdateStatus}>();
 
@@ -72,6 +72,8 @@ const focusTarget = useTemplateRef<HTMLElement>('focusTarget');
 
 const kind = computed<TUpdateStatusKind | null>(() => {
     switch (status.phase) {
+        case 'checking':
+            return status.origin === 'manual' ? 'checking' : null;
         case 'downloading':
             return status.percent === null ? 'preparing' : 'downloading';
         case 'downloaded':
@@ -91,6 +93,8 @@ const compactPercent = computed(() => (kind.value === 'downloading' ? `${percent
 
 const label = computed(() => {
     switch (kind.value) {
+        case 'checking':
+            return t('updates.checkingStatus');
         case 'preparing':
             return t('updates.preparingStatus');
         case 'downloading':
@@ -124,6 +128,8 @@ const tooltip = computed(() => {
 
 const announcement = computed(() => {
     switch (kind.value) {
+        case 'checking':
+            return t('updates.checkingStatus');
         case 'preparing':
             return t('updates.preparingStatus');
         case 'downloading':
@@ -160,6 +166,7 @@ defineExpose({
     min-width: 0;
 }
 
+.update-status--checking,
 .update-status--preparing,
 .update-status--downloading,
 .update-status--ready,

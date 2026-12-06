@@ -45,9 +45,9 @@ export interface IDocumentSessionState {
     workingCopyPath: Ref<TDocumentRef | null>;
     /** The working copy the document was opened at: a Save As moves the working copy, not this. */
     openedWorkingCopyPath: Ref<TDocumentRef | null>;
-    /** Writing a full stamp also adopts its token. */
+    /** The document's one revision, as its controller holds it. */
     documentRevisionInfo: Ref<IDocumentRevisionInfo | null>;
-    documentRevisionToken: Ref<TDocumentRevisionToken | null>;
+    documentRevisionToken: Readonly<Ref<TDocumentRevisionToken | null>>;
     isActiveWorkingCopy: (path: TDocumentRef) => boolean;
     resetForClose: () => void;
 }
@@ -68,16 +68,9 @@ export function createDocumentSessionState(deps: {
     });
     const documentRevisionInfo = computed({
         get: () => file.value.revisionInfo,
-        set: (revisionInfo: IDocumentRevisionInfo | null) =>
-            commitFile({
-                revisionInfo,
-                revisionToken: revisionInfo?.token ?? null,
-            }),
+        set: (revisionInfo: IDocumentRevisionInfo | null) => commitFile({revisionInfo}),
     });
-    const documentRevisionToken = computed({
-        get: () => file.value.revisionToken,
-        set: (revisionToken: TDocumentRevisionToken | null) => commitFile({revisionToken}),
-    });
+    const documentRevisionToken = computed(() => file.value.revisionInfo?.token ?? null);
     const pdfSrc = shallowRef<TPdfSource | null>(null);
     const pdfReloadSrc = shallowRef<TPdfSource | null>(null);
     const pdfData = shallowRef<Uint8Array | null>(null);
@@ -109,7 +102,6 @@ export function createDocumentSessionState(deps: {
             originalPath: null,
             workingCopyPath: null,
             revisionInfo: null,
-            revisionToken: null,
             isDjvu: false,
         });
         error.value = null;

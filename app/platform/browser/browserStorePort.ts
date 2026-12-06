@@ -168,8 +168,8 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
             openFileBlobs.set(file, async () => (await opfsFileHandle(path)).getFile());
             return file;
         },
-        copyIn: (source, path) => call('copyIn', source, path),
-        copy: (from, to) => call('copyIn', from, to),
+        copyIn: (source, path, witness) => call('copyIn', source, path, witness),
+        copy: async (from, to) => void (await call('copyIn', from, to)),
         copyPrefix: (from, to, length) => call('copyPrefix', from, to, length),
         finishCombineScratch: (path, output, waitForRelease) => call('finishCombineScratch', path, output, waitForRelease),
         remove: (path) => call('remove', path),
@@ -194,8 +194,9 @@ export function createMemoryStorePort(): IStorePort {
     const bytesOf = (path: string) => contents(entryOf(path));
     const blobFor = async (file: TMemoryFile) => (file.blob ??= new Blob([contents(file) as Uint8Array<ArrayBuffer>]));
     const put = (path: string, bytes: Uint8Array) => void files.set(path, {buffer: bytes.slice(), length: bytes.byteLength});
+    // Hashes nothing: the bytes stay in memory, so the caller's witness reads cost no I/O.
     const copyIn = async (source: Blob | string, path: string) =>
-        put(path, typeof source === 'string' ? bytesOf(source) : new Uint8Array(await source.arrayBuffer()));
+        void put(path, typeof source === 'string' ? bytesOf(source) : new Uint8Array(await source.arrayBuffer()));
     const open = async (path: string) => {
         const file = files.get(path) ?? (put(path, new Uint8Array()), files.get(path)!);
         const write = (offset: number, chunk: Uint8Array, signal?: AbortSignal) => {

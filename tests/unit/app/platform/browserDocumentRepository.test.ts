@@ -277,7 +277,7 @@ it('propagates QuotaExceededError when createStoredDocument disables memory fall
     await expect(repo.createStoredDocument('output.pdf', pdf, {mimeType: 'application/pdf', memoryFallback: false})).rejects.toBe(
         quotaError,
     );
-    expect(durableCopy).toHaveBeenCalledExactlyOnceWith(pdf, expect.any(String));
+    expect(durableCopy).toHaveBeenCalledExactlyOnceWith(pdf, expect.any(String), true);
     expect(memoryCopy).not.toHaveBeenCalled();
     expect(arrayBuffer).not.toHaveBeenCalled();
     expect(repo.openEntries()).toEqual([]);

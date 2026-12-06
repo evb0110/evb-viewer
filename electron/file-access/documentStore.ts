@@ -17,11 +17,11 @@ import {
     openDocument,
     STORE_ID_PATTERN,
     type TReplacement,
+    type TSaveResult,
     type TStaleRevision,
 } from '@document-store/documentDirectory';
 import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
 import {createRevisionTokenCodec, OpenDocument} from '@document-store/openDocument';
-import type {TSaveResult} from '@document-store/saveDocument';
 import {createMissingRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {
@@ -89,8 +89,11 @@ export interface IOpenDocument {
     readonly doc: DocumentDirectory;
     readonly session: OpenDocument;
     readonly registrationId: number;
-    /** The file the document was opened from or last saved to; absent for one the app made. */
-    originalPath?: string;
+    /**
+     * The file the document was opened from or last saved to: the destination its manifest names, which only an
+     * acknowledged Save As moves, else the file it was made from; absent for one the app made.
+     */
+    readonly originalPath: string | undefined;
     ownerWebContentsId?: number;
     /**
      * The destination's identity when its witness was taken. Reads of a document that has no bytes of its own go
@@ -332,7 +335,12 @@ export function getWorkingCopyDerivedPath(ref: string, name: string) {
     return join(ref, '..', 'derived', name);
 }
 
-function register(doc: DocumentDirectory, options: Omit<IOpenDocument, 'ref' | 'doc' | 'session' | 'registrationId'>) {
+interface IOpenDocumentRegistration extends Omit<IOpenDocument, 'ref' | 'doc' | 'session' | 'registrationId' | 'originalPath'> {
+    /** The file the document was made from, for as long as its manifest names no destination. */
+    originalPath?: string;
+}
+
+function register(doc: DocumentDirectory, {originalPath, ...options}: IOpenDocumentRegistration) {
     const entryBox: {current?: IOpenDocument} = {};
     const session = new OpenDocument(doc, {
         codec: DESKTOP_REVISION_CODEC,
@@ -345,6 +353,9 @@ function register(doc: DocumentDirectory, options: Omit<IOpenDocument, 'ref' | '
         doc,
         session,
         registrationId: nextRegistrationId++,
+        get originalPath() {
+            return doc.state().destination ?? originalPath;
+        },
     };
     entryBox.current = entry;
     openDocuments.set(entry.ref, entry);
@@ -903,8 +914,8 @@ export async function saveOpenDocument(
         if (outcome.status !== 'result') {
             return {status: 'stale-revision', current: entry.doc.state().current ?? null};
         }
+        // The document now answers for the file it was saved as, which its manifest names.
         if (outcome.result.status === 'saved' && options.saveAs !== undefined) {
-            entry.originalPath = options.saveAs;
             entry.role = 'current';
         }
         return outcome.result;

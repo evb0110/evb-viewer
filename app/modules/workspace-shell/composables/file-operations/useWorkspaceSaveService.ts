@@ -1,5 +1,5 @@
 import type {Ref} from 'vue';
-import {SavePublicationError} from '@document-store/saveDocument';
+import {SavePublicationError} from '@document-store/documentDirectory';
 import type {TDocumentCommitReceipt} from '@app/types/workspaceExpose';
 import type {IDocumentOperationOwnership} from '@app/types/documentOperationKind';
 import type {TDocumentRef} from '@contracts/documentRef';
