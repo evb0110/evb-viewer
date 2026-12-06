@@ -6,9 +6,9 @@ import {
     openDocument,
     type TDocumentInit,
     type TMutation,
+    type TSaveResult,
 } from '@document-store/documentDirectory';
 import {createRevisionTokenCodec, OpenDocument, type TOpenMutationResult} from '@document-store/openDocument';
-import type {TSaveResult} from '@document-store/saveDocument';
 import type {IStoreFile} from '@document-store/storePort';
 import {BROWSER_DOCUMENT_CHUNK_SIZE, BROWSER_MAX_FULL_READ_BYTES} from '@app/platform/browser/browserDocumentConstants';
 import {browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName} from '@app/platform/browser/browserDocumentRefs';

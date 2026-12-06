@@ -231,4 +231,49 @@ describe('workingCopySave publication facts', () => {
             expect.objectContaining({targetPath: copyPath}),
         );
     });
+
+    it('keeps the document on its file when Save As writes the copy but cannot acknowledge it', async () => {
+        const originalPath = join(tempRoot, 'unadopted-orig.pdf');
+        const copyPath = join(tempRoot, 'unadopted-copy.pdf');
+        await writeFile(originalPath, ORIGINAL);
+        const entry = await store.openDocumentFromFile(originalPath, {ownerWebContentsId: 42});
+        const editedPath = join(tempRoot, 'unadopted-edited.pdf');
+        await writeFile(editedPath, EDITED);
+        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), {kind: 'rewrite', source: editedPath}, 'write');
+
+        const docStore = store.getDocumentStore();
+        const realWriteAtomic = docStore.port.writeAtomic.bind(docStore.port);
+        let staged = false;
+        let failed = false;
+        vi.spyOn(docStore.port, 'writeAtomic').mockImplementation(async (target, bytes) => {
+            if (target.endsWith('manifest.json')) {
+                const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {pendingPublish?: {witness?: string}};
+                if (parsed.pendingPublish?.witness !== undefined) {
+                    staged = true;
+                } else if (staged && !failed) {
+                    failed = true;
+                    throw new Error('ENOSPC: Save As acknowledgement failed');
+                }
+            }
+            return realWriteAtomic(target, bytes);
+        });
+
+        await expect(
+            savePdfAs({senderId: 42, sender: {} as never, parentWindow: null}, entry.ref, undefined, async () => copyPath, {
+                expectedDocumentRevisionToken: store.documentRevisionToken(entry),
+            }),
+        ).rejects.toThrow(/was written, but document adoption failed/u);
+
+        expect(await readFile(copyPath)).toEqual(Buffer.from(EDITED));
+        expect(entry.originalPath).toBe(originalPath);
+        expect(store.findWorkingCopyPathByOriginalPath(copyPath, 42)).toBeNull();
+        expect(store.findWorkingCopyPathByOriginalPath(originalPath, 42)).toBe(entry.ref);
+        expect(addRecentFile).not.toHaveBeenCalled();
+
+        // The next Save still goes to the file the document was opened from.
+        vi.mocked(docStore.port.writeAtomic).mockRestore();
+        expect(await store.saveOpenDocument(entry, store.documentRevisionToken(entry))).toMatchObject({status: 'saved'});
+        expect(await readFile(originalPath)).toEqual(Buffer.from(EDITED));
+        expect(entry.originalPath).toBe(originalPath);
+    });
 });
