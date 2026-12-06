@@ -1,106 +1,135 @@
-import {describe, expect, it} from 'vitest';
-import {computed, ref, shallowRef} from 'vue';
+import {describe, expect, it, vi} from 'vitest';
+import {computed, nextTick, ref, shallowRef} from 'vue';
 import {useShellWorkspaceToolbar} from '@app/modules/workspace-shell/composables/useShellWorkspaceToolbar';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
+import {createDefaultWorkspaceToolbarSnapshot, type IReaderToolbarState, type IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type IDocumentRevisionInfo} from '@contracts/documentRevision';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireEpochMs} from '@contracts/timestamps';
 import {
     createWorkspaceDocumentController,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import {cast} from '@tests/helpers/cast';
+import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 function createSnapshot(overrides: Partial<IWorkspaceToolbarSnapshot> = {}): IWorkspaceToolbarSnapshot {
-    return {
-        ...createDefaultWorkspaceToolbarSnapshot(),
-        ...overrides,
-    };
+    return {...createDefaultWorkspaceToolbarSnapshot(), ...overrides};
 }
 
-function createSession(snapshot: Partial<IWorkspaceToolbarSnapshot> = {}, revisionInfo: IDocumentRevisionInfo | null = null) {
-    const session = createWorkspaceDocumentController({tabId: 'tab-1'});
+function createSession(tabId: string, snapshot: Partial<IWorkspaceToolbarSnapshot> = {}) {
+    const session = createWorkspaceDocumentController({tabId});
     session.commitFile({
-        originalPath: requireDocumentRef('/docs/paper.pdf'),
+        originalPath: requireDocumentRef(`/docs/${tabId}.pdf`),
         isDjvu: false,
-        revisionInfo,
+        revisionInfo: {
+            version: 1,
+            documentRef: requireDocumentRef(`/tmp/${tabId}-working-copy.pdf`),
+            authority: 'electron-working-copy',
+            contentRevision: 1,
+            mintedAt: requireEpochMs(1),
+            token: requireDocumentRevisionToken(`${tabId}-revision`),
+        },
     });
-    session.getView('tab-1')?.publishToolbarSnapshot(createSnapshot(snapshot));
+    session.getView(tabId)?.publishToolbarSnapshot(createSnapshot(snapshot));
     return session;
 }
 
-function createToolbarOptions(overrides: Partial<Omit<Parameters<typeof useShellWorkspaceToolbar>[0], 'activeDocumentView'>> = {}) {
-    const activeDocumentSession = overrides.activeDocumentSession ?? shallowRef<IWorkspaceDocumentController | null>(null);
-    return {
-        hasWorkspaceToolbarContent: ref(false),
-        fallbackToolbar: ref(null),
-        workspaceToolbar: ref(null),
+// A mounted reader as DocumentWorkspace lends it: its toolbar state and handlers.
+function mountReader(session: IWorkspaceDocumentController, tabId: string, state: Partial<IReaderToolbarState> = {}) {
+    const listeners = {save: vi.fn(), 'update:zoom': vi.fn(), 'open-scan-cleanup': vi.fn()};
+    const workspace = createWorkspaceExposeFixture({
+        closeAllDropdowns: vi.fn(),
+        readerToolbar: {
+            readState: () => ({
+                snapshot: createSnapshot({hasPdf: true, toolbarHasPdf: true, currentPage: 4, totalPages: 9}),
+                hasPdf: true,
+                isOpeningDocument: false,
+                ocrWorkingCopyPath: null,
+                ocrPopupOpen: false,
+                zoomDropdownOpen: true,
+                pageDropdownOpen: false,
+                ...state,
+            }),
+            listeners,
+        },
+    });
+    session.attachWorkspace(tabId, workspace);
+    return {workspace, listeners};
+}
+
+function useToolbar(activeTab: {value: {session: IWorkspaceDocumentController; tabId: string} | null}) {
+    const activeDocumentSession = computed(() => activeTab.value?.session ?? null);
+    return useShellWorkspaceToolbar({
+        activeDocumentSession,
+        activeDocumentView: computed(() => activeTab.value?.session.getView(activeTab.value.tabId) ?? null),
+        readerToolbar: ref(null),
         assistantToggleShown: ref(false),
         isToolbarHidden: () => false,
-        ...overrides,
-        activeDocumentSession,
-        activeDocumentView: computed(() => activeDocumentSession.value?.getView('tab-1') ?? null),
-    };
+    });
 }
 
 describe('useShellWorkspaceToolbar', () => {
-    it('reads toolbar state from the active tab controller', () => {
-        const activeDocumentSession = shallowRef<IWorkspaceDocumentController | null>(
-            createSession({
-                hasPdf: true,
-                toolbarHasPdf: true,
-                canSave: true,
-                currentPage: 12,
-                totalPages: 80,
-                zoom: 1.5,
-                effectiveZoom: 1.5,
-            }),
-        );
+    it('shows a view whose workspace has not mounted from its retained snapshot, with no reader commands', () => {
+        const session = createSession('tab-1', {hasPdf: true, toolbarHasPdf: true, canSave: true, currentPage: 12, totalPages: 80});
+        const toolbar = useToolbar(shallowRef({session, tabId: 'tab-1'}));
 
-        const toolbar = useShellWorkspaceToolbar(createToolbarOptions({activeDocumentSession}));
-
-        expect(toolbar.shellToolbarSnapshot.value).toMatchObject({
+        expect(toolbar.readerToolbarState.value).toMatchObject({
+            snapshot: {canSave: true, currentPage: 12, totalPages: 80},
             hasPdf: true,
-            canSave: true,
-            currentPage: 12,
-            totalPages: 80,
-            zoom: 1.5,
-            effectiveZoom: 1.5,
+            isOpeningDocument: false,
+            ocrWorkingCopyPath: '/tmp/tab-1-working-copy.pdf',
+            zoomDropdownOpen: false,
         });
-        expect(toolbar.shellToolbarHasPdf.value).toBe(true);
+        expect(toolbar.readerToolbarListeners.value).toEqual({});
     });
 
-    it('publishes the active working copy identity for the fallback OCR toolbar', () => {
-        const documentIdentity: IDocumentRevisionInfo = {
-            version: 1,
-            documentRef: requireDocumentRef('/tmp/working-copy.pdf'),
-            authority: 'electron-working-copy',
-            contentRevision: 4,
-            mintedAt: requireEpochMs(1),
-            token: requireDocumentRevisionToken('revision-4'),
-        };
-        const activeDocumentSession = shallowRef<IWorkspaceDocumentController | null>(createSession({hasPdf: true}, documentIdentity));
+    it('rebinds the one toolbar to whichever view becomes active and closes the popovers of the view it leaves', async () => {
+        const first = createSession('tab-1');
+        const second = createSession('tab-2');
+        const firstReader = mountReader(first, 'tab-1', {physicalPage: 4});
+        const secondReader = mountReader(second, 'tab-2', {physicalPage: 7, zoomDropdownOpen: false});
+        const activeTab = shallowRef({session: first, tabId: 'tab-1'});
+        const toolbar = useToolbar(activeTab);
 
-        const toolbar = useShellWorkspaceToolbar(createToolbarOptions({activeDocumentSession}));
+        expect(toolbar.readerToolbarState.value).toMatchObject({physicalPage: 4, zoomDropdownOpen: true});
+        expect(toolbar.readerToolbarListeners.value).toBe(firstReader.listeners);
 
-        expect(toolbar.shellToolbarOcrWorkingCopyPath.value).toBe('/tmp/working-copy.pdf');
-        expect(toolbar.shellToolbarOcrDocumentRevision.value).toBe('revision-4');
+        activeTab.value = {session: second, tabId: 'tab-2'};
+        await nextTick();
+
+        expect(toolbar.readerToolbarState.value).toMatchObject({physicalPage: 7, zoomDropdownOpen: false});
+        expect(toolbar.readerToolbarListeners.value).toBe(secondReader.listeners);
+        expect(firstReader.workspace.closeAllDropdowns).toHaveBeenCalledOnce();
+        expect(secondReader.workspace.closeAllDropdowns).not.toHaveBeenCalled();
     });
 
-    it('updates when the active tab changes', () => {
-        const activeDocumentSession = shallowRef<IWorkspaceDocumentController | null>(
-            createSession({
-                hasPdf: true,
-                canSave: false,
-            }),
-        );
-        const toolbar = useShellWorkspaceToolbar(createToolbarOptions({activeDocumentSession}));
+    it('runs More tools commands on the active view through the same handlers as its toolbar', () => {
+        const session = createSession('tab-1');
+        const {workspace, listeners} = mountReader(session, 'tab-1');
+        const toolbar = useToolbar(shallowRef({session, tabId: 'tab-1'}));
+        const menu = cast<Record<string, (...args: unknown[]) => void>>(toolbar.windowMenuListeners.value);
 
-        activeDocumentSession.value = createSession({
-            hasPdf: true,
-            canSave: true,
-        });
+        menu.save!();
+        menu['open-scan-cleanup']!();
+        menu['open-ocr']!();
+        menu['set-view-mode']!('facing');
 
-        expect(toolbar.shellToolbarSnapshot.value.canSave).toBe(true);
+        expect(listeners.save).toHaveBeenCalledOnce();
+        expect(listeners['open-scan-cleanup']).toHaveBeenCalledOnce();
+        expect(workspace.handleOpenOcr).toHaveBeenCalledOnce();
+        expect(workspace.handleViewModeFacing).toHaveBeenCalledOnce();
+        expect(menu).not.toHaveProperty('update:zoom');
+    });
+
+    it('closes the active view popovers when a window menu opens', () => {
+        const session = createSession('tab-1');
+        const {workspace} = mountReader(session, 'tab-1');
+        const toolbar = useToolbar(shallowRef({session, tabId: 'tab-1'}));
+
+        toolbar.shellToolbarOverflowMenuOpen.value = true;
+        toolbar.shellToolbarAppMenuOpen.value = true;
+
+        expect(toolbar.shellToolbarOverflowMenuOpen.value).toBe(false);
+        expect(workspace.closeAllDropdowns).toHaveBeenCalledTimes(2);
     });
 });

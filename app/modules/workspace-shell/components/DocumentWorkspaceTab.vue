@@ -16,13 +16,9 @@
                 :is-render-active="isRenderActive"
                 :is-tab-transition-busy="isTabTransitionBusy"
                 :document-session="documentSession"
-                :is-fullscreen="isFullscreen"
-                :fullscreen-supported="fullscreenSupported"
                 :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                 @open-in-new-tab="emit('open-in-new-tab', $event)"
                 @request-close-tab="emit('request-close-tab')"
-                @open-settings="emit('open-settings')"
-                @toggle-fullscreen="emit('toggle-fullscreen')"
             />
         </ClientOnly>
         <DocumentWorkspaceFailurePanel
@@ -145,16 +141,12 @@ const {documentSession, tabId} = defineProps<{
     isTabTransitionBusy: boolean;
     documentSession: IWorkspaceDocumentController;
     startSection: TStartSection;
-    isFullscreen: boolean;
-    fullscreenSupported: boolean;
     isWorkspaceLayoutResizing: boolean;
 }>();
 const emit = defineEmits<{
     'update:start-section': [section: TStartSection];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
     'request-close-tab': [];
-    'open-settings': [];
-    'toggle-fullscreen': [];
 }>();
 const {t, locale} = useTypedI18n();
 const {presentFailureToast} = useFailureToast();

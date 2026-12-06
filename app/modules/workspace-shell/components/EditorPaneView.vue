@@ -42,15 +42,11 @@
                     :is-active="pane.paneId === activePaneId && tab.id === pane.activeTabId"
                     :is-render-active="tab.id === pane.activeTabId || tab.id === stagedTabId"
                     :is-tab-transition-busy="isTabTransitionBusy"
-                    :is-fullscreen="isFullscreen"
-                    :fullscreen-supported="fullscreenSupported"
                     :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                     :start-section="startSectionByTabId[tab.id] ?? 'recent'"
                     @update:start-section="emit('update-tab-start-section', tab.id, $event)"
                     @open-in-new-tab="emit('open-in-new-tab', $event, pane.paneId)"
                     @request-close-tab="emit('request-close-tab', pane.paneId, tab.id)"
-                    @open-settings="emit('open-settings')"
-                    @toggle-fullscreen="emit('toggle-fullscreen')"
                 />
             </template>
         </div>
@@ -96,8 +92,6 @@ const {
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
     zenMode: boolean;
     zenActiveTabId: string | null;
-    isFullscreen: boolean;
-    fullscreenSupported: boolean;
     isWorkspaceLayoutResizing: boolean;
 }>();
 
@@ -112,8 +106,6 @@ const emit = defineEmits<{
     'update-tab-start-section': [tabId: string, section: TStartSection];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult, paneId: string];
     'request-close-tab': [paneId: string, tabId: string];
-    'open-settings': [];
-    'toggle-fullscreen': [];
 }>();
 
 const tabById = computed(() => new Map(tabs.map((tab) => [tab.id, tab])));
