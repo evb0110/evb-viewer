@@ -2083,6 +2083,7 @@ export default {
         checkingAction: 'Controllo...',
         unknownVersion: 'versione sconosciuta',
         unknownError: 'errore sconosciuto',
+        checkingStatus: 'Controllo aggiornamenti...',
         preparingStatus: 'Preparazione aggiornamento...',
         downloadingStatus: 'Aggiornamento a {version}: {percent}%',
         downloadedBytes: '{transferred} di {total} scaricati',
