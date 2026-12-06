@@ -121,12 +121,20 @@ pub(crate) fn detect_picture_mask_with_continuous_tone(
     let bounded_plate = crate::tonal_evidence::detect_bounded_tonal_plate_mask(source);
     let owned_candidates = if bounded_plate.count_black() > 0 {
         corroborated.or(&bounded_plate)
-    } else if corroborated.count_black() == 0 {
-        crate::tonal_evidence::detect_full_bleed_tonal_plate_mask(source)
     } else {
         corroborated
     };
-    qualify_picture_owner(source, &owned_candidates, None)
+    let qualified = qualify_picture_owner(source, &owned_candidates, None);
+    if qualified.count_black() > 0 {
+        qualified
+    } else {
+        let full_bleed = crate::tonal_evidence::detect_full_bleed_tonal_plate_mask(source);
+        if full_bleed.count_black() > 0 {
+            qualify_picture_owner(source, &full_bleed, None)
+        } else {
+            qualified
+        }
+    }
 }
 
 /// Finds source regions with a genuinely distributed local tone histogram.

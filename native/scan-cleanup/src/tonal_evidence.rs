@@ -106,16 +106,17 @@ pub fn low_gradient_midtone_band(gray: &GrayImage) -> Option<(u8, u8)> {
     if total == 0 {
         return None;
     }
-    let p02 = percentile_from_histogram(&histogram, total * 2 / 100);
-    let p92 =
-        percentile_from_histogram(&histogram, total.saturating_mul(92).saturating_sub(1) / 100);
+    let total_u64 = total as u64;
+    let p02 = percentile_from_histogram(&histogram, ((total_u64 * 2) / 100) as usize);
+    let p92 = percentile_from_histogram(
+        &histogram,
+        ((total_u64 * 92).saturating_sub(1) / 100) as usize,
+    );
     if p92 <= LOW_GRADIENT_MIDTONE_PAPER_MARGIN {
         return None;
     }
     let mid_high = p92 - LOW_GRADIENT_MIDTONE_PAPER_MARGIN;
-    let mid_low = p02
-        .saturating_add(LOW_GRADIENT_MIDTONE_INK_MARGIN)
-        .min(mid_high.saturating_sub(1));
+    let mid_low = p02.saturating_add(LOW_GRADIENT_MIDTONE_INK_MARGIN);
     (mid_low < mid_high).then_some((mid_low, mid_high))
 }
 

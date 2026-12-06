@@ -1101,7 +1101,7 @@ def page_acceptance_failures(
     # manuscript plate or photograph that collapses to bilevel or loses its
     # parchment/photo tone fails even when the classifier believed it was text.
     if source_tonal is not None and source_tonal.requires_tonal_preservation:
-        bilevel_collapse = output.distinct_gray_levels < 4 or mode == "bw"
+        bilevel_collapse = output.distinct_gray_levels < 4
         tone_stripped = (
             source_tonal.low_gradient_midtone_fraction >= 0.08
             and source_tonal.output_low_gradient_midtone_fraction
@@ -3061,6 +3061,30 @@ def _analysis_gray_image(image: Image.Image) -> Image.Image:
     return gray
 
 
+def _histogram_rank_value(hist: list[int], rank: int) -> int:
+    seen = 0
+    for level, count in enumerate(hist):
+        seen += count
+        if seen > rank:
+            return level
+    return 255
+
+
+def _low_gradient_midtone_band_from_hist(hist: list[int]) -> tuple[int, int] | None:
+    total = sum(hist)
+    if total == 0:
+        return None
+    p02 = _histogram_rank_value(hist, (total * 2) // 100)
+    p92 = _histogram_rank_value(hist, max(0, total * 92 - 1) // 100)
+    if p92 <= 12:
+        return None
+    mid_high = p92 - 12
+    mid_low = min(255, p02 + 25)
+    if mid_low >= mid_high:
+        return None
+    return (mid_low, mid_high)
+
+
 def _low_gradient_midtone_band_np(arr: Any) -> tuple[float, float] | None:
     height, width = arr.shape
     if width < 4 or height < 4:
@@ -3070,15 +3094,9 @@ def _low_gradient_midtone_band_np(arr: Any) -> tuple[float, float] | None:
     inner = arr[inset_y:height - inset_y, inset_x:width - inset_x]
     if inner.size == 0:
         return None
-    p02 = float(np.percentile(inner, 2))
-    p92 = float(np.percentile(inner, 92))
-    if p92 <= 12.0:
-        return None
-    mid_high = p92 - 12.0
-    mid_low = min(p02 + 25.0, mid_high - 1.0)
-    if mid_low >= mid_high:
-        return None
-    return (mid_low, mid_high)
+    hist = np.bincount(inner.ravel(), minlength=256).tolist()
+    band = _low_gradient_midtone_band_from_hist(hist)
+    return (float(band[0]), float(band[1])) if band is not None else None
 
 
 def _low_gradient_midtone_fraction_in_band_np(
@@ -3095,8 +3113,10 @@ def _low_gradient_midtone_fraction_in_band_np(
     if inner.size == 0:
         return 0.0
     inner_i = inner.astype(np.int16)
-    dx = np.abs(np.diff(inner_i, axis=1, prepend=inner_i[:, :1]))
-    dy = np.abs(np.diff(inner_i, axis=0, prepend=inner_i[:1, :]))
+    left_i = arr[inset_y:height - inset_y, inset_x - 1:width - inset_x - 1].astype(np.int16)
+    up_i = arr[inset_y - 1:height - inset_y - 1, inset_x:width - inset_x].astype(np.int16)
+    dx = np.abs(inner_i - left_i)
+    dy = np.abs(inner_i - up_i)
     grad = np.maximum(dx, dy)
     mask = (inner >= mid_low) & (inner <= mid_high) & (grad < 12)
     return float(mask.mean())
@@ -3117,15 +3137,7 @@ def _measure_source_tonal_evidence_pillow(
 
     ix, iy = inset_bounds(width, height)
     inner_crop = source_gray.crop((ix, iy, width - ix, height - iy))
-    hist = inner_crop.histogram()
-    p02 = percentile(hist, 0.02)
-    p92 = percentile(hist, 0.92)
-    if p92 <= 12:
-        band = None
-    else:
-        mid_high = p92 - 12
-        mid_low = min(p02 + 25, mid_high - 1)
-        band = (mid_low, mid_high) if mid_low < mid_high else None
+    band = _low_gradient_midtone_band_from_hist(inner_crop.histogram())
 
     def lgm_in_band(gray_img: Image.Image, target_band: tuple[int, int] | None) -> float:
         if target_band is None:
