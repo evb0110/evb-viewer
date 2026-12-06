@@ -18,6 +18,7 @@ import {
     getLayoutPageTop,
     resolveLayoutPhysicalScrollOrigin,
     createLayoutPhysicalScrollSession,
+    readScrollbarGutterThickness,
     type IPdfSemanticAnchor,
     type IDocumentNavigationTicket,
     type TDocumentNavigationTarget,
@@ -1350,9 +1351,11 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         // A scrollbar changes the space available to fit, but does not own
         // the zoom gesture's anchor. Recompute fit without placing it again;
         // the rows it covers or uncovers change what is visible and demanded.
+        // The horizontal bar is as thick as one vertical gutter, of which a
+        // balanced viewport reserves two.
         if (
             previous.width === container.clientWidth &&
-            Math.abs(previous.height - container.clientHeight) === container.offsetWidth - container.clientWidth
+            Math.abs(previous.height - container.clientHeight) === readScrollbarGutterThickness(container)
         ) {
             fitToViewport();
             if (options.continuousScroll.value) {

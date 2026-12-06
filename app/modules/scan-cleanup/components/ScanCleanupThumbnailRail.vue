@@ -407,6 +407,9 @@ const orderedSource = computed<IDocumentPageSource | null>(() => {
         kind: currentSource.kind,
         documentRef: currentSource.documentRef,
         pageCount: order.length,
+        // Every projection names its pages, so a page answered in Needs review
+        // keeps its thumbnail when the filtered list around it changes.
+        sourcePageAt: (position) => order.pageAt(position) ?? position,
         getPageMetrics(position, signal) {
             return currentSource.getPageMetrics(order.pageAt(position) ?? position, signal);
         },

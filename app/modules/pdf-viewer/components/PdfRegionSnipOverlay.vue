@@ -37,6 +37,7 @@
         />
         <div
             v-if="badgePosition"
+            ref="badgeRef"
             class="snip-badge"
             :style="badgeStyle"
         >
@@ -87,6 +88,8 @@ import {pdfRegionSnipKeyboardKey} from '@app/modules/pdf-viewer/runtime/composab
 import {useEmittedPdfRegionSelectionOverlay} from '@app/modules/pdf-viewer/runtime/composables/pdf/useEmittedPdfRegionSelectionOverlay';
 import {usePdfSelectionOverlayFocus} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
 import {regionRectStyle} from '@app/modules/pdf-viewer/engine/regionRectStyle';
+import {clampSnipBadgeCenterX} from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
+import {useResizeObserver} from '@vueuse/core';
 
 interface IProps {
     active: IRegionSelectionOverlayBaseProps['active'];
@@ -147,12 +150,26 @@ const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu,
 const shouldRender = computed(() => active || Boolean(flashRect) || Boolean(badgePosition));
 const selectionStyle = computed(() => regionRectStyle(selectionRect));
 const flashStyle = computed(() => regionRectStyle(flashRect));
+const badgeRef = ref<HTMLElement | null>(null);
+// The badge's rendered width and the overlay's, read once both are laid out.
+const badgeWidth = ref(0);
+const overlayWidth = ref(0);
+
+function measureBadge() {
+    badgeWidth.value = badgeRef.value?.offsetWidth ?? 0;
+    overlayWidth.value = overlayRef.value?.clientWidth ?? 0;
+}
+
+watch([badgeRef, () => badgePosition, () => copiedLabel], measureBadge, {flush: 'post'});
+useResizeObserver([badgeRef, overlayRef], measureBadge);
+
 const badgeStyle = computed<CSSProperties>(() => {
     if (!badgePosition) {
         return {};
     }
+    const centerX = overlayWidth.value > 0 ? clampSnipBadgeCenterX(badgePosition.x, badgeWidth.value, overlayWidth.value) : badgePosition.x;
     return {
-        left: `${badgePosition.x}px`,
+        left: `${centerX}px`,
         top: `${badgePosition.y}px`,
     };
 });
@@ -238,6 +255,9 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
 }
 
 .snip-badge {
+    /* Matches SNIP_BADGE_EDGE_MARGIN_PX, which clamps the badge's centre. */
+    --app-snip-badge-edge-margin: 8px;
+
     position: absolute;
     transform: translateX(-50%);
     padding: var(--app-snip-badge-padding);
@@ -249,6 +269,12 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
     line-height: 1;
     font-weight: 600;
     white-space: nowrap;
+
+    /* A long translation in a narrow pane truncates instead of overflowing. */
+    max-inline-size: calc(100% - var(--app-snip-badge-edge-margin) * 2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
     box-shadow: var(--app-snip-badge-shadow);
     animation: snip-badge 200ms ease-out;
     pointer-events: none;

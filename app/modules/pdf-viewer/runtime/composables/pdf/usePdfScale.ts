@@ -17,6 +17,7 @@ import {
     resolvePdfFitWidthDimensions as resolveSharedPdfFitWidthDimensions,
     resolvePdfFitWidthRowWidths,
     DOCUMENT_PAGE_GUTTER_PX,
+    readScrollbarGutterThickness,
     type IPdfFitHeightTrackOverflowSummary,
 } from '@app/modules/document-viewer/public';
 import {resolveDocumentBaseMetric} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
@@ -151,10 +152,8 @@ export const usePdfScale = (
         ) {
             const style = typeof getComputedStyle === 'function' ? getComputedStyle(container) : null;
             const px = (value: string | undefined) => Number.parseFloat(value ?? '') || 0;
-            const offsetWidth = typeof container.offsetWidth === 'number' ? container.offsetWidth : container.clientWidth;
             const offsetHeight = typeof container.offsetHeight === 'number' ? container.offsetHeight : container.clientHeight;
-            const gutter = offsetWidth - container.clientWidth - px(style?.borderLeftWidth) - px(style?.borderRightWidth);
-            const bar = Math.max(0, gutter / (style?.getPropertyValue('scrollbar-gutter')?.includes('both-edges') ? 2 : 1));
+            const bar = readScrollbarGutterThickness(container);
             const shown = Math.max(0, offsetHeight - container.clientHeight - px(style?.borderTopWidth) - px(style?.borderBottomWidth));
             return Math.max(0, baseRawHeight - Math.max(0, bar - shown));
         }

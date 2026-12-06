@@ -15,6 +15,8 @@ import {collectScanCleanupSheetInkTops, usesScanCleanupInkAlignment} from '@evb/
 import {
     beginScanCleanupAttempt,
     cancelScanCleanup,
+    canShowScanCleanupRunOwner,
+    describeScanCleanupRunOwnerDocument,
     getScanCleanupRunError,
     getScanCleanupRunErrorCode,
     getScanCleanupRunFailure,
@@ -26,6 +28,7 @@ import {
     ScanCleanupRunReconciliationError,
     scanCleanupRun,
     setScanCleanupRunError,
+    showScanCleanupRunOwner,
     startScanCleanup,
     type TScanCleanupRendererStartResult,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
@@ -660,6 +663,46 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
         await requestActiveJobCancellation(jobId);
     }
 
+    // The window holds one run. Another document's run is named here with the
+    // two things the reader can do about it: go to it, or stop it.
+    const otherDocumentRunCancelRequested = ref(false);
+    const otherDocumentRun = computed(() => {
+        if (!otherDocumentRunning.value) {
+            return null;
+        }
+        const status = scanCleanupRun.jobState?.status;
+        return {
+            documentName: describeScanCleanupRunOwnerDocument() ?? t('scanCleanup.otherDocumentRun.unnamed'),
+            canceling: status === 'canceling' || (otherDocumentRunCancelRequested.value && status !== 'committing'),
+            finishing: status === 'committing',
+            // A run still crossing the bridge has no job to cancel yet.
+            cancelable: scanCleanupRun.activeJobId !== null,
+            showable: canShowScanCleanupRunOwner(),
+        };
+    });
+    watch(otherDocumentRunning, (running) => {
+        if (!running) {
+            otherDocumentRunCancelRequested.value = false;
+        }
+    });
+
+    function showOtherDocumentRun() {
+        if (otherDocumentRunning.value) {
+            showScanCleanupRunOwner();
+        }
+    }
+
+    async function cancelOtherDocumentRun() {
+        const current = otherDocumentRun.value;
+        if (!current?.cancelable || current.canceling || current.finishing) {
+            return;
+        }
+        otherDocumentRunCancelRequested.value = true;
+        if ((await cancelScanCleanup()) === 'refused') {
+            otherDocumentRunCancelRequested.value = false;
+        }
+    }
+
     function dismissError() {
         if (error.value) {
             setScanCleanupRunError(options.ownerId, '');
@@ -690,6 +733,9 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
         errorCode,
         finishing,
         isRunning,
+        otherDocumentRun,
+        cancelOtherDocumentRun,
+        showOtherDocumentRun,
         processedPages,
         // The job's progress once it exists; the click that precedes it is
         // described by the transition instead of a placeholder count.

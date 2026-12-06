@@ -2,6 +2,7 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
+import {readFileSync} from 'node:fs';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
 import {requirePageIndex} from '@contracts/pageNumbers';
@@ -166,5 +167,42 @@ describe('PdfAnnotationsPanel inline inspector', () => {
             },
         ]);
         expect(propertyUpdates).toEqual([]);
+    });
+});
+
+/**
+ * A DOM environment lays nothing out, so the short-pane contract is read from
+ * the declarations that make it: the rule bodies of the panel's own styles.
+ */
+function readRule(path: string, selector: string) {
+    const source = readFileSync(path, 'utf8');
+    const style = source.slice(source.indexOf('<style'));
+    const match = new RegExp(`\\n${selector.replace('.', '\\.')} \\{([^}]*)\\}`, 'u').exec(style);
+    if (!match?.[1]) {
+        throw new Error(`Missing ${selector} rule in ${path}`);
+    }
+    return match[1].replace(/\/\*[\s\S]*?\*\//gu, '');
+}
+
+describe('PdfAnnotationsPanel in a short pane', () => {
+    const panelPath = 'app/modules/pdf-viewer/components/PdfAnnotationsPanel.vue';
+    const listPath = 'app/modules/pdf-viewer/components/PdfAnnotationCommentsList.vue';
+
+    // About 245 px with a tool armed and annotation search open, the list's
+    // one-card floor took everything and the inspector scroller collapsed to 0.
+    it('reserves an inspector row, lets the list shrink, and scrolls the panel below both floors', () => {
+        expect(readRule(panelPath, '.annotation-properties-inline')).toMatch(/min-height: var\(--app-annotation-inspector-min-height\);/u);
+        expect(readRule(panelPath, '.annotation-properties-inline')).toMatch(/100% - var\(--app-annotation-list-reserve-height\)/u);
+        expect(readRule(listPath, '.notes-list')).toMatch(/min-height: var\(--app-annotation-list-min-height\);/u);
+        expect(readRule(panelPath, '.notes-panel')).toMatch(/overflow: hidden auto;/u);
+        // While the panel scrolls, the inspector stays on screen and focus
+        // scrolling keeps list rows above it.
+        expect(readRule(panelPath, '.annotation-properties-inline')).toMatch(/position: sticky;\s+bottom: 0;/u);
+        expect(readRule(panelPath, '.notes-panel')).toMatch(
+            /scroll-padding-block-end: calc\(var\(--app-annotation-inspector-min-height\)/u,
+        );
+        const {host} = mountPanel();
+        expect(host.querySelector('.notes-panel')?.classList.contains('app-scrollbar')).toBe(true);
+        expect(inspector(host)).not.toBeNull();
     });
 });

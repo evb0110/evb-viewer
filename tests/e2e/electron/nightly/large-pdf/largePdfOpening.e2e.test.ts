@@ -207,7 +207,9 @@ describe('Electron E2E - large object-dense PDF opening', () => {
                         .elementsFromPoint(centre.x, centre.y)
                         .map((element) => element.closest<HTMLElement>('.page_container[data-page]'))
                         .find((element) => element && viewport.contains(element));
-                    const scrollbarWidth = viewport.offsetWidth - viewport.clientWidth;
+                    // A balanced viewport reserves the bar's gutter on both edges.
+                    const gutters = viewport.offsetWidth - viewport.clientWidth;
+                    const scrollbarWidth = getComputedStyle(viewport).scrollbarGutter.includes('both-edges') ? gutters / 2 : gutters;
                     const trackTop = rect.top + viewport.clientTop;
                     const buttonLength = hasArrowButtons ? scrollbarWidth : 0;
                     const thumbStart = trackTop + buttonLength;

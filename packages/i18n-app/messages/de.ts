@@ -454,6 +454,13 @@ export default {
             unavailable: 'Die Scanbereinigung ist auf diesem System nicht verfügbar.',
             otherDocumentRunning: 'Ein anderes Dokument wird gerade bereinigt. Starten Sie dieses, wenn es fertig ist.',
         },
+        otherDocumentRun: {
+            label: 'Läuft in {document}',
+            unnamed: 'einem anderen Dokument',
+            show: 'Anzeigen',
+            showLabel: 'Bereinigung von {document} anzeigen',
+            cancelLabel: 'Bereinigung von {document} abbrechen',
+        },
         completedTitle: 'Scanbereinigung abgeschlossen',
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',

@@ -1,0 +1,230 @@
+// @vitest-environment happy-dom
+import {readFileSync} from 'node:fs';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {createApp, defineComponent, h, nextTick, ref, type Component} from 'vue';
+import type {IAssistantItem, IAssistantSelection} from '@contracts/assistant';
+import {requireIsoTimestamp} from '@contracts/timestamps';
+import {createAssistantInstance} from '@tests/helpers/createAgentAssistantStatus';
+import AssistantModelPickerContent from '@app/modules/agent-panel/components/AssistantModelPickerContent.vue';
+import AssistantProviderModelPicker from '@app/modules/agent-panel/components/AssistantProviderModelPicker.vue';
+import AssistantTimeline from '@app/modules/agent-panel/components/AssistantTimeline.vue';
+
+vi.mock('@app/composables/useTypedI18n', () => ({
+    useTypedI18n: () => ({t: (key: string) => key}),
+}));
+
+// The body of one top-level rule, exactly as written in an SFC style block.
+function cssRule(file: string, selector: string) {
+    const source = readFileSync(file, 'utf8');
+    const start = source.indexOf(`\n${selector} {\n`);
+    expect(start, `${selector} in ${file}`).toBeGreaterThan(-1);
+    return source.slice(start, source.indexOf('\n}', start + 1));
+}
+
+const Button = defineComponent({
+    inheritAttrs: false,
+    props: {label: String, icon: String},
+    setup:
+        (props, {attrs}) =>
+        () =>
+            h('button', {...attrs, type: 'button', 'data-icon': props.icon}, props.label),
+});
+const Slot = defineComponent({
+    setup:
+        (_props, {slots}) =>
+        () =>
+            h('div', [slots.default?.(), slots.content?.()]),
+});
+
+const unmounts: Array<() => void> = [];
+afterEach(() => {
+    unmounts.splice(0).forEach((unmount) => unmount());
+    vi.unstubAllGlobals();
+});
+
+function mount(component: Component, props: () => Record<string, unknown>) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(defineComponent({setup: () => () => h(component, props())}));
+    app.component('UButton', Button);
+    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('AppTooltip', Slot);
+    app.component('UPopover', Slot);
+    app.mount(host);
+    unmounts.push(() => {
+        app.unmount();
+        host.remove();
+    });
+    return host;
+}
+
+async function settle() {
+    for (let index = 0; index < 6; index++) {
+        await nextTick();
+    }
+}
+
+function item(id: string, kind: IAssistantItem['kind'], text: string, extra: Partial<IAssistantItem> = {}): IAssistantItem {
+    return {
+        id,
+        kind,
+        text,
+        turnId: 'turn',
+        status: 'completed',
+        createdAt: requireIsoTimestamp('2026-11-12T00:00:00.000Z'),
+        ...extra,
+    };
+}
+
+const instances = [
+    createAssistantInstance({
+        models: [
+            {id: 'gpt', label: 'GPT', serviceTiers: [{id: 'priority', label: 'Fast'}]},
+            {id: 'gpt-mini', label: 'GPT Mini'},
+        ],
+    }),
+    createAssistantInstance({id: 'claude', driver: 'claude', label: 'Claude', models: [{id: 'sonnet', label: 'Sonnet'}]}),
+];
+
+describe('UI-29 the upward model picker keeps one block size', () => {
+    it('reserves the footer whether or not the selected model offers Fast', async () => {
+        const selection = ref<IAssistantSelection>({instanceId: 'codex', model: 'gpt-mini', effort: '', speedMode: 'standard'});
+        const host = mount(AssistantProviderModelPicker, () => ({instances, selection: selection.value}));
+        await settle();
+        const footer = host.querySelector('[data-model-picker-footer]');
+        expect(footer).not.toBeNull();
+        expect(footer?.querySelector('[role="radiogroup"]')).toBeNull();
+
+        selection.value = {...selection.value, model: 'gpt'};
+        await settle();
+        expect(host.querySelector('[data-model-picker-footer]')).toBe(footer);
+        expect(footer?.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('assistant.speedMode');
+    });
+
+    it('sizes the popover as body plus footer, clamped by the available height', () => {
+        const picker = 'app/modules/agent-panel/components/AssistantProviderModelPicker.vue';
+        const shell = cssRule(picker, '.model-picker');
+        expect(shell).toContain('calc(var(--picker-body-height) + var(--app-assistant-picker-footer-height))');
+        expect(shell).toContain('var(--reka-popover-content-available-height, 100dvh)');
+        expect(cssRule(picker, '.picker-footer')).toContain('height: var(--app-assistant-picker-footer-height);');
+        expect(shell).toMatch(/\n\s+--app-assistant-picker-footer-height:/u);
+    });
+});
+
+describe('UI-30 the image preview centres a portrait image', () => {
+    it('centres the preview image inside its figure', () => {
+        const rule = cssRule('app/modules/agent-panel/components/AgentAssistantPanel.vue', '.assistant-image-overlay img');
+        expect(rule).toContain('display: block;');
+        expect(rule).toContain('margin-inline: auto;');
+    });
+});
+
+describe('UI-70 the picker rail keeps its footprint during search', () => {
+    it('keeps the rail with no tab pressed while searching, and a rail tab returns to its list', async () => {
+        const host = mount(AssistantModelPickerContent, () => ({
+            instances,
+            selection: {instanceId: 'codex', model: 'gpt', effort: '', speedMode: 'standard'},
+        }));
+        await settle();
+        const rail = host.querySelector('.picker-rail');
+        const column = host.querySelector('.picker-list-column');
+        expect(host.querySelector('[data-rail-tab="codex"]')?.getAttribute('aria-pressed')).toBe('true');
+
+        const search = host.querySelector<HTMLInputElement>('.search-input')!;
+        search.value = 's';
+        search.dispatchEvent(new Event('input'));
+        await settle();
+        expect(host.querySelector('.picker-rail')).toBe(rail);
+        expect(rail?.classList).toContain('is-searching');
+        expect(column?.classList).toContain('has-rail');
+        expect(host.querySelectorAll('[data-rail-tab][aria-pressed="true"]')).toHaveLength(0);
+        expect(host.querySelector('.rail-indicator')).toBeNull();
+        expect([...host.querySelectorAll('.row-name')].map((node) => node.textContent)).toContain('Sonnet');
+
+        host.querySelector<HTMLButtonElement>('[data-rail-tab="claude"]')!.click();
+        await settle();
+        expect(search.value).toBe('');
+        expect(host.querySelector('[data-rail-tab="claude"]')?.getAttribute('aria-pressed')).toBe('true');
+        expect([...host.querySelectorAll('.row-name')].map((node) => node.textContent)).toEqual(['Sonnet']);
+    });
+});
+
+describe('assistant timeline', () => {
+    function stubViewport(viewport: HTMLElement, size: {scrollHeight: number; clientHeight: number}) {
+        let top = 0;
+        Object.defineProperties(viewport, {
+            scrollHeight: {configurable: true, get: () => size.scrollHeight},
+            clientHeight: {configurable: true, get: () => size.clientHeight},
+            scrollTop: {
+                configurable: true,
+                get: () => top,
+                set: (value: number) => {
+                    top = Math.max(0, Math.min(value, size.scrollHeight - size.clientHeight));
+                },
+            },
+        });
+    }
+
+    function mountTimeline(items: IAssistantItem[], copiedId = ref<string | null>(null)) {
+        const copied = vi.fn((id: string) => {
+            copiedId.value = id;
+        });
+        const host = mount(AssistantTimeline, () => ({
+            sessionKey: 'codex:a',
+            items,
+            turn: null,
+            running: false,
+            hasDocument: true,
+            copyIcon: () => 'i-ph-copy',
+            copyLabel: () => 'Copy',
+            copiedId: copiedId.value,
+            onCopy: copied,
+        }));
+        return {host, copied};
+    }
+
+    it('UI-71 stays following after a disclosure when everything still fits', async () => {
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+            queueMicrotask(() => callback(0));
+            return 0;
+        });
+        const {host} = mountTimeline([item('user', 'user', 'Question'), item('tool', 'tool', '', {toolName: 'read_page'})]);
+        await settle();
+        const size = {scrollHeight: 400, clientHeight: 400};
+        stubViewport(host.querySelector<HTMLElement>('.assistant-timeline')!, size);
+
+        host.querySelector<HTMLElement>('.work-summary')!.click();
+        await settle();
+        expect(host.querySelector('.scroll-to-end')).toBeNull();
+
+        // The opened entries now reach below the view: following releases and offers Scroll to end.
+        size.scrollHeight = 900;
+        host.querySelector<HTMLElement>('.work-summary')!.click();
+        await settle();
+        expect(host.querySelector('.scroll-to-end')).not.toBeNull();
+    });
+
+    it('UI-73 swaps the icon and name of the same code-block Copy button once copied', async () => {
+        const fence = 'Run:\n\n```sh\nls -la\n```';
+        const {host, copied} = mountTimeline([item('answer', 'assistant', fence), item('think', 'reasoning', fence, {turnId: 'turn-2'})]);
+        await settle();
+        const codeButtons = () => [...host.querySelectorAll<HTMLButtonElement>('.markdown-code-header button')];
+        const [messageButton, reasoningButton] = codeButtons();
+        expect(messageButton?.getAttribute('aria-label')).toBe('assistant.copyCode');
+        expect(messageButton?.dataset.icon).toBe('i-ph-copy');
+
+        messageButton!.click();
+        await settle();
+        expect(copied).toHaveBeenLastCalledWith('answer:code-0', 'ls -la');
+        expect(codeButtons()[0]).toBe(messageButton);
+        expect(messageButton?.getAttribute('aria-label')).toBe('assistant.copyMessageCopied');
+        expect(messageButton?.dataset.icon).toBe('i-ph-check');
+        expect(reasoningButton?.dataset.icon).toBe('i-ph-copy');
+
+        reasoningButton!.click();
+        await settle();
+        expect(copied).toHaveBeenLastCalledWith('think:code-0', 'ls -la');
+        expect(reasoningButton?.dataset.icon).toBe('i-ph-check');
+        expect(messageButton?.dataset.icon).toBe('i-ph-copy');
+    });
+});

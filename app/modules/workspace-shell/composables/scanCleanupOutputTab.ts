@@ -14,6 +14,31 @@ export function findDocumentTabId(documentRef: string, documentSessionsByTabId: 
     );
 }
 
+export function findScanCleanupOwnerTabId(
+    ownerId: string | null | undefined,
+    documentSessionsByTabId: Readonly<Record<string, IWorkspaceDocumentController>>,
+) {
+    if (!ownerId) {
+        return null;
+    }
+    return (
+        Object.entries(documentSessionsByTabId).find(
+            ([tabId, session]) => session.getView(tabId)?.viewState.value.scanCleanup?.ownerId === ownerId,
+        )?.[0] ?? null
+    );
+}
+
+export function resolveScanCleanupOwnerTabId(
+    documentRef: string,
+    documentSessionsByTabId: Readonly<Record<string, IWorkspaceDocumentController>>,
+    ownerId?: string | null,
+) {
+    if (ownerId) {
+        return findScanCleanupOwnerTabId(ownerId, documentSessionsByTabId);
+    }
+    return findDocumentTabId(documentRef, documentSessionsByTabId);
+}
+
 /**
  * Capture once after opening the output. Only that instance in this window
  * may be saved, even when its former path belongs to another document now.

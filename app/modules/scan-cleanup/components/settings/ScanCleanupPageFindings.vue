@@ -1,38 +1,75 @@
 <template>
+    <!-- The summary keeps one line on every page, findings or not, so a
+         finding that arrives after the page opens never pushes the controls
+         below it down. The answers open on a click, or when the review jump
+         focuses the findings. -->
     <div
-        v-if="part === 'hints' && attentionHints.length > 0"
+        v-if="part === 'hints'"
         ref="findingsRoot"
         class="scan-cleanup-page-findings"
         tabindex="-1"
         :data-page-findings="pageNumber"
+        @focus="expandFromFocus"
     >
-        <div
-            v-for="hint in attentionHints"
-            :key="hint.finding"
-            class="scan-cleanup-page-findings-notice"
-            :data-page-finding="hint.finding"
+        <button
+            v-if="attentionHints.length > 0"
+            type="button"
+            class="scan-cleanup-page-findings-summary"
+            :aria-expanded="expanded"
+            data-page-findings-summary
+            @click="expanded = !expanded"
         >
             <UIcon
                 name="i-ph-warning"
+                class="scan-cleanup-page-findings-summary-icon"
                 aria-hidden="true"
             />
-            <div class="scan-cleanup-page-findings-body">
-                <span>{{ hint.text }}</span>
-                <div class="scan-cleanup-page-findings-actions">
-                    <UButton
-                        v-for="action in findingActions[hint.finding]"
-                        :key="action.key"
-                        type="button"
-                        color="neutral"
-                        variant="outline"
-                        size="xs"
-                        :label="action.label"
-                        :data-page-finding-action="action.key"
-                        @click="answer(action.run)"
-                    />
+            <span class="scan-cleanup-page-findings-summary-text">{{ attentionHints[0]?.text }}</span>
+            <span
+                v-if="attentionHints.length > 1"
+                class="scan-cleanup-page-findings-summary-count"
+                >+{{ attentionHints.length - 1 }}</span
+            >
+            <UIcon
+                name="i-ph-caret-right"
+                class="scan-cleanup-page-findings-caret"
+                aria-hidden="true"
+            />
+        </button>
+        <span
+            v-else
+            class="scan-cleanup-page-findings-summary is-empty"
+            aria-hidden="true"
+        />
+        <template v-if="expanded && attentionHints.length > 0">
+            <div
+                v-for="hint in attentionHints"
+                :key="hint.finding"
+                class="scan-cleanup-page-findings-notice"
+                :data-page-finding="hint.finding"
+            >
+                <UIcon
+                    name="i-ph-warning"
+                    aria-hidden="true"
+                />
+                <div class="scan-cleanup-page-findings-body">
+                    <span>{{ hint.text }}</span>
+                    <div class="scan-cleanup-page-findings-actions">
+                        <UButton
+                            v-for="action in findingActions[hint.finding]"
+                            :key="action.key"
+                            type="button"
+                            color="neutral"
+                            variant="outline"
+                            size="xs"
+                            :label="action.label"
+                            :data-page-finding-action="action.key"
+                            @click="answer(action.run)"
+                        />
+                    </div>
                 </div>
             </div>
-        </div>
+        </template>
     </div>
     <details
         v-else-if="part === 'details' && diagnosticGroups.length > 0"
@@ -183,6 +220,29 @@ const findingActions = computed<Record<TScanCleanupPageFinding, IFindingAction[]
     };
 });
 const attentionHints = computed(() => (part === 'hints' ? scanCleanupPageAttentionHints(t, facts) : []));
+// Each page opens with its findings summarized; the answers are one click away.
+const expanded = ref(false);
+watch(
+    () => pageNumber,
+    () => {
+        expanded.value = false;
+    },
+);
+watch(
+    () => attentionHints.value.length === 0,
+    (none) => {
+        if (none) {
+            expanded.value = false;
+        }
+    },
+);
+
+// The review jump focuses the findings to show their answers.
+function expandFromFocus(event: FocusEvent) {
+    if (event.target === event.currentTarget && attentionHints.value.length > 0) {
+        expanded.value = true;
+    }
+}
 const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDiagnosticGroups(t, facts) : []));
 
 // An answer usually removes the button that gave it. Focus then lands on the
@@ -205,12 +265,62 @@ async function answer(run: () => void) {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .scan-cleanup-page-findings {
     display: grid;
     gap: var(--app-space-3xl);
     padding-block-start: var(--app-space-12xl);
     font-size: var(--app-text-size-body-sm);
+}
+
+/* One line, whatever the findings say: the full sentences live in the cards. */
+.scan-cleanup-page-findings-summary {
+    display: flex;
+    min-width: 0;
+    height: var(--app-control-height-sm);
+    align-items: center;
+    gap: var(--app-space-sm);
+    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-warning) 30%, var(--ui-border));
+    border-radius: var(--app-radius-lg);
+    background: color-mix(in oklab, var(--ui-warning) 10%, var(--ui-bg));
+    padding-inline: var(--app-space-5xl);
+    color: var(--ui-text);
+    cursor: pointer;
+    font: inherit;
+    text-align: start;
+}
+
+.scan-cleanup-page-findings-summary.is-empty {
+    border-color: transparent;
+    background: none;
+    cursor: default;
+}
+
+.scan-cleanup-page-findings-summary:focus-visible {
+    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline-offset: var(--app-space-xs);
+}
+
+.scan-cleanup-page-findings-summary-icon {
+    flex: none;
+    color: var(--ui-warning);
+}
+
+.scan-cleanup-page-findings-summary-text {
+    min-width: 0;
+    flex: 1 1 auto;
+
+    @include app.truncate-single-line;
+}
+
+.scan-cleanup-page-findings-summary-count {
+    flex: none;
+    color: var(--ui-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.scan-cleanup-page-findings-summary[aria-expanded='true'] .scan-cleanup-page-findings-caret {
+    transform: rotate(90deg);
 }
 
 /* The review jump focuses the findings themselves, so they show where it landed. */

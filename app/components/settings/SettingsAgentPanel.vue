@@ -128,6 +128,7 @@
                         v-if="selectedCard"
                         :card="selectedCard"
                         :disabled="!!activeAction"
+                        :environment-error="environmentError?.instanceId === selectedCard.instance.id ? environmentError.message : ''"
                         @refresh="refreshInstance(selectedCard.instance.id)"
                         @reset="requestConfirm('reset', selectedCard)"
                         @remove="requestConfirm('delete', selectedCard)"
@@ -402,6 +403,8 @@ const selectedInstanceId = ref<string | null>(null);
 const detailPaneRef = ref<HTMLElement | null>(null);
 const liveState = ref<IAssistantState | null>(null);
 const instanceError = ref('');
+// An environment draft that cannot be saved is reported beside its own rows, for its provider only.
+const environmentError = ref<{instanceId: string; message: string} | null>(null);
 const activeAction = ref<'refresh' | 'save' | null>(null);
 const nowMs = ref(Date.now());
 useIntervalFn(() => {
@@ -579,8 +582,11 @@ function applyInstances(result: IAssistantInstancesResult, preserveExistingError
         const validIds = new Set(instances.value.map((item) => item.id));
         for (const id of environmentDrafts.value.keys()) {
             if (!validIds.has(id)) {
-                environmentDrafts.value.delete(id);
+                discardEnvironmentDraft(id);
             }
+        }
+        if (environmentError.value && !validIds.has(environmentError.value.instanceId)) {
+            environmentError.value = null;
         }
         if (!selectedInstanceId.value || !instances.value.some((item) => item.id === selectedInstanceId.value)) {
             selectedInstanceId.value = instances.value[0]?.id ?? null;
@@ -722,16 +728,16 @@ function commitEnvironmentEntries(id: string) {
             if (entry.isNew && !entry.value) {
                 continue;
             }
-            instanceError.value = t('assistant.invalidEnvironmentName', {name: entry.name});
+            environmentError.value = {instanceId: id, message: t('assistant.invalidEnvironmentName', {name: entry.name})};
             return;
         }
         if (!ENV_NAME_PATTERN.test(trimmedName)) {
-            instanceError.value = t('assistant.invalidEnvironmentName', {name: trimmedName});
+            environmentError.value = {instanceId: id, message: t('assistant.invalidEnvironmentName', {name: trimmedName})};
             return;
         }
         const key = normalizeEnvComparisonKey(trimmedName);
         if (seen.has(key)) {
-            instanceError.value = t('assistant.duplicateEnvironmentName', {name: trimmedName});
+            environmentError.value = {instanceId: id, message: t('assistant.duplicateEnvironmentName', {name: trimmedName})};
             return;
         }
         seen.add(key);
@@ -743,11 +749,12 @@ function commitEnvironmentEntries(id: string) {
         });
     }
     const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
+    if (environmentError.value?.instanceId === id) {
+        environmentError.value = null;
+    }
     if (areEnvironmentListsEqual(acknowledged, nextEnvironment)) {
-        instanceError.value = '';
         return;
     }
-    instanceError.value = '';
     mutateStoredInstances(
         (latest) =>
             latest.map((item) =>
@@ -766,6 +773,13 @@ function commitEnvironmentEntries(id: string) {
     );
 }
 
+function discardEnvironmentDraft(id: string) {
+    environmentDrafts.value.delete(id);
+    if (environmentError.value?.instanceId === id) {
+        environmentError.value = null;
+    }
+}
+
 function removeEnvironmentEntry(id: string, uiId: string) {
     const draft = ensureEnvironmentDraft(id);
     const index = draft.findIndex((item) => item.uiId === uiId);
@@ -776,7 +790,7 @@ function removeEnvironmentEntry(id: string, uiId: string) {
     if (removed?.isNew && !removed.name.trim()) {
         const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
         if (draft.length === acknowledged.length && draft.every((entry, idx) => entry.uiId === acknowledged[idx]?.uiId)) {
-            environmentDrafts.value.delete(id);
+            discardEnvironmentDraft(id);
         }
         return;
     }
@@ -805,7 +819,7 @@ function executeConfirmedAction() {
         (latest) => latest.filter((item) => item.id !== pending.instanceId),
         pending.kind === 'reset' ? pending.instanceId : undefined,
         () => {
-            environmentDrafts.value.delete(pending.instanceId);
+            discardEnvironmentDraft(pending.instanceId);
         },
     );
 }

@@ -34,3 +34,12 @@
     line-height: var(--app-line-height-text);
     color: var(--ui-text-dimmed);
 }
+
+/* Select triggers in a panel share one width bounded by their field, so a
+   longer chosen label neither resizes the trigger nor misaligns the column. */
+.settings-select-trigger {
+    --app-settings-select-inline-size: 18rem;
+
+    inline-size: var(--app-settings-select-inline-size);
+    max-inline-size: 100%;
+}

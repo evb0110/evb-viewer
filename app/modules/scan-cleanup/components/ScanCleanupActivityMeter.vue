@@ -170,17 +170,24 @@ const STEP_ICONS: Record<TScanCleanupActivityStepState, string> = {
 
 const detailText = computed(() => t(`scanCleanup.activity.detail.${activity.detail}`));
 const countText = computed(() => (activity.count === null ? '' : formatScanCleanupActivityCount(activity.count, t)));
-const countWidestText = computed(() =>
-    activity.count === null || activity.count.total === undefined
-        ? countText.value
-        : formatScanCleanupActivityCount(
-              {
-                  completed: activity.count.total,
-                  total: activity.count.total,
-              },
-              t,
-          ),
-);
+// The count reserves the width of the most it can reach: its total, or for a
+// count without one, such as pages re-checked, the job's page bound.
+const countWidestText = computed(() => {
+    const count = activity.count;
+    if (count === null) {
+        return '';
+    }
+    if (count.total !== undefined) {
+        return formatScanCleanupActivityCount(
+            {
+                completed: count.total,
+                total: count.total,
+            },
+            t,
+        );
+    }
+    return count.bound === undefined ? countText.value : formatScanCleanupActivityCount({completed: count.bound}, t);
+});
 const fillWidth = computed(() => `${String(Math.round((activity.fraction ?? 0) * 1000) / 10)}%`);
 function elapsedSince(startedAtMs: number | undefined, endedAtMs?: number) {
     return startedAtMs === undefined ? '' : formatScanCleanupDuration((endedAtMs ?? now.value.getTime()) - startedAtMs);

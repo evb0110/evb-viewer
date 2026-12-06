@@ -80,6 +80,46 @@
                                 {{ detectionError }}
                             </span>
                         </AppTooltip>
+                        <!-- The window holds one cleanup. Another document's run is
+                             named with what the reader can do about it. -->
+                        <div
+                            v-else-if="otherDocumentRun"
+                            class="scan-cleanup-toolbar-other-run"
+                            role="status"
+                            data-other-document-run
+                        >
+                            <span class="scan-cleanup-toolbar-estimate">{{
+                                t('scanCleanup.otherDocumentRun.label', {document: otherDocumentRun.documentName})
+                            }}</span>
+                            <UButton
+                                v-if="otherDocumentRun.showable"
+                                type="button"
+                                color="primary"
+                                variant="link"
+                                size="xs"
+                                :label="t('scanCleanup.otherDocumentRun.show')"
+                                :aria-label="t('scanCleanup.otherDocumentRun.showLabel', {document: otherDocumentRun.documentName})"
+                                data-other-document-run-show
+                                @click="emit('show-other-document-run')"
+                            />
+                            <UButton
+                                type="button"
+                                color="neutral"
+                                variant="link"
+                                size="xs"
+                                :label="
+                                    otherDocumentRun.finishing
+                                        ? t('scanCleanup.finishing')
+                                        : otherDocumentRun.canceling
+                                          ? t('scanCleanup.canceling')
+                                          : t('common.cancel')
+                                "
+                                :aria-label="t('scanCleanup.otherDocumentRun.cancelLabel', {document: otherDocumentRun.documentName})"
+                                :disabled="!otherDocumentRun.cancelable || otherDocumentRun.canceling || otherDocumentRun.finishing"
+                                data-other-document-run-cancel
+                                @click="emit('cancel-other-document-run')"
+                            />
+                        </div>
                         <!-- A disabled button shows no tooltip, so the reason it is
                              disabled is said where the estimate would be. -->
                         <span
@@ -175,6 +215,14 @@
 import ScanCleanupActivityMeter from '@app/modules/scan-cleanup/components/ScanCleanupActivityMeter.vue';
 import type {IScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import type {IScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+
+interface IScanCleanupOtherDocumentRun {
+    cancelable: boolean;
+    canceling: boolean;
+    documentName: string;
+    finishing: boolean;
+    showable: boolean;
+}
 import {
     SCAN_CLEANUP_TOOLBAR_CANCEL_DETECTION_CLASS,
     SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_CLASS,
@@ -191,6 +239,7 @@ const {
     finishing = false,
     isDetecting,
     isRunning,
+    otherDocumentRun = null,
     outputEstimate,
     runError = '',
     runLabel,
@@ -206,6 +255,8 @@ const {
     finishing?: boolean;
     isDetecting: boolean;
     isRunning: boolean;
+    /** Another document's run, which holds the window's one cleanup. */
+    otherDocumentRun?: IScanCleanupOtherDocumentRun | null;
     outputEstimate: string;
     runError?: string;
     runLabel: string;
@@ -214,9 +265,11 @@ const {
 const emit = defineEmits<{
     cancel: [];
     'cancel-detection': [];
+    'cancel-other-document-run': [];
     'dismiss-run-error': [];
     done: [];
     run: [];
+    'show-other-document-run': [];
 }>();
 const {t} = useTypedI18n();
 // A failed run stays readable until dismissed, even while analysis restarts.
@@ -348,9 +401,14 @@ const detectionCancelLabel = computed(() =>
         gap: var(--app-space-sm);
     }
 
-    .scan-cleanup-toolbar-title,
-    .scan-cleanup-toolbar-trailing-slot:empty {
+    .scan-cleanup-toolbar-title {
         display: none;
+    }
+
+    /* The detection Cancel keeps a compact slot of its own, so it never takes
+       its width from the meter when it appears. */
+    .scan-cleanup-toolbar-zone-center {
+        gap: var(--app-space-sm);
     }
 
     .scan-cleanup-toolbar-done :deep([data-slot='label']),
@@ -383,6 +441,18 @@ const detectionCancelLabel = computed(() =>
 }
 
 .scan-cleanup-toolbar-dismiss-error {
+    flex: none;
+}
+
+/* The document name yields; Show and Cancel keep their full labels. */
+.scan-cleanup-toolbar-other-run {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--app-space-sm);
+}
+
+.scan-cleanup-toolbar-other-run > :deep(button) {
     flex: none;
 }
 </style>

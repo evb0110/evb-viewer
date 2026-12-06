@@ -30,7 +30,9 @@
         <AssistantMarkdown
             v-else
             :text="item.text"
-            @copy="(id, text) => emit('copy', `${item.id}:${id}`, text)"
+            :copy-scope="item.id"
+            :copied-id="copiedId"
+            @copy="(id, text) => emit('copy', id, text)"
         />
         <div class="message-meta">
             <span v-if="item.status === 'interrupted'">{{ t('assistant.interrupted') }}</span>
@@ -57,6 +59,7 @@ defineProps<{
     item: IAssistantItem;
     copyIcon: string;
     copyLabel: string;
+    copiedId: string | null;
 }>();
 const emit = defineEmits<{
     copy: [id: string, text: string];

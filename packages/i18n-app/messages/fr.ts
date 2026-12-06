@@ -444,6 +444,13 @@ export default {
             unavailable: 'Le nettoyage des scans n’est pas disponible sur ce système.',
             otherDocumentRunning: 'Un autre document est en cours de nettoyage. Lancez celui-ci une fois terminé.',
         },
+        otherDocumentRun: {
+            label: 'En cours dans {document}',
+            unnamed: 'un autre document',
+            show: 'Afficher',
+            showLabel: 'Afficher le nettoyage de {document}',
+            cancelLabel: 'Annuler le nettoyage de {document}',
+        },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",

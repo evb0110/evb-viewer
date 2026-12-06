@@ -25,11 +25,11 @@ const DEFAULT_PAGE_METRICS: IDocumentPageMetrics = {
 };
 
 export const useScanCleanupViewportFrame = (options: IUseScanCleanupViewportFrameOptions) => {
-    const initialSource = options.source?.() ?? null;
     const sourceMetrics = shallowRef<IDocumentPageMetrics>(DEFAULT_PAGE_METRICS);
-    const sourceMetricsReady = ref(initialSource === null);
     // Paper geometry follows the result, or before one the source page's
-    // metrics. A drag keeps the frame it started with until it ends.
+    // metrics. Until a page's metrics arrive the last silhouette stands, the
+    // default paper on a cold open, so the skeleton never blinks out. A drag
+    // keeps the frame it started with until it ends.
     const frame = computed<{
         outputs: Partial<
             Record<
@@ -70,10 +70,8 @@ export const useScanCleanupViewportFrame = (options: IUseScanCleanupViewportFram
         async ([source, pageNumber], _previous, onCleanup) => {
             if (!source) {
                 sourceMetrics.value = DEFAULT_PAGE_METRICS;
-                sourceMetricsReady.value = true;
                 return;
             }
-            sourceMetricsReady.value = false;
             const controller = new AbortController();
             onCleanup(() => controller.abort());
             try {
@@ -82,13 +80,10 @@ export const useScanCleanupViewportFrame = (options: IUseScanCleanupViewportFram
                     return;
                 }
                 sourceMetrics.value = metrics;
-                sourceMetricsReady.value = true;
             } catch (error) {
                 if (!isAbortError(error)) {
+                    // A failed measurement still has a safe fallback frame.
                     sourceMetrics.value = DEFAULT_PAGE_METRICS;
-                    // A failed measurement still has a safe fallback frame. Mark
-                    // it ready so the viewport does not remain hidden forever.
-                    sourceMetricsReady.value = true;
                 }
             }
         },
@@ -103,6 +98,5 @@ export const useScanCleanupViewportFrame = (options: IUseScanCleanupViewportFram
         frame,
         placeholderHalves,
         sourceMetrics,
-        sourceMetricsReady,
     };
 };

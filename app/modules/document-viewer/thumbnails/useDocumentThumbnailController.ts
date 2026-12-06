@@ -840,10 +840,62 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         {flush: 'post'},
     );
 
+    /**
+     * Another projection of the same document, such as a filtered list, shows
+     * the same pages at other rows. Each page keeps its pixels at its new row,
+     * and the rail keeps the page it was anchored on when that page is still
+     * listed.
+     */
+    async function rebindProjection(source: IDocumentPageSource, previous: IDocumentPageSource) {
+        const previousPageAt = previous.sourcePageAt;
+        const nextPageAt = source.sourcePageAt;
+        if (!previousPageAt || !nextPageAt) {
+            return;
+        }
+        const nextRowBySourcePage = new Map<number, number>();
+        for (let row = 1; row <= source.pageCount; row += 1) {
+            nextRowBySourcePage.set(nextPageAt(row), row);
+        }
+        const nextRow = (row: number) => nextRowBySourcePage.get(previousPageAt(row)) ?? null;
+        const pendingAnchor = resolvePendingScrollAnchor(options.scrollRoot.value);
+        if (pendingAnchor && !options.isResizing.value) {
+            lastKnownAnchor = pendingAnchor;
+        }
+        const anchorRow = lastKnownAnchor ? nextRow(lastKnownAnchor.page) : null;
+        const keptAnchor =
+            lastKnownAnchor && anchorRow !== null
+                ? {
+                      page: anchorRow,
+                      ratio: lastKnownAnchor.ratio,
+                  }
+                : null;
+        lastManualInteractionAtMs = 0;
+        scheduler.rebind(nextRow);
+        clearRenderFailures();
+        lastKnownAnchor = null;
+        layout.reset({
+            itemChromeHeight: itemChromeHeight.value,
+            pageCount: source.pageCount,
+            renderWidth: cssWidth.value,
+        });
+        activeScrollSegmentIndex.value = layout.getScrollSegmentIndexForPage(keptAnchor?.page ?? options.currentPage.value);
+        lastObservedScrollTop = 0;
+        layoutRevision.value += 1;
+        await nextTick();
+        measureViewport();
+        await (keptAnchor ? place({anchor: keptAnchor}, 'thumbnail-source') : revealPage(options.currentPage.value, {force: true}));
+        readCurrentAnchor();
+        scheduleRefresh();
+    }
+
     watch(
         options.source,
         async (source, previous) => {
             measureSlotShape(source);
+            if (source?.sourcePageAt && previous?.sourcePageAt && source.documentRef === previous.documentRef) {
+                await rebindProjection(source, previous);
+                return;
+            }
             // With page revisions, a reloaded source of the same document keeps
             // the rows and their thumbnails; pages re-render as keys change.
             if (

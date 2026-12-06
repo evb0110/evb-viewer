@@ -348,6 +348,11 @@ describe('provider instance settings', () => {
         await settle();
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('assistant.invalidEnvironmentName');
         expect(api.saveAssistantInstances).not.toHaveBeenCalled();
+        // The message sits in the Environment row's reserved line, not above the provider split.
+        const environmentError = host.querySelector('[data-provider-instance="codex"] .environment-error');
+        expect(environmentError?.textContent).toContain('assistant.invalidEnvironmentName');
+        expect(environmentError?.nextElementSibling?.classList.contains('environment-list')).toBe(true);
+        expect(host.querySelector('.instance-error')).toBeNull();
 
         // Editing Display name saves acknowledged API_KEY without stripping it or saving INVALID-NAME.
         const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.displayName"]')!;
@@ -370,6 +375,11 @@ describe('provider instance settings', () => {
         await settle();
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('assistant.duplicateEnvironmentName');
         expect(api.saveAssistantInstances).toHaveBeenCalledTimes(1);
+
+        // Another provider does not show this provider's message, and its line stays reserved.
+        click(host, 'assistant.selectProvider{"name":"Claude"}');
+        await settle();
+        expect(host.querySelector('[data-provider-instance="claude"] .environment-error')?.textContent).toBe('');
     });
 
     it('supports marking launch args sensitive and radio keyboard navigation in Add provider modal', async () => {

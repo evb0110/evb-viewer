@@ -5,11 +5,30 @@
         :aria-label="t('scanCleanup.zones.controlsLabel')"
     >
         <ScanCleanupSegmented
+            class="zone-editor-kind"
             :model-value="zoneKind"
             :items="kindItems"
             :group-label="t('scanCleanup.zones.kindLabel')"
             @update:model-value="emit('update:zoneKind', $event as TScanCleanupZoneKind)"
         />
+        <!-- The Processing pass keeps its slot while no picture zone is
+             selected, so pressing an unselected zone to drag it never mounts a
+             control, rewraps this bar and moves the preview under the pointer. -->
+        <div
+            class="zone-editor-layer"
+            :class="{'is-reserved': selectedLayer === null}"
+            :aria-hidden="selectedLayer === null ? 'true' : undefined"
+            :inert="selectedLayer === null"
+            data-testid="scan-cleanup-zone-layer-slot"
+        >
+            <USelect
+                size="sm"
+                :model-value="selectedLayer ?? 'painter2'"
+                :items="layerItems"
+                :aria-label="t('scanCleanup.zones.advanced.layerLabel')"
+                @update:model-value="updateLayer"
+            />
+        </div>
         <p
             v-if="outputMode !== undefined && outputMode !== 'mixed'"
             class="zone-editor-message"
@@ -30,15 +49,6 @@
         >
             {{ t('scanCleanup.zones.emptyHint') }}
         </p>
-        <USelect
-            v-if="selectedLayer !== null"
-            class="zone-editor-layer"
-            size="sm"
-            :model-value="selectedLayer"
-            :items="layerItems"
-            :aria-label="t('scanCleanup.zones.advanced.layerLabel')"
-            @update:model-value="updateLayer"
-        />
     </div>
 </template>
 
@@ -78,28 +88,35 @@ const layerItems = computed(() =>
 );
 
 function updateLayer(value: string | number) {
-    if (value === 'eraser1' || value === 'painter2' || value === 'eraser3') {
+    if (selectedLayer !== null && (value === 'eraser1' || value === 'painter2' || value === 'eraser3')) {
         emit('update:selectedLayer', value);
     }
 }
 </script>
 
 <style scoped>
+/* Fixed grid slots: the bar's height never depends on whether a picture zone
+   is selected. */
 .zone-editor-controls {
-    display: flex;
+    display: grid;
     flex: none;
-    flex-wrap: wrap;
+    grid-template-areas: 'kind message layer';
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--app-space-sm) var(--app-space-7xl);
     border-block-end: var(--app-hairline-height) solid var(--ui-border);
     padding: var(--app-space-sm) var(--app-space-12xl);
 }
 
+.zone-editor-kind {
+    grid-area: kind;
+}
+
 .zone-editor-message {
     display: flex;
     min-width: 0;
-    flex: 1 1 16rem;
     flex-wrap: wrap;
+    grid-area: message;
     align-items: center;
     gap: var(--app-space-sm);
     margin: 0;
@@ -108,6 +125,22 @@ function updateLayer(value: string | number) {
 }
 
 .zone-editor-layer {
+    min-width: 0;
     max-width: 100%;
+    grid-area: layer;
+    justify-self: end;
+}
+
+.zone-editor-layer.is-reserved {
+    visibility: hidden;
+}
+
+@container (width <= 34rem) {
+    .zone-editor-controls {
+        grid-template-areas:
+            'kind layer'
+            'message message';
+        grid-template-columns: auto minmax(0, 1fr);
+    }
 }
 </style>

@@ -31,6 +31,7 @@ import {useFailureToast, isFailurePresentation} from '@app/composables/useFailur
 import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
+import {SNIP_BADGE_EDGE_MARGIN_PX} from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
 
 type TSnipState = 'idle' | 'selecting' | 'preparing' | 'confirming' | 'permission' | 'capturing' | 'copying' | 'success';
 interface IUsePdfRegionSnipOptions {
@@ -247,7 +248,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
     function setSuccessVisuals(outputRect: IClientRect, overlayRect: IOverlayRect) {
         const localRect = toLocalRect(outputRect, overlayRect);
         const badgeHeight = 28;
-        const margin = 8;
+        const margin = SNIP_BADGE_EDGE_MARGIN_PX;
 
         flashRect.value = localRect;
         badgePosition.value = {

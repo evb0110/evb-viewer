@@ -3,9 +3,9 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, nextTick, defineComponent, h} from 'vue';
+import {createApp, nextTick, defineComponent, h, reactive} from 'vue';
 import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IAnnotationPropertyUpdate, TAnnotationTool} from '@app/types/annotations';
+import type {IAnnotationPropertyUpdate, IAnnotationSettings, TAnnotationTool} from '@app/types/annotations';
 import {
     asAnnotationId,
     type AnnotationEntity,
@@ -14,6 +14,7 @@ import {
     type IPlacedImageEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
+import {ANNOTATION_COLOR_SWATCHES} from '@app/constants/pdfColors';
 import PdfAnnotationStyleEditor from '@app/modules/pdf-viewer/components/PdfAnnotationStyleEditor.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
@@ -68,9 +69,15 @@ interface IMountEditorOptions {
     tool?: TAnnotationTool;
     selectedAnnotations?: readonly AnnotationEntity[];
     canRotate?: (delta: -90 | 90) => boolean;
+    settings?: IAnnotationSettings;
 }
 
-function mountEditor({tool = 'text', selectedAnnotations = [], canRotate = () => true}: IMountEditorOptions = {}) {
+function mountEditor({
+    tool = 'text',
+    selectedAnnotations = [],
+    canRotate = () => true,
+    settings = {...DEFAULT_ANNOTATION_SETTINGS},
+}: IMountEditorOptions = {}) {
     const host = document.createElement('div');
     document.body.append(host);
     const updates: Array<{
@@ -82,7 +89,7 @@ function mountEditor({tool = 'text', selectedAnnotations = [], canRotate = () =>
         defineComponent({
             setup: () => () =>
                 h(PdfAnnotationStyleEditor, {
-                    settings: {...DEFAULT_ANNOTATION_SETTINGS},
+                    settings,
                     selectedAnnotations,
                     canRotate,
                     tool,
@@ -255,6 +262,57 @@ describe('PdfAnnotationStyleEditor', () => {
         });
         changeNumber(host, 'annotations.stroke', '');
         expect(propertyUpdates).toEqual([]);
+    });
+
+    describe('color swatch grid', () => {
+        function readSwatchCells(host: HTMLElement) {
+            return [...host.querySelectorAll('.swatch-row > *')].map((cell) => {
+                const swatch = cell.matches('button') ? cell : cell.querySelector('button');
+                return swatch?.getAttribute('aria-label') ?? (cell.matches('[data-swatch-custom-slot]') ? 'reserved' : '?');
+            });
+        }
+
+        // Underline's default color is not a preset. The custom swatch used to be
+        // prepended, so picking a preset removed it and moved every swatch 28 px.
+        it('keeps every preset in its cell when a preset replaces a custom color', async () => {
+            const settings = reactive<IAnnotationSettings>({
+                ...DEFAULT_ANNOTATION_SETTINGS,
+                underlineColor: '#2563eb',
+            });
+            const {host, updates} = mountEditor({
+                tool: 'underline',
+                settings,
+            });
+            const before = readSwatchCells(host);
+            expect(before).toEqual([...ANNOTATION_COLOR_SWATCHES, '#2563eb']);
+            expect(host.querySelector('[data-swatch-custom]')?.getAttribute('aria-pressed')).toBe('true');
+
+            host.querySelector<HTMLButtonElement>('button[aria-label="#22c55e"]')?.click();
+            expect(updates).toEqual([
+                {
+                    key: 'underlineColor',
+                    value: '#22c55e',
+                },
+            ]);
+            settings.underlineColor = '#22c55e';
+            await nextTick();
+
+            expect(readSwatchCells(host)).toEqual([...ANNOTATION_COLOR_SWATCHES, 'reserved']);
+            expect(host.querySelector('button[aria-label="#22c55e"]')?.getAttribute('aria-pressed')).toBe('true');
+        });
+
+        it("puts a selected annotation's custom color in the trailing cell", () => {
+            const {host} = mountEditor({
+                tool: 'select',
+                selectedAnnotations: [
+                    {
+                        ...selectedText,
+                        color: '#2563EB',
+                    },
+                ],
+            });
+            expect(readSwatchCells(host)).toEqual([...ANNOTATION_COLOR_SWATCHES, '#2563EB']);
+        });
     });
 
     it('edits note defaults through noteColor without emitting a selected property change', () => {

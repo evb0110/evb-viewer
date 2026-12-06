@@ -38,6 +38,7 @@
                         v-if="row.kind === 'work'"
                         :data-row-id="row.id"
                         :items="row.items"
+                        :copied-id="copiedId"
                         @copy="(id, text) => emit('copy', id, text)"
                     />
                     <div
@@ -85,6 +86,7 @@
                         :item="row.item"
                         :copy-icon="copyIcon(row.id)"
                         :copy-label="copyLabel(row.id)"
+                        :copied-id="copiedId"
                         @copy="(id, text) => emit('copy', id, text)"
                         @preview="(images, id) => emit('preview', images, id)"
                     />
@@ -121,7 +123,7 @@ import type {TAssistantComposerImage} from '@app/modules/agent-panel/utils/assis
 import AssistantMessage from '@app/modules/agent-panel/components/AssistantMessage.vue';
 import AssistantWorkGroup from '@app/modules/agent-panel/components/AssistantWorkGroup.vue';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
-const {sessionKey, items, turn, running, hasDocument, documentName, copyIcon, copyLabel} = defineProps<{
+const {sessionKey, items, turn, running, hasDocument, documentName, copyIcon, copyLabel, copiedId} = defineProps<{
     sessionKey: string | null;
     items: IAssistantItem[];
     turn: IAssistantTurn | null;
@@ -130,6 +132,7 @@ const {sessionKey, items, turn, running, hasDocument, documentName, copyIcon, co
     documentName?: string | null | undefined;
     copyIcon: (id: string) => string;
     copyLabel: (id: string) => string;
+    copiedId: string | null;
 }>();
 const emit = defineEmits<{
     copy: [id: string, text: string];
@@ -241,10 +244,17 @@ function scrollToEnd() {
         lastScrollTop = viewport.value.scrollTop;
     }
 }
+// Opening or closing a disclosure keeps it under the pointer: following pauses until the
+// next frame's layout, then releases only if the view has actually moved off the end.
+let disclosurePending = false;
 function handleDisclosure(event: MouseEvent) {
-    if (event.target instanceof Element && event.target.closest('summary')) {
-        follow.value = 'released';
+    if (follow.value !== 'following' || !(event.target instanceof Element) || !event.target.closest('summary')) {
+        return;
     }
+    disclosurePending = true;
+    requestAnimationFrame(() => {
+        void layout();
+    });
 }
 function measureAnchorSpace() {
     const element = viewport.value;
@@ -271,6 +281,15 @@ async function layout() {
     if (anchorSpace.value !== nextAnchorSpace) {
         anchorSpace.value = nextAnchorSpace;
         await nextTick();
+    }
+    const element = viewport.value;
+    if (disclosurePending && element) {
+        disclosurePending = false;
+        if (element.scrollHeight - element.clientHeight - element.scrollTop > 1) {
+            follow.value = 'released';
+            lastScrollTop = element.scrollTop;
+            return;
+        }
     }
     if (follow.value === 'following') {
         scrollToEnd();

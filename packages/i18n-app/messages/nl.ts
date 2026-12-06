@@ -448,6 +448,13 @@ export default {
             unavailable: 'Scanopschoning is niet beschikbaar op dit systeem.',
             otherDocumentRunning: 'Er wordt een ander document opgeschoond. Start dit document wanneer dat klaar is.',
         },
+        otherDocumentRun: {
+            label: 'Bezig in {document}',
+            unnamed: 'een ander document',
+            show: 'Weergeven',
+            showLabel: 'Opschoning van {document} weergeven',
+            cancelLabel: 'Opschoning van {document} annuleren',
+        },
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: "Geselecteerde pagina's opgeschoond",
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',

@@ -16,7 +16,9 @@
                 class="scan-cleanup-setting-label-mixed"
                 >{{ t('scanCleanup.settings.mixed') }}</span
             >
-            <slot />
+            <!-- Reset keeps its slot while there is nothing to reset, and the
+                 slotted control (Link) stays last, so an override appearing
+                 never moves the control the pointer is on. -->
             <AppTooltip
                 v-if="overridden"
                 :text="t('scanCleanup.settings.resetToDocument')"
@@ -34,12 +36,20 @@
                     @click="emit('reset')"
                 />
             </AppTooltip>
+            <span
+                v-else-if="control"
+                class="scan-cleanup-setting-label-reset-slot"
+                aria-hidden="true"
+                data-reset-slot
+            />
+            <slot />
         </span>
     </div>
 </template>
 
 <script setup lang="ts">
 defineProps<{
+    /** Names a control that can carry a page override, and so has a Reset slot. */
     control?: string;
     label: string;
     mixed?: boolean;
@@ -50,8 +60,8 @@ const {t} = useTypedI18n();
 </script>
 
 <style scoped>
-/* A field's name on the left, its affordances (mixed, link, reset) on the
-   right; the row keeps the height of those buttons whether or not they show. */
+/* A field's name on the left, its affordances (mixed, reset, link) on the
+   right; the row keeps the size of those buttons whether or not they show. */
 .scan-cleanup-setting-label {
     display: flex;
     min-width: 0;
@@ -74,6 +84,13 @@ const {t} = useTypedI18n();
 }
 
 .scan-cleanup-setting-label-affordances {
+    flex: none;
+}
+
+/* An empty Reset slot is the size of the xs square button it stands for. */
+.scan-cleanup-setting-label-reset-slot {
+    width: var(--app-control-height-xs);
+    height: var(--app-control-height-xs);
     flex: none;
 }
 

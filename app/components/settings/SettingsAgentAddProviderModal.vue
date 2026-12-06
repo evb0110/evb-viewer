@@ -2,6 +2,7 @@
     <UModal
         :open="open"
         :title="t('assistant.addProvider')"
+        :ui="addProviderModalUi"
         @update:open="emit('update:open', $event)"
     >
         <template #description>
@@ -57,9 +58,10 @@
                         </div>
                     </UFormField>
 
+                    <!-- The error line is always laid out, so showing or clearing it never moves the form. -->
                     <UFormField
                         :label="t('assistant.instanceId')"
-                        :error="showIdError ? idError : false"
+                        :error="showIdError ? idError : ''"
                     >
                         <UInput
                             :model-value="effectiveId"
@@ -68,6 +70,9 @@
                             class="w-full font-mono"
                             @update:model-value="customIdOverride = String($event)"
                         />
+                        <template #error="{error}">
+                            <span class="add-provider-error-slot">{{ error }}</span>
+                        </template>
                     </UFormField>
                 </div>
 
@@ -178,6 +183,10 @@ const emit = defineEmits<{
 }>();
 
 const {t} = useTypedI18n();
+
+// A fixed shell height capped by the window: switching drivers or showing the
+// Instance ID error scrolls inside the body instead of resizing the centred modal.
+const addProviderModalUi = {content: 'add-provider-modal-content'};
 
 const driverOptions = [
     {value: 'codex' as const, label: ASSISTANT_DRIVER_LABELS.codex},
@@ -336,6 +345,13 @@ function submit() {
 </script>
 
 <style scoped>
+:global(.add-provider-modal-content) {
+    /* Tall enough for the Codex form; the modal caps it to the window and scrolls the body. */
+    --app-assistant-add-provider-dialog-height: 54rem;
+
+    height: var(--app-assistant-add-provider-dialog-height);
+}
+
 .launch-args-row {
     display: flex;
     align-items: center;
@@ -386,6 +402,11 @@ function submit() {
 
 .driver-option-icon {
     font-size: var(--app-text-size-title-md);
+}
+
+.add-provider-error-slot {
+    display: block;
+    min-block-size: 1lh;
 }
 
 .display-name-row {

@@ -345,6 +345,41 @@ export function createDocumentThumbnailScheduler(options: IDocumentThumbnailSche
         }
     }
 
+    /**
+     * Moves committed pixels to the rows that now show their pages, and
+     * releases the ones whose page left. Work in flight was asked for by the
+     * old rows, so it stops; the next reconcile asks again for the new ones.
+     */
+    function rebind(nextPageNumber: (pageNumber: number) => number | null) {
+        desired.clear();
+        queued.clear();
+        active.forEach((entry) => entry.controller.abort());
+        const kept: Array<[ICommittedEntry, number]> = [];
+        for (const [pageNumber, entry] of [...committed]) {
+            const next = nextPageNumber(pageNumber);
+            if (next === null) {
+                releaseCommitted(pageNumber, entry);
+                continue;
+            }
+            committed.delete(pageNumber);
+            options.onStateChange(pageNumber, null);
+            kept.push([entry, next]);
+        }
+        for (const [entry, pageNumber] of kept) {
+            entry.pageNumber = pageNumber;
+            committed.set(pageNumber, entry);
+            options.onStateChange(pageNumber, {
+                pageNumber,
+                widthPx: entry.widthPx,
+                heightPx: entry.heightPx,
+                requestWidthPx: entry.requestWidthPx,
+                revision: entry.revision,
+                surface: entry.surface,
+            });
+        }
+        notifyIdle();
+    }
+
     function reset() {
         desired.clear();
         queued.clear();
@@ -371,6 +406,7 @@ export function createDocumentThumbnailScheduler(options: IDocumentThumbnailSche
             committedPages: [...committed.keys()],
             queuedPages: [...queued.keys()],
         }),
+        rebind,
         reconcile,
         releasePages,
         reset,

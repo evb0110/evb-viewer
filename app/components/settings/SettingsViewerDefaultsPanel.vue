@@ -7,6 +7,7 @@
             :ui="settingsFormFieldUi"
         >
             <USelectMenu
+                class="settings-select-trigger"
                 :model-value="settings.defaultZoomPreset"
                 :items="zoomPresetItems"
                 value-key="value"
@@ -20,6 +21,7 @@
             :ui="settingsFormFieldUi"
         >
             <USelectMenu
+                class="settings-select-trigger"
                 :model-value="settings.defaultViewMode"
                 :items="viewModeItems"
                 value-key="value"
@@ -33,6 +35,7 @@
             :ui="settingsFormFieldUi"
         >
             <USelectMenu
+                class="settings-select-trigger"
                 :model-value="settings.defaultContinuousScroll"
                 :items="scrollModeItems"
                 value-key="value"
@@ -79,6 +82,7 @@
             :ui="settingsFormFieldUi"
         >
             <USelectMenu
+                class="settings-select-trigger"
                 :model-value="settings.tabMemoryPolicy"
                 :items="tabMemoryPolicyItems"
                 value-key="value"

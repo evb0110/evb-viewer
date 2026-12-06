@@ -1,8 +1,5 @@
 <template>
-    <div
-        class="notes-list-section flex flex-col gap-2"
-        :style="{'--annotation-card-height': `${rowMetrics.rowHeightPx}px`}"
-    >
+    <div class="notes-list-section flex flex-col gap-2">
         <div class="notes-list-header">
             <span class="notes-list-title">{{ t('annotations.annotations') }}</span>
             <span class="notes-count">({{ filteredComments.length }})</span>
@@ -266,7 +263,7 @@
 <script setup lang="ts">
 import {isFiniteNumber} from '@contracts/runtimeGuards';
 import {clamp} from 'es-toolkit/math';
-import {useVirtualList} from '@vueuse/core';
+import {useResizeObserver, useVirtualList} from '@vueuse/core';
 import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
@@ -356,10 +353,47 @@ function replyDisplayText(reply: NonNullable<IAnnotationCommentSummary['replies'
     const status = replyStatusLabels.value[`${reply.stateModel ?? ''}:${reply.state ?? ''}`] ?? reply.state;
     return [status, reply.contents].filter(Boolean).join('\n');
 }
+function replyAuthorLabel(reply: NonNullable<IAnnotationCommentSummary['replies']>[number]) {
+    return reply.author?.trim() || t('annotations.unknownAuthor');
+}
+
+// Reply cards wrap by the list's width, the UI scale and their text, so a
+// measured card height is valid only for the layout it was measured in. The
+// key names that layout; a row whose key changed falls back to the estimate
+// until it is measured again.
+const listContentWidthPx = ref(0);
+const replyLayoutKeys = computed(() => {
+    const keys = new Map<string, string>();
+    for (const comment of comments) {
+        if (comment.replies?.length) {
+            keys.set(
+                annotationIdForSummary(comment),
+                JSON.stringify([
+                    listContentWidthPx.value,
+                    rootFontSizePx.value,
+                    comment.replies.map((reply) => [replyAuthorLabel(reply), replyDisplayText(reply)]),
+                ]),
+            );
+        }
+    }
+    return keys;
+});
+const measuredReplyRows = shallowReactive(new Map<string, {layoutKey: string; heightPx: number}>());
+
+function measuredRowHeightPx(comment: IAnnotationCommentSummary) {
+    if (!comment.replies?.length) {
+        return null;
+    }
+    const id = annotationIdForSummary(comment);
+    const measured = measuredReplyRows.get(id);
+    return measured && measured.layoutKey === replyLayoutKeys.value.get(id) ? measured.heightPx : null;
+}
+
 function rowMetricsFor(comment: IAnnotationCommentSummary) {
     return resolveAnnotationCommentRowMetrics(
         rootFontSizePx.value,
         (comment.replies ?? []).map((reply) => ({contents: replyDisplayText(reply)})),
+        measuredRowHeightPx(comment),
     );
 }
 function noteItemStyle(comment: IAnnotationCommentSummary) {
@@ -418,7 +452,7 @@ const mountedCommentRows = computed(() =>
             timeLabel: commentTimeLabel(comment),
             replies: (comment.replies ?? []).map((reply, replyIndex) => ({
                 key: `${comment.stableKey}-reply-${replyIndex}`,
-                author: reply.author?.trim() || t('annotations.unknownAuthor'),
+                author: replyAuthorLabel(reply),
                 parts: highlightTextParts(replyDisplayText(reply)),
             })),
         };
@@ -447,6 +481,69 @@ watch(
     },
     {flush: 'post'},
 );
+
+function readPx(value: string) {
+    return Number.parseFloat(value) || 0;
+}
+
+/**
+ * Reads how tall each rendered row with replies has to be. The reply block
+ * keeps its natural height inside the clipped row, so its bottom edge plus the
+ * row's bottom padding and border is the height the row needs, whatever height
+ * the row is drawn at now.
+ */
+function measureReplyRows() {
+    const container = commentsContainerProps.ref.value;
+    if (!container) {
+        return;
+    }
+    const layoutKeys = replyLayoutKeys.value;
+    for (const id of measuredReplyRows.keys()) {
+        if (!layoutKeys.has(id)) {
+            measuredReplyRows.delete(id);
+        }
+    }
+    for (const row of container.querySelectorAll<HTMLElement>('.note-item[data-annotation-id]')) {
+        const id = row.dataset.annotationId ?? '';
+        const layoutKey = layoutKeys.get(id);
+        const replies = row.querySelector<HTMLElement>('.note-item-replies');
+        if (!layoutKey || !replies) {
+            continue;
+        }
+        const rowRect = row.getBoundingClientRect();
+        if (rowRect.width <= 0 || rowRect.height <= 0) {
+            continue;
+        }
+        const style = getComputedStyle(row);
+        const heightPx = Math.ceil(
+            replies.getBoundingClientRect().bottom - rowRect.top + readPx(style.paddingBottom) + readPx(style.borderBottomWidth),
+        );
+        const previous = measuredReplyRows.get(id);
+        if (heightPx > 0 && (previous?.layoutKey !== layoutKey || previous.heightPx !== heightPx)) {
+            measuredReplyRows.set(id, {
+                layoutKey,
+                heightPx,
+            });
+        }
+    }
+}
+
+useResizeObserver(commentsContainerProps.ref, () => {
+    listContentWidthPx.value = commentsContainerProps.ref.value?.clientWidth ?? 0;
+});
+// A render can change a reply card's text or mount new rows; a width change
+// rewraps the rows already mounted without rendering them again.
+watch([mountedCommentRows, listContentWidthPx], measureReplyRows, {flush: 'post'});
+
+// A new query is a new list. The old offset would open it partway down and
+// hide its first matches.
+watch(normalizedQuery, () => {
+    const container = commentsContainerProps.ref.value;
+    if (container) {
+        container.scrollTop = 0;
+    }
+    commentsContainerProps.onScroll();
+});
 
 const showLoadingState = computed(() => status === 'loading' && filteredComments.value.length === 0);
 const showEmptyState = computed(() => status === 'ready' && filteredComments.value.length === 0);
@@ -703,8 +800,16 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 
 .notes-list {
+    /* The comment list's floor once the inspector is at its own: a partial
+       card that still scrolls. */
+    --app-annotation-list-min-height: 2.5rem;
+
     flex: 1 1 0;
-    min-height: var(--annotation-card-height);
+
+    /* The panel sizes the list to a whole card while it can. In a short pane
+       it may show part of one, and still scrolls, rather than squeeze the
+       properties inspector out. */
+    min-height: var(--app-annotation-list-min-height);
     overflow: auto;
     gap: var(--app-sidebar-row-gap);
     padding-inline: var(--app-space-sm);
@@ -955,6 +1060,9 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 
 .note-item-replies {
+    /* Keeps its natural height inside the clipped row: that height is what the
+       row measures to size itself. */
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
     gap: var(--app-space-2xs);

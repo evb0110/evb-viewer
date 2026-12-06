@@ -69,6 +69,7 @@
             :document-name="activeDocumentName"
             :copy-icon="copyMessageIcon"
             :copy-label="copyMessageTooltip"
+            :copied-id="copiedMessageId"
             @copy="handleCopyMessageText"
             @preview="expandImage"
             @retry="retry"
@@ -188,7 +189,8 @@ const {
     navigateExpandedImage,
     removeComposerImage,
 } = useAgentAssistantPanelController(props);
-const {panelRef, copyMessageIcon, copyMessageTooltip, handleCopyMessageText, handleAssistantCopyShortcut} = useAssistantPanelClipboard({t});
+const {panelRef, copiedMessageId, copyMessageIcon, copyMessageTooltip, handleCopyMessageText, handleAssistantCopyShortcut} =
+    useAssistantPanelClipboard({t});
 // Presets render once, as icon chips, in the empty state and above the composer alike.
 const [DefinePresets, ReusePresets] = createReusableTemplate();
 const composer = ref<{openPicker: () => void} | null>(null);
@@ -270,8 +272,11 @@ const panelStyle = computed(() => ({
     max-width: var(--app-assistant-image-preview-max-width);
 }
 
+/* A portrait image narrower than its caption sits centred above it. */
 .assistant-image-overlay img {
+    display: block;
     max-width: 100%;
+    margin-inline: auto;
     max-height: var(--app-assistant-image-preview-image-max-height);
     object-fit: contain;
 }

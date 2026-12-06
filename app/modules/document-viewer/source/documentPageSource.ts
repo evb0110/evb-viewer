@@ -74,6 +74,12 @@ export interface IDocumentPageSource {
     readonly outlineProvider?: IDocumentOutlineProvider | undefined;
     readonly thumbnailProvider?: IDocumentThumbnailProvider | undefined;
     readonly rasterProvider?: IDocumentRasterProvider | undefined;
+    /**
+     * Set by a projection that lists another source's pages in its own order:
+     * the page of that source a position shows. A view keeps a page's pixels
+     * across projections of one document by this identity.
+     */
+    readonly sourcePageAt?: ((position: number) => number) | undefined;
     getPageMetrics(pageNumber: number, signal?: AbortSignal): Promise<IDocumentPageMetrics>;
     renderPage(request: IDocumentPageRenderRequest): Promise<IDocumentRenderLease>;
     dispose(): void;
