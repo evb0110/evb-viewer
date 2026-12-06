@@ -28,25 +28,14 @@ import {
     prepareScanCleanupBatchPopplerPdf,
     renderScanCleanupPageWithPoppler,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {toCropBoxPageSize, type IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
+import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {resolveScanCleanupAnalysisDpi} from '@evb/scan-cleanup/core/detection';
 import {resolveScanCleanupRasterRenderLimits} from '@evb/scan-cleanup/core/rasterValidation';
 import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
 import {SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import {
-    buildScanCleanupPageOpsInstructions,
-    isScanCleanupCliFallbackSentinel,
-    toLegacyScanCleanupPageOpsInstructions,
-} from '@evb/scan-cleanup/core/compactManifest';
+import {isScanCleanupCliFallbackSentinel, toLegacyScanCleanupPageOpsInstructions} from '@evb/scan-cleanup/core/compactManifest';
 import {buildScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/buildManifest';
 import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
-import {
-    addScanCleanupDocumentCanvasPage,
-    createScanCleanupDocumentCanvasAccumulator,
-    resolveScanCleanupDocumentCanvasFromAccumulator,
-    resolveScanCleanupDroppedMatchWarningEventFromAccumulator,
-    SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI,
-} from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {createPagePlanResolver} from '@evb/scan-cleanup/core/createPagePlanResolver';
 import {collectSourceText, type IScanCleanupSourceTextSink} from '@evb/scan-cleanup/core/streamingSidecars';
 import type {TEmitScanCleanupProgress} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
@@ -58,6 +47,7 @@ import {
 } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import {
     buildScanCleanupConversionProvenanceStamp,
+    buildScanCleanupLosslessPageOpsInstructions,
     finalizeScanCleanupLosslessOutputs,
     reduceScanCleanupLosslessPage,
     type IScanCleanupAnalyzedLosslessPage,
@@ -67,19 +57,16 @@ import {
     assertScanCleanupCompactSourceBudget,
     resolveScanCleanupCompactSourceBudget,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {collectScanCleanupPageScopeBatch, iterateScanCleanupPageBatches} from '@evb/scan-cleanup/core/pageBatches';
-import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import {logRasterHandoff, mapScanCleanupRasterPages, resolveRasterHandoff} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import {mapScanCleanupPageScope, type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
+import {logRasterHandoff, resolveRasterHandoff} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
 
 /**
- * A streaming child may inherit the parent's document canvas. In that case the
- * child must not restart a full geometry-sidecar pass just to rediscover the
- * same rectangle. `documentCanvas: null` is an explicit decision to run without
- * matched-page normalization; omitting it keeps the direct-call behavior.
+ * The run's document canvas is planned once by the coordinator; `null` runs
+ * without matched-page normalization.
  */
 export interface IScanCleanupLosslessRunContext {
-    documentCanvas?: IScanCleanupDocumentCanvasPlan | null;
-    skipDocumentCanvasMeasurement?: boolean;
+    documentCanvas: IScanCleanupDocumentCanvasPlan | null;
     onRecoveryPending?: (recovery: Promise<boolean>) => void | Promise<void>;
     /**
      * Set when this run is one batch of a larger one. The batch may produce no
@@ -89,7 +76,7 @@ export interface IScanCleanupLosslessRunContext {
     streamingChildSourceText?: IScanCleanupSourceTextSink;
 }
 
-async function readLosslessPageSizeBatch(pageSizeStore: IPdfPageSizeStore, pageNumbers: readonly number[]) {
+async function readLosslessPageSizes(pageSizeStore: IPdfPageSizeStore, pageNumbers: readonly number[]) {
     if (pageNumbers.length === 0) {
         return [] as IPdfPageSize[];
     }
@@ -128,7 +115,7 @@ export async function runLosslessScanCleanup(
     log: TScanCleanupLog,
     policy: IScanCleanupRuntimePolicy,
     dependencies: IRunScanCleanupPipelineDependencies,
-    context: IScanCleanupLosslessRunContext = {},
+    context: IScanCleanupLosslessRunContext,
     initialSummary?: TScanCleanupSummary,
 ) {
     // The assembler crops in the source page's own user space, so a page that
@@ -175,34 +162,7 @@ export async function runLosslessScanCleanup(
             warn,
         );
     };
-    const canvasAccumulator = createScanCleanupDocumentCanvasAccumulator();
-    if (request.options.matchPageSize && context.documentCanvas === undefined && context.skipDocumentCanvasMeasurement !== true) {
-        await pageSizeStore.forEachChunk((chunk) => {
-            signal.throwIfAborted();
-            for (const page of chunk.pages) {
-                signal.throwIfAborted();
-                addScanCleanupDocumentCanvasPage(
-                    canvasAccumulator,
-                    toCropBoxPageSize(page),
-                    request.options,
-                    request.layoutByPage?.[String(page.pageNumber)],
-                    request.pagePlanEvidenceByPage?.[String(page.pageNumber)],
-                );
-            }
-        });
-    }
-    const documentCanvas =
-        context.documentCanvas === undefined
-            ? request.options.matchPageSize
-                ? resolveScanCleanupDocumentCanvasFromAccumulator(
-                      canvasAccumulator,
-                      SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI,
-                      request.options,
-                      true,
-                      policy.rasterMaxPixels,
-                  )
-                : null
-            : context.documentCanvas;
+    const {documentCanvas} = context;
     const analyzedPages: IScanCleanupAnalyzedLosslessPage[] = [];
     const pageMetadataBySource = new Map<number, INativeScanCleanupPageMetadataV3>();
     const nativeOptionsBySource = new Map<number, INativeScanCleanupOptionsV3>();
@@ -224,203 +184,200 @@ export async function runLosslessScanCleanup(
         log,
     });
     const executedScanCleanupModules: IScanCleanupExecutedEngineModule[] = [];
-    for (const batch of iterateScanCleanupPageBatches(pageNumbers.length)) {
+    // Callers hand one bounded batch at most: the coordinator's scheduler
+    // splits any larger run into child runs before it reaches this entry.
+    const runPageNumbers = mapScanCleanupPageScope(pageNumbers, (pageNumber) => pageNumber);
+    const runPageSizes = await readLosslessPageSizes(pageSizeStore, runPageNumbers);
+    const pageSizeByNumber = new Map(runPageSizes.map((page) => [page.pageNumber, page]));
+    const rasterByNumber = new Map(
+        await Promise.all(runPageNumbers.map(async (pageNumber) => [pageNumber, await dpiDetails.getPageRaster(pageNumber)] as const)),
+    );
+    for (const [pageNumber, raster] of rasterByNumber) {
+        dpiDetails.recordPageRaster?.(pageNumber, raster);
+    }
+    const rasterPlans = runPageNumbers.map((pageNumber) => resolveRasterPlan(pageNumber, rasterByNumber.get(pageNumber)));
+    // Lossless pages are analyzed on the same plane detection classified
+    // them on; the source pages themselves are preserved, not rendered.
+    const analysisDpiByPage = new Map(
+        runPageNumbers.map((pageNumber) => [pageNumber, resolveScanCleanupAnalysisDpi(pageSizeByNumber.get(pageNumber))]),
+    );
+    const rasterHandoff = await resolveRasterHandoff(
+        rasterPlans.map((plan) => ({
+            renderDpi: analysisDpiByPage.get(plan.pageNumber)!,
+            raster: plan.raster,
+        })),
+        scratch,
+        dependencies.getAvailableScratchBytes,
+    );
+    logRasterHandoff(log, 'lossless analysis', rasterHandoff);
+    const pageInputs = await mapScanCleanupRasterPages(rasterPlans, policy.rasterConcurrency, async (plan) => {
         signal.throwIfAborted();
-        const batchPageNumbers = collectScanCleanupPageScopeBatch(pageNumbers, batch);
-        const batchPageSizes = await readLosslessPageSizeBatch(pageSizeStore, batchPageNumbers);
-        const pageSizeByNumber = new Map(batchPageSizes.map((page) => [page.pageNumber, page]));
-        const batchRasterByNumber = new Map(
-            await Promise.all(
-                batchPageNumbers.map(async (pageNumber) => [pageNumber, await dpiDetails.getPageRaster(pageNumber)] as const),
-            ),
-        );
-        for (const [pageNumber, raster] of batchRasterByNumber) {
-            dpiDetails.recordPageRaster?.(pageNumber, raster);
-        }
-        const rasterPlans = batchPageNumbers.map((pageNumber) => resolveRasterPlan(pageNumber, batchRasterByNumber.get(pageNumber)));
-        // Lossless pages are analyzed on the same plane detection classified
-        // them on; the source pages themselves are preserved, not rendered.
-        const analysisDpiByPage = new Map(
-            batchPageNumbers.map((pageNumber) => [pageNumber, resolveScanCleanupAnalysisDpi(pageSizeByNumber.get(pageNumber))]),
-        );
-        const rasterHandoff = await resolveRasterHandoff(
-            rasterPlans.map((plan) => ({
-                renderDpi: analysisDpiByPage.get(plan.pageNumber)!,
-                raster: plan.raster,
-            })),
-            scratch,
-            dependencies.getAvailableScratchBytes,
-        );
-        logRasterHandoff(log, 'lossless analysis', rasterHandoff);
-        const pageInputs = await mapScanCleanupRasterPages(rasterPlans, policy.rasterConcurrency, async (plan) => {
-            signal.throwIfAborted();
-            const inputPath = join(scratch, `analysis-${plan.pageNumber}.${rasterHandoff.format}`);
-            const renderer = rasterHandoff.format === 'ppm' ? dependencies.renderPagePpm : dependencies.renderPage;
-            const pageSize = pageSizeByNumber.get(plan.pageNumber)!;
-            const analysisDpi = analysisDpiByPage.get(plan.pageNumber)!;
-            await renderScanCleanupPageWithPoppler(renderer, {
-                paths,
-                log,
-                pageNumber: plan.pageNumber,
-                sourcePdfPath: popplerPdfPath,
-                outputPath: inputPath,
-                physicalDpi: analysisDpi,
-                pageGeometry: pageSize,
-                signal,
-                limits: resolveScanCleanupRasterRenderLimits(pageSize, analysisDpi),
-                ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
-                onRecoveryPending: context.onRecoveryPending,
-            });
-            rasterizedCount += 1;
-            rasterizedPageNumbers.add(plan.pageNumber);
-            emitProgress('rasterizing', rasterizedCount, pageNumbers.length, rasterizedPageNumbers);
-            return {
-                inputPath,
-                analysisInputPath: inputPath,
-                analysisDpi,
-                pageNumber: plan.pageNumber,
-                dpi: analysisDpi,
-                ...(request.layoutByPage?.[String(plan.pageNumber)] === undefined
-                    ? {}
-                    : {observedLayout: request.layoutByPage[String(plan.pageNumber)]!}),
-                ...pagePlanResolver.resolve(plan.pageNumber),
-                pdfPage: buildScanCleanupPdfPageGeometry(pageSize, plan.dpi),
-                pageMetadataPath: join(scratch, `analysis-${plan.pageNumber}.json`),
-            };
-        });
-        const manifest = buildRunnableNativeScanCleanupManifest({
-            operation: 'analyze',
-            renderMode: 'final',
-            canvasScope: 'document',
-            qualityPath: 'lossless',
-            hostMemoryBytes: policy.totalRamBytes,
-            options: request.options,
-            ...(documentCanvas === null ? {} : {documentCanvas}),
-            ...(policy.rasterMaxPixels === undefined ? {} : {rasterMaxPixels: policy.rasterMaxPixels}),
-            experimental: {
-                autoDewarp: request.options.autoDewarp ?? false,
-                ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
-            },
-            pages: pageInputs,
-            // Every path in this manifest is staged under this run's scratch.
-            // Keeping the native boundary per-run prevents one conversion from
-            // authorizing reads or writes in another conversion's workspace.
-            allowedPathRoot: scratch,
-        });
-        const pages = manifest.pages;
-        const manifestPath = join(scratch, `lossless-analysis-manifest-${String(batch.batchIndex)}.json`);
-        await writeFile(manifestPath, JSON.stringify(manifest));
-        for (const [index, page] of pages.entries()) {
-            nativeOptionsBySource.set(batchPageNumbers[index]!, page.options);
-        }
-        const emitClassifying = () =>
-            emitProgress('classifying', classifiedCount, pageNumbers.length, classifiedPageNumbers, {
-                rasterizedUnits: rasterizedCount,
-                ...activePages.snapshot(),
-            });
-        emitClassifying();
-        const losslessSidecarMaxThreads = (() => {
-            const sidecarThreads = (policy as IScanCleanupRuntimePolicy & {sidecarThreads?: number}).sidecarThreads;
-            const rasterConcurrency = Math.max(1, Math.floor(policy.rasterConcurrency));
-            return sidecarThreads === undefined ? rasterConcurrency : Math.max(1, rasterConcurrency + Math.floor(sidecarThreads));
-        })();
-        await dependencies.runSidecar(
-            paths.scanCleanupBinary,
-            manifestPath,
-            signal,
+        const inputPath = join(scratch, `analysis-${plan.pageNumber}.${rasterHandoff.format}`);
+        const renderer = rasterHandoff.format === 'ppm' ? dependencies.renderPagePpm : dependencies.renderPage;
+        const pageSize = pageSizeByNumber.get(plan.pageNumber)!;
+        const analysisDpi = analysisDpiByPage.get(plan.pageNumber)!;
+        await renderScanCleanupPageWithPoppler(renderer, {
+            paths,
             log,
-            (nativeProgress) => {
-                // Native reports page numbers relative to this manifest. Keep
-                // the source mapping local to the bounded batch.
-                if (nativeProgress.totalPages !== pages.length) {
-                    throw new Error(
-                        `evb-scan-cleanup analysis reported ${String(nativeProgress.totalPages)} total pages` +
-                            ` for ${String(pages.length)} submitted pages`,
-                    );
+            pageNumber: plan.pageNumber,
+            sourcePdfPath: popplerPdfPath,
+            outputPath: inputPath,
+            physicalDpi: analysisDpi,
+            pageGeometry: pageSize,
+            signal,
+            limits: resolveScanCleanupRasterRenderLimits(pageSize, analysisDpi),
+            ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
+            onRecoveryPending: context.onRecoveryPending,
+        });
+        rasterizedCount += 1;
+        rasterizedPageNumbers.add(plan.pageNumber);
+        emitProgress('rasterizing', rasterizedCount, pageNumbers.length, rasterizedPageNumbers);
+        return {
+            inputPath,
+            analysisInputPath: inputPath,
+            analysisDpi,
+            pageNumber: plan.pageNumber,
+            dpi: analysisDpi,
+            ...(request.layoutByPage?.[String(plan.pageNumber)] === undefined
+                ? {}
+                : {observedLayout: request.layoutByPage[String(plan.pageNumber)]!}),
+            ...pagePlanResolver.resolve(plan.pageNumber),
+            pdfPage: buildScanCleanupPdfPageGeometry(pageSize, plan.dpi),
+            pageMetadataPath: join(scratch, `analysis-${plan.pageNumber}.json`),
+        };
+    });
+    const manifest = buildRunnableNativeScanCleanupManifest({
+        operation: 'analyze',
+        renderMode: 'final',
+        canvasScope: 'document',
+        qualityPath: 'lossless',
+        hostMemoryBytes: policy.totalRamBytes,
+        options: request.options,
+        ...(documentCanvas === null ? {} : {documentCanvas}),
+        ...(policy.rasterMaxPixels === undefined ? {} : {rasterMaxPixels: policy.rasterMaxPixels}),
+        experimental: {
+            autoDewarp: request.options.autoDewarp ?? false,
+            ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
+        },
+        pages: pageInputs,
+        // Every path in this manifest is staged under this run's scratch.
+        // Keeping the native boundary per-run prevents one conversion from
+        // authorizing reads or writes in another conversion's workspace.
+        allowedPathRoot: scratch,
+    });
+    const pages = manifest.pages;
+    const manifestPath = join(scratch, 'lossless-analysis-manifest.json');
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    for (const [index, page] of pages.entries()) {
+        nativeOptionsBySource.set(runPageNumbers[index]!, page.options);
+    }
+    const emitClassifying = () =>
+        emitProgress('classifying', classifiedCount, pageNumbers.length, classifiedPageNumbers, {
+            rasterizedUnits: rasterizedCount,
+            ...activePages.snapshot(),
+        });
+    emitClassifying();
+    const losslessSidecarMaxThreads = (() => {
+        const sidecarThreads = (policy as IScanCleanupRuntimePolicy & {sidecarThreads?: number}).sidecarThreads;
+        const rasterConcurrency = Math.max(1, Math.floor(policy.rasterConcurrency));
+        return sidecarThreads === undefined ? rasterConcurrency : Math.max(1, rasterConcurrency + Math.floor(sidecarThreads));
+    })();
+    await dependencies.runSidecar(
+        paths.scanCleanupBinary,
+        manifestPath,
+        signal,
+        log,
+        (nativeProgress) => {
+            // Native reports page numbers relative to this manifest. Keep
+            // the source mapping local to this run's pages.
+            if (nativeProgress.totalPages !== pages.length) {
+                throw new Error(
+                    `evb-scan-cleanup analysis reported ${String(nativeProgress.totalPages)} total pages` +
+                        ` for ${String(pages.length)} submitted pages`,
+                );
+            }
+            if (nativeProgress.stage === 'page-started' && nativeProgress.pageNumber !== undefined) {
+                const sourcePageNumber = runPageNumbers[nativeProgress.pageNumber - 1];
+                if (sourcePageNumber !== undefined) {
+                    activePages.start(sourcePageNumber);
+                    emitClassifying();
                 }
-                if (nativeProgress.stage === 'page-started' && nativeProgress.pageNumber !== undefined) {
-                    const sourcePageNumber = batchPageNumbers[nativeProgress.pageNumber - 1];
-                    if (sourcePageNumber !== undefined) {
-                        activePages.start(sourcePageNumber);
-                        emitClassifying();
-                    }
-                    return;
+                return;
+            }
+            if (
+                nativeProgress.stage === 'page-stage' &&
+                nativeProgress.pageNumber !== undefined &&
+                nativeProgress.subPageStage !== undefined
+            ) {
+                const sourcePageNumber = runPageNumbers[nativeProgress.pageNumber - 1];
+                if (sourcePageNumber !== undefined) {
+                    activePages.setStage(sourcePageNumber, nativeProgress.subPageStage);
+                    emitClassifying();
                 }
-                if (
-                    nativeProgress.stage === 'page-stage' &&
-                    nativeProgress.pageNumber !== undefined &&
-                    nativeProgress.subPageStage !== undefined
-                ) {
-                    const sourcePageNumber = batchPageNumbers[nativeProgress.pageNumber - 1];
-                    if (sourcePageNumber !== undefined) {
-                        activePages.setStage(sourcePageNumber, nativeProgress.subPageStage);
-                        emitClassifying();
-                    }
-                    return;
+                return;
+            }
+            if (nativeProgress.stage === 'page-analyzed' && nativeProgress.pageNumber !== undefined) {
+                const sourcePageNumber = runPageNumbers[nativeProgress.pageNumber - 1];
+                if (sourcePageNumber !== undefined && activePages.finish(sourcePageNumber)) {
+                    emitClassifying();
                 }
-                if (nativeProgress.stage === 'page-analyzed' && nativeProgress.pageNumber !== undefined) {
-                    const sourcePageNumber = batchPageNumbers[nativeProgress.pageNumber - 1];
-                    if (sourcePageNumber !== undefined && activePages.finish(sourcePageNumber)) {
-                        emitClassifying();
-                    }
-                    return;
+                return;
+            }
+            if (nativeProgress.stage !== 'page-complete') {
+                return;
+            }
+            if (nativeProgress.pageNumber !== undefined) {
+                const sourcePageNumber = runPageNumbers[nativeProgress.pageNumber - 1];
+                if (sourcePageNumber === undefined) {
+                    throw new Error(`evb-scan-cleanup analysis reported unknown page index ${String(nativeProgress.pageNumber)}`);
                 }
-                if (nativeProgress.stage !== 'page-complete') {
-                    return;
-                }
-                if (nativeProgress.pageNumber !== undefined) {
-                    const sourcePageNumber = batchPageNumbers[nativeProgress.pageNumber - 1];
-                    if (sourcePageNumber === undefined) {
-                        throw new Error(`evb-scan-cleanup analysis reported unknown page index ${String(nativeProgress.pageNumber)}`);
-                    }
-                    activePages.finish(sourcePageNumber);
-                    if (!classifiedPageNumbers.has(sourcePageNumber)) {
-                        classifiedPageNumbers.add(sourcePageNumber);
-                        classifiedCount += 1;
-                    }
-                }
-                emitClassifying();
-            },
-            {
-                allowedPathRoot: scratch,
-                maxThreads: losslessSidecarMaxThreads,
-                ...(context.onRecoveryPending === undefined ? {} : {onRecoveryPending: context.onRecoveryPending}),
-                onResult: (result) => {
-                    if (result.executedEngineModules !== undefined) {
-                        executedScanCleanupModules.push(...result.executedEngineModules);
-                    }
-                },
-            },
-        );
-        activePages.clear();
-        emitProgress('collecting', collectedCount, pageNumbers.length, collectedPageNumbers);
-        // Release successful batches before rendering the next one. A failed
-        // sidecar may still read these inputs; the job's recovery callback
-        // retains their scratch until termination and recovery are proven.
-        await Promise.all(pages.map((page) => rm(page.inputPath, {force: true})));
-        try {
-            for (const [index, page] of pages.entries()) {
-                const metadata = decodeNativeScanCleanupPageMetadataJson(await readFile(page.pageMetadataPath, 'utf8'));
-                const sourcePageNumber = batchPageNumbers[index]!;
-                collectedPageNumbers.add(sourcePageNumber);
-                collectedCount += 1;
-                emitProgress('collecting', collectedCount, pageNumbers.length, collectedPageNumbers);
-                const analyzed = reduceScanCleanupLosslessPage({
-                    request,
-                    pageNumber: sourcePageNumber,
-                    metadata,
-                    sourceDpi: resolveRasterPlan(sourcePageNumber, batchRasterByNumber.get(sourcePageNumber)).dpi,
-                    sourceRasterDetected: batchRasterByNumber.get(sourcePageNumber) !== undefined,
-                    summary,
-                    pageMetadataBySource,
-                });
-                if (analyzed !== null) {
-                    analyzedPages.push(analyzed);
+                activePages.finish(sourcePageNumber);
+                if (!classifiedPageNumbers.has(sourcePageNumber)) {
+                    classifiedPageNumbers.add(sourcePageNumber);
+                    classifiedCount += 1;
                 }
             }
-        } finally {
-            await Promise.all(pages.map((page) => rm(page.pageMetadataPath, {force: true})));
+            emitClassifying();
+        },
+        {
+            allowedPathRoot: scratch,
+            maxThreads: losslessSidecarMaxThreads,
+            ...(context.onRecoveryPending === undefined ? {} : {onRecoveryPending: context.onRecoveryPending}),
+            onResult: (result) => {
+                if (result.executedEngineModules !== undefined) {
+                    executedScanCleanupModules.push(...result.executedEngineModules);
+                }
+            },
+        },
+    );
+    activePages.clear();
+    emitProgress('collecting', collectedCount, pageNumbers.length, collectedPageNumbers);
+    // Release the analysis rasters once the sidecar succeeded. A failed
+    // sidecar may still read these inputs; the job's recovery callback
+    // retains their scratch until termination and recovery are proven.
+    await Promise.all(pages.map((page) => rm(page.inputPath, {force: true})));
+    try {
+        for (const [index, page] of pages.entries()) {
+            const metadata = decodeNativeScanCleanupPageMetadataJson(await readFile(page.pageMetadataPath, 'utf8'));
+            const sourcePageNumber = runPageNumbers[index]!;
+            collectedPageNumbers.add(sourcePageNumber);
+            collectedCount += 1;
+            emitProgress('collecting', collectedCount, pageNumbers.length, collectedPageNumbers);
+            const analyzed = reduceScanCleanupLosslessPage({
+                request,
+                pageNumber: sourcePageNumber,
+                metadata,
+                sourceDpi: resolveRasterPlan(sourcePageNumber, rasterByNumber.get(sourcePageNumber)).dpi,
+                sourceRasterDetected: rasterByNumber.get(sourcePageNumber) !== undefined,
+                summary,
+                pageMetadataBySource,
+            });
+            if (analyzed !== null) {
+                analyzedPages.push(analyzed);
+            }
         }
+    } finally {
+        await Promise.all(pages.map((page) => rm(page.pageMetadataPath, {force: true})));
     }
     // A source that has no compact-layer probe is still a valid page raster
     // source. Only an explicit incomplete result proves that automatic source
@@ -435,12 +392,6 @@ export async function runLosslessScanCleanup(
         );
     }
     pagePlanResolver.report();
-    if (documentCanvas === null && request.options.matchPageSize) {
-        const droppedEvent = resolveScanCleanupDroppedMatchWarningEventFromAccumulator(canvasAccumulator);
-        if (droppedEvent) {
-            warnEvent(droppedEvent);
-        }
-    }
     const {allOutputs, outputMappings} = finalizeScanCleanupLosslessOutputs({
         request,
         pageNumbers,
@@ -481,18 +432,7 @@ export async function runLosslessScanCleanup(
         );
         return summary;
     }
-    const instructions = buildScanCleanupPageOpsInstructions(
-        analyzedPages.map((page) => ({
-            sourcePageIndex: page.sourcePageIndex,
-            rotationQuarterTurns: page.rotationQuarterTurns,
-            outputs: page.outputs.map(({placement}) => ({
-                cropRect: placement.cropRect,
-                ...(placement.contentTransform ? {contentTransform: placement.contentTransform} : {}),
-                ...(placement.sourceClipRect ? {sourceClipRect: placement.sourceClipRect} : {}),
-            })),
-        })),
-        stampHex,
-    );
+    const instructions = buildScanCleanupLosslessPageOpsInstructions(analyzedPages, stampHex);
     emitProgress('assembling', 0, allOutputs.length, []);
     const {report} = await dependencies.runPageOps(
         paths.pdfPageOpsBinary,

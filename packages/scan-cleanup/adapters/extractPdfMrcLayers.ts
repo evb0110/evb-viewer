@@ -13,7 +13,7 @@ import {isAbortError} from '@contracts/isAbortError';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {isRecord} from '@contracts/runtimeGuards';
 import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
 import {resolveDefaultPdfPageOpsWasmPath} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {
     buildPdfMrcLayerRequests,

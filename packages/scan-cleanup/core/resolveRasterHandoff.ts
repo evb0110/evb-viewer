@@ -330,28 +330,6 @@ export function resolveScanCleanupCombineEnv(outputPageCount: number) {
 // Rasterizing a page is the pipeline's dominant cost and each one holds a full
 // page bitmap, so the pages move through a fixed number of workers the runtime
 // policy sizes rather than all at once.
-export async function mapScanCleanupRasterPages<T, R>(
-    values: readonly T[],
-    concurrency: number,
-    task: (value: T, index: number) => Promise<R>,
-) {
-    const results = new Array<R>(values.length);
-    let nextIndex = 0;
-    const workers = Array.from({length: Math.min(Math.max(1, concurrency), values.length)}, async () => {
-        while (nextIndex < values.length) {
-            const index = nextIndex;
-            nextIndex += 1;
-            results[index] = await task(values[index]!, index);
-        }
-    });
-    const settled = await Promise.allSettled(workers);
-    const rejected = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-    if (rejected) {
-        throw rejected.reason;
-    }
-    return results;
-}
-
 export function logRasterHandoff(log: TScanCleanupLog, scope: string, handoff: Awaited<ReturnType<typeof resolveRasterHandoff>>) {
     const mib = (bytes: number) => `${Math.ceil(bytes / (1024 * 1024))} MiB`;
     const footprint =

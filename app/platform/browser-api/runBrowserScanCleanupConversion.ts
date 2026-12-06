@@ -4,12 +4,10 @@ import type {
     TScanCleanupProgress,
     TScanCleanupSummary,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
 import type {
     IScanCleanupWasmPlane,
     IScanCleanupWasmRenderPageRequest,
     IScanCleanupWasmRenderPageResult,
-    TScanCleanupWasmPlaneRole,
     TScanCleanupWasmRenderInkConsistency,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import type {CleanupOptions, OutputPlanes, PageOutput} from '@contracts/scan-cleanup/nativeWire.generated';
@@ -25,19 +23,24 @@ import {isQpdfSuccessExitCode} from '@pdf-core/qpdfCommands';
 import {
     buildScanCleanupPdfPageGeometry,
     resolveSourceDpi,
+    type IDetectedPageRaster,
     type IPdfPageSize,
     type IRunScanCleanupPipelineRequest,
-    type IScanCleanupOutputMapping,
 } from '@evb/scan-cleanup/core/types';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
 import {createScanCleanupActivePageTracker, type TEmitScanCleanupProgress} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import {
     buildScanCleanupConversionProvenanceStamp,
-    commitScanCleanupRenderedPageSummary,
+    buildScanCleanupLosslessPageOpsInstructions,
     coordinateScanCleanupConversion,
+    createScanCleanupRenderedPageReducer,
+    resolveScanCleanupRenderedPage,
+    type IScanCleanupProducedOutput,
+    type IScanCleanupRenderedPage,
     finalizeScanCleanupLosslessOutputs,
     reduceScanCleanupLosslessPage,
     type IScanCleanupAnalyzedLosslessPage,
+    type TForEachScanCleanupConversionBatch,
     type TScanCleanupWarnEvent,
 } from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
 import {
@@ -45,18 +48,11 @@ import {
     describeScanCleanupFinalPage,
     planScanCleanupFinalPages,
     resolveScanCleanupSourceMrcCandidacy,
-    readDetectionResultsForPageNumbers,
-    buildBoundedDetectionRequestFields,
-    withBoundedDetectionFields,
     type TScanCleanupDocumentCanvas,
 } from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 import {
     buildScanCleanupOutputMappings,
-    collectScanCleanupPageOutputs,
-    describeScanCleanupMixedLayerMismatch,
     planScanCleanupCombinePage,
-    resolveCompactSourcePreservation,
-    resolveScanCleanupMixedLayerExpectation,
     serializeScanCleanupCombinePage,
     type IScanCleanupRenderedOutput,
     type IScanCleanupSourceMrcLayers,
@@ -84,10 +80,10 @@ import {
     resolveScanCleanupRasterRenderLimits,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {collectScanCleanupPageScopeBatch, iterateScanCleanupPageBatches} from '@evb/scan-cleanup/core/pageBatches';
 import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
 import {ScanCleanupContractError, ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
 import {createPagePlanResolver} from '@evb/scan-cleanup/core/createPagePlanResolver';
+import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
     estimateBrowserScanCleanupEngineBytes,
@@ -342,6 +338,7 @@ interface IBrowserConversionContext {
     documentCanvas: TScanCleanupDocumentCanvas | null;
     options: IRunScanCleanupPipelineRequest['options'];
     engines: ReturnType<typeof createEngineIdentities>;
+    forEachBatch: TForEachScanCleanupConversionBatch;
     /** Where the run's split, assembly and overlay outputs are written. */
     scratch: TBrowserScanCleanupScratch;
     /** The source revision's Blob every whole-document stage reads, once `readSourceBlob` resolved it. */
@@ -478,6 +475,7 @@ async function runConversionWithScratch(
                         documentCanvas: coordinated.qualityPlan.documentCanvas,
                         options: coordinated.qualityPlan.options,
                         engines,
+                        forEachBatch: coordinated.forEachBatch,
                         scratch,
                         sourceBlob: null,
                     };
@@ -532,7 +530,7 @@ async function runRasterConversion(
         createError: (reason) => new ScanCleanupContractError(`Scan cleanup could not merge its output pages: ${reason}`),
     });
     const outputPages: TRenderedOutput[] = [];
-    const emptyOutputMappings: IScanCleanupOutputMapping[] = [];
+    const renderedPages = createScanCleanupRenderedPageReducer(summary, context.warn);
     const nativeOptionsBySource = new Map<
         number,
         NonNullable<ReturnType<typeof buildShapeOnlyNativeScanCleanupManifest>['pages'][number]['options']>
@@ -540,7 +538,6 @@ async function runRasterConversion(
     const pageMetadataBySource = new Map<number, INativeScanCleanupPageMetadataV3>();
     const textPages: IScanCleanupTextLayerInstruction[] = [];
     const skippedNonAffine: number[] = [];
-    const fittedMarginBoxPages = new Set<number>();
     const rasterizedPageNumbers = new Set<number>();
     const completedPageNumbers = new Set<number>();
     let completedPagesVersion = 0;
@@ -554,22 +551,8 @@ async function runRasterConversion(
         });
     };
     publishRendering();
-    // Desktop cleans a run past one streaming batch as child runs of that many pages, each calibrating the
-    // document's ink from its own pages alone; one batch here is one such child.
-    for (const batch of iterateScanCleanupPageBatches(pageCount, SCAN_CLEANUP_STREAMING_BATCH_PAGES)) {
-        signal.throwIfAborted();
-        const batchPageNumbers = collectScanCleanupPageScopeBatch(pageNumbers, batch);
-        const batchRequest =
-            request.detectionResultStore === undefined
-                ? request
-                : withBoundedDetectionFields(
-                      request,
-                      buildBoundedDetectionRequestFields(
-                          request,
-                          await readDetectionResultsForPageNumbers(request.detectionResultStore, batchPageNumbers, signal),
-                          batchPageNumbers,
-                      ),
-                  );
+    // Each batch calibrates the document's ink from its own pages alone, as each Desktop child run does.
+    await context.forEachBatch(async ({pageNumbers: batchPageNumbers, request: batchRequest}) => {
         const planned = await planScanCleanupFinalPages(
             {
                 request: batchRequest,
@@ -733,7 +716,7 @@ async function runRasterConversion(
                     if (activePages.clearStage(pageNumber) && !pageSignal.aborted) {
                         publishRendering();
                     }
-                    const prepared = prepareRenderedPage(context, {
+                    const prepared = await prepareRenderedPage(context, {
                         pageNumber,
                         plan,
                         pageMetadata: rendered.pageMetadata,
@@ -811,19 +794,7 @@ async function runRasterConversion(
                     const pageGeometry = planned.pageGeometryByNumber.get(pageNumber)!;
                     nativeOptionsBySource.set(pageNumber, manifestPage.options);
                     pageMetadataBySource.set(pageNumber, prepared.pageMetadata);
-                    commitScanCleanupRenderedPageSummary({
-                        summary,
-                        pageNumber,
-                        pageMetadata: prepared.pageMetadata,
-                        pageOutputs: prepared.pageOutputs,
-                        deskewSkipped: prepared.deskewSkipped,
-                        cropSkipped: prepared.cropSkipped,
-                        mixedLayerMismatchWarnings: prepared.mixedLayerMismatchWarnings,
-                        pageEmptyOutputMappings: prepared.emptyOutputMappings,
-                        emptyOutputMappings,
-                        fittedMarginBoxPages,
-                        warn: context.warn,
-                    });
+                    renderedPages.commit(prepared);
                     if (prepared.pageOutputs.length > 0) {
                         const textPlan = buildScanCleanupTextLayerPlanFromPageSizeMap(
                             prepared.pageOutputs,
@@ -845,14 +816,9 @@ async function runRasterConversion(
             },
             cleanupStaged: () => Promise.resolve(),
         });
-    }
+    });
     activePages.clear();
-    if (fittedMarginBoxPages.size > 0) {
-        context.warnEvent({
-            code: 'matched-canvas-content-fitted-pages',
-            pages: [...fittedMarginBoxPages].map((pageNumber) => requirePageNumber(pageNumber)),
-        });
-    }
+    renderedPages.finish();
     summary.outputPages = outputPages.length;
     const retainsSourcePages = outputPages.some((page) => page.preservedSource !== undefined);
     const drawsPages = outputPages.some((page) => page.preservedSource === undefined);
@@ -873,7 +839,7 @@ async function runRasterConversion(
     }
     const sourceByteLength = (await readSourceBlob(context)).size;
     const sourceSha256 = await hashSourceRevision(context);
-    const outputMappings = buildScanCleanupOutputMappings(outputPages, emptyOutputMappings);
+    const outputMappings = buildScanCleanupOutputMappings(outputPages, renderedPages.emptyOutputMappings);
     const {stampHex} = buildScanCleanupConversionProvenanceStamp({
         options,
         pageNumbers,
@@ -1066,22 +1032,6 @@ async function takeSourceMrcLayers(
     return layers;
 }
 
-/** Runs `task` over `items`, at most `concurrency` at once; the first failure ends it once every task settled. */
-async function forEachBounded<T>(items: readonly T[], concurrency: number, task: (item: T) => Promise<void>) {
-    let next = 0;
-    const lanes = Array.from({length: Math.min(Math.max(1, concurrency), items.length)}, async () => {
-        while (next < items.length) {
-            const item = items[next]!;
-            next += 1;
-            await task(item);
-        }
-    });
-    const rejected = (await Promise.allSettled(lanes)).find((result): result is PromiseRejectedResult => result.status === 'rejected');
-    if (rejected !== undefined) {
-        throw rejected.reason;
-    }
-}
-
 const inkEligibilityOf = (options: CleanupOptions) => ({
     outputMode: options.outputMode ?? 'auto',
     sourceHasBilevelLayer: options.sourceHasBilevelLayer === true,
@@ -1110,7 +1060,7 @@ async function calibrateSourceMrcInk(
     if (!enoughPages(eligible.length)) {
         return;
     }
-    await forEachBounded(eligible, concurrency, async (page) => {
+    await mapScanCleanupRasterPages(eligible, concurrency, async (page) => {
         const layers = await readSourceMrcLayers(context, batch.plans.get(page.pageNumber)!, page.pageGeometry, context.signal);
         if (layers === null) {
             batch.plans.delete(page.pageNumber);
@@ -1308,170 +1258,80 @@ interface IPrepareRenderedPageInput {
     pageMetadata: INativeScanCleanupPageMetadataV3;
     rendered: IScanCleanupWasmRenderPageResult;
     declaredOutputCount: number;
-    detectedRaster: Parameters<typeof resolveCompactSourcePreservation>[5];
+    detectedRaster: IDetectedPageRaster | undefined;
     pageGeometry: IPdfPageSize;
-    resolvePageOutputMode: (pageNumber: number) => TRenderedOutput['resolvedOutputMode'];
+    resolvePageOutputMode: (pageNumber: number) => TRenderedOutput['resolvedOutputMode'] | undefined;
 }
 
-interface IPreparedRenderedPage {
-    pageNumber: number;
-    pageMetadata: INativeScanCleanupPageMetadataV3;
-    pageOutputs: TRenderedOutput[];
+interface IPreparedRenderedPage extends IScanCleanupRenderedPage<TPlaneName> {
+    /** The encoded planes the page's drawn outputs are combined from. */
     planes: Map<TPlaneName, Uint8Array>;
-    emptyOutputMappings: IScanCleanupOutputMapping[];
-    mixedLayerMismatchWarnings: string[];
-    deskewSkipped: number;
-    cropSkipped: number;
 }
 
-function prepareRenderedPage(context: IBrowserConversionContext, input: IPrepareRenderedPageInput): IPreparedRenderedPage {
-    const {request} = context;
+/** The rendered page through the shared reducer, its outputs read back from the worker's encoded planes. */
+async function prepareRenderedPage(context: IBrowserConversionContext, input: IPrepareRenderedPageInput): Promise<IPreparedRenderedPage> {
     const {pageNumber, pageMetadata, rendered} = input;
-    const planes = new Map<TPlaneName, Uint8Array>();
-    const emptyOutputMappings: IScanCleanupOutputMapping[] = [];
-    const mixedLayerMismatchWarnings: string[] = [];
-    if (pageMetadata.excluded) {
-        emptyOutputMappings.push({
-            sourcePage: pageNumber,
-            half: 'full',
-            outputOrdinal: null,
-            rotationDegrees: pageMetadata.rotationDegrees,
-            excluded: true,
-            blank: false,
-        });
-        return {
-            pageNumber,
-            pageMetadata,
-            pageOutputs: [],
-            planes,
-            emptyOutputMappings,
-            mixedLayerMismatchWarnings,
-            deskewSkipped: 0,
-            cropSkipped: 0,
-        };
-    }
-    if (rendered.outputs.length !== pageMetadata.outputCount) {
-        throw new ScanCleanupContractError(
-            `Scan cleanup page ${String(pageNumber)} published ${String(rendered.outputs.length)} of its ${String(pageMetadata.outputCount)} outputs`,
-        );
-    }
-    const intentionallyBlankOutputCount =
-        pageMetadata.blankOutputsSkipped > 0 ? Math.max(0, input.declaredOutputCount - pageMetadata.outputCount) : 0;
-    const pageOutputs: TRenderedOutput[] = [];
-    let deskewSkipped = 0;
-    let cropSkipped = 0;
-    for (const [outputIndex, output] of rendered.outputs.entries()) {
-        const {metadata} = output;
-        const name = (plane: IScanCleanupWasmPlane) =>
-            `p${String(pageNumber)}-${String(outputIndex)}-${plane.role}.${planeExtension(plane)}`;
-        const plane = (role: TScanCleanupWasmPlaneRole, description: string) => {
-            const found = output.planes.find((candidate) => candidate.role === role);
-            if (found === undefined) {
-                throw new ScanCleanupContractError(`Scan cleanup page ${String(pageNumber)} published no ${description}`);
-            }
-            planes.set(name(found), found.data);
-            return found;
-        };
-        const composite = output.planes.find((candidate) => candidate.role === 'composite');
-        const requireComposite = (description: string) => {
-            if (composite === undefined) {
-                throw new ScanCleanupContractError(`Scan cleanup page ${String(pageNumber)} published no ${description}`);
-            }
-            planes.set(name(composite), composite.data);
-        };
-        let layers: Pick<
-            TRenderedOutput,
-            'bilevelPath' | 'backgroundPath' | 'foregroundMaskPath' | 'foregroundAlphaPath' | 'backgroundIsColor'
-        > = {};
-        if (metadata.layeredWritten) {
-            const background = plane('background', 'mixed background layer');
-            const foreground =
-                metadata.layeredForegroundKind === 'soft-alpha'
-                    ? plane('foreground-alpha', 'mixed soft foreground alpha')
-                    : plane('foreground-mask', 'mixed foreground mask');
-            const mismatch = describeScanCleanupMixedLayerMismatch(
-                resolveScanCleanupMixedLayerExpectation(metadata, metadata.renderDpi ?? input.plan.dpi, pageNumber),
-                background,
-                foreground,
-            );
-            if (mismatch === null) {
-                layers = {
-                    backgroundPath: name(background),
-                    ...(foreground.role === 'foreground-alpha'
-                        ? {foregroundAlphaPath: name(foreground)}
-                        : {foregroundMaskPath: name(foreground)}),
-                    backgroundIsColor: background.encoding === 'ppm',
-                };
-            } else {
-                planes.delete(name(background));
-                planes.delete(name(foreground));
-                requireComposite('non-MRC composite fallback after invalid mixed layers');
-                mixedLayerMismatchWarnings.push(
-                    `Page ${String(pageNumber)} mixed layer dimensions do not match metadata ${mismatch}; using the non-MRC composite path`,
-                );
-            }
-        } else if (metadata.bilevelWritten) {
-            layers = {bilevelPath: name(plane('bilevel', 'bilevel output'))};
-        } else {
-            requireComposite('composite output');
-        }
-        const renderedOutput: TRenderedOutput = {
-            sourcePageNumber: pageNumber,
-            path: composite === undefined ? `p${String(pageNumber)}-${String(outputIndex)}-composite.png` : name(composite),
-            ...layers,
-            dpi: metadata.renderDpi ?? input.plan.dpi,
-            resolvedOutputMode:
-                (metadata.outputMode === 'auto' ? undefined : metadata.outputMode) ?? input.resolvePageOutputMode(pageNumber) ?? 'color',
-            metadata,
-        };
-        const preservedSource = resolveCompactSourcePreservation(
-            request,
-            pageNumber,
-            pageMetadata,
-            renderedOutput,
-            input.pageGeometry,
-            input.detectedRaster,
-        );
-        if (preservedSource !== undefined) {
-            // The source page replaces the drawn output, so none of its planes is combined.
-            for (const planeName of [
-                renderedOutput.path,
-                renderedOutput.bilevelPath,
-                renderedOutput.backgroundPath,
-                renderedOutput.foregroundMaskPath,
-                renderedOutput.foregroundAlphaPath,
-            ]) {
-                if (planeName !== undefined) {
-                    planes.delete(planeName);
-                }
-            }
-            renderedOutput.preservedSource = preservedSource;
-        }
-        pageOutputs.push(renderedOutput);
-        if (!metadata.skewApplied) {
-            deskewSkipped += 1;
-        }
-        if (request.options.crop && metadata.contentBox == null) {
-            cropSkipped += 1;
-        }
-    }
-    collectScanCleanupPageOutputs({
-        request,
-        sourcePageNumber: pageNumber,
-        pageMetadata,
-        pageOutputPages: pageOutputs,
-        intentionallyBlankOutputCount,
-        emptyOutputMappings,
-    });
-    return {
+    const required = new Map<TPlaneName, IScanCleanupWasmPlane>();
+    const page = await resolveScanCleanupRenderedPage<TPlaneName>({
+        request: context.request,
         pageNumber,
         pageMetadata,
-        pageOutputs,
-        planes,
-        emptyOutputMappings,
-        mixedLayerMismatchWarnings,
-        deskewSkipped,
-        cropSkipped,
+        readOutputs: () => {
+            if (rendered.outputs.length !== pageMetadata.outputCount) {
+                throw new ScanCleanupContractError(
+                    `Scan cleanup page ${String(pageNumber)} published ${String(rendered.outputs.length)} of its ${String(pageMetadata.outputCount)} outputs`,
+                );
+            }
+            const outputs = rendered.outputs.map((output, outputIndex): IScanCleanupProducedOutput<TPlaneName> => {
+                const name = (plane: IScanCleanupWasmPlane) =>
+                    `p${String(pageNumber)}-${String(outputIndex)}-${plane.role}.${planeExtension(plane)}`;
+                const composite = output.planes.find((candidate) => candidate.role === 'composite');
+                return {
+                    metadata: output.metadata,
+                    compositePath:
+                        composite === undefined ? `p${String(pageNumber)}-${String(outputIndex)}-composite.png` : name(composite),
+                    requirePlane: (role, description) => {
+                        const found = output.planes.find((candidate) => candidate.role === role);
+                        if (found === undefined) {
+                            return Promise.reject(
+                                new ScanCleanupContractError(`Scan cleanup page ${String(pageNumber)} published no ${description}`),
+                            );
+                        }
+                        required.set(name(found), found);
+                        return Promise.resolve(name(found));
+                    },
+                    readLayerDimensions: (planeName) => {
+                        const {width, height, encoding} = required.get(planeName)!;
+                        return Promise.resolve({width, height, isColor: encoding === 'ppm'});
+                    },
+                };
+            });
+            const intentionallyBlankOutputCount =
+                pageMetadata.blankOutputsSkipped > 0 ? Math.max(0, input.declaredOutputCount - pageMetadata.outputCount) : 0;
+            return Promise.resolve({outputs, intentionallyBlankOutputCount});
+        },
+        plannedDpi: input.plan.dpi,
+        resolvePageOutputMode: input.resolvePageOutputMode,
+        pageGeometry: input.pageGeometry,
+        detectedRaster: input.detectedRaster,
+    });
+    // A retained source page replaces its drawn output, so none of its planes is combined.
+    const drawnPlanes = new Set(
+        page.pageOutputs
+            .filter((output) => output.preservedSource === undefined)
+            .flatMap((output) => [
+                output.path,
+                output.bilevelPath,
+                output.backgroundPath,
+                output.foregroundMaskPath,
+                output.foregroundAlphaPath,
+            ]),
+    );
+    return {
+        ...page,
+        planes: new Map(
+            [...required].filter(([planeName]) => drawnPlanes.has(planeName)).map(([planeName, plane]) => [planeName, plane.data]),
+        ),
     };
 }
 
@@ -1525,20 +1385,7 @@ async function runLosslessConversion(
         });
     };
     publishClassifying();
-    for (const batch of iterateScanCleanupPageBatches(pageCount)) {
-        signal.throwIfAborted();
-        const batchPageNumbers = collectScanCleanupPageScopeBatch(pageNumbers, batch);
-        const batchRequest =
-            request.detectionResultStore === undefined
-                ? request
-                : withBoundedDetectionFields(
-                      request,
-                      buildBoundedDetectionRequestFields(
-                          request,
-                          await readDetectionResultsForPageNumbers(request.detectionResultStore, batchPageNumbers, signal),
-                          batchPageNumbers,
-                      ),
-                  );
+    await context.forEachBatch(async ({pageNumbers: batchPageNumbers, request: batchRequest}) => {
         const pagePlanResolver = createPagePlanResolver(batchRequest, () => undefined, 'lossless');
         const facts = await Promise.all(
             batchPageNumbers.map(async (pageNumber) => {
@@ -1645,7 +1492,7 @@ async function runLosslessConversion(
                 analyzedPages.push(analyzed);
             }
         }
-    }
+    });
     activePages.clear();
     const {allOutputs, outputMappings} = finalizeScanCleanupLosslessOutputs({
         request,
@@ -1672,18 +1519,7 @@ async function runLosslessConversion(
         }),
     });
     emitProgress('assembling', 0, allOutputs.length, []);
-    const instructions = buildScanCleanupPageOpsInstructions(
-        analyzedPages.map((page) => ({
-            sourcePageIndex: page.sourcePageIndex,
-            rotationQuarterTurns: page.rotationQuarterTurns,
-            outputs: page.outputs.map(({placement}) => ({
-                cropRect: placement.cropRect,
-                ...(placement.contentTransform ? {contentTransform: placement.contentTransform} : {}),
-                ...(placement.sourceClipRect ? {sourceClipRect: placement.sourceClipRect} : {}),
-            })),
-        })),
-        stampHex,
-    );
+    const instructions = buildScanCleanupLosslessPageOpsInstructions(analyzedPages, stampHex);
     // Read by range and written to scratch: above the engine's load budget the
     // split is an incremental revision of the source, joined to it by reference.
     const split = await withSourceBlob(context, (blob) =>
