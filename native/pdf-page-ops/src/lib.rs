@@ -1,29 +1,19 @@
 #[cfg(test)]
 mod mrc_geometry_tests;
 mod page_sizes;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 mod scan_cleanup_pdf;
 
-use evb_native_support::{
-    bounded_io::{deserialize_bounded_vec, deserialize_json_file_bounded, read_file_bounded},
-    NativeError, NativeErrorCode,
-};
+use evb_native_support::{bounded_io::deserialize_bounded_vec, NativeError, NativeErrorCode};
 use lopdf::dictionary;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
-use page_geometry::write_page_geometry;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) use page_sizes::read_page_geometry_table;
-use page_sizes::write_page_sizes_path;
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) use page_sizes::write_page_sizes_sidecar_to_sink;
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use scan_cleanup_pdf::{
     extract_mrc_decoded_session, extract_mrc_layer_from_source,
     inspect_scan_cleanup_pdf_range_session, inspect_scan_cleanup_pdf_session,
     inspect_scan_cleanup_pdf_source, render_scan_cleanup_raster_session, ExtractMrcDecodedOutcome,
     ExtractMrcLayerOutcome, RenderScanCleanupRasterFileReport,
 };
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 use scan_cleanup_pdf::{inspect_scan_cleanup_pdf_bytes, render_scan_cleanup_raster_bytes};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -31,8 +21,8 @@ use std::{
     cmp::Ordering,
     collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
     error::Error,
-    fs::{self, File, OpenOptions},
-    io::{BufReader, Read, Seek, SeekFrom, Write},
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -47,7 +37,7 @@ mod catalog;
 mod conformance;
 mod content_parse;
 mod decrypt;
-mod dispatcher;
+mod file_request;
 mod incremental;
 mod incremental_document;
 mod input;
@@ -68,7 +58,6 @@ mod overlay_sources;
 mod page_geometry;
 mod page_locator;
 mod page_structure_edit;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 mod page_tree_ops;
 mod page_tree_repair;
 mod pdf_source;
@@ -97,11 +86,10 @@ mod types;
 const MAX_SIDECAR_BYTES: usize = 256 * 1024 * 1024;
 const MAX_COLLECTION_ITEMS: usize = 100_000;
 const MAX_AGGREGATE_TEXT_BYTES: usize = 64 * 1024 * 1024;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 const PAGE_OP_WASM_MUTATION_HEADER_BYTES: usize = wasm_abi::MUTATION_HEADER.bytes;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 use wasm_abi::MAX_BUFFER_BYTES as PAGE_OP_WASM_MAX_BUFFER_BYTES;
 
+#[cfg(test)]
 fn read_json_sidecar<T: DeserializeOwned>(path: &std::path::Path, label: &str) -> Result<T> {
     deserialize_json_file_bounded(path, MAX_SIDECAR_BYTES, label).map_err(|error| {
         if error.code == NativeErrorCode::Io {
@@ -114,7 +102,6 @@ fn read_json_sidecar<T: DeserializeOwned>(path: &std::path::Path, label: &str) -
 
 /// The byte-input twin of `read_json_sidecar`: the browser carries each
 /// sidecar in its request, under the same ceiling and error class.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn parse_json_sidecar_bytes<T: DeserializeOwned>(
     bytes: &[u8],
     label: &str,
@@ -122,7 +109,7 @@ pub(crate) fn parse_json_sidecar_bytes<T: DeserializeOwned>(
     if bytes.len() > MAX_SIDECAR_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
-            format!("{label} exceed the byte admission ceiling"),
+            format!("{label} exceed the {MAX_SIDECAR_BYTES}-byte admission ceiling"),
         ));
     }
     Ok(evb_native_support::bounded_io::deserialize_json_slice(
@@ -140,7 +127,7 @@ pub(crate) use catalog::*;
 pub(crate) use conformance::*;
 pub(crate) use content_parse::*;
 pub(crate) use decrypt::*;
-pub(crate) use dispatcher::*;
+pub use file_request::{FileOperation, FileRequest, FileRequestIo, FileRequestRunner};
 pub(crate) use incremental::*;
 pub(crate) use incremental_document::*;
 pub(crate) use input::*;
@@ -158,7 +145,6 @@ pub(crate) use overlay_sources::*;
 pub(crate) use page_geometry::*;
 pub(crate) use page_locator::*;
 pub(crate) use page_structure_edit::*;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) use page_tree_ops::*;
 pub(crate) use page_tree_repair::*;
 pub(crate) use pdf_source::*;
@@ -184,11 +170,17 @@ pub(crate) use types::*;
 pub use incremental::{fuzz_parse_incremental_xref_stream, fuzz_parse_incremental_xref_table};
 pub use types::Result;
 
-pub use dispatcher::run_cli_entry;
+#[cfg(test)]
+extern crate self as evb_pdf_page_ops;
+#[cfg(test)]
+#[path = "../tests/support/requests.rs"]
+mod test_requests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page_geometry::write_page_geometry;
+    use crate::FileOperation as Op;
     use lopdf::{dictionary, Object};
     use std::{
         fs::{read, remove_file, write},
@@ -199,7 +191,7 @@ mod tests {
     include!("tests/decryption.rs");
     include!("tests/crop.rs");
     include!("tests/notes.rs");
-    include!("tests/dispatcher.rs");
+    include!("tests/request_admission.rs");
     include!("tests/identity_bindings.rs");
     include!("tests/placed_images.rs");
     include!("tests/placed_image_raster.rs");
@@ -210,9 +202,8 @@ mod tests {
     include!("tests/page_tree_ops.rs");
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 mod wasm;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+pub use wasm::run_request as execute_byte_request;
 mod wasm_abi;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 mod wasm_append_admission;
@@ -243,3 +234,8 @@ unsafe extern "Rust" fn __getrandom_v03_custom(
         Err(getrandom::Error::new_custom(2))
     }
 }
+
+#[cfg(test)]
+use evb_native_support::bounded_io::{deserialize_json_file_bounded, read_file_bounded};
+#[cfg(test)]
+use std::{fs::OpenOptions, io::BufReader};

@@ -206,10 +206,8 @@ async function restoreStagedBackup(backup: IStagedFileBackup): Promise<void> {
 
 /**
  * Owns host scratch staging and journaled atomic publication for one
- * scan-cleanup manifest execution, matching
- * `native/scan-cleanup/src/adapters/manifest_publication.rs` so
- * `replayScanCleanupPublicationJournal` recovers both Wasm-host and
- * native-CLI journals identically.
+ * Scan Cleanup manifest execution. Journal replay also reads the records
+ * written by older versions of the app and diagnostic tools.
  */
 export class ScanCleanupEnginePublicationTransaction {
     private readonly destinations: string[];

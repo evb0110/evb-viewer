@@ -6,11 +6,10 @@ use crate::split_pages::PdfMatrix;
 #[path = "print_appearances.rs"]
 mod appearances;
 use appearances::annotation_normal_appearance;
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+#[cfg(test)]
+pub(super) use appearances::write_print_appearances_path;
 pub(crate) use appearances::write_print_appearances_to_source;
-pub(super) use appearances::{
-    materialize_print_appearances_for_layout, write_print_appearances_path, PrintFonts,
-};
+pub(super) use appearances::{materialize_print_appearances_for_layout, PrintFonts};
 
 /// Standard ISO 32000-1 Table 169 subtypes plus ISO 32000-2 subtypes the
 /// viewer recognizes. `Invisible` (bit 1) applies only to unknown subtypes.

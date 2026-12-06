@@ -1,19 +1,18 @@
 //! Matched-canvas placement for the lossless route, in PDF points.
 //!
 //! The lossless assembler never rasterizes: each output is a window onto the
-//! source page, optionally scaled, written by `evb-pdf-page-ops split-pages`.
+//! source page, optionally scaled, written by the PageOps split request.
 //! This module decides that window and transform, and projects the same
 //! decision onto the preview's pixel canvas, so the preview and the assembled
 //! page are one program.
 use crate::domain::geometry::{AppliedMargins, PageHalf};
-use crate::engine::output_geometry::write_bytes_atomic;
 use crate::engine::render::{quantize_decimal_half_up, CleanupWarningEvent, WarningExtentUnit};
 use crate::engine::render::{AnalysisOutputMetadata, CleanupMetadata};
 use crate::protocol::manifest_v3::DocumentCanvas;
 use crate::{CleanupOptions, OrthogonalRotation, PageAlignment};
 use scan_primitives::Rect;
 use serde::{Deserialize, Serialize};
-use std::{error::Error, fs, path::Path};
+use std::error::Error;
 
 /// Paper that is already the canvas needs no scaling at all; anything past
 /// this is a real difference in the paper the scanner produced.
@@ -710,22 +709,6 @@ fn page_rect_to_display(rect: PdfRect, box_width: f64, box_height: f64, turns: i
             height: rect.height,
         },
     }
-}
-
-/// Records, on a whole-page raster output's final metadata, where its source
-/// crop lands when the compact source page is kept instead of the cleaned
-/// raster: the crop scaled to fill the output page and aligned inside it.
-pub(crate) fn record_source_preservation(
-    metadata_path: &Path,
-    page: &PdfPageGeometry,
-    options: &CleanupOptions,
-) -> Result<(), Box<dyn Error>> {
-    if let Some(metadata) =
-        record_source_preservation_json(&fs::read(metadata_path)?, page, options)?
-    {
-        write_bytes_atomic(metadata_path, &metadata)?;
-    }
-    Ok(())
 }
 
 /// [`record_source_preservation`] on metadata bytes the caller holds: the

@@ -71,6 +71,7 @@ pub(crate) fn get_page_geometry(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn write_page_geometry(
     input_path: &Path,
     page_number: u32,
@@ -88,7 +89,6 @@ pub(crate) fn write_page_geometry(
 
 /// Reads one page's geometry by range from `bytes`, touching only the
 /// cross-reference index and page-tree objects.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn get_page_geometry_from_source<S: ByteSource>(
     bytes: S,
     len: u64,
@@ -99,7 +99,6 @@ pub(crate) fn get_page_geometry_from_source<S: ByteSource>(
     get_page_geometry(&document, page_number)
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn apply_crop_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -126,7 +125,6 @@ fn apply_crop_to_source<S: ByteSource>(
     Ok(page_count)
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn crop_pages_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -144,7 +142,6 @@ pub(crate) fn crop_pages_to_source<S: ByteSource>(
     )
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn remove_crop_from_pages_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -161,6 +158,7 @@ pub(crate) fn remove_crop_from_pages_to_source<S: ByteSource>(
     )
 }
 
+#[cfg(test)]
 fn write_crop_path(
     input_path: &Path,
     output_path: &Path,
@@ -181,6 +179,7 @@ fn write_crop_path(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn write_crop_pages_path(
     input_path: &Path,
     output_path: &Path,
@@ -196,26 +195,13 @@ pub(crate) fn write_crop_pages_path(
     )
 }
 
-pub(crate) fn write_remove_crop_pages_path(
-    input_path: &Path,
-    output_path: &Path,
-    pages: &[u32],
-) -> Result<()> {
-    write_crop_path(
-        input_path,
-        output_path,
-        pages,
-        CropRevisionExpectation::RestoreMediaBox,
-        |doc| remove_crop_from_pages_incremental(doc, pages),
-    )
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum CropRevisionExpectation {
     Margins(CropMargins),
     RestoreMediaBox,
 }
 
+#[cfg(test)]
 pub(crate) fn append_incremental_page_revision(
     input_path: &Path,
     output_path: &Path,

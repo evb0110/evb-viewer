@@ -1,9 +1,10 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::{dictionary, Document, Object, Stream};
 use std::fs::remove_file;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(1);
@@ -22,21 +23,15 @@ fn save_temp_pdf(prefix: &str, document: &mut Document) -> PathBuf {
     path
 }
 
-fn run_print_layout(input: &Path, output: &Path, view_mode: &str, orientation: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "print-layout",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-            "--view-mode",
-            view_mode,
-            "--orientation",
-            orientation,
-        ])
-        .output()
-        .unwrap()
+fn run_print_layout(input: &Path, output: &Path, view_mode: &str, orientation: &str) -> Reply {
+    requests::run(
+        Op::PrintLayoutFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        format!("{} {}", view_mode, orientation).as_bytes(),
+    )
 }
 
 struct PpmImage {
@@ -282,11 +277,11 @@ fn l08_composed_print_preserves_ocg_print_state_and_freezes_ve_ocmd() {
     let output = temp_path("l08-out", "pdf");
     let res = run_print_layout(&input, &output, "single", "landscape");
     assert!(
-        res.status.success(),
+        res.is_ok(),
         "print-layout failed: {}",
-        String::from_utf8_lossy(&res.stderr)
+        String::from_utf8_lossy(&res.error)
     );
-    let report: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
     assert_eq!(report["omittedAnnotationCount"], 0);
 
     // Poppler check: 0 red pixels (hidden + no-print + gated annot), green prints (print-only), blue prints (/VE /Not).
@@ -384,11 +379,7 @@ fn l41_page_group_moves_to_page_form_and_annotations_paint_above_it() {
     let input = save_temp_pdf("l41-in", &mut doc);
     let output = temp_path("l41-out", "pdf");
     let res = run_print_layout(&input, &output, "single", "landscape");
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
 
     let composed = Document::load(&output).unwrap();
     let sheet_id = *composed.get_pages().get(&1).unwrap();
@@ -479,11 +470,7 @@ fn l42_norotate_counter_rotates_and_clips_across_rotations() {
         let input = save_temp_pdf(&format!("l42-r{rotation}-in"), &mut doc);
         let output = temp_path(&format!("l42-r{rotation}-out"), "pdf");
         let res = run_print_layout(&input, &output, "single", "portrait");
-        assert!(
-            res.status.success(),
-            "{}",
-            String::from_utf8_lossy(&res.stderr)
-        );
+        assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
 
         let img = render_pdftoppm(&output, "72");
         let red_box = img.bbox_matching(is_red).expect("red arm painted");
@@ -549,12 +536,8 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
     let in_inv = save_temp_pdf("l39-inv", &mut make_rect_doc([120, 100, 40, 60]));
     let out_norm = temp_path("l39-norm-out", "pdf");
     let out_inv = temp_path("l39-inv-out", "pdf");
-    assert!(run_print_layout(&in_norm, &out_norm, "single", "landscape")
-        .status
-        .success());
-    assert!(run_print_layout(&in_inv, &out_inv, "single", "landscape")
-        .status
-        .success());
+    assert!(run_print_layout(&in_norm, &out_norm, "single", "landscape").is_ok());
+    assert!(run_print_layout(&in_inv, &out_inv, "single", "landscape").is_ok());
     let ppm_norm = render_pdftoppm(&out_norm, "72");
     let ppm_inv = render_pdftoppm(&out_inv, "72");
     assert!(ppm_norm.count_pixels(is_red) > 100);
@@ -583,11 +566,7 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
     let in_dangling = save_temp_pdf("l40-dangling", &mut dangling_doc);
     let out_dangling = temp_path("l40-dangling-out", "pdf");
     let res = run_print_layout(&in_dangling, &out_dangling, "single", "landscape");
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let _ = remove_file(in_dangling);
     let _ = remove_file(out_dangling);
 
@@ -627,9 +606,7 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
         doc.trailer.set("Root", catalog);
         let inp = save_temp_pdf(&format!("l43-f{flags}"), &mut doc);
         let out = temp_path(&format!("l43-f{flags}-out"), "pdf");
-        assert!(run_print_layout(&inp, &out, "single", "landscape")
-            .status
-            .success());
+        assert!(run_print_layout(&inp, &out, "single", "landscape").is_ok());
         let img = render_pdftoppm(&out, "72");
         if expect_red {
             assert!(img.count_pixels(is_red) > 100, "flags={flags} must paint");
@@ -745,12 +722,8 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
     let inp = save_temp_pdf("l38-in", &mut doc);
     let out = temp_path("l38-out", "pdf");
     let res = run_print_layout(&inp, &out, "single", "landscape");
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
+    let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
     assert_eq!(report["omittedAnnotationCount"], 1);
     assert_eq!(
         report["warnings"][0]["code"],
@@ -930,12 +903,8 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
     let inp = save_temp_pdf("l38-adv-in", &mut doc);
     let out = temp_path("l38-adv-out", "pdf");
     let res = run_print_layout(&inp, &out, "single", "landscape");
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
+    let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
     // 2 ambiguous radio kids + 35 unsupported Choice widgets = 37 total, sample capped at 32.
     assert_eq!(report["omittedAnnotationCount"], 37);
     let warnings = report["warnings"].as_array().unwrap();

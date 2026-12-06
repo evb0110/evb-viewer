@@ -63,12 +63,10 @@ impl ByteSource for [u8] {
 
 /// The most bytes one positional read hands the source hash, so a multi-GiB
 /// source never enters wasm32 memory whole.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) const SOURCE_SHA256_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// The plain lowercase-hex SHA-256 of the first `len` bytes of `source`, read
 /// in `SOURCE_SHA256_CHUNK_BYTES` positional reads.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn sha256_source_hex<S: ByteSource + ?Sized>(
     source: &S,
     len: u64,
@@ -292,6 +290,7 @@ pub(crate) struct SourcePdf<S> {
 }
 
 impl SourcePdf<File> {
+    #[cfg(test)]
     fn open_mode_path(path: &Path, mode: OpenMode) -> Result<Self> {
         let (file, len) = open_source_file(path)?;
         let pdf = Self::open_indexed(file, len, mode, &[])?;
@@ -299,35 +298,32 @@ impl SourcePdf<File> {
         Ok(pdf)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_path(path: &Path) -> Result<Self> {
         Self::open_mode_path(path, OpenMode::Decrypting)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_plaintext_path(path: &Path) -> Result<Self> {
         Self::open_mode_path(path, OpenMode::Plaintext)
     }
 
+    #[cfg(test)]
     fn classify_structure<T>(result: Result<T>) -> Result<T> {
         result.map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
     }
 
+    #[cfg(test)]
     pub(crate) fn open_append_base_path(path: &Path) -> Result<(Self, IncrementalDocument)> {
         let (file, len) = open_source_file(path)?;
         let mut source = Self::classify_structure(Self::open_append_base(file, len))?;
         let base = Self::classify_structure(source.take_append_base())?;
         Ok((source, base))
     }
-
-    pub(crate) fn open_page_content_append_base_path(
-        path: &Path,
-        page_numbers: &[u32],
-    ) -> Result<(Self, IncrementalDocument)> {
-        let (file, len) = open_source_file(path)?;
-        Self::classify_structure(Self::open_page_content_append_base(file, len, page_numbers))
-    }
 }
 
 /// The file at `path` as a source, with its length.
+#[cfg(test)]
 pub(crate) fn open_source_file(path: &Path) -> Result<(File, u64)> {
     let file = File::open(path).map_err(io_domain_error)?;
     let len = file.metadata().map_err(io_domain_error)?.len();
@@ -598,7 +594,6 @@ impl<S: ByteSource> SourcePdf<S> {
     }
 
     /// The source byte length recorded when this index was opened.
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn len(&self) -> u64 {
         self.len
     }
@@ -612,6 +607,7 @@ impl<S: ByteSource> SourcePdf<S> {
     /// Rebinds stream range reads to another backing source holding the same
     /// initial `self.len` bytes (for example, a private staged snapshot of the
     /// input file).
+    #[cfg(test)]
     pub(crate) fn with_byte_source<T: ByteSource>(self, bytes: T) -> SourcePdf<T> {
         SourcePdf {
             document: self.document,
@@ -633,7 +629,6 @@ impl<S: ByteSource> SourcePdf<S> {
 
     /// Copies the verified raw byte range of stream `id` into `output` in
     /// bounded chunks without buffering the whole stream in memory.
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn copy_stream_range(&self, id: ObjectId, output: &mut impl Write) -> Result<u64> {
         let (offset, len) = self.streams.get(&id).copied().ok_or_else(|| {
             domain_error(
@@ -659,7 +654,6 @@ impl<S: ByteSource> SourcePdf<S> {
 
     /// Reads at most `max_bytes` from the start of stream `id` directly from
     /// the backing source without buffering the full stream.
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn raw_stream_prefix(&self, id: ObjectId, max_bytes: usize) -> Result<Vec<u8>> {
         let (offset, len) = self.streams.get(&id).copied().ok_or_else(|| {
             domain_error(
@@ -849,7 +843,6 @@ impl<S> PdfObjectSource for SourcePdf<S> {
     }
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) type ResolvedScanCleanupPage = (u32, ObjectId, Option<Vec<ObjectId>>);
 
 /// Reusable range-backed session for I1 scan-cleanup image inventory and I2
@@ -857,7 +850,6 @@ pub(crate) type ResolvedScanCleanupPage = (u32, ObjectId, Option<Vec<ObjectId>>)
 /// `OCProperties`, and page tree once, then lazily loads only the requested
 /// pages' `/Contents`, `/Resources`, and visible `/Annots` appearances without
 /// ever reading image sample streams.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) struct ScanCleanupSourceSession<S> {
     source: SourcePdf<S>,
     base: u64,
@@ -870,7 +862,6 @@ pub(crate) struct ScanCleanupSourceSession<S> {
     resolver: PageTreeResolver,
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 impl<S: ByteSource> ScanCleanupSourceSession<S> {
     pub(crate) fn open(bytes: S, len: u64) -> Result<Self> {
         #[cfg(test)]
@@ -1620,7 +1611,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         self.load_subgraph_stopping_at_pages(seeds)
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_value_shallow_refs(&mut self, value: &Object) -> Result<()> {
         let mut pending = Vec::new();
         collect_object_references(value, &mut pending);
@@ -1639,7 +1629,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_dict_keys_shallow(&mut self, dict: &Dictionary, keys: &[&[u8]]) -> Result<()> {
         for &key in keys {
             if let Ok(value) = dict.get(key) {
@@ -1649,7 +1638,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_oc_entry(&mut self, value: Object) -> Result<()> {
         let resolved = match self.ensure_resolved_object(value) {
             Ok(object) => object,
@@ -1662,7 +1650,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_oc_properties(&mut self) -> Result<()> {
         let Some(oc_properties) = self
             .document
@@ -1684,7 +1671,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_output_intents(&mut self) -> Result<()> {
         let Some(intents_obj) = self
             .document
@@ -1719,7 +1705,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_stream_filters_for_scan_cleanup(&mut self, dict: &Dictionary) -> Result<()> {
         self.load_dict_keys_shallow(dict, &[b"Filter", b"F"])?;
         for key in [b"DecodeParms".as_slice(), b"DP"] {
@@ -1750,7 +1735,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_image_dict_for_scan_cleanup(
         &mut self,
         dict: &Dictionary,
@@ -1792,7 +1776,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_resources_for_scan_cleanup(
         &mut self,
         resources_obj: Object,
@@ -1984,7 +1967,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
     /// inventory on `page_id`: `/Contents` stream dicts, direct and inherited
     /// `/Resources` (`/XObject` + `/Properties`, recursively into Forms), and
     /// visible `/Annots` normal appearances. Image sample streams stay unread.
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     fn load_page_for_scan_cleanup(&mut self, page_id: ObjectId) -> Result<()> {
         const MAX_LOADED_ANNOTS_PER_PAGE: usize = 4_097;
         const HIDDEN: i64 = 2;

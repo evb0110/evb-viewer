@@ -1,11 +1,12 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
@@ -529,14 +530,14 @@ fn interop_fixture_sources() -> Vec<FixtureSource> {
 }
 
 fn run_parse(input: &Path, output: &Path) -> Vec<Value> {
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["parse-annotations", "--input"])
-        .arg(input)
-        .args(["--output"])
-        .arg(output)
-        .args(["--modified-at", MODIFIED_AT])
-        .output()
-        .expect("parse-annotations process should start");
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        MODIFIED_AT.as_bytes(),
+    );
     assert_success(result, "parse-annotations");
     let lines = fs::read_to_string(output).expect("parse sidecar should be readable");
     let mut lines = lines.lines();
@@ -558,11 +559,11 @@ fn run_parse(input: &Path, output: &Path) -> Vec<Value> {
     entries
 }
 
-fn assert_success(output: Output, operation: &str) {
+fn assert_success(output: Reply, operation: &str) {
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "{operation} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
 }
 
@@ -575,16 +576,7 @@ fn write_mutations(paths: &TempPaths, mutations: &Value) {
 }
 
 fn run_save(paths: &TempPaths) {
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["save-mutations", "--input"])
-        .arg(&paths.pdf)
-        .args(["--output"])
-        .arg(&paths.pdf)
-        .args(["--mutations-file"])
-        .arg(&paths.mutations)
-        .args(["--modified-at", MODIFIED_AT, "--append"])
-        .output()
-        .expect("save-mutations process should start");
+    let result = requests::mutations(&paths.pdf, &paths.pdf, &paths.mutations, MODIFIED_AT, None);
     assert_success(result, "save-mutations");
 }
 
@@ -1546,14 +1538,14 @@ fn print_draws_square_borders_with_the_width_and_dash_poppler_draws() {
         let source = temp.root.join(format!("{label}.pdf"));
         let printed = temp.root.join(format!("{label}-print.pdf"));
         write_single_square_pdf(&source, border);
-        let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["print-layout", "--input"])
-            .arg(&source)
-            .arg("--output")
-            .arg(&printed)
-            .args(["--view-mode", "single", "--orientation", "portrait"])
-            .output()
-            .unwrap();
+        let output = requests::run(
+            Op::PrintLayoutFile,
+            &[&source],
+            Some(&printed),
+            0,
+            &[],
+            format!("{} {}", "single", "portrait").as_bytes(),
+        );
         assert_success(output, "print-layout");
         let poppler = poppler_ink_pixels(&source);
         assert_eq!(poppler, expected_ink, "{label} as Poppler draws it");
@@ -1576,14 +1568,14 @@ fn print_falls_back_to_solid_for_invalid_dashes_and_cloud_borders() {
 }
 
 fn print_annotation_pdf(source: &Path, printed: &Path) {
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["print-layout", "--input"])
-        .arg(source)
-        .arg("--output")
-        .arg(printed)
-        .args(["--view-mode", "single", "--orientation", "auto"])
-        .output()
-        .unwrap();
+    let output = requests::run(
+        Op::PrintLayoutFile,
+        &[source],
+        Some(printed),
+        0,
+        &[],
+        format!("{} {}", "single", "auto").as_bytes(),
+    );
     assert_success(output, "print-layout");
 }
 
@@ -1719,14 +1711,14 @@ fn auto_print_draws_free_text_text_on_a_page_without_a_media_box() {
             "<< /Type /Annot /Subtype /FreeText /Rect [60 600 400 700] /F 4 /Contents (Margin note) /DA (/Helv 18 Tf 0 0 1 rg) >>".to_string(),
         ],
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["print-layout", "--input"])
-        .arg(&temp.pdf)
-        .arg("--output")
-        .arg(&printed)
-        .args(["--view-mode", "single", "--orientation", "auto"])
-        .output()
-        .unwrap();
+    let output = requests::run(
+        Op::PrintLayoutFile,
+        &[&temp.pdf],
+        Some(&printed),
+        0,
+        &[],
+        format!("{} {}", "single", "auto").as_bytes(),
+    );
     assert_success(output, "print-layout");
     let document = Document::load(&printed).unwrap();
     let normal = document
@@ -2669,20 +2661,20 @@ fn print_legacy_shape_flag_and_refuse_missing_composed_appearances() {
         write(&format!(
             "<< /Type /Annot /Subtype /{subtype} /Rect [30 120 150 180] /F 4 >>"
         ));
-        let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["print-layout", "--input"])
-            .arg(&temp.pdf)
-            .arg("--output")
-            .arg(&printed)
-            .args(["--view-mode", "single", "--orientation", "portrait"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{subtype} without synthesizable data should degrade with a warning, not abort: {}",
-            String::from_utf8_lossy(&output.stderr)
+        let output = requests::run(
+            Op::PrintLayoutFile,
+            &[&temp.pdf],
+            Some(&printed),
+            0,
+            &[],
+            format!("{} {}", "single", "portrait").as_bytes(),
         );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            output.is_ok(),
+            "{subtype} without synthesizable data should degrade with a warning, not abort: {}",
+            String::from_utf8_lossy(&output.error)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.data).unwrap();
         assert_eq!(report["omittedAnnotationCount"], 1);
         assert_eq!(
             report["warnings"][0]["code"],

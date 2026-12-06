@@ -31,9 +31,8 @@ export async function createMultiPagePdf(filePath: string, pageCount: number, si
 }
 
 /**
- * Builds a sparse PDF whose large unreferenced stream body is a
- * zero-filled sparse hole so the test uses negligible disk blocks while still
- * allowing a caller to exercise 64-bit offsets above 2^31.
+ * Builds a PDF with unreferenced sparse streams, each under 1 GiB, to exercise
+ * large file offsets independently of the maximum size of any single stream.
  */
 export async function createSparsePdf(filePath: string, payloadBytes: number) {
     const handle = await open(filePath, 'w');
@@ -56,16 +55,39 @@ export async function createSparsePdf(filePath: string, payloadBytes: number) {
         await writeAtCursor(enc('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n'));
 
         offsets[3] = pos;
-        await writeAtCursor(enc('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n'));
+        await writeAtCursor(enc('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>\nendobj\n'));
 
-        offsets[4] = pos;
-        await writeAtCursor(enc(`4 0 obj\n<< /Length ${payloadBytes} >>\nstream\n`));
-        // Advance past the payload via sparse write of the final byte.
-        pos += payloadBytes - 1;
-        await writeAtCursor(Buffer.from([0x20]));
-        await writeAtCursor(enc('\nendstream\nendobj\n'));
+        for (let remaining = payloadBytes; remaining > 0;) {
+            const length = Math.min(remaining, 900 * 1024 * 1024);
+            const object = offsets.length;
+            offsets.push(pos);
+            await writeAtCursor(enc(`${object} 0 obj\n<< /Length ${length} >>\nstream\n`));
+            pos += length;
+            await writeAtCursor(enc('\nendstream\nendobj\n'));
+            remaining -= length;
+        }
 
         const xrefStart = pos;
+        if (xrefStart >= 10_000_000_000) {
+            const object = offsets.length;
+            offsets.push(xrefStart);
+            const entries = Buffer.alloc(offsets.length * 11);
+            entries.writeUInt16BE(65535, 9);
+            for (const [index, offset] of offsets.entries()) {
+                if (index > 0) {
+                    entries[index * 11] = 1;
+                    entries.writeBigUInt64BE(BigInt(offset), index * 11 + 1);
+                }
+            }
+            await writeAtCursor(
+                enc(
+                    `${object} 0 obj\n<< /Type /XRef /Size ${offsets.length} /Root 1 0 R /W [1 8 2] /Length ${entries.length} >>\nstream\n`,
+                ),
+            );
+            await writeAtCursor(entries);
+            await writeAtCursor(enc(`\nendstream\nendobj\nstartxref\n${xrefStart}\n%%EOF\n`));
+            return pos;
+        }
         let xref = `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
         for (let i = 1; i < offsets.length; i += 1) {
             xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;

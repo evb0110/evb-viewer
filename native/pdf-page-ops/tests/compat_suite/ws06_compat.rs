@@ -1,7 +1,7 @@
+use super::requests::{self, Op, Reply};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use std::fs::{remove_file, write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(1);
@@ -14,70 +14,47 @@ fn temp_path(prefix: &str, extension: &str) -> PathBuf {
     ))
 }
 
-fn run_cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn run_extract(input: &Path, pages: &str, output: &Path) -> Output {
+fn run_extract(input: &Path, pages: &str, output: &Path) -> Reply {
     let pages_file = temp_path("pages", "txt");
     write(&pages_file, pages).unwrap();
-    let result = run_cli(&[
-        "extract-pages",
-        "--input",
-        input.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-        "--output",
-        output.to_str().unwrap(),
-    ]);
+    let result = requests::run(
+        Op::ExtractPages,
+        &[input],
+        Some(output),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        b"",
+    );
     let _ = remove_file(pages_file);
     result
 }
 
-fn run_merge(inputs: &[&Path], output: &Path) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    cmd.arg("merge-pages");
-    for (idx, path) in inputs.iter().enumerate() {
-        if idx == 0 {
-            cmd.arg("--input").arg(path);
-        } else {
-            cmd.arg("--source").arg(path);
-        }
-    }
-    cmd.arg("--output").arg(output);
-    cmd.output().unwrap()
+fn run_merge(inputs: &[&Path], output: &Path) -> Reply {
+    requests::run(Op::MergePages, inputs, Some(output), 0, &[], b"")
 }
 
-fn run_insert(input: &Path, insertion: &Path, after_page: u32, output: &Path) -> Output {
-    let after = after_page.to_string();
-    run_cli(&[
-        "insert-pages",
-        "--input",
-        input.to_str().unwrap(),
-        "--source",
-        insertion.to_str().unwrap(),
-        "--after-page",
-        &after,
-        "--output",
-        output.to_str().unwrap(),
-    ])
+fn run_insert(input: &Path, insertion: &Path, after_page: u32, output: &Path) -> Reply {
+    requests::run(
+        Op::InsertPages,
+        &[input, insertion],
+        Some(output),
+        after_page,
+        &[],
+        b"",
+    )
 }
 
-fn run_split(input: &Path, output: &Path, instructions_json: &str) -> Output {
+fn run_split(input: &Path, output: &Path, instructions_json: &str) -> Reply {
     let instructions = temp_path("split-inst", "json");
     write(&instructions, instructions_json).unwrap();
-    let result = run_cli(&[
-        "split-pages",
-        "--input",
-        input.to_str().unwrap(),
-        "--output",
-        output.to_str().unwrap(),
-        "--instructions-file",
-        instructions.to_str().unwrap(),
-    ]);
+    let result = requests::run(
+        Op::SplitPagesFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(instructions.to_str().unwrap()),
+    );
     let _ = remove_file(instructions);
     result
 }
@@ -180,9 +157,9 @@ fn l18_l19_extract_preserves_full_pg_by_kid_kind_matrix() {
 
             let res = run_extract(&input, "1", &output);
             assert!(
-                res.status.success(),
+                res.is_ok(),
                 "extract failed for ({elem_has_pg}, {kid_kind}): {}",
-                String::from_utf8_lossy(&res.stderr)
+                String::from_utf8_lossy(&res.error)
             );
 
             let out = Document::load(&output).unwrap();
@@ -345,9 +322,9 @@ fn l18_l19_multi_page_struct_elem_and_sparse_parent_tree_slots() {
     // 1. Both pages kept: span_elem keeps ONE ID with promoted cross-page MCRs; sparse length 6 preserved.
     let res_both = run_extract(&input, "1-2", &out_both);
     assert!(
-        res_both.status.success(),
+        res_both.is_ok(),
         "{}",
-        String::from_utf8_lossy(&res_both.stderr)
+        String::from_utf8_lossy(&res_both.error)
     );
     let both = Document::load(&out_both).unwrap();
     let both_pages = both.get_pages();
@@ -406,7 +383,7 @@ fn l18_l19_multi_page_struct_elem_and_sparse_parent_tree_slots() {
     assert_eq!(p2_slots[2], Object::Reference(span_out_id));
 
     // 2. Only page 1 extracted: span_elem drops page 2 kid; sparse slot 5 keeps exact index 5.
-    assert!(run_extract(&input, "1", &out_p1).status.success());
+    assert!(run_extract(&input, "1", &out_p1).is_ok());
     let p1_doc = Document::load(&out_p1).unwrap();
     let p1_root = p1_doc
         .dereference(p1_doc.catalog().unwrap().get(b"StructTreeRoot").unwrap())
@@ -425,7 +402,7 @@ fn l18_l19_multi_page_struct_elem_and_sparse_parent_tree_slots() {
     assert_eq!(p1_nums[1].as_array().unwrap().len(), 6);
 
     // 3. Only page 2 extracted: sparse_elem dropped, span_elem survives with only MCID 2 on page 2.
-    assert!(run_extract(&input, "2", &out_p2).status.success());
+    assert!(run_extract(&input, "2", &out_p2).is_ok());
     let p2_doc = Document::load(&out_p2).unwrap();
     let p2_root = p2_doc
         .dereference(p2_doc.catalog().unwrap().get(b"StructTreeRoot").unwrap())
@@ -524,11 +501,7 @@ fn l18_l19_merge_remaps_colliding_struct_parents_rolemap_classmap_and_idtree() {
     d2.save(&p2).unwrap();
 
     let res = run_merge(&[&p1, &p2], &merged_path);
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
 
     let merged = Document::load(&merged_path).unwrap();
     let pages = merged.get_pages();
@@ -658,11 +631,7 @@ fn l18_l19_form_xobject_and_shared_form_do_disambiguation() {
     doc.save(&input).unwrap();
 
     let res = run_extract(&input, "1-2", &output);
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let out = Document::load(&output).unwrap();
     let out_pages = out.get_pages();
     let root = out
@@ -793,11 +762,7 @@ fn l09_split_prunes_dangling_configs_and_refuses_unreadable_d() {
 
     let instructions = r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":100}}]}]}"#;
     let res = run_split(&input, &output, instructions);
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
 
     let split = Document::load(&output).unwrap();
     let props = split
@@ -829,9 +794,9 @@ fn l09_split_prunes_dangling_configs_and_refuses_unreadable_d() {
     damaged.save(&bad_d_in).unwrap();
 
     let refused = run_split(&bad_d_in, &bad_d_out, instructions);
-    assert!(!refused.status.success(), "unreadable /D must be refused");
+    assert!(!refused.is_ok(), "unreadable /D must be refused");
     assert!(!bad_d_out.exists(), "refused split must not publish output");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let stderr = String::from_utf8_lossy(&refused.error);
     assert!(stderr.contains("invalid-request"), "stderr: {stderr}");
 
     for f in [input, output, bad_d_in, bad_d_out] {
@@ -857,20 +822,10 @@ fn l10_merge_and_insert_preserve_hidden_layers_for_plain_and_layered_primaries()
     let merge_layered = temp_path("l10-merge-layered", "pdf");
     let insert_layered = temp_path("l10-insert-layered", "pdf");
 
-    assert!(run_merge(&[&plain_path, &secondary_path], &merge_plain)
-        .status
-        .success());
-    assert!(run_insert(&plain_path, &secondary_path, 1, &insert_plain)
-        .status
-        .success());
-    assert!(run_merge(&[&primary_path, &secondary_path], &merge_layered)
-        .status
-        .success());
-    assert!(
-        run_insert(&primary_path, &secondary_path, 1, &insert_layered)
-            .status
-            .success()
-    );
+    assert!(run_merge(&[&plain_path, &secondary_path], &merge_plain).is_ok());
+    assert!(run_insert(&plain_path, &secondary_path, 1, &insert_plain).is_ok());
+    assert!(run_merge(&[&primary_path, &secondary_path], &merge_layered).is_ok());
+    assert!(run_insert(&primary_path, &secondary_path, 1, &insert_layered).is_ok());
 
     // Plain primary + layered secondary: 1 OCG, OFF in /D, Order preserved.
     for path in [&merge_plain, &insert_plain] {
@@ -1041,11 +996,7 @@ fn l18_l19_objr_annotation_and_ambiguous_mcid_content_evidence() {
     doc.save(&input).unwrap();
 
     let res = run_extract(&input, "1-2", &output);
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let out = Document::load(&output).unwrap();
     let out_pages = out.get_pages();
     let root = out
@@ -1168,7 +1119,7 @@ fn l10_oc_hierarchy_basestate_off_rbgroups_locked_and_as_merge_cleanly() {
     let output = temp_path("l10-rich-out", "pdf");
     doc.save(&input).unwrap();
 
-    assert!(run_extract(&input, "1", &output).status.success());
+    assert!(run_extract(&input, "1", &output).is_ok());
     let out = Document::load(&output).unwrap();
     let props = out
         .dereference(out.catalog().unwrap().get(b"OCProperties").unwrap())

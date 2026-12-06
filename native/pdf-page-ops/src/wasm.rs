@@ -1,8 +1,9 @@
-use evb_native_support::{
-    wasm_request_allocation::{WasmRequestAllocation, WASM_REQUEST_ALLOCATION_ABI_VERSION},
-    NativeErrorCode, NativeErrorEnvelope,
-};
-use std::{cell::RefCell, slice};
+use evb_native_support::NativeErrorCode;
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+use evb_native_support::{wasm_request_allocation::WasmRequestAllocation, NativeErrorEnvelope};
+use std::cell::RefCell;
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+use std::slice;
 
 use crate::{
     decrypt_browser_pdf_bytes, get_browser_page_geometry_from_bytes, load_browser_pdf,
@@ -13,32 +14,40 @@ use crate::{print_layout_bytes, PrintOrientation, PrintViewMode};
 
 use crate::wasm_abi::*;
 
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 const MAX_REQUEST_BYTES: usize = PAGE_OP_WASM_MAX_BUFFER_BYTES;
 const DEFAULT_WASM_MUTATION_MODIFIED_AT: &str = "D:19700101000000Z";
 
 thread_local! {
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) static REQUEST_ALLOCATION: WasmRequestAllocation = const { WasmRequestAllocation::new(MAX_REQUEST_BYTES) };
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     static LAST_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     static LAST_ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static CACHED_DOCUMENT: RefCell<Option<(u32, lopdf::Document)>> = const { RefCell::new(None) };
 }
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[no_mangle]
 pub extern "C" fn evb_wasm_request_allocation_abi_version() -> u32 {
-    WASM_REQUEST_ALLOCATION_ABI_VERSION
+    evb_native_support::wasm_request_allocation::WASM_REQUEST_ALLOCATION_ABI_VERSION
 }
 
-#[no_mangle]
+#[cfg_attr(target_family = "wasm", no_mangle)]
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub extern "C" fn evb_pdf_page_ops_alloc(len: usize) -> *mut u8 {
     REQUEST_ALLOCATION.with(|allocation| allocation.allocate(len))
 }
 
-#[no_mangle]
+#[cfg_attr(target_family = "wasm", no_mangle)]
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub unsafe extern "C" fn evb_pdf_page_ops_free(pointer: *mut u8, byte_length: usize) {
     REQUEST_ALLOCATION.with(|allocation| allocation.free(pointer, byte_length));
 }
 
-#[no_mangle]
+#[cfg_attr(target_family = "wasm", no_mangle)]
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub unsafe extern "C" fn evb_pdf_page_ops_run(
     request_pointer: *const u8,
     request_len: usize,
@@ -87,42 +96,49 @@ pub unsafe extern "C" fn evb_pdf_page_ops_run(
     }
 }
 
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn set_last_error(message: &str) {
     LAST_ERROR.with(|slot| {
         *slot.borrow_mut() = message.as_bytes().to_vec();
     });
 }
 
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn set_error_envelope(envelope: NativeErrorEnvelope) {
     set_last_error(&envelope.to_json());
 }
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[no_mangle]
 pub extern "C" fn evb_pdf_page_ops_output_ptr() -> *const u8 {
     LAST_OUTPUT.with(|slot| slot.borrow().as_ptr())
 }
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[no_mangle]
 pub extern "C" fn evb_pdf_page_ops_output_len() -> usize {
     LAST_OUTPUT.with(|slot| slot.borrow().len())
 }
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[no_mangle]
 pub extern "C" fn evb_pdf_page_ops_error_ptr() -> *const u8 {
     LAST_ERROR.with(|slot| slot.borrow().as_ptr())
 }
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[no_mangle]
 pub extern "C" fn evb_pdf_page_ops_error_len() -> usize {
     LAST_ERROR.with(|slot| slot.borrow().len())
 }
 
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn clear_last_result() {
     LAST_OUTPUT.with(|slot| slot.borrow_mut().clear());
     LAST_ERROR.with(|slot| slot.borrow_mut().clear());
 }
 
-fn run_request(request: &[u8]) -> Result<Vec<u8>> {
+pub fn run_request(request: &[u8]) -> Result<Vec<u8>> {
     #[cfg(all(target_family = "wasm", target_os = "unknown"))]
     if crate::wasm_host_files::is_file_request(request) {
         return crate::wasm_host_files::run_file_request(request);

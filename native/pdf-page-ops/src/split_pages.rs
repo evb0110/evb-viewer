@@ -1,11 +1,5 @@
 use super::*;
-use evb_native_support::output::AtomicOutput;
 use lopdf::dictionary;
-use std::path::Path;
-
-pub(crate) fn read_split_pages_file(path: &Path) -> Result<SplitPagesFile> {
-    validate_split_pages(read_json_sidecar(path, "split-pages instructions")?)
-}
 
 fn validate_split_pages(instructions: SplitPagesFile) -> Result<SplitPagesFile> {
     if instructions.pages.is_empty() {
@@ -260,7 +254,6 @@ pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> O
 /// The browser's `splitPages`: the rewrite `write_split_pages_path` writes for
 /// a document below the byte budget. The CLI announces dropped structure tags
 /// on stdout; the browser reads the same fact from the report.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
     let instructions = validate_split_pages(parse_json_sidecar_bytes(
         instructions,
@@ -289,7 +282,6 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
 /// Host-file `split-pages`: below `MAX_ENCODED_PDF_BYTES` writes the pruned
 /// full rewrite to `sink`; above the budget appends an incremental page-tree
 /// revision to `sink` starting at `len` (reporting `incrementalRevision: true`).
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     source: S,
     len: u64,
@@ -361,56 +353,6 @@ pub(crate) fn scan_cleanup_page_ops_report(
         );
     }
     Ok(serde_json::to_vec(&report)?)
-}
-
-/// Split a path-backed PDF by appending a new page tree. Existing page and
-/// stream objects stay in the source revision, so a large image stream never
-/// crosses the native heap merely because the page boxes changed.
-pub(crate) fn write_split_pages_path(
-    input_path: &Path,
-    output_path: &Path,
-    instructions: &SplitPagesFile,
-) -> Result<()> {
-    // Keep the established full-rewrite semantics for compatibility-sized
-    // documents. In particular, split-pages intentionally prunes source page
-    // objects that are no longer reachable from the replacement page tree.
-    // Once the encoded input crosses the byte compatibility budget, use the
-    // append-only path below. An incremental PDF cannot delete objects from an
-    // earlier revision, but it can change the active page tree without reading
-    // the large stream bodies into memory.
-    let (file, encoded_len) = open_source_file(input_path)?;
-    if encoded_len <= MAX_ENCODED_PDF_BYTES as u64 {
-        let source = SourcePdf::open_plaintext(file, encoded_len)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        let mut output = AtomicOutput::create(output_path)?;
-        let (_, _, mut writer) = crate::split_output::write_split_pages_full(
-            source,
-            instructions,
-            std::io::BufWriter::with_capacity(1 << 20, output.file_mut()?),
-        )?;
-        writer.flush().map_err(io_domain_error)?;
-        drop(writer);
-        output.publish_if_unchanged()?;
-        return Ok(());
-    }
-    drop(file);
-
-    let (pdf, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
-    split_pages_incremental(
-        &mut incremental,
-        Some(&pdf as StructuralSource),
-        instructions,
-    )?;
-    let revision_bytes = build_incremental_revision(&mut incremental)?;
-    let expected_object_ids = collect_incremental_append_object_ids(&incremental);
-    with_staged_incremental_output(input_path, output_path, |staged_output_path| {
-        write_incremental_revision(
-            staged_output_path,
-            &incremental,
-            &revision_bytes,
-            &expected_object_ids,
-        )
-    })
 }
 
 pub(crate) fn split_pages_incremental(

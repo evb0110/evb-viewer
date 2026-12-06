@@ -1296,6 +1296,7 @@ pub(crate) fn materialize_print_appearances(
 /// name them, so memory follows those annotations rather than the document.
 /// Nothing is written when no printed annotation needs an appearance or flag; the
 /// caller then prints the source itself.
+#[cfg(test)]
 pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path) -> Result<()> {
     let (source, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
     let base_max_id = incremental.previous_document.max_id;
@@ -1343,7 +1344,6 @@ pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path
 /// range, synthesizes missing printed annotation appearances, and calls `write`
 /// with the incremental revision bytes only when at least one annotation
 /// changed. Returns `(page_count, changed)`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn write_print_appearances_to_source<S: ByteSource>(
     source: S,
     len: u64,

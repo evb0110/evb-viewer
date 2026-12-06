@@ -1,13 +1,11 @@
 use super::*;
 use crate::overlay_destinations::{carry_named_destinations, OverlayDestinations};
+#[cfg(test)]
 use evb_native_support::output::AtomicOutput;
+#[cfg(test)]
 use std::path::Path;
 
 pub(crate) const MAX_SOURCE_PAGE_BATCH_PAGES: usize = 64;
-
-pub(crate) fn read_text_layer_file(path: &Path) -> Result<TextLayerFile> {
-    validate_text_layer(read_json_sidecar(path, "text-layer instructions")?)
-}
 
 fn validate_text_layer(instructions: TextLayerFile) -> Result<TextLayerFile> {
     if instructions.pages.is_empty() {
@@ -426,11 +424,13 @@ fn advance_verified_overlay_append_base(
     incremental.advance_verified_revision_bytes(revision_bytes)
 }
 
+#[cfg(test)]
 struct PathBoundedVecWriter {
     buf: Vec<u8>,
     limit: usize,
 }
 
+#[cfg(test)]
 impl Write for PathBoundedVecWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         if self.buf.len().saturating_add(data.len()) > self.limit {
@@ -449,6 +449,7 @@ impl Write for PathBoundedVecWriter {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn try_write_overlay_source_batch(
     output_path: &Path,
     incremental: &mut IncrementalDocument,
@@ -573,6 +574,7 @@ fn try_write_overlay_source_batch(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn write_overlay_source_batch_with_split(
     output_path: &Path,
     incremental: &mut IncrementalDocument,
@@ -645,7 +647,6 @@ fn write_overlay_source_batch_with_split(
 /// when both documents are below the byte budget. The text layers are copied
 /// in a full rewrite, then retained destinations, the source catalog and the
 /// provenance stamp are appended over it as one revision.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn overlay_text_bytes(
     data: &[u8],
     source_data: &[u8],
@@ -700,7 +701,6 @@ pub(crate) fn overlay_text_bytes(
 /// revisions as no-ops so no-op saves copy 0 bytes), an empty slice here calls
 /// `Write::write(&[])` so `overlay_text_to_sink`'s staging seed materializes a
 /// lazy-cloning host sink before the first batched read.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn write_overlay_append_revision_to_sink<S: Write + ByteSource>(
     sink: &mut S,
     offset: u64,
@@ -719,10 +719,8 @@ pub(crate) fn write_overlay_append_revision_to_sink<S: Write + ByteSource>(
 
 /// Adapter whose `copy_range` reads through `read_at` in chunks into any
 /// `Write` (e.g. an in-memory `Vec<u8>`) instead of targeting `HostSink`.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 struct BufferedByteSource<S>(S);
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 impl<S: ByteSource> ByteSource for BufferedByteSource<S> {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
         self.0.read_at(offset, buffer)
@@ -745,13 +743,11 @@ impl<S: ByteSource> ByteSource for BufferedByteSource<S> {
 
 /// Bounded in-memory sink so extracting a huge source batch fails fast with
 /// `TooLarge` instead of allocating unbounded memory before `load_pdf_bytes`.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 struct BoundedVecWriter {
     buf: Vec<u8>,
     limit: usize,
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 impl Write for BoundedVecWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         if self.buf.len().saturating_add(data.len()) > self.limit {
@@ -768,7 +764,6 @@ impl Write for BoundedVecWriter {
     }
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 #[allow(clippy::too_many_arguments)]
 fn write_overlay_source_batch_to_sink_with_split<S: ByteSource>(
     source_pdf: &SourcePdf<BufferedByteSource<S>>,
@@ -958,7 +953,6 @@ fn write_overlay_source_batch_to_sink_with_split<S: ByteSource>(
 /// Host-file `overlay-text`: preserves rewrite semantics when both documents
 /// fit `MAX_ENCODED_PDF_BYTES`, and streams incremental revisions directly via
 /// range-backed `SourcePdf` when either document exceeds 512 MiB.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn overlay_text_to_sink<S: ByteSource, K: ByteSource, W: Write>(
     target_source: impl Fn() -> S,
@@ -983,7 +977,6 @@ pub(crate) fn overlay_text_to_sink<S: ByteSource, K: ByteSource, W: Write>(
     )
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 #[allow(clippy::too_many_arguments)]
 fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
     target_source: impl Fn() -> S,
@@ -1138,6 +1131,7 @@ fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
     Ok((pages_out, report))
 }
 
+#[cfg(test)]
 pub(crate) fn write_overlay_text_layers_path(
     input_path: &Path,
     source_path: &Path,
@@ -1207,6 +1201,7 @@ fn omitted_source_pages(instructions: &TextLayerFile, omitted_outputs: &[usize])
 }
 
 #[allow(clippy::type_complexity)]
+#[cfg(test)]
 fn write_overlay_text_layer_copies(
     input_path: &Path,
     source_path: &Path,

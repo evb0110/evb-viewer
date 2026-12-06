@@ -1,69 +1,16 @@
 //! Robust page-level statistics used by reconciliation.
-use crate::engine::resource_planning::PageDescriptor;
-use crate::engine::staged_input::map_raster_error;
 use crate::ink_consistency::{
     minority_selection_mask, stroke_mass_metrics, DocumentInkPrior, DocumentInkSample,
     PageInkConsistencyContext,
 };
-use crate::io::raster;
 use crate::split::LayoutClassification;
 use crate::OutputMode;
-use evb_native_support::NativeError;
 
 pub(crate) fn trusted_selection_is_incomplete(
     selection_width: usize,
     background_width: usize,
 ) -> bool {
     background_width.saturating_mul(2) > selection_width
-}
-
-pub(crate) fn page_needs_ink_sample(page: &PageDescriptor) -> bool {
-    page.trusted_foreground_mask_path.is_some()
-        && page.trusted_mrc_background_path.is_some()
-        && ink_sample_eligible(
-            page.options.output_mode,
-            page.options.source_has_bilevel_layer,
-            page.options.thickness,
-        )
-}
-
-pub(crate) fn derive_ink_sample_from_paths(
-    selection_path: &std::path::Path,
-    background_path: &std::path::Path,
-    source_page_index: usize,
-    max_pixels: u64,
-    max_dimension: u32,
-) -> Result<Option<DocumentInkSample>, NativeError> {
-    let selection = raster::read_foreground_selection(selection_path, max_pixels, max_dimension)
-        .map_err(|error| map_raster_error(error, selection_path, source_page_index))?;
-    let (background_width, _) = raster::read_dimensions(background_path, max_pixels, max_dimension)
-        .map_err(|error| map_raster_error(error, background_path, source_page_index))?;
-    Ok(ink_sample_of(&selection, background_width))
-}
-
-pub(crate) fn derive_page_ink_sample(
-    page: &PageDescriptor,
-) -> Result<Option<DocumentInkSample>, NativeError> {
-    if !ink_sample_eligible(
-        page.options.output_mode,
-        page.options.source_has_bilevel_layer,
-        page.options.thickness,
-    ) {
-        return Ok(None);
-    }
-    let Some(selection_path) = page.trusted_foreground_mask_path.as_ref() else {
-        return Ok(None);
-    };
-    let Some(background_path) = page.trusted_mrc_background_path.as_ref() else {
-        return Ok(None);
-    };
-    derive_ink_sample_from_paths(
-        selection_path,
-        background_path,
-        page.source_page_index,
-        page.options.max_pixels,
-        page.options.max_dimension,
-    )
 }
 
 /// Whether a page's producer-authored foreground can join the document's ink
@@ -92,13 +39,6 @@ pub(crate) fn ink_sample_of(
         width: ink.width(),
         height: ink.height(),
     })
-}
-
-pub(crate) fn derive_page_ink_contexts(
-    samples: &[Option<DocumentInkSample>],
-) -> Vec<Option<PageInkConsistencyContext>> {
-    let prior = DocumentInkPrior::from_page_samples(samples.iter().flatten().copied());
-    derive_page_ink_contexts_with_prior(samples, prior)
 }
 
 pub(crate) fn derive_page_ink_contexts_with_prior(
@@ -159,7 +99,9 @@ pub(crate) fn ramp_local(value: f64, low: f64, high: f64) -> f64 {
 }
 #[cfg(test)]
 mod tests {
-    use super::{derive_page_ink_contexts, median, ramp_local, robust_typographic_median};
+    use super::{
+        derive_page_ink_contexts_with_prior, median, ramp_local, robust_typographic_median,
+    };
 
     #[test]
     fn robust_statistics_keep_only_finite_positive_samples() {
@@ -175,6 +117,9 @@ mod tests {
 
     #[test]
     fn empty_ink_samples_produce_no_contexts() {
-        assert_eq!(derive_page_ink_contexts(&[None, None]), vec![None, None]);
+        assert_eq!(
+            derive_page_ink_contexts_with_prior(&[None, None], None),
+            vec![None, None]
+        );
     }
 }

@@ -8,7 +8,7 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-# rlib for the CLI and the other native crates; cdylib for the browser engine.
+# rlib for in-process requests and the harness; cdylib for the browser engine.
 [lib]
 crate-type = ["rlib", "cdylib"]
 
@@ -34,10 +34,6 @@ rayon.workspace = true
 # Publication names draw OS randomness; the browser engine publishes no files.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 getrandom = "0.4.3"
-
-# The CLI's SIGTERM handler; the library never calls libc.
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [dev-dependencies]
 evb-native-support = { version = "0.1.0", path = "../evb-native-support", features = ["ts"] }

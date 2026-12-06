@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 use super::sparse_file;
 
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
@@ -7,7 +8,7 @@ use std::{
     fs::{remove_file, write, File},
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,28 +28,23 @@ fn path(label: &str, extension: &str) -> std::path::PathBuf {
 
 fn run_split_pages(input: &Path, output: &Path, instructions: &Path) {
     let result = run_split_pages_output(input, output, instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 }
 
-fn run_split_pages_output(input: &Path, output: &Path, instructions: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["split-pages", "--input"])
-        .arg(input)
-        .arg("--output")
-        .arg(output)
-        .arg("--instructions-file")
-        .arg(instructions)
-        .output()
-        .unwrap()
+fn run_split_pages_output(input: &Path, output: &Path, instructions: &Path) -> Reply {
+    requests::run(
+        Op::SplitPagesFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(instructions),
+    )
 }
 
-fn assert_error_code(output: &Output, expected_code: &str) -> serde_json::Value {
-    assert!(!output.status.success());
-    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+fn assert_error_code(output: &Reply, expected_code: &str) -> serde_json::Value {
+    assert!(!output.is_ok());
+    let envelope: serde_json::Value = serde_json::from_slice(&output.error).unwrap();
     assert_eq!(envelope["code"], expected_code, "{envelope}");
     envelope
 }
@@ -133,20 +129,19 @@ fn split_pages_accepts_pdf_input_above_the_shared_encoded_limit() {
     )
     .unwrap();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["split-pages", "--input"])
-        .arg(&input)
-        .arg("--output")
-        .arg(&output)
-        .arg("--instructions-file")
-        .arg(&instructions)
-        .output()
-        .unwrap();
+    let result = requests::run(
+        Op::SplitPagesFile,
+        &[&input],
+        Some(&output),
+        0,
+        &[],
+        &requests::payload(&instructions),
+    );
 
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "split-pages failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     assert!(output.metadata().unwrap().len() > original_len);
 
@@ -213,13 +208,14 @@ fn page_sizes_rejects_compressed_page_content_over_the_decode_limit() {
     );
     document.save(&input).unwrap();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["page-sizes", "--input"])
-        .arg(&input)
-        .arg("--output")
-        .arg(&output)
-        .output()
-        .unwrap();
+    let result = requests::run(
+        Op::ReadPageSizesSidecar,
+        &[&input],
+        Some(&output),
+        0,
+        &[],
+        b"",
+    );
     let envelope = assert_error_code(&result, "too-large");
     assert!(envelope["message"]
         .as_str()
@@ -247,6 +243,7 @@ fn split_pages_rejects_sparse_sidecar_above_the_shared_byte_limit() {
         .as_str()
         .unwrap()
         .contains("268435456-byte admission ceiling"));
+    assert!(!output.exists());
 
     for path in [input, output, instructions] {
         let _ = remove_file(path);
@@ -274,7 +271,7 @@ fn split_pages_rejects_source_index_arithmetic_overflow_without_panicking() {
         envelope["message"],
         "split-pages sourcePageIndex is too large"
     );
-    assert!(!String::from_utf8_lossy(&result.stderr).contains("panic"));
+    assert!(!String::from_utf8_lossy(&result.error).contains("panic"));
 
     for path in [input, output, instructions] {
         let _ = remove_file(path);
@@ -1709,19 +1706,15 @@ fn split_pages_keeps_a_legacy_point_marker_a_note_on_its_half() {
     run_split_pages(&input, &output, &instructions);
 
     let parse_annotations = |input: &Path, output: &Path| {
-        let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["parse-annotations", "--input"])
-            .arg(input)
-            .arg("--output")
-            .arg(output)
-            .args(["--modified-at", "D:20261011000000Z"])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
+        let result = requests::run(
+            Op::ParseAnnotationsToSink,
+            &[input],
+            Some(output),
+            0,
+            &[],
+            "D:20261011000000Z".as_bytes(),
         );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     };
     parse_annotations(&output, &parsed);
     let notes = std::fs::read_to_string(&parsed)
@@ -2096,7 +2089,7 @@ fn split_pages_refuses_an_empty_source_clip() {
 
     let result = run_split_pages_output(&input, &output, &instructions);
 
-    assert!(!result.status.success());
+    assert!(!result.is_ok());
     assert!(!output.exists());
     for file in [input, instructions] {
         let _ = remove_file(file);
@@ -2152,20 +2145,10 @@ fn split_pages_refuses_a_supported_note_wider_than_its_output_page() {
             r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":10,"height":120}}]}]}"#,
         )
         .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-        command
-            .args(["split-pages", "--input"])
-            .arg(&input)
-            .arg("--output")
-            .arg(&output)
-            .arg("--instructions-file")
-            .arg(&instructions);
-        let _ = incremental;
-
-        let result = command.output().unwrap();
+        let result = run_split_pages_output(&input, &output, &instructions);
 
         assert!(
-            !result.status.success(),
+            !result.is_ok(),
             "incremental {incremental}: a supported note was split onto a page it cannot fit"
         );
         for file in [input, output, instructions] {
@@ -2322,19 +2305,15 @@ fn split_pages_keeps_a_legacy_marker_with_navigation_a_note() {
 
         run_split_pages(&input, &output, &instructions);
 
-        let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["parse-annotations", "--input"])
-            .arg(&output)
-            .arg("--output")
-            .arg(&parsed)
-            .args(["--modified-at", "D:20261011000000Z"])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
+        let result = requests::run(
+            Op::ParseAnnotationsToSink,
+            &[&output],
+            Some(&parsed),
+            0,
+            &[],
+            "D:20261011000000Z".as_bytes(),
         );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let notes = std::fs::read_to_string(&parsed)
             .unwrap()
             .lines()
@@ -2581,23 +2560,15 @@ fn split_pages_accepts_forms_without_a_readable_field_list() {
                 .to_string(),
             )
             .unwrap();
-            let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-                .arg("overlay-text")
-                .arg("--input")
-                .arg(&output)
-                .arg("--source")
-                .arg(&input)
-                .arg("--output")
-                .arg(&output)
-                .arg("--instructions-file")
-                .arg(&instructions)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
+            let result = requests::run(
+                Op::OverlayTextFile,
+                &[&output, &input],
+                Some(&output),
+                0,
+                &[],
+                &requests::payload(&instructions),
             );
+            assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
             let output_document = Document::load(&output).unwrap();
             let form = output_document
                 .dereference(output_document.catalog().unwrap().get(b"AcroForm").unwrap())
@@ -3250,21 +3221,15 @@ fn split_pages_assembly_trailer_policy_is_identical_across_the_size_boundary() {
                 value["provenanceStampHex"] = "54455354".into();
             }
             write(&instructions, value.to_string()).unwrap();
-            let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-                .arg("split-pages")
-                .arg("--input")
-                .arg(&input)
-                .arg("--output")
-                .arg(&output)
-                .arg("--instructions-file")
-                .arg(&instructions)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
+            let result = requests::run(
+                Op::SplitPagesFile,
+                &[&input],
+                Some(&output),
+                0,
+                &[],
+                &requests::payload(&instructions),
             );
+            assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
             let json = Command::new(qpdf_path())
                 .args(["--json", "--json-stream-data=none", "--json-key=qpdf"])
                 .arg(&output)
@@ -3417,23 +3382,15 @@ fn compact_catalog_follows_raster_replacements_at_every_size() {
                 {"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0],"linkOnly":true,"unmappedGeometry":true},
                 {"sourcePageIndex":2,"outputPageIndex":1,"matrix":[1,0,0,1,0,0],"linkOnly":true}
             ]}).to_string()).unwrap();
-            let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-                .arg("overlay-text")
-                .arg("--input")
-                .arg(&assembled)
-                .arg("--source")
-                .arg(&input)
-                .arg("--output")
-                .arg(&output)
-                .arg("--instructions-file")
-                .arg(&instructions)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
+            let result = requests::run(
+                Op::OverlayTextFile,
+                &[&assembled, &input],
+                Some(&output),
+                0,
+                &[],
+                &requests::payload(&instructions),
             );
+            assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
             let result = Command::new(qpdf_path())
                 .args([
                     "--json",
@@ -3603,23 +3560,15 @@ fn r8_mixed_compact_replies_target_only_listed_final_annotations() {
                     "sourceRegion": if remove_root {serde_json::json!({"matrix": [1,0,0,1,0,0], "rect": {"x":0,"y":0,"width":100,"height":120}})} else {serde_json::Value::Null}}
             ]}).to_string()).unwrap();
             // A retained raster page may crop away its root annotation.
-            let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-                .arg("overlay-text")
-                .arg("--input")
-                .arg(&interleave)
-                .arg("--source")
-                .arg(&input)
-                .arg("--output")
-                .arg(&output)
-                .arg("--instructions-file")
-                .arg(&instructions)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
+            let result = requests::run(
+                Op::OverlayTextFile,
+                &[&interleave, &input],
+                Some(&output),
+                0,
+                &[],
+                &requests::payload(&instructions),
             );
+            assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
             let split = Document::load(&output).unwrap();
             let annotations = (1..=2)
                 .flat_map(|page| split_page_annotations(&split, page))
@@ -3716,23 +3665,15 @@ fn r8_radio_exports_follow_pruned_and_duplicated_widgets() {
         .to_string(),
     )
     .unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg("overlay-text")
-        .arg("--input")
-        .arg(&interleave)
-        .arg("--source")
-        .arg(&input)
-        .arg("--output")
-        .arg(&output)
-        .arg("--instructions-file")
-        .arg(&instructions)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::OverlayTextFile,
+        &[&interleave, &input],
+        Some(&output),
+        0,
+        &[],
+        &requests::payload(&instructions),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     r8_assert_radio_exports(&Document::load(&output).unwrap(), &[2, 0]);
     for file in [input, primary, raster, interleave, output, instructions] {
         let _ = remove_file(file);
@@ -3880,24 +3821,19 @@ fn r8_identity_output_retains_accessibility_structure_and_references() {
             .to_string(),
         )
         .unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["split-pages", "--input"])
-            .arg(&input)
-            .arg("--output")
-            .arg(&output)
-            .arg("--instructions-file")
-            .arg(&instructions)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
+        let result = requests::run(
+            Op::SplitPagesFile,
+            &[&input],
+            Some(&output),
+            0,
+            &[],
+            &requests::payload(&instructions),
         );
-        let result: serde_json::Value = if result.stdout.is_empty() {
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        let result: serde_json::Value = if result.data.is_empty() {
             serde_json::json!({})
         } else {
-            serde_json::from_slice(&result.stdout).unwrap()
+            serde_json::from_slice(&result.data).unwrap()
         };
         assert_eq!(
             result["accessibilityTagsRemoved"]
@@ -3974,23 +3910,15 @@ fn r9_compact(source: &mut Document, specs: &[(usize, bool, i32, i32)]) -> Docum
     write(&instructions, serde_json::json!({"pages":specs.iter().enumerate().map(|(index,spec)| serde_json::json!({
         "sourcePageIndex":spec.0,"outputPageIndex":index,"matrix":[1,0,0,1,spec.2,0],"linkOnly":spec.1,"filterToOutputPage":true
     })).collect::<Vec<_>>()}).to_string()).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg("overlay-text")
-        .arg("--input")
-        .arg(&interleave)
-        .arg("--source")
-        .arg(&input)
-        .arg("--output")
-        .arg(&output)
-        .arg("--instructions-file")
-        .arg(&instructions)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::OverlayTextFile,
+        &[&interleave, &input],
+        Some(&output),
+        0,
+        &[],
+        &requests::payload(&instructions),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let saved = Document::load(&output).unwrap();
     for file in [input, primary, raster, interleave, output, instructions] {
         let _ = remove_file(file);
@@ -4178,11 +4106,7 @@ fn r9_identity_tags_drop_when_an_objr_annotation_is_cropped_away() {
     write(&instructions,serde_json::json!({"pages":(0..3).map(|index|serde_json::json!({"sourcePageIndex":index,"rotationQuarterTurns":0,
         "outputs":[{"cropRect":{"x":0,"y":0,"width":if index==0 {100} else {200},"height":120}}]})).collect::<Vec<_>>()} ).to_string()).unwrap();
     let result = run_split_pages_output(&input, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let saved = Document::load(&output).unwrap();
     assert!(!saved.catalog().unwrap().has(b"StructTreeRoot"));
     assert!(!saved.catalog().unwrap().has(b"MarkInfo"));
@@ -4193,7 +4117,7 @@ fn r9_identity_tags_drop_when_an_objr_annotation_is_cropped_away() {
     assert_eq!(annotations.len(), 1);
     assert!(!annotations[0].1.has(b"StructParent"));
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+        serde_json::from_slice::<serde_json::Value>(&result.data).unwrap()
             ["accessibilityTagsRemoved"],
         true
     );
@@ -4203,21 +4127,15 @@ fn r9_identity_tags_drop_when_an_objr_annotation_is_cropped_away() {
 }
 
 /// Runs a page-structure command with its pages written to a pages file.
-fn page_structure(command: &str, input: &Path, pages: &str, output: &Path) -> Output {
-    let pages_file = path("page-structure-pages", "txt");
-    std::fs::write(&pages_file, pages).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg(command)
-        .arg("--input")
-        .arg(input)
-        .arg("--pages-file")
-        .arg(&pages_file)
-        .arg("--output")
-        .arg(output)
-        .output()
-        .unwrap();
-    let _ = remove_file(pages_file);
-    result
+fn page_structure(operation: Op, input: &Path, pages: &str, output: &Path) -> Reply {
+    requests::run(
+        operation,
+        &[input],
+        Some(output),
+        0,
+        &requests::parse_pages(pages),
+        b"",
+    )
 }
 
 #[test]
@@ -4232,11 +4150,11 @@ fn tagged_subset_preserves_selected_structure_for_saved_and_printed_outputs() {
     // An extracted copy and an in-place edit keep the same structure.
     for destination in [&saved, &input] {
         std::fs::write(&input, fixture).unwrap();
-        let accepted = page_structure("extract-pages", &input, "1", destination);
+        let accepted = page_structure(Op::ExtractPages, &input, "1", destination);
         assert!(
-            accepted.status.success(),
+            accepted.is_ok(),
             "{}",
-            String::from_utf8_lossy(&accepted.stderr)
+            String::from_utf8_lossy(&accepted.error)
         );
         let output = Document::load(destination).unwrap();
         assert_eq!(output.get_pages().len(), 1);
@@ -4282,9 +4200,7 @@ fn tagged_subset_preserves_selected_structure_for_saved_and_printed_outputs() {
     // A refused edit leaves an existing destination as it was.
     std::fs::write(&input, fixture).unwrap();
     let before = std::fs::read(&saved).unwrap();
-    assert!(!page_structure("delete-pages", &input, "1-2", &saved)
-        .status
-        .success());
+    assert!(!page_structure(Op::DeletePages, &input, "1-2", &saved).is_ok());
     assert_eq!(std::fs::read(&saved).unwrap(), before);
     for structure in [Object::Null, Object::Reference((999_999, 0))] {
         let mut damaged = Document::load_mem(fixture).unwrap();
@@ -4293,11 +4209,11 @@ fn tagged_subset_preserves_selected_structure_for_saved_and_printed_outputs() {
             .unwrap()
             .set("StructTreeRoot", structure);
         damaged.save(&input).unwrap();
-        let accepted = page_structure("reorder-pages", &input, "1-2", &saved);
+        let accepted = page_structure(Op::ReorderPages, &input, "1-2", &saved);
         assert!(
-            accepted.status.success(),
+            accepted.is_ok(),
             "{}",
-            String::from_utf8_lossy(&accepted.stderr)
+            String::from_utf8_lossy(&accepted.error)
         );
         let output = Document::load(&saved).unwrap();
         assert_eq!(output.get_pages().len(), 2);
@@ -4342,11 +4258,11 @@ fn tagged_subset_preserves_selected_structure_for_saved_and_printed_outputs() {
         .unwrap()
         .set("StructParent", 7);
     form_source.save(&input).unwrap();
-    let accepted = page_structure("extract-pages", &input, &page.to_string(), &input);
+    let accepted = page_structure(Op::ExtractPages, &input, &page.to_string(), &input);
     assert!(
-        accepted.status.success(),
+        accepted.is_ok(),
         "{}",
-        String::from_utf8_lossy(&accepted.stderr)
+        String::from_utf8_lossy(&accepted.error)
     );
     let result = Document::load(&input).unwrap();
     let widget = split_page_annotations(&result, 1)
@@ -4420,12 +4336,8 @@ fn subset_keeps_an_annotation_struct_parent_only_for_the_annotation_its_element_
     document.trailer.set("Root", catalog);
     document.save(&input).unwrap();
 
-    let result = page_structure("extract-pages", &input, "1", &output);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let result = page_structure(Op::ExtractPages, &input, "1", &output);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let saved = Document::load(&output).unwrap();
     assert!(saved.catalog().unwrap().has(b"StructTreeRoot"));
     // The output renumbers objects; the page lists the marked link first.
@@ -4876,8 +4788,8 @@ fn split_pages_reports_source_clip_rect_errors_by_field_name() {
     .unwrap();
 
     let result = run_split_pages_output(&input, &output, &instructions);
-    assert!(!result.status.success());
-    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.is_ok());
+    let stderr = String::from_utf8_lossy(&result.error);
     assert!(
         stderr.contains("sourceClipRect"),
         "expected sourceClipRect in error: {stderr}"

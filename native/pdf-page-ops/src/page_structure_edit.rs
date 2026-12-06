@@ -391,32 +391,6 @@ fn merge_pages<S: ByteSource>(
     )
 }
 
-/// Edits PDFs on disk into a new file published at `output` only once whole.
-pub(crate) fn write_page_structure_path(
-    edit: PageStructureEdit,
-    inputs: &[PathBuf],
-    output: &Path,
-) -> Result<()> {
-    use evb_native_support::output::AtomicOutput;
-    let sources = open_page_structure_sources(inputs.iter().map(|path| {
-        let file = File::open(path).map_err(io_domain_error)?;
-        let len = file.metadata().map_err(io_domain_error)?.len();
-        Ok((file, len))
-    }))?;
-    let subset = edit_page_structure(edit, &sources)?;
-    let staged = AtomicOutput::create(output).map_err(io_domain_error)?;
-    let file = staged.file().map_err(io_domain_error)?;
-    subset
-        .write(&sources, std::io::BufWriter::with_capacity(1 << 20, file))?
-        .into_inner()
-        .map_err(|error| io_domain_error(error.into_error()))?;
-    let len = file.metadata().map_err(io_domain_error)?.len();
-    subset.verify(&sources, file, len)?;
-    // Windows cannot replace a file this process still holds open.
-    drop(sources);
-    staged.publish().map_err(io_domain_error)
-}
-
 impl crate::split_catalog::StructureTarget for PageCloneContext<'_> {
     fn new_object_id(&mut self) -> ObjectId {
         self.target.new_object_id()

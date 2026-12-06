@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::{Document, Object};
 use std::{
@@ -31,18 +32,9 @@ impl Drop for Scratch {
     }
 }
 
-fn edit(command: &str, input: &Path, output: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg(command)
-        .arg("--input")
-        .arg(input)
-        .arg("--output")
-        .arg(output)
-        .args(args)
-        .output()
-        .unwrap()
+fn remove_first(input: &Path, output: &Path) -> Reply {
+    requests::run(Op::DeletePages, &[input], Some(output), 0, &[1], b"")
 }
-
 fn assert_ok(output: Output) {
     assert!(
         output.status.success(),
@@ -52,13 +44,9 @@ fn assert_ok(output: Output) {
 }
 
 fn admission(pdf: &Path) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["append-admission", "--input"])
-        .arg(pdf)
-        .output()
-        .unwrap();
-    assert_ok(output.clone());
-    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let output = requests::run(Op::AppendAdmission, &[pdf], None, 1, &[], b"");
+    assert!(output.is_ok());
+    let verdict: serde_json::Value = serde_json::from_slice(&output.data).unwrap();
     verdict["verdict"].as_str().unwrap().to_string()
 }
 
@@ -69,12 +57,9 @@ fn object_damage_is_recoverable_only_for_the_edited_document() {
     let healthy = fixture("healthy.pdf");
     let original = fs::read(&damaged).unwrap();
     let output = scratch.0.join("edited.pdf");
-    let pages = scratch.0.join("pages.txt");
-    fs::write(&pages, "1\n").unwrap();
-    let args = ["--pages-file", pages.to_str().unwrap()];
-    let refused = edit("delete-pages", &damaged, &output, &args);
-    assert!(!refused.status.success());
-    let envelope: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+    let refused = remove_first(&damaged, &output);
+    assert!(!refused.is_ok());
+    let envelope: serde_json::Value = serde_json::from_slice(&refused.error).unwrap();
     assert_eq!(envelope["code"], "corrupt-xref");
     assert!(envelope["message"]
         .as_str()
@@ -88,14 +73,16 @@ fn object_damage_is_recoverable_only_for_the_edited_document() {
     // admission sends this file to the qpdf rewrite before anything edits it.
     assert_eq!(admission(&damaged), "repairable");
 
-    let inserted = edit(
-        "insert-pages",
-        &healthy,
-        &output,
-        &["--source", damaged.to_str().unwrap(), "--after-page", "1"],
+    let inserted = requests::run(
+        Op::InsertPages,
+        &[&healthy, &damaged],
+        Some(&output),
+        1,
+        &[],
+        b"",
     );
-    assert!(!inserted.status.success());
-    let envelope: serde_json::Value = serde_json::from_slice(&inserted.stderr).unwrap();
+    assert!(!inserted.is_ok());
+    let envelope: serde_json::Value = serde_json::from_slice(&inserted.error).unwrap();
     assert_eq!(
         envelope["code"], "invalid-request",
         "damage to an inserted source must not trigger repair of the destination"
@@ -114,7 +101,7 @@ fn object_damage_is_recoverable_only_for_the_edited_document() {
         String::from_utf8_lossy(&repair.stderr)
     );
     assert_eq!(admission(&repaired), "appendable");
-    assert_ok(edit("delete-pages", &repaired, &output, &args));
+    assert!(remove_first(&repaired, &output).is_ok());
     let saved = Document::load(&output).unwrap();
     assert_eq!(saved.get_pages().len(), 1);
     assert!(saved.extract_text(&[1]).unwrap().contains("Second page"));
@@ -138,17 +125,15 @@ fn inserted_form_drops_non_dictionary_fields_and_keeps_the_valid_field() {
         ("invalid-fields.pdf", "healthy.pdf"),
     ] {
         let output = scratch.0.join(primary);
-        assert_ok(edit(
-            "insert-pages",
-            &fixture(primary),
-            &output,
-            &[
-                "--source",
-                fixture(source).to_str().unwrap(),
-                "--after-page",
-                "1",
-            ],
-        ));
+        let reply = requests::run(
+            Op::InsertPages,
+            &[&fixture(primary), &fixture(source)],
+            Some(&output),
+            1,
+            &[],
+            b"",
+        );
+        assert!(reply.is_ok(), "{}", String::from_utf8_lossy(&reply.error));
         let saved = Document::load(&output).unwrap();
         assert_eq!(saved.get_pages().len(), 4);
         let root = saved.trailer.get(b"Root").unwrap().as_reference().unwrap();

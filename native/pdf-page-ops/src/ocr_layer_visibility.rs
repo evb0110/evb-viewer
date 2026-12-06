@@ -1208,21 +1208,6 @@ pub(crate) fn evb_ocr_strip_increment_json_from_source<S: ByteSource>(
     Ok(serde_json::to_vec(&report)?)
 }
 
-pub(crate) fn write_evb_ocr_strip_increment(
-    input_path: &Path,
-    page_numbers: &[u32],
-    output: &mut impl Write,
-) -> Result<()> {
-    let (file, len) = open_source_file(input_path)?;
-    output.write_all(&evb_ocr_strip_increment_json_from_source(
-        file,
-        len,
-        page_numbers,
-    )?)?;
-    Ok(())
-}
-
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn dispatch_ocr_text_visibility_with_cache<S: ByteSource>(
     source: S,
     len: u64,
@@ -1232,6 +1217,12 @@ pub(crate) fn dispatch_ocr_text_visibility_with_cache<S: ByteSource>(
     sessions: &std::cell::RefCell<Vec<(u32, OcrTextVisibilitySession<S>)>>,
     max_sessions: usize,
 ) -> Result<Vec<u8>> {
+    if pages.contains(&0) {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Page numbers are one-based",
+        ));
+    }
     if tail == b"strip-evb-ocr-increment" {
         return evb_ocr_strip_increment_json_from_source(source, len, pages);
     }
@@ -1269,25 +1260,6 @@ pub(crate) fn dispatch_ocr_text_visibility_with_cache<S: ByteSource>(
     Ok(report)
 }
 
-/// Reports, per requested page, the evidence OCR page selection and text
-/// extraction need about existing text, read with the scan the writer
-/// replaces text through, from one indexed read of the document.
-pub(crate) fn write_ocr_text_visibility(
-    input_path: &Path,
-    page_numbers: &[u32],
-    with_evb_ocr_text: bool,
-    output: &mut impl Write,
-) -> Result<()> {
-    let (file, len) = open_source_file(input_path)?;
-    output.write_all(&ocr_text_visibility_from_source(
-        file,
-        len,
-        page_numbers,
-        with_evb_ocr_text,
-    )?)?;
-    Ok(())
-}
-
 /// Reusable single-open index for reading bounded OCR text visibility windows
 /// without re-parsing the PDF object graph on every window.
 pub(crate) struct OcrTextVisibilitySession<S> {
@@ -1313,7 +1285,6 @@ impl<S: ByteSource> OcrTextVisibilitySession<S> {
         })
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn source_len(&self) -> u64 {
         self.source.len()
     }

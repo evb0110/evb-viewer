@@ -134,6 +134,7 @@ fn source_key(source_page_index: usize) -> Result<ObjectId> {
 /// Rebinds the destinations that preserved pages retain against the final
 /// output plan. A destination on a page the output does not show loses only
 /// its destination; the annotation and its appearance stay.
+#[cfg(test)]
 pub(crate) fn rebind_retained_destinations(
     output_path: &Path,
     source_path: &Path,

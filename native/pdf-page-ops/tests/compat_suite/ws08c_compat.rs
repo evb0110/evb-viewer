@@ -1,10 +1,11 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -39,30 +40,27 @@ impl Drop for Cleanup {
 }
 
 fn run_append_admission(input: &Path) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["append-admission", "--input"])
-        .arg(input)
-        .output()
-        .unwrap();
+    let output = requests::run(Op::AppendAdmission, &[input], None, 1, &[], b"");
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "append-admission failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&output.data).unwrap()
 }
 
-fn run_page_sizes(input: &Path) -> (Output, Vec<Value>) {
+fn run_page_sizes(input: &Path) -> (Reply, Vec<Value>) {
     let output_path = temp_path("page-sizes", "jsonl");
     let _cleanup = Cleanup(vec![output_path.clone()]);
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["page-sizes", "--input"])
-        .arg(input)
-        .args(["--output"])
-        .arg(&output_path)
-        .output()
-        .unwrap();
-    let lines = if result.status.success() {
+    let result = requests::run(
+        Op::ReadPageSizesSidecar,
+        &[input],
+        Some(&output_path),
+        0,
+        &[],
+        b"",
+    );
+    let lines = if result.is_ok() {
         fs::read_to_string(&output_path)
             .unwrap()
             .lines()
@@ -74,20 +72,16 @@ fn run_page_sizes(input: &Path) -> (Output, Vec<Value>) {
     (result, lines)
 }
 
-fn run_pdf_conformance(input: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["pdf-conformance", "--input"])
-        .arg(input)
-        .output()
-        .unwrap()
+fn run_pdf_conformance(input: &Path) -> Reply {
+    requests::run(Op::Conformance, &[input], None, 0, &[], b"")
 }
 
 fn assert_single_200_page(input: &Path, label: &str) {
     let (result, lines) = run_page_sizes(input);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "{label}: page-sizes failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     assert!(lines.len() >= 2, "{label}: expected header + page chunk");
     assert_eq!(
@@ -110,18 +104,15 @@ fn assert_single_200_page(input: &Path, label: &str) {
 
     let conformance = run_pdf_conformance(input);
     assert!(
-        conformance.status.success(),
+        conformance.is_ok(),
         "{label}: pdf-conformance failed: {}",
-        String::from_utf8_lossy(&conformance.stderr)
+        String::from_utf8_lossy(&conformance.error)
     );
 }
 
-fn error_code(output: &Output) -> String {
-    assert!(
-        !output.status.success(),
-        "expected command failure, got success"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn error_code(output: &Reply) -> String {
+    assert!(!output.is_ok(), "expected command failure, got success");
+    let stderr = String::from_utf8_lossy(&output.error);
     let envelope: Value = serde_json::from_str(stderr.trim())
         .unwrap_or_else(|error| panic!("invalid native error envelope ({error}): {stderr}"));
     envelope["code"].as_str().unwrap().to_string()

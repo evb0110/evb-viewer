@@ -1,7 +1,8 @@
+use evb_pdf_image_combine::{write_pdf, InputSource, PageSpec, PdfBuildOptions, PdfPageSize};
+
 use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
+    fs::{self, File},
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,12 +15,8 @@ const FIXTURES: [&str; 4] = [
 
 #[test]
 fn concurrent_page_encoding_produces_the_same_bytes_and_page_order_as_one_thread() {
-    let scratch = Scratch::new("fan-out");
-    let manifest = scratch.path("manifest.tsv");
-    fs::write(&manifest, manifest_lines(12)).unwrap();
-
-    let single = combine(&manifest, &scratch.path("single.pdf"), 1);
-    let concurrent = combine(&manifest, &scratch.path("concurrent.pdf"), 8);
+    let single = combine(1);
+    let concurrent = combine(8);
 
     assert!(
         single.pdf == concurrent.pdf,
@@ -52,73 +49,57 @@ fn concurrent_page_encoding_produces_the_same_bytes_and_page_order_as_one_thread
 #[test]
 fn a_failing_page_fails_the_whole_combine_under_fan_out() {
     let scratch = Scratch::new("fan-out-failure");
-    let manifest = scratch.path("manifest.tsv");
     let truncated = scratch.path("truncated.pbm");
     fs::write(&truncated, b"P4\n512 512\n").unwrap();
-    fs::write(
-        &manifest,
-        format!(
-            "{}image-bilevel\t144\t144\t{}\n",
-            manifest_lines(3),
-            truncated.display()
-        ),
-    )
-    .unwrap();
+    let result = write_pdf(
+        Vec::new(),
+        fixture_pages(3).chain([mask_page(truncated)]),
+        &PdfBuildOptions {
+            worker_threads: 8,
+            ..PdfBuildOptions::default()
+        },
+        |_| {},
+    );
 
-    let output = run(&manifest, &scratch.path("out.pdf"), 8);
-
-    assert!(!output.status.success());
-    assert!(!scratch.path("out.pdf").exists());
+    assert!(result.is_err());
 }
 
 struct Combined {
     pdf: Vec<u8>,
-    progress: Vec<u64>,
+    progress: Vec<usize>,
 }
 
-fn combine(manifest: &Path, output_path: &Path, threads: u32) -> Combined {
-    let output = run(manifest, output_path, threads);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Combined {
-        pdf: fs::read(output_path).unwrap(),
-        progress: String::from_utf8(output.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| {
-                serde_json::from_str::<serde_json::Value>(line).unwrap()["processed"]
-                    .as_u64()
-                    .unwrap()
-            })
-            .collect(),
-    }
+fn combine(threads: usize) -> Combined {
+    let mut progress = Vec::new();
+    let pdf = write_pdf(
+        Vec::new(),
+        fixture_pages(12),
+        &PdfBuildOptions {
+            worker_threads: threads,
+            ..PdfBuildOptions::default()
+        },
+        |processed| progress.push(processed),
+    )
+    .unwrap();
+    Combined { pdf, progress }
 }
 
-fn run(manifest: &Path, output_path: &Path, threads: u32) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-image-combine"))
-        .args(["--output"])
-        .arg(output_path)
-        .args(["--compact-manifest"])
-        .arg(manifest)
-        .arg("--json-progress")
-        .env("EVB_PDF_COMBINE_THREADS", threads.to_string())
-        .output()
-        .unwrap()
-}
-
-fn manifest_lines(pages: usize) -> String {
+fn fixture_pages(count: usize) -> impl Iterator<Item = PageSpec<InputSource<'static>>> {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../jbig2-codec/tests/fixtures");
-    (0..pages)
-        .map(|page| {
-            format!(
-                "image-bilevel\t144\t144\t{}\n",
-                fixtures.join(FIXTURES[page % FIXTURES.len()]).display()
-            )
-        })
-        .collect()
+    (0..count).map(move |page| mask_page(fixtures.join(FIXTURES[page % FIXTURES.len()])))
+}
+
+fn mask_page(path: PathBuf) -> PageSpec<InputSource<'static>> {
+    PageSpec::Mask {
+        page_size: PdfPageSize {
+            width_points: 144.0,
+            height_points: 144.0,
+        },
+        foreground_mask: InputSource::File {
+            file: File::open(&path).unwrap(),
+            label: path,
+        },
+    }
 }
 
 fn image_widths(pdf: &[u8]) -> Vec<u32> {

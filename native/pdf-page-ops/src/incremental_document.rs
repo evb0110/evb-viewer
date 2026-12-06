@@ -667,6 +667,7 @@ fn read_last_byte(path: &Path, len: u64) -> Result<Option<u8>> {
     read_last_byte_from_file(&mut file, len)
 }
 
+#[cfg(test)]
 pub(crate) fn read_last_byte_from_file(file: &mut File, len: u64) -> Result<Option<u8>> {
     if len == 0 {
         return Ok(None);

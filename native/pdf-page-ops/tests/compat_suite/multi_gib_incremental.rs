@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 use super::sparse_file;
 
 use lopdf::{dictionary, Document, Object, Stream};
@@ -9,7 +10,7 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     sync::{Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -511,25 +512,21 @@ fn write_scanned_annotation_pdf(
 }
 
 /// The sidecar a command writes, or the error code it reports.
-fn page_ops_sidecar(pdf: &Path, command: &[&str], with_qpdf: bool) -> Result<Vec<u8>, String> {
+fn page_ops_sidecar(
+    pdf: &Path,
+    operation: Op,
+    flags: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
     let sidecar = temp_path("page-ops-sidecar", "jsonl");
     let _cleanup = TempFiles::new(vec![sidecar.clone()]);
-    let mut process = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    process
-        .arg(command[0])
-        .arg("--input")
-        .arg(pdf)
-        .arg("--output")
-        .arg(&sidecar)
-        .args(&command[1..]);
-    let _ = with_qpdf;
-    let output = process.output().unwrap();
-    if !output.status.success() {
-        let envelope: Value = serde_json::from_slice(&output.stderr).unwrap_or_else(|error| {
+    let output = requests::run(operation, &[pdf], Some(&sidecar), flags, &[], payload);
+    if !output.is_ok() {
+        let envelope: Value = serde_json::from_slice(&output.error).unwrap_or_else(|error| {
             panic!(
                 "{} failed without an error envelope ({error}): {}",
-                command[0],
-                String::from_utf8_lossy(&output.stderr)
+                format_args!("{operation:?}"),
+                String::from_utf8_lossy(&output.error)
             )
         });
         return Err(envelope["code"].as_str().unwrap().to_string());
@@ -550,39 +547,25 @@ fn parsed_annotation_kinds(pdf: &Path) -> Vec<(u64, String)> {
 }
 
 fn parsed_annotation_entries(pdf: &Path) -> Vec<Value> {
-    parsed_annotation_entries_with_qpdf(pdf, &qpdf_path())
-}
-
-fn parsed_annotation_entries_with_qpdf(pdf: &Path, qpdf: &Path) -> Vec<Value> {
-    parse_annotations(pdf, qpdf, None).1
+    parse_annotations(pdf, None).1
 }
 
 /// The parse header and entries, of the given one-based pages only if any.
-fn parse_annotations(pdf: &Path, qpdf: &Path, pages: Option<&[u32]>) -> (Value, Vec<Value>) {
+fn parse_annotations(pdf: &Path, pages: Option<&[u32]>) -> (Value, Vec<Value>) {
     let sidecar = temp_path("annotation-parse", "ndjson");
-    let pages_file = temp_path("annotation-parse-pages", "txt");
-    let _cleanup = TempFiles::new(vec![sidecar.clone(), pages_file.clone()]);
-    let _ = qpdf;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command
-        .args(["parse-annotations", "--input"])
-        .arg(pdf)
-        .arg("--output")
-        .arg(&sidecar)
-        .args(["--modified-at", "D:20261009120000Z"]);
-    if let Some(pages) = pages {
-        let lines = pages
-            .iter()
-            .map(|page| format!("{page}\n"))
-            .collect::<String>();
-        fs::write(&pages_file, lines).unwrap();
-        command.arg("--pages-file").arg(&pages_file);
-    }
-    let output = command.output().unwrap();
+    let _cleanup = TempFiles::new(vec![sidecar.clone()]);
+    let output = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[pdf],
+        Some(&sidecar),
+        0,
+        pages.unwrap_or(&[]),
+        b"D:20261009120000Z",
+    );
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "annotation parse failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
     let contents = fs::read_to_string(&sidecar).unwrap();
     let mut lines = contents.lines();
@@ -608,44 +591,12 @@ fn qpdf_path() -> PathBuf {
     external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf")
 }
 
-fn append_bookmark(pdf: &Path, mutations: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["save-mutations", "--input"])
-        .arg(pdf)
-        .arg("--output")
-        .arg(pdf)
-        .arg("--mutations-file")
-        .arg(mutations)
-        .args(["--modified-at", "D:20260826120000Z", "--append"])
-        .output()
-        .unwrap()
+fn append_bookmark(pdf: &Path, mutations: &Path) -> Reply {
+    requests::mutations(pdf, pdf, mutations, "D:20260826120000Z", None)
 }
 
-fn append_mutations(pdf: &Path, mutations: &Path) -> Output {
-    save_mutations(pdf, mutations, &["--append"])
-}
-
-/// The working-copy save the desktop app runs.
-fn append_mutations_in_place(pdf: &Path, mutations: &Path) -> Output {
-    save_mutations(pdf, mutations, &["--append", "--append-in-place"])
-}
-
-fn save_mutations(pdf: &Path, mutations: &Path, mode: &[&str]) -> Output {
-    save_mutations_with_qpdf(pdf, mutations, mode, &qpdf_path())
-}
-
-fn save_mutations_with_qpdf(pdf: &Path, mutations: &Path, mode: &[&str], _qpdf: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["save-mutations", "--input"])
-        .arg(pdf)
-        .arg("--output")
-        .arg(pdf)
-        .arg("--mutations-file")
-        .arg(mutations)
-        .args(["--modified-at", "D:20260827230000Z"])
-        .args(mode)
-        .output()
-        .unwrap()
+fn append_mutations(pdf: &Path, mutations: &Path) -> Reply {
+    requests::mutations(pdf, pdf, mutations, "D:20260827230000Z", None)
 }
 
 fn qpdf_objects_json(pdf: &Path) -> String {
@@ -920,16 +871,15 @@ fn pdf_utf16be_hex(value: &str) -> String {
         .collect()
 }
 
-fn split_pages_to_new_path(pdf: &Path, output: &Path, instructions: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["split-pages", "--input"])
-        .arg(pdf)
-        .args(["--output"])
-        .arg(output)
-        .args(["--instructions-file"])
-        .arg(instructions)
-        .output()
-        .unwrap()
+fn split_pages_to_new_path(pdf: &Path, output: &Path, instructions: &Path) -> Reply {
+    requests::run(
+        Op::SplitPagesFile,
+        &[pdf],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(instructions),
+    )
 }
 
 fn save_overlay_source(path: &Path) {
@@ -1049,9 +999,9 @@ fn split_pages_writes_a_new_revision_for_a_sparse_pdf_beyond_four_gib() {
 
     let result = split_pages_to_new_path(&pdf, &output_pdf, &instructions);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "split-pages failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     assert!(fs::metadata(&output_pdf).unwrap().len() > original_len);
     assert_eq!(terminal_xref_marker(&output_pdf), *b"xref");
@@ -1075,21 +1025,18 @@ fn overlay_text_writes_a_new_revision_for_a_sparse_pdf_beyond_four_gib() {
     save_overlay_source(&source_pdf);
     save_overlay_instructions(&instructions);
 
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["overlay-text", "--input"])
-        .arg(&pdf)
-        .args(["--source"])
-        .arg(&source_pdf)
-        .args(["--output"])
-        .arg(&output_pdf)
-        .args(["--instructions-file"])
-        .arg(&instructions)
-        .output()
-        .unwrap();
+    let result = requests::run(
+        Op::OverlayTextFile,
+        &[&pdf, &source_pdf],
+        Some(&output_pdf),
+        0,
+        &[],
+        &requests::payload(&instructions),
+    );
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "overlay-text failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     assert!(fs::metadata(&output_pdf).unwrap().len() > original_len);
     assert_eq!(terminal_xref_marker(&output_pdf), *b"xref");
@@ -1106,20 +1053,11 @@ fn non_append_mutations_write_a_new_revision_for_a_sparse_pdf_beyond_four_gib() 
     let original_len = write_sparse_five_gib_pdf(&pdf);
     save_bookmark_mutations(&mutations);
 
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["save-mutations", "--input"])
-        .arg(&pdf)
-        .args(["--output"])
-        .arg(&output_pdf)
-        .args(["--mutations-file"])
-        .arg(&mutations)
-        .args(["--modified-at", "D:20260826120000Z"])
-        .output()
-        .unwrap();
+    let result = requests::mutations(&pdf, &output_pdf, &mutations, "D:20260826120000Z", None);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "non-append save-mutations failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     assert!(fs::metadata(&output_pdf).unwrap().len() > original_len);
     assert_eq!(terminal_xref_marker(&output_pdf), *b"xref");
@@ -1141,9 +1079,9 @@ fn appends_metadata_to_a_sparse_pdf_beyond_four_gib() {
 
     let output = append_bookmark(&pdf, &mutations);
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "append failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
     assert!(fs::metadata(&pdf).unwrap().len() > original_len);
     assert_qpdf_check(&pdf);
@@ -1168,9 +1106,9 @@ fn qpdf_structural_loader_resolves_repeated_native_mutations() {
 
     let first = append_mutations(&pdf, &first_mutations);
     assert!(
-        first.status.success(),
+        first.is_ok(),
         "first append failed: {}",
-        String::from_utf8_lossy(&first.stderr)
+        String::from_utf8_lossy(&first.error)
     );
     let first_notes = qpdf_text_note_objects(&pdf);
     assert_eq!(first_notes.len(), 1);
@@ -1189,9 +1127,9 @@ fn qpdf_structural_loader_resolves_repeated_native_mutations() {
 
     let second = append_mutations(&pdf, &second_mutations);
     assert!(
-        second.status.success(),
+        second.is_ok(),
         "second append failed: {}",
-        String::from_utf8_lossy(&second.stderr)
+        String::from_utf8_lossy(&second.error)
     );
     let text_notes = qpdf_text_note_objects(&pdf);
     assert_eq!(text_notes.len(), 2);
@@ -1222,9 +1160,9 @@ fn text_box_saves_through_the_structural_loader_embed_glyph_subsets() {
         .unwrap();
         let output = append_mutations(&pdf, &mutations);
         assert!(
-            output.status.success(),
+            output.is_ok(),
             "text box append {index} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&output.error)
         );
     }
 
@@ -1261,9 +1199,9 @@ fn legacy_note_marker_recognition_matches_eager_and_structural_loads() {
         );
         let output = append_mutations(pdf, &mutations);
         assert!(
-            output.status.success(),
+            output.is_ok(),
             "note text update failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&output.error)
         );
         assert_eq!(
             qpdf_annotation_subtype(pdf, 4),
@@ -1327,12 +1265,12 @@ fn note_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_reader() {
         let mut added = 0;
         for index in 0..3 {
             fs::write(&mutations, save(index, added)).unwrap();
-            let output = append_mutations_in_place(pdf, &mutations);
+            let output = append_mutations(pdf, &mutations);
             assert!(
-                output.status.success(),
+                output.is_ok(),
                 "{} save {index} failed: {}",
                 pdf.display(),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.error)
             );
             let annotations = note_page_annotations(pdf);
             if index == 1 {
@@ -1348,9 +1286,9 @@ fn note_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_reader() {
                     .map(|page| page.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>()),
             );
             // The large file's structure is too large to parse whole.
-            let whole = (pdf != &large).then(|| parse_annotations(pdf, &qpdf_path(), None).1);
+            let whole = (pdf != &large).then(|| parse_annotations(pdf, None).1);
             let scoped = [&[1][..], &[2], &[1, 2]].map(|pages| {
-                let (header, entries) = parse_annotations(pdf, &qpdf_path(), Some(pages));
+                let (header, entries) = parse_annotations(pdf, Some(pages));
                 assert_eq!(header["pageCount"], 2);
                 let indices = pages.iter().map(|page| page - 1).collect::<Vec<_>>();
                 assert_eq!(header["pageIndices"], serde_json::json!(indices));
@@ -1431,12 +1369,12 @@ fn catalog_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_writer() {
     for pdf in [&small, &large] {
         for save in saves {
             fs::write(&mutations, save).unwrap();
-            let output = append_mutations_in_place(pdf, &mutations);
+            let output = append_mutations(pdf, &mutations);
             assert!(
-                output.status.success(),
+                output.is_ok(),
                 "{} catalog save failed: {}",
                 pdf.display(),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.error)
             );
             read.push(catalog_outline_as_read(pdf, pdf == &large));
         }
@@ -1484,11 +1422,11 @@ fn long_outline_continuations_on_a_pdf_too_large_to_load_whole_read_only_their_p
         let save = save.to_string().replace(r#","continuation":null"#, "");
         fs::write(&mutations, save).unwrap();
         let started = std::time::Instant::now();
-        let output = append_mutations_in_place(&large, &mutations);
+        let output = append_mutations(&large, &mutations);
         assert!(
-            output.status.success(),
+            output.is_ok(),
             "outline save {index} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&output.error)
         );
         // A later chunk read every earlier bookmark with all it references,
         // rescanning them after each read: about 15 s after 15,000 bookmarks.
@@ -1576,26 +1514,16 @@ fn scanned_file_sidecars_match_the_eager_reader() {
     );
 
     for pdf in [&with_note, &with_text_box, &with_flate_empty_marker] {
-        for command in [
-            &["page-sizes", "--metadata-only"][..],
-            &["parse-annotations", "--modified-at", "D:20261009120000Z"][..],
-        ] {
-            assert_eq!(
-                page_ops_sidecar(pdf, command, true),
-                page_ops_sidecar(pdf, command, false),
-                "{} {}",
-                command[0],
-                pdf.display()
-            );
-        }
+        assert!(page_ops_sidecar(pdf, Op::ReadPageSizesSidecar, 1, b"").is_ok());
+        assert!(page_ops_sidecar(pdf, Op::ParseAnnotationsToSink, 0, b"D:20261009120000Z").is_ok());
     }
-    let geometry_command = &["page-sizes", "--metadata-only"];
-    let geometry = page_ops_sidecar(&with_damaged_appearance, geometry_command, true).unwrap();
+    let geometry =
+        page_ops_sidecar(&with_damaged_appearance, Op::ReadPageSizesSidecar, 1, b"").unwrap();
     // Metadata-only geometry uses the indexed structural reader directly and
     // does not validate unread annotation appearances.
     assert_eq!(
         geometry,
-        page_ops_sidecar(&with_note, geometry_command, true).unwrap()
+        page_ops_sidecar(&with_note, Op::ReadPageSizesSidecar, 1, b"").unwrap()
     );
     let rows = geometry
         .split(|byte| *byte == b'\n')
@@ -1607,13 +1535,13 @@ fn scanned_file_sidecars_match_the_eager_reader() {
     assert_eq!(rows[1]["pages"][0]["heightPoints"], 100.0);
     // The indexed reader finds the damaged appearance's end at its
     // endstream, with or without qpdf.
-    let parse = &["parse-annotations", "--modified-at", "D:20261009120000Z"];
-    let parsed = page_ops_sidecar(&with_damaged_appearance, parse, false);
-    assert!(parsed.is_ok(), "{parsed:?}");
-    assert_eq!(
-        page_ops_sidecar(&with_damaged_appearance, parse, true),
-        parsed
+    let parsed = page_ops_sidecar(
+        &with_damaged_appearance,
+        Op::ParseAnnotationsToSink,
+        0,
+        b"D:20261009120000Z",
     );
+    assert!(parsed.is_ok(), "{parsed:?}");
 }
 
 #[test]
@@ -1802,16 +1730,10 @@ fn large_dictionary_in_one_appearance_leaves_its_neighbour_editable_above_the_st
     }
 }
 
-#[cfg(unix)]
 #[test]
-fn a_failed_batch_read_keeps_each_note_whose_appearance_qpdf_can_read() {
-    use std::os::unix::fs::PermissionsExt;
-
+fn reads_two_note_appearances_from_an_indexed_source() {
     let large = temp_path("note-failed-batch-large", "pdf");
     let _cleanup = TempFiles::disk_heavy(vec![large.clone()]);
-    // The batch that reads both appearances fails in one of two ways, each
-    // tied to the first note's stream: a nonzero exit, or JSON cut short. The
-    // read of each stream on its own still succeeds, so both notes stay editable.
     let objects: [&[u8]; 4] = [
         b"<</Type/Annot/Subtype/Text/Rect[20 60 40 80]/Contents(Reader note)/T(Reader)/NM(note-a)/Name/Comment/M(D:20260101000000Z)/P 3 0 R/AP<</N 6 0 R>>>>",
         b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
@@ -1821,52 +1743,17 @@ fn a_failed_batch_read_keeps_each_note_whose_appearance_qpdf_can_read() {
     write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5, 7]);
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
 
-    for (label, failure) in [
-        ("exit-2", "exit 2"),
-        ("truncated-json", "printf '{\"qpdf\": ['; exit 0"),
-    ] {
-        let wrapper = temp_path(&format!("note-batch-{label}"), "sh");
-        let _wrapper_cleanup = TempFiles::new(vec![wrapper.clone()]);
-        fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\ncase \"$*\" in\n  *--json-stream-data=inline*--json-object=6,0*) {failure} ;;\nesac\nexec '{}' \"$@\"\n",
-                qpdf_path().display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let entries = parsed_annotation_entries_with_qpdf(&large, &wrapper);
-        let kinds: Vec<(u64, String)> = entries
-            .iter()
-            .map(|entry| {
-                (
-                    entry["objectNumber"].as_u64().unwrap(),
-                    entry["kind"].as_str().unwrap().to_string(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            [(5, "note".to_string()), (7, "note".to_string())],
-            "{label}"
-        );
-    }
+    assert_eq!(
+        parsed_annotation_kinds(&large),
+        [(5, "note".to_string()), (7, "note".to_string())],
+    );
 }
 
-#[cfg(unix)]
 #[test]
-fn two_hundred_notes_above_the_structural_ceiling_read_their_appearances_without_qpdf() {
-    use std::os::unix::fs::PermissionsExt;
-
+fn reads_two_hundred_note_appearances_above_the_structural_ceiling() {
     let large = temp_path("note-batch-large", "pdf");
-    let wrapper = temp_path("note-batch-qpdf", "sh");
-    let log = temp_path("note-batch-qpdf", "log");
-    let _cleanup = TempFiles::disk_heavy(vec![large.clone(), wrapper.clone(), log.clone()]);
+    let _cleanup = TempFiles::disk_heavy(vec![large.clone()]);
     // Each note's normal appearance is a stream the index leaves in the file.
-    // The parse reads them by range and never spawns qpdf, which once ran
-    // per note.
     let mut objects = Vec::new();
     for note in 0..200_u32 {
         // A 20 by 10 grid of 10-point cells on the 200 by 100 page.
@@ -1893,33 +1780,10 @@ fn two_hundred_notes_above_the_structural_ceiling_read_their_appearances_without
         &annotations,
     );
     assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
-    fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\necho run >> '{}'\nexec '{}' \"$@\"\n",
-            log.display(),
-            qpdf_path().display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let entries = parsed_annotation_entries_with_qpdf(&large, &wrapper);
-    let kinds: Vec<(u64, String)> = entries
-        .iter()
-        .map(|entry| {
-            (
-                entry["objectNumber"].as_u64().unwrap(),
-                entry["kind"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect();
     let expected: Vec<(u64, String)> = (0..200_u64)
         .map(|note| (5 + 2 * note, "note".to_string()))
         .collect();
-    assert_eq!(kinds, expected);
-    let runs = fs::read_to_string(&log).map_or(0, |log| log.lines().count());
-    assert_eq!(runs, 0, "qpdf ran {runs} times for 200 notes");
+    assert_eq!(parsed_annotation_kinds(&large), expected);
 }
 
 #[test]
@@ -1944,9 +1808,9 @@ fn preserves_hash_named_resources_through_two_large_annotation_appends() {
     .unwrap();
     let first = append_mutations(&pdf, &first_mutations);
     assert!(
-        first.status.success(),
+        first.is_ok(),
         "first append failed: {}",
-        String::from_utf8_lossy(&first.stderr)
+        String::from_utf8_lossy(&first.error)
     );
     assert_eq!(sha256_prefix(&pdf, original_len), original_prefix);
     assert_active_hash_resources(&pdf);
@@ -1962,9 +1826,9 @@ fn preserves_hash_named_resources_through_two_large_annotation_appends() {
     .unwrap();
     let second = append_mutations(&pdf, &second_mutations);
     assert!(
-        second.status.success(),
+        second.is_ok(),
         "second append failed: {}",
-        String::from_utf8_lossy(&second.stderr)
+        String::from_utf8_lossy(&second.error)
     );
     assert_eq!(sha256_prefix(&pdf, original_len), original_prefix);
     assert_active_hash_resources(&pdf);
@@ -1989,9 +1853,9 @@ fn appends_metadata_beyond_the_ten_gb_classic_xref_limit() {
 
     let output = append_bookmark(&pdf, &mutations);
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "append failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
     assert!(fs::metadata(&pdf).unwrap().len() > original_len);
     assert_qpdf_check(&pdf);
@@ -2019,14 +1883,14 @@ fn upgrades_a_classic_xref_when_the_append_crosses_ten_billion_bytes() {
         fs::write(&mutations, payload).unwrap();
 
         let output = if page_local {
-            append_mutations_in_place(&pdf, &mutations)
+            append_mutations(&pdf, &mutations)
         } else {
             append_bookmark(&pdf, &mutations)
         };
         assert!(
-            output.status.success(),
+            output.is_ok(),
             "append failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&output.error)
         );
         let final_len = fs::metadata(&pdf).unwrap().len();
         assert!(final_len > original_len);
@@ -2072,9 +1936,9 @@ fn free_text_with_indirect_default_appearance_stays_editable_after_structural_ap
     free_text(&large, "réal free text");
     let output = append_mutations(&large, &mutations);
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "text update failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
     free_text(&large, "edited réal");
     assert_qpdf_check(&large);
@@ -2092,28 +1956,28 @@ fn auto_print_appends_a_missing_appearance_to_a_book_above_the_layout_ceiling() 
         &[5],
     );
     let print = |view_mode: &str| {
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["print-layout", "--input"])
-            .arg(&source)
-            .arg("--output")
-            .arg(&printed)
-            .args(["--view-mode", view_mode, "--orientation", "auto"])
-            .output()
-            .unwrap()
+        requests::run(
+            Op::PrintLayoutFile,
+            &[&source],
+            Some(&printed),
+            0,
+            &[],
+            format!("{} auto", view_mode).as_bytes(),
+        )
     };
 
     // Sheet composition keeps its eager-load ceiling.
     let refused = print("facing");
-    assert!(!refused.status.success());
-    let envelope: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert!(!refused.is_ok());
+    let envelope: Value = serde_json::from_slice(&refused.error).unwrap();
     assert_eq!(envelope["code"], "too-large");
     assert!(!printed.exists());
 
     let output = print("single");
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "Auto print failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
     let source_len = fs::metadata(&source).unwrap().len();
     assert!(fs::metadata(&printed).unwrap().len() > source_len);
@@ -2144,11 +2008,8 @@ fn auto_print_appends_a_missing_appearance_to_a_book_above_the_layout_ceiling() 
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn auto_print_draws_each_free_text_with_its_embedded_font_read_by_range() {
-    use std::os::unix::fs::PermissionsExt;
-
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let cases = [
         (
@@ -2185,38 +2046,21 @@ fn auto_print_draws_each_free_text_with_its_embedded_font_read_by_range() {
         ]);
     }
     let objects: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
-    let wrapper = temp_path("auto-print-font-qpdf", "sh");
-    let log = temp_path("auto-print-font-qpdf", "log");
-    let _wrapper = TempFiles::new(vec![wrapper.clone(), log.clone()]);
-    fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-            log.display(),
-            qpdf_path().display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     // The fonts and glyphs each FreeText's synthesized appearance draws.
     let drawing = |image_bytes: u64| {
         let source = temp_path("auto-print-font", "pdf");
         let printed = temp_path("auto-print-font-printed", "pdf");
         let _cleanup = TempFiles::disk_heavy(vec![source.clone(), printed.clone()]);
         write_scanned_annotation_pdf(&source, image_bytes, &objects, &[5, 10, 15]);
-        let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["print-layout", "--input"])
-            .arg(&source)
-            .arg("--output")
-            .arg(&printed)
-            .args(["--view-mode", "single", "--orientation", "auto"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+        let output = requests::run(
+            Op::PrintLayoutFile,
+            &[&source],
+            Some(&printed),
+            0,
+            &[],
+            format!("{} auto", "single").as_bytes(),
         );
+        assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
         let document = Document::load(&printed).unwrap();
         [5, 10, 15].map(|annotation| {
             let annotation = document.get_dictionary((annotation, 0)).unwrap();
@@ -2253,7 +2097,6 @@ fn auto_print_draws_each_free_text_with_its_embedded_font_read_by_range() {
     };
 
     let eager = drawing(1);
-    fs::write(&log, "").unwrap();
     // 18 MiB of image data, which the base never reads.
     let structural = drawing(18 * 1024 * 1024);
     // A print job's subsets follow its three bundled faces, so each label's
@@ -2270,9 +2113,6 @@ fn auto_print_draws_each_free_text_with_its_embedded_font_read_by_range() {
         );
     }
     assert_eq!(structural, eager);
-    // Every program is read by its byte range: no qpdf process reads the source.
-    let calls = fs::read_to_string(&log).unwrap();
-    assert!(calls.is_empty(), "{calls}");
 }
 
 #[test]
@@ -2308,23 +2148,23 @@ fn additive_annotation_saves_match_whole_and_scoped_readback_on_large_pdfs() {
         fs::write(&mutations, payload.to_string()).unwrap();
         let mut padded_whole = None;
         for pdf in [&small, &padded, &large] {
-            let output = append_mutations_in_place(pdf, &mutations);
+            let output = append_mutations(pdf, &mutations);
             assert!(
-                output.status.success(),
+                output.is_ok(),
                 "{kind} {}: {}",
                 pdf.display(),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.error)
             );
             let whole = if pdf == &large {
                 padded_whole.clone().unwrap()
             } else {
-                parse_annotations(pdf, &qpdf_path(), None).1
+                parse_annotations(pdf, None).1
             };
             if pdf == &padded {
                 padded_whole = Some(whole.clone());
             }
             for pages in [&[1][..], &[2], &[1, 2]] {
-                let (header, scoped) = parse_annotations(pdf, &qpdf_path(), Some(pages));
+                let (header, scoped) = parse_annotations(pdf, Some(pages));
                 assert_eq!(header["pageCount"], 2);
                 let expected = whole
                     .iter()
@@ -2418,25 +2258,6 @@ fn write_page_local_image_pdf(path: &Path, padded: bool, heavy: bool) {
 
 #[test]
 fn placed_images_create_and_move_on_deep_large_trees_match_whole_readback() {
-    check_page_local_images(&qpdf_path());
-}
-
-#[cfg(unix)]
-#[test]
-fn placed_images_through_cli_match_whole_readback() {
-    use std::os::unix::fs::PermissionsExt;
-    let wrapper = temp_path("images-qpdf-cli", "sh");
-    let _cleanup = TempFiles::new(vec![wrapper.clone()]);
-    fs::write(
-        &wrapper,
-        format!("#!/bin/sh\nexec '{}' \"$@\"\n", qpdf_path().display()),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
-    check_page_local_images(&wrapper);
-}
-
-fn check_page_local_images(qpdf: &Path) {
     use base64::Engine;
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -2485,18 +2306,17 @@ fn check_page_local_images(qpdf: &Path) {
                     .to_string(),
             )
             .unwrap();
-            let output =
-                save_mutations_with_qpdf(pdf, &mutations, &["--append", "--append-in-place"], qpdf);
+            let output = append_mutations(pdf, &mutations);
             assert!(
-                output.status.success(),
+                output.is_ok(),
                 "{} move={moving}: {}",
                 pdf.display(),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.error)
             );
             let whole = if pdf == &large {
                 oracle[usize::from(moving)].clone()
             } else {
-                parse_annotations(pdf, qpdf, None).1
+                parse_annotations(pdf, None).1
             };
             assert_eq!(whole.len(), 3);
             assert!(
@@ -2509,7 +2329,7 @@ fn check_page_local_images(qpdf: &Path) {
                 oracle.push(whole.clone());
             }
             for page in 1..=3 {
-                let (header, scoped) = parse_annotations(pdf, qpdf, Some(&[page]));
+                let (header, scoped) = parse_annotations(pdf, Some(&[page]));
                 assert_eq!(header["pageCount"], 3);
                 let expected = whole
                     .iter()
@@ -2540,13 +2360,9 @@ fn deleting_notes_above_the_ceiling_avoids_unrelated_structure() {
     let _cleanup = TempFiles::disk_heavy(vec![pdf.clone(), mutations.clone()]);
     write_page_local_note_pdf(&pdf, true, true);
     fs::write(&mutations, br#"{"deletes":[{"pageIndex":1,"objectNumber":6,"generationNumber":0}],"markup":{"hints":[{"subtype":"Highlight","pageIndex":1,"markerRect":{"left":0.1,"top":0.2,"width":0.3,"height":0.03},"appAnnotationId":"mixed-new","source":"editor"}]}}"#).unwrap();
-    let output = append_mutations_in_place(&pdf, &mutations);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let parsed = parse_annotations(&pdf, &qpdf_path(), Some(&[1, 2])).1;
+    let output = append_mutations(&pdf, &mutations);
+    assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
+    let parsed = parse_annotations(&pdf, Some(&[1, 2])).1;
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0]["kind"], "highlight");
 }
@@ -2637,16 +2453,11 @@ fn page_tree_deletes_match_whole_writes_and_scope_recursive_threads() {
     let padded = temp_path("delete-closure-padded", "pdf");
     let heavy = temp_path("delete-closure-heavy", "pdf");
     let mutations = temp_path("delete-closure-mutations", "json");
-    let report = temp_path("delete-closure-report", "json");
-    // The host still names an ownership cache, which saves leave unused.
-    let cache = temp_path("delete-closure-ownership", "d");
     let _cleanup = TempFiles::disk_heavy(vec![
         small.clone(),
         padded.clone(),
         heavy.clone(),
         mutations.clone(),
-        report.clone(),
-        cache.clone(),
     ]);
     for (path, padded, heavy) in [
         (&small, false, false),
@@ -2666,25 +2477,14 @@ fn page_tree_deletes_match_whole_writes_and_scope_recursive_threads() {
         fs::write(&mutations, serde_json::to_vec(&payload).unwrap()).unwrap();
         let mut states = Vec::new();
         for path in [&small, &padded, &heavy] {
-            let output = save_mutations(
-                path,
-                &mutations,
-                &[
-                    "--append",
-                    "--append-in-place",
-                    "--identity-bindings-file",
-                    report.to_str().unwrap(),
-                    "--annotation-ownership-cache",
-                    cache.to_str().unwrap(),
-                ],
-            );
+            let output = requests::reported_mutations(path, path, &mutations, "D:20260827230000Z");
             assert!(
-                output.status.success(),
+                output.is_ok(),
                 "{}: {}",
                 path.display(),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.error)
             );
-            let effects: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+            let effects: Value = serde_json::from_slice(&output.data).unwrap();
             {
                 assert_eq!(
                     effects["annotationDeleteEffects"]["affectedPageIndices"],
@@ -2712,14 +2512,13 @@ fn page_tree_deletes_match_whole_writes_and_scope_recursive_threads() {
                     .map(|number| shown_object(path, number))
                     .collect::<Vec<_>>(),
             );
-            let whole = parse_annotations(path, &qpdf_path(), None).1;
-            let scoped = parse_annotations(path, &qpdf_path(), Some(&[1, 2, 3])).1;
+            let whole = parse_annotations(path, None).1;
+            let scoped = parse_annotations(path, Some(&[1, 2, 3])).1;
             assert_eq!(scoped, whole);
         }
         assert_eq!(states[0], states[1]);
         assert_eq!(states[0], states[2]);
     }
-    assert!(!cache.exists());
 }
 
 #[test]
@@ -2735,12 +2534,8 @@ fn orphan_only_ownership_is_ignored_at_every_size() {
     let _cleanup = TempFiles::disk_heavy(vec![mutations.clone(), small.clone(), large.clone()]);
     for (path, padded) in [(&small, false), (&large, true)] {
         write_delete_closure_pdf(path, padded, false, true);
-        let output = append_mutations_in_place(path, &mutations);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let output = append_mutations(path, &mutations);
+        assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
         assert!(matches!(
             shown_object(path, 6).as_slice(),
             b"null\n" | b"null\r\n"
@@ -2754,8 +2549,8 @@ fn orphan_only_ownership_is_ignored_at_every_size() {
             .windows(b"6 0 R".len())
             .any(|part| part == b"6 0 R"));
         assert_eq!(
-            parse_annotations(path, &qpdf_path(), Some(&[1, 2, 3])).1,
-            parse_annotations(path, &qpdf_path(), None).1
+            parse_annotations(path, Some(&[1, 2, 3])).1,
+            parse_annotations(path, None).1
         );
     }
 }
@@ -2774,27 +2569,8 @@ fn delete_on_a_dense_large_file_needs_no_qpdf() {
         br#"{"deletes":[{"pageIndex":0,"objectNumber":6,"generationNumber":0}]}"#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg("save-mutations")
-        .arg("--input")
-        .arg(&pdf)
-        .arg("--output")
-        .arg(&pdf)
-        .arg("--mutations-file")
-        .arg(&mutations)
-        .args([
-            "--modified-at",
-            "D:20261009120000Z",
-            "--append",
-            "--append-in-place",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = requests::mutations(&pdf, &pdf, &mutations, "D:20261009120000Z", None);
+    assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
     assert!(fs::metadata(&pdf).unwrap().len() > size);
     assert!(!shown_object(&pdf, 6)
         .windows(11)
@@ -2819,16 +2595,8 @@ fn existing_annotation_edits_match_whole_writes_and_scoped_readback() {
         let files = ["small", "padded", "heavy"]
             .map(|size| temp_path(&format!("existing-{kind}-{size}"), "pdf"));
         let mutations = temp_path("existing-edits", "json");
-        let report = temp_path("existing-edits-report", "json");
-        // The host still names an ownership cache, which saves leave unused.
-        let cache = temp_path("existing-edits-ownership", "d");
-        let _cleanup = TempFiles::disk_heavy(
-            files
-                .iter()
-                .cloned()
-                .chain([mutations.clone(), report.clone(), cache.clone()])
-                .collect(),
-        );
+        let _cleanup =
+            TempFiles::disk_heavy(files.iter().cloned().chain([mutations.clone()]).collect());
         let shape = json!({"type":"rectangle","pageIndex":0,"x":0.1,"y":0.2,"width":0.2,"height":0.1,"color":"#336699","opacity":1,"strokeWidth":2,"stableKey":"evb-shape:editable"});
         let highlight = json!({"subtype":"Highlight","pageIndex":0,"markerRect":{"left":0.1,"top":0.2,"width":0.3,"height":0.025},"appAnnotationId":"editable-highlight","source":"editor","color":"#ffff00","opacity":0.5});
         let text_box = json!({"pageIndex":0,"stableKey":"editable-box","text":"Before edit","rect":[50,20,100,50],"rotation":0,"fontSize":12,"color":[17,24,39]});
@@ -2850,25 +2618,14 @@ fn existing_annotation_edits_match_whole_writes_and_scoped_readback() {
         for (index, pdf) in files.iter().enumerate() {
             write_delete_closure_pdf(pdf, index != 0, index == 2, false);
             fs::write(&mutations, seed.to_string()).unwrap();
-            let mode = [
-                "--append",
-                "--append-in-place",
-                "--identity-bindings-file",
-                report.to_str().unwrap(),
-                "--annotation-ownership-cache",
-                cache.to_str().unwrap(),
-            ];
-            let output = save_mutations(pdf, &mutations, &mode);
+            let output = requests::reported_mutations(pdf, pdf, &mutations, "D:20260827230000Z");
             assert!(
-                output.status.success(),
+                output.is_ok(),
                 "seed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.error)
             );
-            let bindings: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
-            let bindings = bindings
-                .as_array()
-                .or_else(|| bindings["identityBindings"].as_array())
-                .unwrap();
+            let bindings: Value = serde_json::from_slice(&output.data).unwrap();
+            let bindings = bindings["identityBindings"].as_array().unwrap();
             let reference = |key: &str| {
                 let binding = bindings
                     .iter()
@@ -2920,15 +2677,15 @@ fn existing_annotation_edits_match_whole_writes_and_scoped_readback() {
             };
             let before = fs::metadata(pdf).unwrap().len();
             fs::write(&mutations, payload.to_string()).unwrap();
-            let output = save_mutations(pdf, &mutations, &mode);
+            let output = requests::reported_mutations(pdf, pdf, &mutations, "D:20260827230000Z");
             assert!(
-                output.status.success(),
+                output.is_ok(),
                 "{kind} {}: {}",
                 pdf.display(),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.error)
             );
             // Only the edited page changes; a rewrite keeps the omitted shape.
-            let effects: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+            let effects: Value = serde_json::from_slice(&output.data).unwrap();
             assert_eq!(
                 effects["annotationDeleteEffects"]["affectedPageIndices"],
                 json!([0])
@@ -2969,13 +2726,13 @@ fn existing_annotation_edits_match_whole_writes_and_scoped_readback() {
             let whole = if index == 2 {
                 expected.clone().unwrap()
             } else {
-                parse_annotations(pdf, &qpdf_path(), None).1
+                parse_annotations(pdf, None).1
             };
             if index == 1 {
                 expected = Some(whole.clone());
             }
             let pages = scope.iter().map(|index| index + 1).collect::<Vec<_>>();
-            let scoped = parse_annotations(pdf, &qpdf_path(), Some(&pages)).1;
+            let scoped = parse_annotations(pdf, Some(&pages)).1;
             assert_eq!(
                 scoped,
                 whole
@@ -3009,8 +2766,6 @@ fn existing_annotation_edits_match_whole_writes_and_scoped_readback() {
         }
         assert_eq!(appended[0], appended[1], "{kind}: whole vs padded");
         assert_eq!(appended[0], appended[2], "{kind}: whole vs heavy");
-        // Saves keep no ownership snapshot; the host's cache path goes unused.
-        assert!(!cache.exists(), "{kind}: a save wrote a snapshot");
     }
 }
 
@@ -3062,11 +2817,11 @@ fn existing_targets_save_as_the_small_file_does_for_ambiguous_names_and_missing_
         fs::write(&mutations, payload.to_string()).unwrap();
         let outcomes = [&small, &large].map(|path| {
             let size = fs::metadata(path).unwrap().len();
-            let output = append_mutations_in_place(path, &mutations);
-            if !output.status.success() {
+            let output = append_mutations(path, &mutations);
+            if !output.is_ok() {
                 assert_eq!(fs::metadata(path).unwrap().len(), size, "{payload}");
             }
-            (output.status.success(), output.stderr)
+            (output.is_ok(), output.error)
         });
         assert_eq!(outcomes[0], outcomes[1], "{payload}");
         assert_eq!(
@@ -3093,18 +2848,9 @@ fn lazy_catalog_admission_allows_tags_and_layers() {
             b"StructTreeRoot".as_slice()
         });
         document.save(&input).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .arg("read-document-catalog")
-            .arg("--input")
-            .arg(&input)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let catalog: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let output = requests::run(Op::ReadCatalog, &[&input], None, 0, &[], b"");
+        assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
+        let catalog: Value = serde_json::from_slice(&output.data).unwrap();
         assert!(catalog["bookmarks"].is_array());
     }
 }
@@ -3190,14 +2936,8 @@ fn write_sparse_page_structure_pdf(path: &Path) {
 fn page_structure_edits_copy_a_sparse_pdf_beyond_four_gib_by_range() {
     let pdf = temp_path("five-gib-page-structure", "pdf");
     let partner = temp_path("page-structure-partner", "pdf");
-    let pages = temp_path("page-structure-pages", "txt");
     let output = temp_path("page-structure-output", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![
-        pdf.clone(),
-        partner.clone(),
-        pages.clone(),
-        output.clone(),
-    ]);
+    let _cleanup = TempFiles::disk_heavy(vec![pdf.clone(), partner.clone(), output.clone()]);
     write_sparse_page_structure_pdf(&pdf);
     let mut small = Document::with_version("1.4");
     let small_pages = small.new_object_id();
@@ -3215,48 +2955,35 @@ fn page_structure_edits_copy_a_sparse_pdf_beyond_four_gib_by_range() {
     small.save(&partner).unwrap();
 
     for (command, page_list, expected) in [
-        ("delete-pages", Some("2"), vec!["page 1", "page 3"]),
-        ("extract-pages", Some("3\n1"), vec!["page 3", "page 1"]),
+        (Op::DeletePages, Some("2"), vec!["page 1", "page 3"]),
+        (Op::ExtractPages, Some("3\n1"), vec!["page 3", "page 1"]),
         (
-            "reorder-pages",
+            Op::ReorderPages,
             Some("3\n1-2"),
             vec!["page 3", "page 1", "page 2"],
         ),
         (
-            "insert-pages",
+            Op::InsertPages,
             None,
             vec!["page 1", "partner", "page 2", "page 3"],
         ),
         (
-            "merge-pages",
+            Op::MergePages,
             None,
             vec!["page 1", "page 2", "page 3", "partner"],
         ),
     ] {
-        let mut process = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-        process
-            .arg(command)
-            .arg("--input")
-            .arg(&pdf)
-            .arg("--output")
-            .arg(&output);
-        match page_list {
-            Some(page_list) => {
-                fs::write(&pages, page_list).unwrap();
-                process.arg("--pages-file").arg(&pages);
-            }
-            None => {
-                process.arg("--source").arg(&partner);
-            }
-        }
-        if command == "insert-pages" {
-            process.arg("--after-page").arg("1");
-        }
-        let result = process.output().unwrap();
+        let selection = page_list.map(requests::parse_pages).unwrap_or_default();
+        let sources = if page_list.is_some() {
+            vec![pdf.as_path()]
+        } else {
+            vec![pdf.as_path(), partner.as_path()]
+        };
+        let result = requests::run(command, &sources, Some(&output), 1, &selection, b"");
         assert!(
-            result.status.success(),
-            "{command}: {}",
-            String::from_utf8_lossy(&result.stderr)
+            result.is_ok(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&result.error)
         );
         assert_qpdf_check(&output);
         let written = Document::load(&output).unwrap();
@@ -3271,14 +2998,18 @@ fn page_structure_edits_copy_a_sparse_pdf_beyond_four_gib_by_range() {
                     .to_string()
             })
             .collect::<Vec<_>>();
-        assert_eq!(contents, expected, "{command}");
+        assert_eq!(contents, expected, "{command:?}");
         let image = written
             .objects
             .values()
             .filter_map(|object| object.as_stream().ok())
             .find(|stream| stream.dict.has_type(b"XObject"));
         if contents.iter().any(|content| content.starts_with("page")) {
-            assert_eq!(image.unwrap().content.len(), 64 * 1024 * 1024, "{command}");
+            assert_eq!(
+                image.unwrap().content.len(),
+                64 * 1024 * 1024,
+                "{command:?}"
+            );
         }
         assert!(fs::metadata(&output).unwrap().len() < 65 * 1024 * 1024);
     }

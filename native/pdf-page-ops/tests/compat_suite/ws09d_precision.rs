@@ -1,8 +1,9 @@
+use super::requests::{self, Op};
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -112,28 +113,14 @@ fn integer_precision_pdf_bytes() -> Vec<u8> {
     )
 }
 
-fn run_cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
 fn run_page_geometry_raw(input: &Path, page: u32) -> (String, Value) {
-    let page_s = page.to_string();
-    let out = run_cli(&[
-        "page-geometry",
-        "--input",
-        input.to_str().unwrap(),
-        "--page",
-        &page_s,
-    ]);
+    let out = requests::run(Op::GetPageGeometry, &[input], None, 0, &[page], b"");
     assert!(
-        out.status.success(),
+        out.is_ok(),
         "page-geometry failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&out.error)
     );
-    let raw = String::from_utf8(out.stdout).unwrap();
+    let raw = String::from_utf8(out.data).unwrap();
     let value = serde_json::from_str(&raw).unwrap();
     (raw, value)
 }
@@ -145,21 +132,18 @@ fn run_page_geometry(input: &Path, page: u32) -> Value {
 fn run_page_sizes(input: &Path, metadata_only: bool) -> Vec<Value> {
     let output_path = temp_path("sizes", "jsonl");
     let _cleanup = Cleanup(vec![output_path.clone()]);
-    let mut args = vec![
-        "page-sizes",
-        "--input",
-        input.to_str().unwrap(),
-        "--output",
-        output_path.to_str().unwrap(),
-    ];
-    if metadata_only {
-        args.push("--metadata-only");
-    }
-    let out = run_cli(&args);
+    let out = requests::run(
+        Op::ReadPageSizesSidecar,
+        &[input],
+        Some(&output_path),
+        u32::from(metadata_only),
+        &[],
+        b"",
+    );
     assert!(
-        out.status.success(),
+        out.is_ok(),
         "page-sizes failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&out.error)
     );
     let text = fs::read_to_string(&output_path).unwrap();
     let mut pages = Vec::new();
@@ -237,27 +221,21 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
     }
 
     // 2. Subunit crop + remove-crop on fraction-geometry.
-    let crop_out = run_cli(&[
-        "crop",
-        "--input",
-        frac_in.to_str().unwrap(),
-        "--output",
-        frac_crop.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-        "--top",
-        "0.05",
-        "--bottom",
-        "0.04",
-        "--left",
-        "0.02",
-        "--right",
-        "0.03",
-    ]);
+    let crop_out = requests::run(
+        Op::CropFile,
+        &[frac_in.as_ref()],
+        Some(frac_crop.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        &serde_json::to_vec(
+            &serde_json::json!({"top": 0.05, "bottom": 0.04, "left": 0.02, "right": 0.03}),
+        )
+        .unwrap(),
+    );
     assert!(
-        crop_out.status.success(),
+        crop_out.is_ok(),
         "fraction crop failed: {}",
-        String::from_utf8_lossy(&crop_out.stderr)
+        String::from_utf8_lossy(&crop_out.error)
     );
     assert_qpdf_valid(&frac_crop);
 
@@ -296,19 +274,18 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
         "MediaBox must keep exact tokens in appended revision"
     );
 
-    let uncrop_out = run_cli(&[
-        "remove-crop",
-        "--input",
-        frac_crop.to_str().unwrap(),
-        "--output",
-        frac_uncrop.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-    ]);
+    let uncrop_out = requests::run(
+        Op::RemoveCropFile,
+        &[frac_crop.as_ref()],
+        Some(frac_uncrop.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        b"",
+    );
     assert!(
-        uncrop_out.status.success(),
+        uncrop_out.is_ok(),
         "fraction remove-crop failed: {}",
-        String::from_utf8_lossy(&uncrop_out.stderr)
+        String::from_utf8_lossy(&uncrop_out.error)
     );
     assert_qpdf_valid(&frac_uncrop);
     let restored_g = run_page_geometry(&frac_uncrop, 1);
@@ -339,19 +316,18 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
         .unwrap(),
     )
     .unwrap();
-    let split_out = run_cli(&[
-        "split-pages",
-        "--input",
-        frac_in.to_str().unwrap(),
-        "--output",
-        frac_split.to_str().unwrap(),
-        "--instructions-file",
-        split_frac_json.to_str().unwrap(),
-    ]);
+    let split_out = requests::run(
+        Op::SplitPagesFile,
+        &[frac_in.as_ref()],
+        Some(frac_split.as_ref()),
+        0,
+        &[],
+        &requests::payload(split_frac_json.to_str().unwrap()),
+    );
     assert!(
-        split_out.status.success(),
+        split_out.is_ok(),
         "fraction split-pages failed: {}",
-        String::from_utf8_lossy(&split_out.stderr)
+        String::from_utf8_lossy(&split_out.error)
     );
     assert_qpdf_valid(&frac_split);
     let split_g = run_page_geometry(&frac_split, 1);
@@ -361,19 +337,18 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
     assert_eq!(split_g["mediaBox"]["height"], 0.25);
 
     // 4. Extract-pages on fraction-geometry keeps exact tokens to the last digit.
-    let extract_out = run_cli(&[
-        "extract-pages",
-        "--input",
-        frac_in.to_str().unwrap(),
-        "--output",
-        frac_extract.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-    ]);
+    let extract_out = requests::run(
+        Op::ExtractPages,
+        &[frac_in.as_ref()],
+        Some(frac_extract.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        b"",
+    );
     assert!(
-        extract_out.status.success(),
+        extract_out.is_ok(),
         "fraction extract-pages failed: {}",
-        String::from_utf8_lossy(&extract_out.stderr)
+        String::from_utf8_lossy(&extract_out.error)
     );
     assert_qpdf_valid(&frac_extract);
     let extract_text = String::from_utf8_lossy(&fs::read(&frac_extract).unwrap()).into_owned();
@@ -392,43 +367,36 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
     assert_eq!(run_page_sizes(&int_in, true)[0]["widthPoints"], 1.0);
     assert_eq!(run_page_sizes(&int_in, false)[0]["widthPoints"], 1.0);
 
-    let int_crop_out = run_cli(&[
-        "crop",
-        "--input",
-        int_in.to_str().unwrap(),
-        "--output",
-        int_crop.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-        "--top",
-        "0.25",
-        "--bottom",
-        "0.25",
-        "--left",
-        "0.25",
-        "--right",
-        "0.25",
-    ]);
+    let int_crop_out = requests::run(
+        Op::CropFile,
+        &[int_in.as_ref()],
+        Some(int_crop.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        &serde_json::to_vec(
+            &serde_json::json!({"top": 0.25, "bottom": 0.25, "left": 0.25, "right": 0.25}),
+        )
+        .unwrap(),
+    );
     assert!(
-        int_crop_out.status.success(),
+        int_crop_out.is_ok(),
         "{}",
-        String::from_utf8_lossy(&int_crop_out.stderr)
+        String::from_utf8_lossy(&int_crop_out.error)
     );
     assert_qpdf_valid(&int_crop);
     let int_cropped_g = run_page_geometry(&int_crop, 1);
     assert_eq!(int_cropped_g["cropBox"]["x"], 12345678.25);
     assert_eq!(int_cropped_g["cropBox"]["width"], 0.5);
 
-    let int_uncrop_out = run_cli(&[
-        "remove-crop",
-        "--input",
-        int_crop.to_str().unwrap(),
-        "--output",
-        int_uncrop.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-    ]);
-    assert!(int_uncrop_out.status.success());
+    let int_uncrop_out = requests::run(
+        Op::RemoveCropFile,
+        &[int_crop.as_ref()],
+        Some(int_uncrop.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        b"",
+    );
+    assert!(int_uncrop_out.is_ok());
     assert_qpdf_valid(&int_uncrop);
     assert!(run_page_geometry(&int_uncrop, 1)["cropBox"].is_null());
 
@@ -451,31 +419,27 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
         .unwrap(),
     )
     .unwrap();
-    assert!(run_cli(&[
-        "split-pages",
-        "--input",
-        int_in.to_str().unwrap(),
-        "--output",
-        int_split.to_str().unwrap(),
-        "--instructions-file",
-        split_int_json.to_str().unwrap(),
-    ])
-    .status
-    .success());
+    assert!(requests::run(
+        Op::SplitPagesFile,
+        &[int_in.as_ref()],
+        Some(int_split.as_ref()),
+        0,
+        &[],
+        &requests::payload(split_int_json.to_str().unwrap())
+    )
+    .is_ok());
     assert_qpdf_valid(&int_split);
     assert_eq!(run_page_geometry(&int_split, 1)["mediaBox"]["width"], 1.0);
 
-    assert!(run_cli(&[
-        "extract-pages",
-        "--input",
-        int_in.to_str().unwrap(),
-        "--output",
-        int_extract.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-    ])
-    .status
-    .success());
+    assert!(requests::run(
+        Op::ExtractPages,
+        &[int_in.as_ref()],
+        Some(int_extract.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        b""
+    )
+    .is_ok());
     assert_qpdf_valid(&int_extract);
     assert_eq!(run_page_geometry(&int_extract, 1)["mediaBox"]["width"], 1.0);
 }
@@ -529,17 +493,15 @@ fn inherited_indirect_and_scalar_indirect_boxes_and_tiny_fractions_stay_exact() 
         "fractional /Rotate 90.0000001 rounded to 90 by f32 must still read as 0"
     );
 
-    assert!(run_cli(&[
-        "extract-pages",
-        "--input",
-        inherited_pdf.to_str().unwrap(),
-        "--output",
-        inherited_extract.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-    ])
-    .status
-    .success());
+    assert!(requests::run(
+        Op::ExtractPages,
+        &[inherited_pdf.as_ref()],
+        Some(inherited_extract.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        b""
+    )
+    .is_ok());
     assert_qpdf_valid(&inherited_extract);
     let ext_g = run_page_geometry(&inherited_extract, 1);
     assert_eq!(ext_g["mediaBox"]["x"], 12345678.01);
@@ -571,17 +533,15 @@ fn inherited_indirect_and_scalar_indirect_boxes_and_tiny_fractions_stay_exact() 
         g_arr["mediaBox"]["width"],
         12345678.26_f64 - 12345678.01_f64
     );
-    assert!(run_cli(&[
-        "remove-crop",
-        "--input",
-        indirect_arr_pdf.to_str().unwrap(),
-        "--output",
-        indirect_uncrop.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-    ])
-    .status
-    .success());
+    assert!(requests::run(
+        Op::RemoveCropFile,
+        &[indirect_arr_pdf.as_ref()],
+        Some(indirect_uncrop.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        b""
+    )
+    .is_ok());
     assert_qpdf_valid(&indirect_uncrop);
     let uncrop_text = String::from_utf8_lossy(&fs::read(&indirect_uncrop).unwrap()).into_owned();
     assert!(
@@ -638,27 +598,21 @@ fn inherited_indirect_and_scalar_indirect_boxes_and_tiny_fractions_stay_exact() 
     assert_eq!(g_tiny["mediaBox"]["width"], 100.1_f64);
     assert_eq!(g_tiny["mediaBox"]["height"], 200.2_f64);
 
-    let tiny_crop_out = run_cli(&[
-        "crop",
-        "--input",
-        tiny_pdf.to_str().unwrap(),
-        "--output",
-        tiny_cropped.to_str().unwrap(),
-        "--pages-file",
-        pages_file.to_str().unwrap(),
-        "--top",
-        "0",
-        "--bottom",
-        "0.00000025",
-        "--left",
-        "0.0000005",
-        "--right",
-        "0",
-    ]);
+    let tiny_crop_out = requests::run(
+        Op::CropFile,
+        &[tiny_pdf.as_ref()],
+        Some(tiny_cropped.as_ref()),
+        0,
+        &requests::pages(pages_file.to_str().unwrap()),
+        &serde_json::to_vec(
+            &serde_json::json!({"top": 0, "bottom": 0.00000025, "left": 0.0000005, "right": 0}),
+        )
+        .unwrap(),
+    );
     assert!(
-        tiny_crop_out.status.success(),
+        tiny_crop_out.is_ok(),
         "{}",
-        String::from_utf8_lossy(&tiny_crop_out.stderr)
+        String::from_utf8_lossy(&tiny_crop_out.error)
     );
     assert_qpdf_valid(&tiny_cropped);
     let tiny_text = String::from_utf8_lossy(&fs::read(&tiny_cropped).unwrap()).into_owned();
@@ -689,16 +643,10 @@ fn f64_collapsed_extreme_box_is_refused_rather_than_becoming_us_letter() {
         ),
     )
     .unwrap();
-    let out = run_cli(&[
-        "page-geometry",
-        "--input",
-        extreme.to_str().unwrap(),
-        "--page",
-        "1",
-    ]);
+    let out = requests::run(Op::GetPageGeometry, &[extreme.as_ref()], None, 0, &[1], b"");
     assert!(
-        !out.status.success(),
+        !out.is_ok(),
         "f64-collapsed box must fail rather than fall back to US Letter: {}",
-        String::from_utf8_lossy(&out.stdout)
+        String::from_utf8_lossy(&out.data)
     );
 }

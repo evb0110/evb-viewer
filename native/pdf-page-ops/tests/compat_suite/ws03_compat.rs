@@ -1,9 +1,9 @@
+use super::requests::{self, Op, Reply};
 use lopdf::{dictionary, Document, Object, Stream};
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -49,18 +49,18 @@ impl Drop for Cleanup {
 fn parse_annotations(input: &Path) -> Vec<Value> {
     let output = temp_path("parse", "jsonl");
     let _cleanup = Cleanup(vec![output.clone()]);
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["parse-annotations", "--input"])
-        .arg(input)
-        .args(["--output"])
-        .arg(&output)
-        .args(["--modified-at", MODIFIED_AT])
-        .output()
-        .unwrap();
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[input],
+        Some(&output),
+        0,
+        &[],
+        MODIFIED_AT.as_bytes(),
+    );
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "parse-annotations failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     let text = fs::read_to_string(&output).unwrap();
     let mut entries = Vec::new();
@@ -73,51 +73,32 @@ fn parse_annotations(input: &Path) -> Vec<Value> {
     entries
 }
 
-fn run_save_mutations(input: &Path, output: &Path, payload: &Value, append: bool) -> Output {
+fn run_save_mutations(input: &Path, output: &Path, payload: &Value, _append: bool) -> Reply {
     let mutations = temp_path("mutations", "json");
     let _cleanup = Cleanup(vec![mutations.clone()]);
     fs::write(&mutations, serde_json::to_vec(payload).unwrap()).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command.arg("save-mutations");
-    if append {
-        command.arg("--append");
-    }
-    command
-        .arg("--input")
-        .arg(input)
-        .arg("--output")
-        .arg(output)
-        .arg("--mutations-file")
-        .arg(&mutations)
-        .args(["--modified-at", MODIFIED_AT])
-        .output()
-        .unwrap()
+    requests::mutations(input, output, &mutations, MODIFIED_AT, None)
 }
 
-fn run_conformance(input: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["pdf-conformance", "--input"])
-        .arg(input)
-        .output()
-        .unwrap()
+fn run_conformance(input: &Path) -> Reply {
+    requests::run(Op::Conformance, &[input], None, 0, &[], b"")
 }
 
-fn run_extract_pages(input: &Path, output: &Path, pages: &str) -> Output {
+fn run_extract_pages(input: &Path, output: &Path, pages: &str) -> Reply {
     let pages_file = temp_path("extract-pages", "txt");
     let _cleanup = Cleanup(vec![pages_file.clone()]);
     fs::write(&pages_file, pages).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["extract-pages", "--input"])
-        .arg(input)
-        .args(["--pages-file"])
-        .arg(&pages_file)
-        .args(["--output"])
-        .arg(output)
-        .output()
-        .unwrap()
+    requests::run(
+        Op::ExtractPages,
+        &[input],
+        Some(output),
+        0,
+        &requests::pages(&pages_file),
+        b"",
+    )
 }
 
-fn run_split_pages(input: &Path, output: &Path, instructions: &Value) -> Output {
+fn run_split_pages(input: &Path, output: &Path, instructions: &Value) -> Reply {
     let instructions_file = temp_path("split-instructions", "json");
     let _cleanup = Cleanup(vec![instructions_file.clone()]);
     fs::write(
@@ -125,15 +106,14 @@ fn run_split_pages(input: &Path, output: &Path, instructions: &Value) -> Output 
         serde_json::to_vec(instructions).unwrap(),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["split-pages", "--input"])
-        .arg(input)
-        .args(["--output"])
-        .arg(output)
-        .args(["--instructions-file"])
-        .arg(&instructions_file)
-        .output()
-        .unwrap()
+    requests::run(
+        Op::SplitPagesFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(&instructions_file),
+    )
 }
 
 fn rect(x1: f64, y1: f64, x2: f64, y2: f64) -> Object {
@@ -205,7 +185,7 @@ fn l52_flags_fixture_demotes_restricted_notes_and_refuses_mutations() {
                 fs::write(&work, &original_bytes).unwrap();
                 let result = run_save_mutations(&work, &work, &payload, append);
                 assert!(
-                    !result.status.success(),
+                    !result.is_ok(),
                     "expected refusal for {name} (F={flag}) {label} append={append}"
                 );
                 assert_eq!(
@@ -449,7 +429,7 @@ fn l52_refuses_popup_alias_legacy_conversion_freetext_and_foreign_targets_for_al
                 fs::write(&work, &original_bytes).unwrap();
                 let result = run_save_mutations(&work, &work, &payload, append);
                 assert!(
-                    !result.status.success(),
+                    !result.is_ok(),
                     "expected refusal for {label} F={flag} ({flag_name}) append={append}"
                 );
                 let after_bytes = fs::read(&work).unwrap();
@@ -620,9 +600,9 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
     // 1. Real Track 2 fixture with /CO null
     let extract_out = run_extract_pages(&fixture, &extracted, "1");
     assert!(
-        extract_out.status.success(),
+        extract_out.is_ok(),
         "extract-pages failed on form-bad-co.pdf: {}",
-        String::from_utf8_lossy(&extract_out.stderr)
+        String::from_utf8_lossy(&extract_out.error)
     );
     let extracted_doc = Document::load(&extracted).unwrap();
     let extracted_form = extracted_doc
@@ -635,9 +615,9 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
 
     let split_out = run_split_pages(&fixture, &split, &split_instructions);
     assert!(
-        split_out.status.success(),
+        split_out.is_ok(),
         "split-pages failed on form-bad-co.pdf: {}",
-        String::from_utf8_lossy(&split_out.stderr)
+        String::from_utf8_lossy(&split_out.error)
     );
     let split_doc = Document::load(&split).unwrap();
     let split_form = split_doc
@@ -665,9 +645,9 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
 
     let extract_dangling = run_extract_pages(&dangling_input, &dangling_extract, "1");
     assert!(
-        extract_dangling.status.success(),
+        extract_dangling.is_ok(),
         "extract-pages failed on dangling /CO: {}",
-        String::from_utf8_lossy(&extract_dangling.stderr)
+        String::from_utf8_lossy(&extract_dangling.error)
     );
     let doc = Document::load(&dangling_extract).unwrap();
     let form = doc
@@ -680,9 +660,9 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
 
     let split_dangling = run_split_pages(&dangling_input, &dangling_split, &split_instructions);
     assert!(
-        split_dangling.status.success(),
+        split_dangling.is_ok(),
         "split-pages failed on dangling /CO: {}",
-        String::from_utf8_lossy(&split_dangling.stderr)
+        String::from_utf8_lossy(&split_dangling.error)
     );
     let doc = Document::load(&dangling_split).unwrap();
     let form = doc
@@ -700,14 +680,8 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
         .unwrap()
         .set("CO", Object::Integer(17));
     wrong_doc.save(&wrong_co_input).unwrap();
-    assert!(!run_extract_pages(&wrong_co_input, &wrong_co_extract, "1")
-        .status
-        .success());
-    assert!(
-        !run_split_pages(&wrong_co_input, &wrong_co_split, &split_instructions)
-            .status
-            .success()
-    );
+    assert!(!run_extract_pages(&wrong_co_input, &wrong_co_extract, "1").is_ok());
+    assert!(!run_split_pages(&wrong_co_input, &wrong_co_split, &split_instructions).is_ok());
 
     // 4. Malformed elements inside a valid /CO array keep per-entry filtering
     let mut elem_doc = Document::load(&fixture).unwrap();
@@ -732,9 +706,9 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
     elem_doc.save(&malformed_elem_input).unwrap();
     let elem_out = run_extract_pages(&malformed_elem_input, &malformed_elem_extract, "1");
     assert!(
-        elem_out.status.success(),
+        elem_out.is_ok(),
         "extract-pages failed on /CO with malformed elements: {}",
-        String::from_utf8_lossy(&elem_out.stderr)
+        String::from_utf8_lossy(&elem_out.error)
     );
     let doc = Document::load(&malformed_elem_extract).unwrap();
     let form = doc
@@ -760,30 +734,28 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
         .unwrap()
         .set("CO", Object::Reference(cycle_a));
     cycle_doc.save(&cycle_input).unwrap();
-    assert!(!run_extract_pages(&cycle_input, &cycle_extract, "1")
-        .status
-        .success());
+    assert!(!run_extract_pages(&cycle_input, &cycle_extract, "1").is_ok());
 }
 
 #[test]
 fn l50_conformance_xfa_null_and_dangling_are_false_while_real_and_damaged_stay_true() {
     let null_out = run_conformance(&fixture_path("xfa-null.pdf"));
     assert!(
-        null_out.status.success(),
+        null_out.is_ok(),
         "{}",
-        String::from_utf8_lossy(&null_out.stderr)
+        String::from_utf8_lossy(&null_out.error)
     );
-    let null_facts: Value = serde_json::from_slice(&null_out.stdout).unwrap();
+    let null_facts: Value = serde_json::from_slice(&null_out.data).unwrap();
     assert_eq!(null_facts["hasAcroForm"], true);
     assert_eq!(null_facts["hasXfa"], false);
 
     let real_out = run_conformance(&fixture_path("forms-xfa.pdf"));
     assert!(
-        real_out.status.success(),
+        real_out.is_ok(),
         "{}",
-        String::from_utf8_lossy(&real_out.stderr)
+        String::from_utf8_lossy(&real_out.error)
     );
-    let real_facts: Value = serde_json::from_slice(&real_out.stdout).unwrap();
+    let real_facts: Value = serde_json::from_slice(&real_out.data).unwrap();
     assert_eq!(real_facts["hasAcroForm"], true);
     assert_eq!(real_facts["hasXfa"], true);
 
@@ -808,8 +780,8 @@ fn l50_conformance_xfa_null_and_dangling_are_false_while_real_and_damaged_stay_t
         .set("XFA", Object::Reference((999_999, 0)));
     dangling.save(&dangling_pdf).unwrap();
     let dangling_out = run_conformance(&dangling_pdf);
-    assert!(dangling_out.status.success());
-    let dangling_facts: Value = serde_json::from_slice(&dangling_out.stdout).unwrap();
+    assert!(dangling_out.is_ok());
+    let dangling_facts: Value = serde_json::from_slice(&dangling_out.data).unwrap();
     assert_eq!(dangling_facts["hasXfa"], false);
 
     let mut damaged = Document::load(fixture_path("xfa-null.pdf")).unwrap();
@@ -829,8 +801,8 @@ fn l50_conformance_xfa_null_and_dangling_are_false_while_real_and_damaged_stay_t
         .set("XFA", Object::string_literal("corrupt-xfa-packet"));
     damaged.save(&damaged_pdf).unwrap();
     let damaged_out = run_conformance(&damaged_pdf);
-    assert!(damaged_out.status.success());
-    let damaged_facts: Value = serde_json::from_slice(&damaged_out.stdout).unwrap();
+    assert!(damaged_out.is_ok());
+    let damaged_facts: Value = serde_json::from_slice(&damaged_out.data).unwrap();
     assert_eq!(damaged_facts["hasXfa"], true);
 }
 

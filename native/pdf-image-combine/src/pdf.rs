@@ -1565,20 +1565,11 @@ fn encode_mask_payload(mask: &PbmP4Image) -> Result<BilevelPayload> {
         height,
         rows: &mask.bitmap,
     };
-    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-    let jbig2_started_at = std::time::Instant::now();
     let jbig2 = if should_verify_jbig2() {
         jbig2_codec::encode_pdf_generic_verified(bilevel)
     } else {
         jbig2_codec::encode_pdf_generic(bilevel)
     };
-    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-    if std::env::var_os("EVB_PDF_COMBINE_TIMING").is_some() {
-        eprintln!(
-            "{{\"type\":\"jbig2-encode-timing\",\"width\":{width},\"height\":{height},\"elapsedMs\":{:.3}}}",
-            jbig2_started_at.elapsed().as_secs_f64() * 1_000.0
-        );
-    }
 
     if let Ok(mut data) = jbig2 {
         if mask.bitmap.len() >= JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES

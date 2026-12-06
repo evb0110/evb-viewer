@@ -1,5 +1,4 @@
-//! The browser entry against the CLI: every operation's bytes equal what the
-//! CLI writes for the same rasters and options, run in this process.
+//! Wire-level requests and observable scan-cleanup results.
 use super::*;
 use crate::io::png::{encode_gray, encode_rgb};
 use crate::sub_page_progress::{
@@ -7,11 +6,7 @@ use crate::sub_page_progress::{
     SUB_PAGE_STAGE_DESKEW, SUB_PAGE_STAGE_ENCODE, SUB_PAGE_STAGE_RENDER,
 };
 use scan_primitives::RgbImage;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{fs, path::Path};
 
 const GLYPH_FIXTURE: &str = "tests/fixtures/glyphs/bedjan-p2-speckles-input.png";
 const SPREAD_FIXTURES: [&str; 4] = [
@@ -20,37 +15,6 @@ const SPREAD_FIXTURES: [&str; 4] = [
     "tests/fixtures/split/spread-luther-soft-gutter-p00003.png",
     "tests/fixtures/split/spread-luther-soft-gutter-p00004.png",
 ];
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "evb-scan-cleanup-wasm-{name}-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed),
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.path(name);
-        fs::write(&path, bytes).unwrap();
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn fixture(path: &str) -> Vec<u8> {
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
@@ -217,154 +181,34 @@ fn preview_request(options: serde_json::Value) -> serde_json::Value {
     })
 }
 
-fn run_direct_cli(input: &[u8], options: &serde_json::Value, ocr_mode: bool) -> (Vec<u8>, Vec<u8>) {
-    let scratch = Scratch::new("direct");
-    let input_path = scratch.write("input.png", input);
-    let output_path = scratch.path("output.png");
-    let metadata_path = scratch.path("output.json");
-    let mut args = vec![
-        "--input".to_owned(),
-        input_path.display().to_string(),
-        "--output".to_owned(),
-        output_path.display().to_string(),
-        "--metadata".to_owned(),
-        metadata_path.display().to_string(),
-        "--options".to_owned(),
-        options.to_string(),
-    ];
-    if ocr_mode {
-        args.push("--ocr-mode".to_owned());
-    }
-    crate::adapters::batch_cli::run(args).unwrap();
-    (
-        fs::read(output_path).unwrap(),
-        fs::read(metadata_path).unwrap(),
-    )
-}
-
-fn run_manifest(scratch: &Scratch, manifest: serde_json::Value) {
-    let path = scratch.write("manifest.json", &serde_json::to_vec(&manifest).unwrap());
-    crate::adapters::batch_cli::run(["--manifest".to_owned(), path.display().to_string()]).unwrap();
-}
-
-/// One output's manifest destination with every plane it can take.
-struct Destination {
-    output: PathBuf,
-    metadata: PathBuf,
-    planes: [(u32, PathBuf); 6],
-}
-
-impl Destination {
-    fn new(scratch: &Scratch, name: &str, background_extension: &str) -> Self {
-        Self {
-            output: scratch.path(&format!("{name}.png")),
-            metadata: scratch.path(&format!("{name}.json")),
-            planes: [
-                (PLANE_ROLE_BILEVEL, scratch.path(&format!("{name}.pbm"))),
-                (
-                    PLANE_ROLE_BACKGROUND,
-                    scratch.path(&format!("{name}-background.{background_extension}")),
-                ),
-                (
-                    PLANE_ROLE_FOREGROUND_MASK,
-                    scratch.path(&format!("{name}-mask.pbm")),
-                ),
-                (
-                    PLANE_ROLE_FOREGROUND_ALPHA,
-                    scratch.path(&format!("{name}-alpha.pgm")),
-                ),
-                (
-                    PLANE_ROLE_PICTURE_MASK,
-                    scratch.path(&format!("{name}-picture.pbm")),
-                ),
-                (
-                    PLANE_ROLE_TONE_PRESERVATION_ALPHA,
-                    scratch.path(&format!("{name}-tone.png")),
-                ),
-            ],
-        }
-    }
-
-    fn manifest(&self) -> serde_json::Value {
-        serde_json::json!({
-            "outputPath": self.output,
-            "metadataPath": self.metadata,
-            "bilevelOutputPath": self.planes[0].1,
-            "backgroundOutputPath": self.planes[1].1,
-            "foregroundMaskOutputPath": self.planes[2].1,
-            "foregroundAlphaOutputPath": self.planes[3].1,
-            "pictureMaskOutputPath": self.planes[4].1,
-            "tonePreservationAlphaOutputPath": self.planes[5].1,
-        })
-    }
-
-    fn request(background_extension: &str) -> serde_json::Value {
-        serde_json::json!({
-            "bilevel": true,
-            "background": background_extension,
-            "foregroundMask": true,
-            "foregroundAlpha": true,
-            "pictureMask": true,
-            "tonePreservationAlpha": true,
-        })
-    }
-
-    /// The browser output carries exactly the planes the CLI published here,
-    /// byte for byte, and the same metadata.
-    fn assert_published(&self, label: &str, output: &DecodedOutput) {
-        assert_eq!(
-            String::from_utf8_lossy(&output.metadata),
-            String::from_utf8_lossy(&fs::read(&self.metadata).unwrap()),
-            "{label}: output metadata"
-        );
-        for (role, path) in std::iter::once((PLANE_ROLE_COMPOSITE, &self.output))
-            .chain(self.planes.iter().map(|(role, path)| (*role, path)))
-        {
-            match (output.plane(role), path.exists()) {
-                (Some(plane), true) => assert!(
-                    plane.data == fs::read(path).unwrap(),
-                    "{label}: plane {role} differs from {}",
-                    path.display()
-                ),
-                (None, false) => {}
-                (plane, exists) => panic!(
-                    "{label}: plane {role} returned={} but the CLI wrote it={exists}",
-                    plane.is_some()
-                ),
-            }
-        }
-    }
+fn output_planes(background: &str) -> serde_json::Value {
+    serde_json::json!({
+        "bilevel": true, "background": background, "foregroundMask": true, "foregroundAlpha": true,
+        "pictureMask": true, "tonePreservationAlpha": true,
+    })
 }
 
 #[test]
-fn render_preview_matches_the_direct_cli_bytes_and_metadata() {
+fn preview_returns_an_encoded_composite_and_page_metadata() {
     let input = fixture(GLYPH_FIXTURE);
-    for (label, options, ocr_mode) in [
-        ("ocr-clean", ocr_options(false), true),
-        ("ocr-polarity-only", ocr_options(true), true),
+    for (label, options) in [
+        ("ocr-clean", ocr_options(false)),
+        ("ocr-polarity-only", ocr_options(true)),
         (
             "grayscale",
             options(
                 serde_json::json!({"outputMode": "grayscale", "layout": "force-single", "matchPageSize": false}),
             ),
-            false,
         ),
         (
             "auto",
             options(serde_json::json!({"outputMode": "auto", "matchPageSize": false})),
-            false,
         ),
     ] {
-        let (cli_png, cli_metadata) = run_direct_cli(&input, &options, ocr_mode);
-        let mut wasm_options = options.clone();
-        if ocr_mode {
-            // `--ocr-mode` and the option are the same switch.
-            wasm_options["ocrMode"] = serde_json::Value::Bool(true);
-        }
         let result = run(&frame(
             OP_RENDER_PAGE,
             PLANES_ENCODED,
-            &preview_request(wasm_options),
+            &preview_request(options),
             &[(ATTACHMENT_INPUT, &input)],
         ));
         assert_eq!(result.outputs.len(), 1, "{label}");
@@ -376,15 +220,8 @@ fn render_preview_matches_the_direct_cli_bytes_and_metadata() {
         );
         let composite = output.plane(PLANE_ROLE_COMPOSITE).unwrap();
         assert_eq!(composite.encoding, PLANE_ENCODING_PNG, "{label}");
-        assert!(
-            composite.data == cli_png,
-            "{label}: PNG bytes differ from the CLI"
-        );
-        assert_eq!(
-            String::from_utf8(output.metadata.clone()).unwrap(),
-            String::from_utf8(cli_metadata).unwrap(),
-            "{label}: metadata differs from the CLI"
-        );
+        assert!(composite.data.starts_with(b"\x89PNG\r\n\x1a\n"), "{label}");
+        let _: serde_json::Value = serde_json::from_slice(&output.metadata).unwrap();
         assert!(result.details.is_empty());
         let page: serde_json::Value = serde_json::from_slice(&result.page).unwrap();
         assert_eq!(page["outputCount"], 1, "{label}");
@@ -530,32 +367,12 @@ fn final_cases() -> Vec<FinalCase> {
 }
 
 #[test]
-fn final_render_matches_a_one_page_final_manifest_plane_for_plane() {
+fn final_render_returns_planes_for_every_resolved_output() {
     for case in final_cases() {
-        let scratch = Scratch::new("final");
-        let input = scratch.write("input.png", &case.input);
-        let page_metadata = scratch.path("page.json");
-        let destinations = (0..2)
-            .map(|index| {
-                Destination::new(&scratch, &format!("out-{index}"), case.background_extension)
-            })
-            .collect::<Vec<_>>();
-        run_manifest(
-            &scratch,
-            serde_json::json!({
-                "version": 3, "operation": "render", "renderMode": "final",
-                "canvasScope": "document", "documentCanvas": case.canvas,
-                "pages": [{
-                    "inputPath": input, "sourcePageIndex": 0, "pageMetadataPath": page_metadata,
-                    "options": case.options,
-                    "outputs": destinations.iter().map(Destination::manifest).collect::<Vec<_>>(),
-                }],
-            }),
-        );
         let request = serde_json::json!({
             "options": case.options, "sourcePageIndex": 0, "canvasScope": "document",
             "renderMode": "final", "documentCanvas": case.canvas,
-            "outputs": [Destination::request(case.background_extension), Destination::request(case.background_extension)],
+            "outputs": [output_planes(case.background_extension), output_planes(case.background_extension)],
         });
         let result = run(&frame(
             OP_RENDER_PAGE,
@@ -563,22 +380,17 @@ fn final_render_matches_a_one_page_final_manifest_plane_for_plane() {
             &request,
             &[(ATTACHMENT_INPUT, &case.input)],
         ));
-        assert_eq!(
-            String::from_utf8_lossy(&result.page),
-            String::from_utf8_lossy(&fs::read(&page_metadata).unwrap()),
-            "{}: page metadata",
-            case.label
-        );
+        let metadata: serde_json::Value = serde_json::from_slice(&result.page).unwrap();
+        assert_eq!(metadata["outputCount"], case.outputs, "{}", case.label);
         assert_eq!(result.outputs.len(), case.outputs, "{}", case.label);
-        for (output, destination) in result.outputs.iter().zip(&destinations) {
-            destination.assert_published(case.label, output);
+        for output in &result.outputs {
+            assert!(!output.planes.is_empty(), "{}", case.label);
+            assert!(
+                output.planes.iter().all(|plane| !plane.data.is_empty()),
+                "{}",
+                case.label
+            );
         }
-        let published = result
-            .outputs
-            .iter()
-            .flat_map(|output| output.planes.iter().map(|plane| plane.role))
-            .collect::<Vec<_>>();
-        eprintln!("{}: planes {published:?}", case.label);
     }
 }
 
@@ -591,7 +403,7 @@ fn final_layered_render_publishes_the_layers_instead_of_the_composite() {
         &serde_json::json!({
             "options": options, "sourcePageIndex": 0, "canvasScope": "document",
             "renderMode": "final", "documentCanvas": canvas,
-            "outputs": [Destination::request("ppm")],
+            "outputs": [output_planes("ppm")],
         }),
         &[(ATTACHMENT_INPUT, &input)],
     ));
@@ -661,28 +473,12 @@ fn raw_planes_carry_the_encoded_planes_pixels() {
 }
 
 #[test]
-fn preview_on_a_document_canvas_with_pdf_geometry_matches_a_preview_manifest() {
+fn preview_on_a_document_canvas_records_source_placement() {
     let input = fixture(GLYPH_FIXTURE);
-    let scratch = Scratch::new("preview-canvas");
-    let input_path = scratch.write("input.png", &input);
-    let page_metadata = scratch.path("page.json");
-    let destination = Destination::new(&scratch, "out", "ppm");
     let mut options = ocr_options(false);
     options["ocrMode"] = false.into();
     let pdf_page = serde_json::json!({"xPoints": 0.0, "yPoints": 0.0, "widthPoints": 211.2,
         "heightPoints": 144.0, "rotation": 0, "sourceDpi": 300.0});
-    run_manifest(
-        &scratch,
-        serde_json::json!({
-            "version": 3, "operation": "render", "renderMode": "preview",
-            "canvasScope": "page", "documentCanvas": glyph_canvas(),
-            "pages": [{
-                "inputPath": input_path, "sourcePageIndex": 0, "pageMetadataPath": page_metadata,
-                "options": options, "pdfPage": pdf_page,
-                "outputs": [{"outputPath": destination.output, "metadataPath": destination.metadata}],
-            }],
-        }),
-    );
     let result = run(&frame(
         OP_RENDER_PAGE,
         PLANES_ENCODED,
@@ -693,11 +489,6 @@ fn preview_on_a_document_canvas_with_pdf_geometry_matches_a_preview_manifest() {
         }),
         &[(ATTACHMENT_INPUT, &input)],
     ));
-    assert_eq!(
-        String::from_utf8_lossy(&result.page),
-        String::from_utf8_lossy(&fs::read(&page_metadata).unwrap())
-    );
-    destination.assert_published("preview on a canvas", &result.outputs[0]);
     let metadata: serde_json::Value = serde_json::from_slice(&result.outputs[0].metadata).unwrap();
     assert_eq!(
         metadata["uniformCanvas"], true,
@@ -710,27 +501,19 @@ fn preview_on_a_document_canvas_with_pdf_geometry_matches_a_preview_manifest() {
 }
 
 #[test]
-fn detail_render_matches_a_detail_manifest() {
+fn detail_render_uses_the_base_preview() {
     let source = fixture(GLYPH_FIXTURE);
-    let scratch = Scratch::new("detail");
-    let source_path = scratch.write("source.png", &source);
     let options = options(serde_json::json!({
         "outputMode": "grayscale", "layout": "force-single", "matchPageSize": false,
         "dpi": 300, "sourceDpi": 300, "requestedRenderDpi": 300,
     }));
-    // The base preview the detail refines, rendered by the CLI.
-    let base = Destination::new(&scratch, "base", "ppm");
-    run_manifest(
-        &scratch,
-        serde_json::json!({
-            "version": 3, "operation": "render", "renderMode": "preview", "canvasScope": "page",
-            "pages": [{
-                "inputPath": source_path, "sourcePageIndex": 0,
-                "pageMetadataPath": scratch.path("base-page.json"), "options": options,
-                "outputs": [{"outputPath": base.output, "metadataPath": base.metadata}],
-            }],
-        }),
-    );
+    let base = run(&frame(
+        OP_RENDER_PAGE,
+        PLANES_ENCODED,
+        &preview_request(options.clone()),
+        &[(ATTACHMENT_INPUT, &source)],
+    ));
+    let base = &base.outputs[0];
     let decoded = raster::decode_image_bytes(&source, u64::MAX, u32::MAX).unwrap();
     let (x, y, width, height) = (100usize, 80usize, 300usize, 200usize);
     let mut crop = GrayImage::new(width, height, 255);
@@ -740,7 +523,6 @@ fn detail_render_matches_a_detail_manifest() {
         }
     }
     let crop = encode_gray(&crop).unwrap();
-    let crop_path = scratch.write("crop.png", &crop);
     let geometry = serde_json::json!({
         "sourceCrop": {"xPx": x, "yPx": y, "widthPx": width, "heightPx": height},
         "fullSourceWidthPx": decoded.gray.width(), "fullSourceHeightPx": decoded.gray.height(),
@@ -748,25 +530,8 @@ fn detail_render_matches_a_detail_manifest() {
         "renderRegion": {"xPx": 140, "yPx": 100, "widthPx": 200, "heightPx": 150},
         "sampledRegion": {"xPx": x, "yPx": y, "widthPx": width, "heightPx": height},
     });
-    let mut plan = geometry.clone();
-    plan["baseMetadataPath"] = serde_json::json!(base.metadata);
-    plan["baseRasterPath"] = serde_json::json!(source_path);
-    plan["baseCleanedRasterPath"] = serde_json::json!(base.output);
-    let detail = Destination::new(&scratch, "detail", "ppm");
-    let page_metadata = scratch.path("detail-page.json");
-    run_manifest(
-        &scratch,
-        serde_json::json!({
-            "version": 3, "operation": "render", "renderMode": "preview", "canvasScope": "page",
-            "pages": [{
-                "inputPath": crop_path, "sourcePageIndex": 0, "pageMetadataPath": page_metadata,
-                "options": options, "detailRenderPlan": plan,
-                "outputs": [{"outputPath": detail.output, "metadataPath": detail.metadata}],
-            }],
-        }),
-    );
-    let base_metadata = fs::read(&base.metadata).unwrap();
-    let base_cleaned = fs::read(&base.output).unwrap();
+    let base_metadata = &base.metadata;
+    let base_cleaned = &base.plane(PLANE_ROLE_COMPOSITE).unwrap().data;
     let mut request = preview_request(options);
     request["detailRenderPlan"] = geometry;
     let result = run(&frame(
@@ -775,37 +540,23 @@ fn detail_render_matches_a_detail_manifest() {
         &request,
         &[
             (ATTACHMENT_INPUT, &crop),
-            (ATTACHMENT_DETAIL_BASE_METADATA, &base_metadata),
+            (ATTACHMENT_DETAIL_BASE_METADATA, base_metadata),
             (ATTACHMENT_DETAIL_BASE_SOURCE, &source),
-            (ATTACHMENT_DETAIL_BASE_CLEANED, &base_cleaned),
+            (ATTACHMENT_DETAIL_BASE_CLEANED, base_cleaned),
         ],
     ));
-    assert_eq!(
-        String::from_utf8_lossy(&result.page),
-        String::from_utf8_lossy(&fs::read(&page_metadata).unwrap())
-    );
-    detail.assert_published("detail render", &result.outputs[0]);
+    assert_eq!(result.outputs.len(), 1);
+    let plane = result.outputs[0].plane(PLANE_ROLE_COMPOSITE).unwrap();
+    assert_eq!(plane.encoding, PLANE_ENCODING_PNG);
+    assert!(plane.width > 0 && plane.height > 0);
 }
 
 /// Twelve producer MRC pages: enough body text for a document ink prior. The
 /// first page's selection is thinner than the rest, so the prior restores it.
 #[test]
-fn analyze_matches_a_single_page_analyze_manifest() {
+fn analyze_returns_a_page_and_reconciliation_candidate() {
     let input = fixture(GLYPH_FIXTURE);
-    let scratch = Scratch::new("analyze");
-    let input_path = scratch.write("input.png", &input);
-    let metadata_path = scratch.path("page.json");
     let options = options(serde_json::json!({"outputMode": "auto"}));
-    run_manifest(
-        &scratch,
-        serde_json::json!({
-            "version": 3, "operation": "analyze", "renderMode": "preview", "canvasScope": "page",
-            "pages": [{
-                "inputPath": input_path, "sourcePageIndex": 0, "pageMetadataPath": metadata_path,
-                "options": options, "outputs": [],
-            }],
-        }),
-    );
     let result = run(&frame(
         OP_ANALYZE_PAGE,
         PLANES_RAW,
@@ -813,10 +564,6 @@ fn analyze_matches_a_single_page_analyze_manifest() {
         &[(ATTACHMENT_INPUT, &input)],
     ));
     assert!(result.outputs.is_empty());
-    assert_eq!(
-        String::from_utf8(result.page).unwrap(),
-        String::from_utf8(fs::read(metadata_path).unwrap()).unwrap()
-    );
     let details: serde_json::Value = serde_json::from_slice(&result.details).unwrap();
     assert!(details["reconciliation"]["tier1Verdict"].is_string());
     assert!(details["reconciliation"]["rotatedWidth"].as_u64().unwrap() > 0);
@@ -840,8 +587,7 @@ fn reconciliation_pages() -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn document_reconciliation_matches_a_multi_page_analyze_manifest() {
-    let scratch = Scratch::new("reconcile");
+fn document_reconciliation_finishes_preview_and_lossless_plans() {
     let pages = reconciliation_pages();
     let options = options(serde_json::json!({"dpi": 75, "sourceDpi": 75, "outputMode": "auto"}));
     let pdf_page = serde_json::json!({"xPoints": 0.0, "yPoints": 0.0, "widthPoints": 576.0,
@@ -850,30 +596,6 @@ fn document_reconciliation_matches_a_multi_page_analyze_manifest() {
     for (label, render_mode, lossless) in
         [("page plan", "preview", false), ("lossless", "final", true)]
     {
-        let manifest_pages = pages
-            .iter()
-            .enumerate()
-            .map(|(index, input)| {
-                let mut page = serde_json::json!({
-                    "inputPath": scratch.write(&format!("{label}-input-{index}.png"), input),
-                    "sourcePageIndex": index,
-                    "pageMetadataPath": scratch.path(&format!("{label}-page-{index}.json")),
-                    "options": options, "outputs": [],
-                });
-                if lossless {
-                    page["pdfPage"] = pdf_page.clone();
-                }
-                page
-            })
-            .collect::<Vec<_>>();
-        let mut manifest = serde_json::json!({
-            "version": 3, "operation": "analyze", "renderMode": render_mode,
-            "canvasScope": if lossless { "document" } else { "page" }, "pages": manifest_pages,
-        });
-        if lossless {
-            manifest["documentCanvas"] = canvas.clone();
-        }
-        run_manifest(&scratch, manifest);
         let canvas_scope = if lossless { "document" } else { "page" };
         let analyze = |index: usize, prior: Option<&serde_json::Value>| {
             let mut request = serde_json::json!({"options": options, "sourcePageIndex": index,
@@ -923,15 +645,10 @@ fn document_reconciliation_matches_a_multi_page_analyze_manifest() {
                     }));
             }
         };
-        for (index, page) in finished.iter().enumerate() {
-            assert_eq!(
-                page.as_str().unwrap(),
-                String::from_utf8(
-                    fs::read(scratch.path(&format!("{label}-page-{index}.json"))).unwrap()
-                )
-                .unwrap(),
-                "{label} page {index}"
-            );
+        assert_eq!(finished.len(), pages.len(), "{label}");
+        for page in finished {
+            let metadata: serde_json::Value = serde_json::from_str(page.as_str().unwrap()).unwrap();
+            assert_eq!(metadata["canvasScope"], canvas_scope, "{label}");
         }
     }
 }
@@ -987,39 +704,15 @@ fn plan_document_through_wasm(pages: &[Vec<u8>], options: &serde_json::Value) ->
 }
 
 #[test]
-fn cohort_backed_cuts_and_honest_fallbacks_match_the_analyze_manifest() {
-    let scratch = Scratch::new("cohort");
+fn cohort_backed_cuts_keep_honest_fallbacks() {
     let options = options(serde_json::json!({"dpi": cohort_sheets::DPI}));
     let pages = cohort_sheets::cohort()
         .into_iter()
         .map(|(_, sheet)| encode_gray(&cohort_sheets::render(sheet)).unwrap())
         .collect::<Vec<_>>();
-    let manifest_pages = pages
-        .iter()
-        .enumerate()
-        .map(|(index, input)| {
-            serde_json::json!({
-                "inputPath": scratch.write(&format!("input-{index}.png"), input),
-                "sourcePageIndex": index,
-                "pageMetadataPath": scratch.path(&format!("page-{index}.json")),
-                "options": options, "outputs": [],
-            })
-        })
-        .collect::<Vec<_>>();
-    run_manifest(
-        &scratch,
-        serde_json::json!({"version": 3, "operation": "analyze", "renderMode": "preview",
-            "canvasScope": "page", "pages": manifest_pages}),
-    );
     let finished = plan_document_through_wasm(&pages, &options);
     let mut bases = Vec::new();
     for (index, page) in finished.iter().enumerate() {
-        assert_eq!(
-            page,
-            &String::from_utf8(fs::read(scratch.path(&format!("page-{index}.json"))).unwrap())
-                .unwrap(),
-            "page {index}"
-        );
         let metadata: serde_json::Value = serde_json::from_str(page).unwrap();
         bases.push(metadata["layoutDecisionBasis"].as_str().unwrap().to_owned());
         assert!(metadata["firstPassConfidence"].is_f64(), "page {index}");
@@ -1268,6 +961,10 @@ fn rejects_malformed_frames_and_requests() {
 
 #[test]
 fn exports_check_the_live_request_allocation() {
+    assert_eq!(
+        evb_wasm_request_allocation_abi_version(),
+        WASM_REQUEST_ALLOCATION_ABI_VERSION
+    );
     let input = fixture(GLYPH_FIXTURE);
     let request = frame(
         OP_ANALYZE_PAGE,
@@ -1547,7 +1244,6 @@ struct InkCalibrationFixtureImages {
     thin_raw: Vec<u8>,
     thin_mask: Vec<u8>,
     thin_mask_jbig2: Vec<u8>,
-    median_raw: Vec<u8>,
     median_mask: Vec<u8>,
     background: Vec<u8>,
 }
@@ -1578,7 +1274,7 @@ fn ink_calibration_fixture_images() -> InkCalibrationFixtureImages {
         (raw, mask)
     };
     let (thin_raw, thin_mask) = build(4, 20);
-    let (median_raw, median_mask) = build(5, 16);
+    let (_, median_mask) = build(5, 16);
     let background = GrayImage::new(60, 50, 250);
     let stride = thin_mask.width().div_ceil(8);
     let mut jbig2_rows = vec![0u8; stride * thin_mask.height()];
@@ -1599,29 +1295,20 @@ fn ink_calibration_fixture_images() -> InkCalibrationFixtureImages {
         thin_raw: encode_gray(&thin_raw).unwrap(),
         thin_mask: encode_gray(&thin_mask).unwrap(),
         thin_mask_jbig2,
-        median_raw: encode_gray(&median_raw).unwrap(),
         median_mask: encode_gray(&median_mask).unwrap(),
         background: encode_gray(&background).unwrap(),
     }
 }
 
 #[test]
-fn ink_calibration_ops_and_render_match_native_12_page_mrc_manifest() {
+fn ink_calibration_restores_a_thin_mask_against_twelve_samples() {
     let InkCalibrationFixtureImages {
         thin_raw,
         thin_mask,
         thin_mask_jbig2,
-        median_raw,
         median_mask,
         background,
     } = ink_calibration_fixture_images();
-    let scratch = Scratch::new("ink-calibration-wasm");
-    let thin_raw_path = scratch.write("thin.png", &thin_raw);
-    let thin_mask_path = scratch.write("thin-mask.png", &thin_mask);
-    let median_raw_path = scratch.write("median.png", &median_raw);
-    let median_mask_path = scratch.write("median-mask.png", &median_mask);
-    let bg_path = scratch.write("bg.png", &background);
-
     let page_options = options(serde_json::json!({
         "dpi": 150,
         "sourceDpi": 150,
@@ -1645,35 +1332,6 @@ fn ink_calibration_ops_and_render_match_native_12_page_mrc_manifest() {
             }
         }
     }));
-    let manifest_pages = (0..12)
-        .map(|index| {
-            let thin = index == 0;
-            serde_json::json!({
-                "inputPath": if thin { &thin_raw_path } else { &median_raw_path },
-                "trustedForegroundMaskPath": if thin { &thin_mask_path } else { &median_mask_path },
-                "trustedMrcBackgroundPath": &bg_path,
-                "sourcePageIndex": index,
-                "pageMetadataPath": scratch.path(&format!("p{index}.json")),
-                "options": page_options,
-                "outputs": [{
-                    "outputPath": scratch.path(&format!("o{index}.png")),
-                    "metadataPath": scratch.path(&format!("o{index}.json")),
-                    "bilevelOutputPath": scratch.path(&format!("o{index}.pbm")),
-                }],
-            })
-        })
-        .collect::<Vec<_>>();
-    run_manifest(
-        &scratch,
-        serde_json::json!({
-            "version": 3,
-            "operation": "render",
-            "renderMode": "final",
-            "canvasScope": "document",
-            "pages": manifest_pages,
-        }),
-    );
-
     // Sample all 12 pages with OP_SAMPLE_INK (op 4), exercising JBIG2 on page 0 too.
     let sample_page = |index: usize, selection: &[u8], jbig2: bool| -> serde_json::Value {
         let mut req = serde_json::json!({
@@ -1749,13 +1407,9 @@ fn ink_calibration_ops_and_render_match_native_12_page_mrc_manifest() {
             (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
         ],
     ));
-    let expected_pbm = fs::read(scratch.path("o0.pbm")).unwrap();
-    let expected_meta = fs::read(scratch.path("o0.json")).unwrap();
     let rendered_output = &render_with_ink.outputs[0];
     let rendered_pbm = rendered_output.plane(PLANE_ROLE_BILEVEL).unwrap();
     assert_eq!(rendered_pbm.encoding, PLANE_ENCODING_PBM);
-    assert_eq!(rendered_pbm.data, expected_pbm);
-    assert_eq!(rendered_output.metadata, expected_meta);
 
     let metadata: serde_json::Value = serde_json::from_slice(&rendered_output.metadata).unwrap();
     let diag = &metadata["inkConsistencyDiagnostics"];
@@ -1818,7 +1472,7 @@ fn ink_calibration_ops_and_render_match_native_12_page_mrc_manifest() {
             .plane(PLANE_ROLE_BILEVEL)
             .unwrap()
             .data,
-        expected_pbm
+        rendered_pbm.data
     );
     let omitted_meta: serde_json::Value =
         serde_json::from_slice(&render_omitted.outputs[0].metadata).unwrap();

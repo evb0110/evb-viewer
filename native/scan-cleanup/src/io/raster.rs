@@ -42,6 +42,7 @@ pub fn read_gray(
     .map_err(map_decoder_error)
 }
 
+#[cfg(test)]
 pub(crate) fn input_may_have_chroma(
     path: &Path,
     max_pixels: u64,
@@ -53,7 +54,6 @@ pub(crate) fn input_may_have_chroma(
             .map_err(map_decoder_error)?)
 }
 
-#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 pub(crate) fn bytes_may_have_chroma(
     bytes: &[u8],
     max_pixels: u64,

@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::{content::Content, dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
@@ -6,7 +7,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -175,18 +176,17 @@ fn save_replacement(path: &Path, large: bool, rotated_view: bool) {
     document.save(path).unwrap();
 }
 
-fn run(scratch: &Scratch, instructions: Value) -> Output {
+fn run(scratch: &Scratch, instructions: Value) -> Reply {
     let instructions_path = scratch.path("instructions.json");
     fs::write(&instructions_path, instructions.to_string()).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["replace-page-images", "--input"])
-        .arg(scratch.path("source.pdf"))
-        .arg("--output")
-        .arg(scratch.path("output.pdf"))
-        .arg("--instructions-file")
-        .arg(instructions_path)
-        .output()
-        .unwrap()
+    requests::attached_instructions(
+        Op::ReplacePageImagesFile,
+        scratch.path("source.pdf").as_ref(),
+        scratch.path("output.pdf").as_ref(),
+        instructions_path.as_ref(),
+        "replacement",
+        0,
+    )
 }
 
 fn instructions(scratch: &Scratch) -> Value {
@@ -197,13 +197,9 @@ fn instructions(scratch: &Scratch) -> Value {
     })
 }
 
-fn report(output: &Output, outcome: &str) -> Value {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+fn report(output: &Reply, outcome: &str) -> Value {
+    assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
+    let report: Value = serde_json::from_slice(&output.data).unwrap();
     assert_eq!(report["format"], "evb-pdf-replace-page-images");
     assert_eq!(report["pages"].as_array().unwrap().len(), 1);
     assert_eq!(report["pages"][0]["pageNumber"], 1);
@@ -470,11 +466,8 @@ fn invalid_instructions_report_invalid_request_without_writing_output() {
     }
     for case in cases {
         let output = run(&scratch, case.clone());
-        assert!(
-            !output.status.success(),
-            "accepted invalid instructions: {case}"
-        );
-        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(!output.is_ok(), "accepted invalid instructions: {case}");
+        let error: Value = serde_json::from_slice(&output.error).unwrap();
         assert_eq!(error["code"], "invalid-request", "{case}: {error}");
         assert!(!scratch.path("output.pdf").exists());
     }
@@ -664,12 +657,8 @@ fn semantic_replacement_case(kind: &str, expected: &str) {
     document.save(scratch.path("source.pdf")).unwrap();
     let before = fs::read(scratch.path("source.pdf")).unwrap();
     let output = run(&scratch, instructions(&scratch));
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
+    let value: Value = serde_json::from_slice(&output.data).unwrap();
     assert_eq!(value["pages"][0]["outcome"], expected, "{kind}: {value}");
     assert_eq!(fs::read(scratch.path("source.pdf")).unwrap(), before);
     assert_eq!(scratch.path("output.pdf").exists(), expected == "replaced");
@@ -1375,11 +1364,11 @@ fn multi_page_unreadable_contents_tree_skips_only_that_page_and_replaces_others(
             }),
         );
         assert!(
-            output.status.success(),
+            output.is_ok(),
             "{kind}: command failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&output.error)
         );
-        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let value: Value = serde_json::from_slice(&output.data).unwrap();
         let outcomes: Vec<&str> = value["pages"]
             .as_array()
             .unwrap()
@@ -1432,17 +1421,16 @@ fn multi_page_unreadable_contents_tree_skips_only_that_page_and_replaces_others(
     }
 }
 
-fn run_classify(scratch: &Scratch, pages_spec: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command
-        .args(["classify-page-images", "--input"])
-        .arg(scratch.path("source.pdf"));
-    if let Some(spec) = pages_spec {
-        let pages_path = scratch.path("pages.txt");
-        fs::write(&pages_path, spec).unwrap();
-        command.arg("--pages-file").arg(pages_path);
-    }
-    command.output().unwrap()
+fn run_classify(scratch: &Scratch, pages_spec: Option<&str>) -> Reply {
+    let pages = pages_spec.map(requests::parse_pages).unwrap_or_default();
+    requests::run(
+        Op::ClassifyPageImages,
+        &[&scratch.path("source.pdf")],
+        None,
+        0,
+        &pages,
+        b"",
+    )
 }
 
 #[test]
@@ -1531,11 +1519,11 @@ fn classify_page_images_matches_writer_source_outcomes_for_all_categories() {
     // Full document (no --pages-file)
     let all_output = run_classify(&scratch, None);
     assert!(
-        all_output.status.success(),
+        all_output.is_ok(),
         "{}",
-        String::from_utf8_lossy(&all_output.stderr)
+        String::from_utf8_lossy(&all_output.error)
     );
-    let all_report: Value = serde_json::from_slice(&all_output.stdout).unwrap();
+    let all_report: Value = serde_json::from_slice(&all_output.data).unwrap();
     assert_eq!(all_report["format"], "evb-pdf-classify-page-images");
     assert_eq!(all_report["pageCount"], 8);
     let all_outcomes: Vec<&str> = all_report["pages"]
@@ -1549,11 +1537,11 @@ fn classify_page_images_matches_writer_source_outcomes_for_all_categories() {
     // Selected subset via --pages-file
     let subset_output = run_classify(&scratch, Some("1\n4-6\n8\n"));
     assert!(
-        subset_output.status.success(),
+        subset_output.is_ok(),
         "{}",
-        String::from_utf8_lossy(&subset_output.stderr)
+        String::from_utf8_lossy(&subset_output.error)
     );
-    let subset_report: Value = serde_json::from_slice(&subset_output.stdout).unwrap();
+    let subset_report: Value = serde_json::from_slice(&subset_output.data).unwrap();
     assert_eq!(subset_report["pageCount"], 8);
     let subset_pairs: Vec<(u64, &str)> = subset_report["pages"]
         .as_array()
@@ -1592,11 +1580,11 @@ fn classify_page_images_matches_writer_source_outcomes_for_all_categories() {
         }),
     );
     assert!(
-        replace_output.status.success(),
+        replace_output.is_ok(),
         "{}",
-        String::from_utf8_lossy(&replace_output.stderr)
+        String::from_utf8_lossy(&replace_output.error)
     );
-    let replace_report: Value = serde_json::from_slice(&replace_output.stdout).unwrap();
+    let replace_report: Value = serde_json::from_slice(&replace_output.data).unwrap();
     let replace_outcomes: Vec<&str> = replace_report["pages"]
         .as_array()
         .unwrap()
@@ -1616,16 +1604,4 @@ fn classify_page_images_matches_writer_source_outcomes_for_all_categories() {
             "unsupported-text",
         ]
     );
-
-    // Rejects --output
-    let bad = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["classify-page-images", "--input"])
-        .arg(&source_path)
-        .arg("--output")
-        .arg(scratch.path("nope.json"))
-        .output()
-        .unwrap();
-    assert!(!bad.status.success());
-    let err: Value = serde_json::from_slice(&bad.stderr).unwrap();
-    assert_eq!(err["code"], "invalid-request");
 }

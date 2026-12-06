@@ -169,18 +169,7 @@ pub(crate) fn report_sub_page_progress(stage: SubPageStage, completed: u32, tota
 }
 
 /// Runs `work` with a thread-local sub-page progress observer on native targets.
-/// On WASM targets, progress is emitted through `env.evb_progress`, so this
-/// runs `work` directly.
-#[cfg(all(target_family = "wasm", feature = "wasm-exports"))]
-pub(crate) fn with_sub_page_progress_observer<R>(
-    _observer: &(impl Fn(SubPageStage, u32, u32) + ?Sized),
-    work: impl FnOnce() -> R,
-) -> R {
-    work()
-}
-
-/// Runs `work` with a thread-local sub-page progress observer on native targets.
-#[cfg(not(all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg(test)]
 pub(crate) fn with_sub_page_progress_observer<R>(
     observer: &(impl Fn(SubPageStage, u32, u32) + ?Sized),
     work: impl FnOnce() -> R,

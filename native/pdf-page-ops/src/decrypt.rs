@@ -1,3 +1,4 @@
+#[cfg(test)]
 use evb_native_support::output::{AtomicOutput, ValidatedInputFiles};
 use serde::{Deserialize, Serialize};
 
@@ -5,8 +6,8 @@ use super::*;
 
 pub(crate) const DECRYPT_OUTCOME_FORMAT: &str = "evb-pdf-decrypt";
 pub(crate) const DECRYPT_OUTCOME_SCHEMA_VERSION: u32 = 1;
+#[cfg(test)]
 const DECRYPT_OUTCOME_SIDECAR_SUFFIX: &str = ".decrypt.json";
-const MAX_DECRYPT_PASSWORD_FILE_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -30,6 +31,7 @@ pub(crate) struct DecryptOutcomeReport {
 /// reads after the process exits successfully. `opened` means the input needed
 /// no decryption and no output PDF was published; `rewritten` means the output
 /// PDF is the decrypted working copy.
+#[cfg(test)]
 pub(crate) fn decrypt_outcome_sidecar_path(output_path: &Path) -> PathBuf {
     let file_name = match output_path.file_name() {
         Some(name) => format!("{}{DECRYPT_OUTCOME_SIDECAR_SUFFIX}", name.to_string_lossy()),
@@ -41,26 +43,7 @@ pub(crate) fn decrypt_outcome_sidecar_path(output_path: &Path) -> PathBuf {
         .join(file_name)
 }
 
-pub(crate) fn read_password_file(path: &Path) -> Result<String> {
-    let bytes = read_file_bounded(path, MAX_DECRYPT_PASSWORD_FILE_BYTES, "PDF password")
-        .map_err(|error| Box::new(error) as Box<dyn Error>)?;
-    let mut password = String::from_utf8(bytes).map_err(|_| {
-        domain_error(
-            NativeErrorCode::InvalidRequest,
-            "PDF password file must be UTF-8 text",
-        )
-    })?;
-    // Trim one trailing newline so an editor-saved password file survives;
-    // every other byte is part of the password.
-    if password.ends_with('\n') {
-        password.pop();
-        if password.ends_with('\r') {
-            password.pop();
-        }
-    }
-    Ok(password)
-}
-
+#[cfg(test)]
 fn input_exceeds_ceiling(path: &Path) -> Result<bool> {
     let length = fs::metadata(path)
         .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?
@@ -68,6 +51,7 @@ fn input_exceeds_ceiling(path: &Path) -> Result<bool> {
     Ok(length > MAX_ENCODED_PDF_BYTES as u64)
 }
 
+#[cfg(test)]
 fn write_outcome_sidecar(output_path: &Path, report: &DecryptOutcomeReport) -> Result<()> {
     let mut output = AtomicOutput::create(&decrypt_outcome_sidecar_path(output_path))
         .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
@@ -228,26 +212,7 @@ fn opened_report() -> DecryptOutcomeReport {
     }
 }
 
-/// Decrypts a password-protected PDF into a plaintext working copy.
-///
-/// The password arrives as a file path (`--password-file`), never on argv, so
-/// it stays out of process listings. An absent password is an empty-password
-/// attempt: lopdf then fails with `InvalidPassword` and the command reports
-/// `needs-password`, while an owner-restricted file that uses the empty user
-/// password decrypts silently. A file that was never encrypted reports
-/// `opened` and publishes nothing, so an unprotected input is never
-/// gratuitously reserialized.
-pub(crate) fn write_decrypted_pdf_path(
-    input_path: &Path,
-    output_path: &Path,
-    password_file: Option<&Path>,
-) -> Result<()> {
-    let _validated_input = validate_decrypt_paths(input_path, output_path, password_file)?;
-    let password = password_file.map(read_password_file).transpose()?;
-
-    write_decrypted_pdf_with_password(input_path, output_path, password.as_deref())
-}
-
+#[cfg(test)]
 pub(crate) fn write_decrypted_pdf_with_password(
     input_path: &Path,
     output_path: &Path,
@@ -319,7 +284,6 @@ pub(crate) fn write_decrypted_pdf_with_password(
 /// Decrypts a file-backed source into `sink`, returning the `DecryptOutcomeReport`.
 /// An unencrypted input reports `opened` without touching `sink` or allocating
 /// the whole document buffer.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn decrypt_source_to_sink<S: ByteSource, W: Write>(
     source: S,
     len: u64,
@@ -374,19 +338,6 @@ pub(crate) fn decrypt_source_to_sink<S: ByteSource, W: Write>(
         was_encrypted: true,
         revision,
     })
-}
-
-fn validate_decrypt_paths(
-    input_path: &Path,
-    output_path: &Path,
-    password_file: Option<&Path>,
-) -> Result<ValidatedInputFiles> {
-    let validated_input = ValidatedInputFiles::open(&[input_path.to_path_buf()], output_path)?;
-    if let Some(password_file) = password_file {
-        ValidatedInputFiles::open(&[input_path.to_path_buf()], password_file)?;
-        ValidatedInputFiles::open(&[password_file.to_path_buf()], output_path)?;
-    }
-    Ok(validated_input)
 }
 
 #[cfg(test)]

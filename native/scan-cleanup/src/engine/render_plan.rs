@@ -224,11 +224,6 @@ pub(crate) const BILEVEL_ENLARGEMENT_MAX_SCALE: f64 = 4.0;
 /// gray planes, the smoothed plane, local extrema and the component stages)
 /// stays inside the per-page resident budget on desktop and in WASM.
 pub(crate) const BILEVEL_ENLARGEMENT_MAX_LEAF_PIXELS: u64 = 24_000_000;
-/// Resident bytes per enlarged output pixel of a page's leaves: the extra
-/// peak resident memory of the enlarged render over the unenlarged one.
-/// Measured at most 12.6 (Гранде p01 on four threads; the dense 02 Whish
-/// spread 12.4), and used as measured, like the page multipliers.
-pub(crate) const BILEVEL_ENLARGEMENT_PEAK_BYTES_PER_PIXEL: u64 = 13;
 
 /// Whether a page's options leave room for an enlarged bilevel grid: the
 /// Otsu route (Auto resolves to it) on a continuous-tone source, outside OCR,

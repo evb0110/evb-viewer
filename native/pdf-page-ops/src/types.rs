@@ -474,7 +474,6 @@ impl PageTreeResolver {
         )
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn page_id_with_ancestors(
         &self,
         document: &impl PdfObjectSource,

@@ -81,15 +81,6 @@ enum StreamRole {
     Thumbnail,
 }
 
-pub(crate) fn write_inspect_pdf_optimize_path(
-    input_path: &Path,
-    output: &mut impl Write,
-) -> Result<()> {
-    let (file, len) = open_source_file(input_path)?;
-    output.write_all(&inspect_pdf_optimize_from_source(file, len)?)?;
-    Ok(())
-}
-
 pub(crate) fn inspect_pdf_optimize_from_source<S: ByteSource>(
     source: S,
     len: u64,

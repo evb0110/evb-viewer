@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests;
 
 use lopdf::Document;
 use serde_json::{json, Value};
@@ -71,20 +72,11 @@ fn run_append_note(pdf_path: &Path, payload: &Value) {
     let mutations_path = temp_path("mutations", "json");
     let _cleanup = Cleanup(vec![mutations_path.clone()]);
     fs::write(&mutations_path, serde_json::to_vec(payload).unwrap()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["save-mutations", "--append", "--input"])
-        .arg(pdf_path)
-        .arg("--output")
-        .arg(pdf_path)
-        .arg("--mutations-file")
-        .arg(&mutations_path)
-        .args(["--modified-at", MODIFIED_AT])
-        .output()
-        .unwrap();
+    let output = requests::mutations(pdf_path, pdf_path, &mutations_path, MODIFIED_AT, None);
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "save-mutations --append failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
 }
 

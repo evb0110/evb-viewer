@@ -1,15 +1,18 @@
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+#[cfg(test)]
 use std::{
     fs::File,
-    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::BufWriter,
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
 use evb_native_support::output::AtomicOutput;
 use tiff::{
     decoder::{Decoder, DecodingResult},
     encoder::{
         colortype::{self, ColorType},
-        Compression, DeflateLevel, Predictor, Rational, TiffEncoder,
+        Rational, TiffEncoder,
     },
     tags::{ExtraSamples, ResolutionUnit, Tag},
     ColorType as TiffColorType,
@@ -24,9 +27,14 @@ use super::{estimate_tiff_frame_decode_bytes, FLATE_ENCODER_FIXED_OVERHEAD_BYTES
 use crate::{
     image::assert_pixel_limit,
     netpbm::{is_rgb_data_grayscale, read_netpbm_reader_admitted},
-    open_validated_input_file, validate_output_path_non_blocking, Result, DEFAULT_DPI,
-    DEFAULT_MAX_IN_FLIGHT_BYTES, DEFAULT_MAX_OPEN_INPUT_FDS,
+    Result, DEFAULT_DPI,
 };
+#[cfg(test)]
+use crate::{
+    open_validated_input_file, validate_output_path_non_blocking, DEFAULT_MAX_IN_FLIGHT_BYTES,
+    DEFAULT_MAX_OPEN_INPUT_FDS,
+};
+use tiff::encoder::{Compression, DeflateLevel, Predictor};
 
 struct TiffExportPage {
     width: u32,
@@ -107,6 +115,7 @@ impl TiffExportSamples {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn combine_tiff_pages(
     input_paths: &[PathBuf],
     output_path: &Path,
@@ -126,6 +135,7 @@ pub(crate) fn combine_tiff_pages(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn combine_tiff_pages_with_limits(
     input_paths: &[PathBuf],
     output_path: &Path,
@@ -155,6 +165,7 @@ pub(crate) fn combine_tiff_pages_with_limits(
     )
 }
 
+#[cfg(test)]
 fn combine_validated_tiff_pages(
     input_paths: &[PathBuf],
     output_path: &Path,
@@ -419,6 +430,7 @@ where
     ))
 }
 
+#[cfg(test)]
 fn read_first_tiff_export_page<'a>(
     file: File,
     max_pixels: u64,

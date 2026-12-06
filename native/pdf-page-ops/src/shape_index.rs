@@ -1,10 +1,13 @@
 use super::*;
+#[cfg(test)]
 use evb_native_support::output::AtomicOutput;
 
 #[path = "free_text_frame.rs"]
 pub(crate) mod free_text_frame;
 use serde::Serialize;
-use std::{collections::HashSet, fs, io::Write, path::Path};
+use std::collections::HashSet;
+#[cfg(test)]
+use std::{io::Write, path::Path};
 
 const EMBEDDED_SHAPE_INDEX_FORMAT: &str = "evb-pdf-embedded-shape-index";
 const EMBEDDED_SHAPE_INDEX_SCHEMA_VERSION: u64 = 1;
@@ -276,45 +279,8 @@ pub(crate) fn collect_embedded_shape_index(
     })
 }
 
-/// Write a bounded JSONL sidecar from an already selected structural source.
-/// The caller owns source loading and can therefore use the qpdf stream-free
-/// loader for large PDFs.
-pub(crate) fn write_embedded_shape_index(
-    document: &impl PdfObjectSource,
-    output_path: &Path,
-) -> Result<()> {
-    write_embedded_shape_index_with_chunk_limit(
-        document,
-        output_path,
-        EMBEDDED_SHAPE_INDEX_CHUNK_BYTES,
-    )
-    .map(|_| ())
-}
-
-/// Reads a path through its cross-reference index, which leaves stream bytes
-/// in the file, then writes the shape sidecar.
-pub(crate) fn write_embedded_shape_index_path(input_path: &Path, output_path: &Path) -> Result<()> {
-    if shape_index_paths_alias(input_path, output_path)? {
-        return Err(domain_error(
-            NativeErrorCode::InvalidRequest,
-            "Embedded shape index output must not alias the PDF input",
-        ));
-    }
-
-    let document = SourcePdf::open_path(input_path)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?
-        .document;
-    assert_plaintext_base(
-        &document,
-        "Encrypted PDFs are not supported by the embedded shape index operation",
-    )?;
-
-    write_embedded_shape_index(&document, output_path)
-}
-
 /// Host-file streaming variant of `write_embedded_shape_index_path`: streams
 /// the JSONL shape index sidecar directly into `write_chunk`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn write_embedded_shape_index_to_sink<S: ByteSource>(
     source: S,
     len: u64,
@@ -381,30 +347,7 @@ pub(crate) fn write_embedded_shape_index_to_sink<S: ByteSource>(
     Ok(u32::try_from(page_count)?)
 }
 
-fn shape_index_paths_alias(input_path: &Path, output_path: &Path) -> Result<bool> {
-    if input_path == output_path {
-        return Ok(true);
-    }
-
-    let input_path = fs::canonicalize(input_path).map_err(|error| {
-        domain_error(
-            NativeErrorCode::Io,
-            format!("Failed to resolve PDF input path: {error}"),
-        )
-    })?;
-    let output_path = match fs::canonicalize(output_path) {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(domain_error(
-                NativeErrorCode::Io,
-                format!("Failed to resolve embedded shape index output path: {error}"),
-            ))
-        }
-    };
-    Ok(input_path == output_path)
-}
-
+#[cfg(test)]
 fn write_embedded_shape_index_with_chunk_limit(
     document: &impl PdfObjectSource,
     output_path: &Path,
@@ -1134,6 +1077,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
         .checked_sub(719_468)
 }
 
+#[cfg(test)]
 struct EmbeddedShapeIndexWriter {
     output: AtomicOutput,
     chunk_limit: usize,
@@ -1142,7 +1086,9 @@ struct EmbeddedShapeIndexWriter {
     total_bytes: u64,
 }
 
+#[cfg(test)]
 impl EmbeddedShapeIndexWriter {
+    #[cfg(test)]
     fn new(output_path: &Path, page_count: u64, chunk_limit: usize) -> Result<Self> {
         if !(64..=EMBEDDED_SHAPE_INDEX_CHUNK_BYTES).contains(&chunk_limit) {
             return Err(domain_error(
@@ -1169,6 +1115,7 @@ impl EmbeddedShapeIndexWriter {
         Ok(writer)
     }
 
+    #[cfg(test)]
     fn push(&mut self, entry: EmbeddedShapeIndexEntry) -> Result<()> {
         let encoded_entry = serde_json::to_vec(&entry)?;
         if !self.chunk.try_push(&encoded_entry, self.chunk_limit) {
@@ -1189,6 +1136,7 @@ impl EmbeddedShapeIndexWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn flush_chunk(&mut self) -> Result<()> {
         if self.chunk.entry_count == 0 {
             return Ok(());
@@ -1207,6 +1155,7 @@ impl EmbeddedShapeIndexWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn write_bounded(&mut self, bytes: &[u8]) -> Result<()> {
         let next_total = self
             .total_bytes
@@ -1223,6 +1172,7 @@ impl EmbeddedShapeIndexWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn finish(mut self) -> Result<()> {
         self.flush_chunk()?;
         self.output.publish()?;
@@ -1704,24 +1654,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_embedded_shape_index_command_and_alias() {
-        for command in ["embedded-shape-index", "shape-index"] {
-            let config = parse_args(
-                [
-                    command.to_string(),
-                    "--input".to_string(),
-                    "/tmp/input.pdf".to_string(),
-                    "--output".to_string(),
-                    "/tmp/index.jsonl".to_string(),
-                ]
-                .into_iter(),
-            )
-            .unwrap();
-            assert!(matches!(config.operation, Operation::EmbeddedShapeIndex));
-        }
-    }
-
-    #[test]
     fn dispatches_embedded_shape_index_for_a_small_pdf() {
         let (mut document, page_id) = page_document(0);
         let annotation_id = document.add_object(Object::Dictionary(complete_shape_dict(
@@ -1733,11 +1665,14 @@ mod tests {
         let output = temporary_path("path-output");
         document.save(&input).unwrap();
 
-        mutate_pdf(Config {
-            operation: Operation::EmbeddedShapeIndex,
-            input_path: input.clone(),
-            output_path: Some(output.clone()),
-        })
+        crate::test_requests::execute(
+            crate::FileOperation::EmbeddedShapeIndex,
+            &[&input],
+            Some(&output),
+            0,
+            &[],
+            b"",
+        )
         .unwrap();
 
         let sidecar = read_sidecar(&output);
@@ -1746,21 +1681,5 @@ mod tests {
         assert_eq!(entries(&sidecar)[0]["stableKey"], "evb-shape:path");
         fs::remove_file(input).unwrap();
         fs::remove_file(output).unwrap();
-    }
-
-    #[test]
-    fn shape_index_rejects_an_output_path_that_aliases_the_input() {
-        let (mut document, _) = page_document(0);
-        let input = temporary_path("alias-input");
-        document.save(&input).unwrap();
-
-        let error = mutate_pdf(Config {
-            operation: Operation::EmbeddedShapeIndex,
-            input_path: input.clone(),
-            output_path: Some(input.clone()),
-        })
-        .unwrap_err();
-        assert!(error.to_string().contains("must not alias the PDF input"));
-        fs::remove_file(input).unwrap();
     }
 }

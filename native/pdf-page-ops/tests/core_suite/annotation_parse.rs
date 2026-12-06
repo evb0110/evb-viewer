@@ -1,8 +1,8 @@
+use super::requests::{self, Op};
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -109,23 +109,15 @@ fn parse_annotations_cli_writes_the_streaming_jsonl_sidecar() {
     document.trailer.set("Root", catalog_id);
     document.save(&input).unwrap();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "parse-annotations",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-            "--modified-at",
-            "D:20260830130000Z",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[input.as_ref()],
+        Some(output.as_ref()),
+        0,
+        &[],
+        "D:20260830130000Z".as_bytes(),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let sidecar = fs::read_to_string(&output).unwrap();
     let mut lines = sidecar.lines();
@@ -159,21 +151,8 @@ fn parse_annotations_cli_writes_the_streaming_jsonl_sidecar() {
     let saved = temporary_path("foreign-link-saved", "pdf");
     fs::copy(&input, &saved).unwrap();
     fs::write(&mutations, r#"{"freeTextNotes":[{"pageIndex":0,"stableKey":"overhanging-note","text":"Edited note","markerRect":{"left":0.1,"top":0.1,"width":0.2,"height":0.2}}]}"#).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["save-mutations", "--append", "--input"])
-        .arg(&input)
-        .arg("--output")
-        .arg(&saved)
-        .arg("--mutations-file")
-        .arg(&mutations)
-        .args(["--modified-at", "D:20260830140000Z"])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let result = requests::mutations(&input, &saved, &mutations, "D:20260830140000Z", None);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let saved_document = Document::load(&saved).unwrap();
     for id in [link, action, vendor] {
         assert_eq!(
@@ -254,23 +233,15 @@ fn parse_annotations_decodes_pdfdocencoding_text_strings() {
     document.trailer.set("Root", catalog_id);
     document.save(&input).unwrap();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "parse-annotations",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-            "--modified-at",
-            "D:20260830130000Z",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[input.as_ref()],
+        Some(output.as_ref()),
+        0,
+        &[],
+        "D:20260830130000Z".as_bytes(),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let sidecar = fs::read_to_string(&output).unwrap();
     let chunk = serde_json::from_str::<serde_json::Value>(sidecar.lines().nth(1).unwrap()).unwrap();
@@ -307,23 +278,15 @@ fn parse_annotations_cli_attaches_reader_replies_to_supported_parents() {
     document.save(&input).unwrap();
     let original = fs::read(&input).unwrap();
     let output = temporary_path("reader-replies", "jsonl");
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "parse-annotations",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-            "--modified-at",
-            "D:20260830130000Z",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[input.as_ref()],
+        Some(output.as_ref()),
+        0,
+        &[],
+        "D:20260830130000Z".as_bytes(),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let sidecar = fs::read_to_string(&output).unwrap();
     fs::remove_file(output).unwrap();
     let entries: Vec<serde_json::Value> = sidecar
@@ -389,23 +352,15 @@ fn malformed_reply_preserves_its_square_and_readable_thread() {
         ]);
     document.save(&input).unwrap();
     let original = fs::read(&input).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "parse-annotations",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-            "--modified-at",
-            "D:20260830130000Z",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[input.as_ref()],
+        Some(output.as_ref()),
+        0,
+        &[],
+        "D:20260830130000Z".as_bytes(),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let entries: Vec<serde_json::Value> = fs::read_to_string(&output)
         .unwrap()
         .lines()
@@ -450,29 +405,21 @@ fn malformed_reply_preserves_its_square_and_readable_thread() {
     fs::remove_file(output).unwrap();
 }
 
-fn metadata_command(operation: &str, input: &Path, output: Option<&Path>) -> Value {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command.args([operation, "--input"]).arg(input);
-    if let Some(output) = output {
-        command.arg("--output").arg(output);
-    }
-    if operation == "page-sizes" {
-        command.arg("--metadata-only");
-    }
-    if operation == "page-geometry" {
-        command.args(["--page", "1"]);
-    }
-    if operation == "parse-annotations" {
-        command.args(["--modified-at", "D:20260830130000Z"]);
-    }
-    let result = command.output().unwrap();
+fn metadata_command(operation: Op, input: &Path, output: Option<&Path>) -> Value {
+    let (flags, pages, payload): (u32, &[u32], &[u8]) = match operation {
+        Op::ReadPageSizesSidecar | Op::AppendAdmission => (1, &[], b""),
+        Op::GetPageGeometry => (0, &[1], b""),
+        Op::ParseAnnotationsToSink => (0, &[], b"D:20260830130000Z"),
+        _ => (0, &[], b""),
+    };
+    let result = requests::run(operation, &[input], output, flags, pages, payload);
     assert!(
-        result.status.success(),
-        "{operation}: {}",
-        String::from_utf8_lossy(&result.stderr)
+        result.is_ok(),
+        "{operation:?}: {}",
+        String::from_utf8_lossy(&result.error)
     );
     match output {
-        None => serde_json::from_slice(&result.stdout).unwrap(),
+        None => serde_json::from_slice(&result.data).unwrap(),
         Some(output) => Value::Array(
             fs::read_to_string(output)
                 .unwrap()
@@ -705,14 +652,14 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
     document.trailer.set("Root", root);
     save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
 
-    let geometry = metadata_command("page-sizes", &input, Some(&sizes));
+    let geometry = metadata_command(Op::ReadPageSizesSidecar, &input, Some(&sizes));
     assert_eq!(geometry[0]["pageCount"], 2);
     assert_eq!(geometry[1]["pages"][0]["widthPoints"], 190.0);
     assert_eq!(geometry[1]["pages"][0]["heightPoints"], 90.0);
     assert_eq!(geometry[1]["pages"][0]["rotation"], 90);
     assert_eq!(geometry[1]["pages"][0]["userUnit"], 2.0);
     assert_eq!(geometry[1]["pages"][1]["widthPoints"], 400.0);
-    let crop_geometry = metadata_command("page-geometry", &input, None);
+    let crop_geometry = metadata_command(Op::GetPageGeometry, &input, None);
     assert_eq!(
         crop_geometry,
         serde_json::json!({
@@ -722,7 +669,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
             "userUnit": 2.0,
         })
     );
-    let catalog = metadata_command("read-document-catalog", &input, None);
+    let catalog = metadata_command(Op::ReadCatalog, &input, None);
     assert_eq!(catalog["bookmarks"][1]["title"], "Direct sibling");
     assert_eq!(catalog["bookmarks"][1]["pageIndex"], 1);
     assert_eq!(catalog["bookmarks"][1]["bold"], true);
@@ -785,7 +732,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         vendor_payload.get("hex"),
         Some(&serde_json::json!([170, 0, 85]))
     );
-    let parsed = metadata_command("parse-annotations", &input, Some(&annotations));
+    let parsed = metadata_command(Op::ParseAnnotationsToSink, &input, Some(&annotations));
     let note = &parsed[1]["entries"][0];
     assert_eq!(note["kind"], "note");
     assert_eq!(note["replies"][0]["contents"], "A reply on another page");
@@ -877,7 +824,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
     assert!(recovered.objects.values().any(|object| object
         .as_stream()
         .is_ok_and(|stream| stream.content == image_bytes)));
-    let indexed = metadata_command("annotation-name-index", &input, Some(&index));
+    let indexed = metadata_command(Op::AnnotationNameIndex, &input, Some(&index));
     assert_eq!(indexed[0]["pageCount"], 2);
     assert!(indexed[1]["entries"]
         .as_array()
@@ -909,7 +856,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .unwrap()
         .set("Outlines", 7);
     save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
-    let broken_outline = metadata_command("read-document-catalog", &input, None);
+    let broken_outline = metadata_command(Op::ReadCatalog, &input, None);
     assert!(broken_outline["bookmarksError"].is_string());
     assert_eq!(broken_outline["pageLabels"][0]["prefix"], "Part-");
     document
@@ -921,7 +868,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .unwrap()
         .set("S", "invalid");
     save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
-    let skipped_labels = metadata_command("read-document-catalog", &input, None);
+    let skipped_labels = metadata_command(Op::ReadCatalog, &input, None);
     assert_eq!(skipped_labels["pageLabels"], serde_json::json!([]));
     assert_eq!(
         skipped_labels["bookmarks"][0]["title"],
@@ -937,7 +884,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .unwrap()
         .set("PageLabels", Object::Reference(deep_labels));
     save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
-    let broken_labels = metadata_command("read-document-catalog", &input, None);
+    let broken_labels = metadata_command(Op::ReadCatalog, &input, None);
     assert!(broken_labels["pageLabelsError"].is_string());
     assert_eq!(broken_labels["bookmarks"][0]["title"], "External reference");
     document.get_dictionary_mut(label).unwrap().set("S", "D");
@@ -951,22 +898,22 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .unwrap()
         .set("Outlines", direct_outline);
     save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
-    let direct_outline = metadata_command("read-document-catalog", &input, None);
+    let direct_outline = metadata_command(Op::ReadCatalog, &input, None);
     assert_eq!(direct_outline["bookmarks"], catalog["bookmarks"]);
     assert_eq!(
-        metadata_command("page-sizes", &input, Some(&sizes)),
+        metadata_command(Op::ReadPageSizesSidecar, &input, Some(&sizes)),
         geometry
     );
     assert_eq!(
-        metadata_command("parse-annotations", &input, Some(&annotations)),
+        metadata_command(Op::ParseAnnotationsToSink, &input, Some(&annotations)),
         parsed
     );
     assert_eq!(
-        metadata_command("annotation-name-index", &input, Some(&index)),
+        metadata_command(Op::AnnotationNameIndex, &input, Some(&index)),
         indexed
     );
     assert_eq!(
-        metadata_command("pdf-conformance", &input, None),
+        metadata_command(Op::Conformance, &input, None),
         serde_json::json!({
             "isSigned": false, "isEncrypted": false, "isTagged": false,
             "hasAcroForm": false, "hasXfa": false, "needsRendering": false,
@@ -993,7 +940,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
             .unwrap()
             .set("Names", shared_names);
         save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
-        let catalog = metadata_command("read-document-catalog", &input, None);
+        let catalog = metadata_command(Op::ReadCatalog, &input, None);
         assert_eq!(catalog["bookmarks"][0]["title"], "Alias target");
         assert_eq!(catalog["bookmarks"][0]["pageIndex"], 1);
         assert_eq!(catalog["bookmarks"][1]["title"], "Alias sibling");
@@ -1039,16 +986,16 @@ fn selected_and_complete_metadata_values_keep_object_resource_limits() {
         let root = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
         document.trailer.set("Root", root);
         save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
-        let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["parse-annotations", "--input"])
-            .arg(&input)
-            .arg("--output")
-            .arg(&output)
-            .args(["--modified-at", "D:20260830130000Z"])
-            .output()
-            .unwrap();
-        assert!(!result.status.success());
-        let error: Value = serde_json::from_slice(&result.stderr).unwrap();
+        let result = requests::run(
+            Op::ParseAnnotationsToSink,
+            &[&input],
+            Some(&output),
+            0,
+            &[],
+            "D:20260830130000Z".as_bytes(),
+        );
+        assert!(!result.is_ok());
+        let error: Value = serde_json::from_slice(&result.error).unwrap();
         assert_eq!(error["code"], "too-large");
         assert!(!output.exists());
     }
@@ -1059,7 +1006,7 @@ fn selected_and_complete_metadata_values_keep_object_resource_limits() {
 #[test]
 fn nul_escaped_names_in_a_managed_note_keep_their_reader_view_through_save_and_undo() {
     fn read_note(input: &Path, output: &Path) -> (u64, String, lopdf::Dictionary) {
-        let parsed = metadata_command("parse-annotations", input, Some(output));
+        let parsed = metadata_command(Op::ParseAnnotationsToSink, input, Some(output));
         let note = parsed[1]["entries"]
             .as_array()
             .unwrap()
@@ -1080,21 +1027,8 @@ fn nul_escaped_names_in_a_managed_note_keep_their_reader_view_through_save_and_u
     }
     fn save(input: &Path, mutations: &Path, json: Value) {
         fs::write(mutations, serde_json::to_vec(&json).unwrap()).unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["save-mutations", "--append", "--input"])
-            .arg(input)
-            .arg("--output")
-            .arg(input)
-            .arg("--mutations-file")
-            .arg(mutations)
-            .args(["--modified-at", "D:20260830140000Z"])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let result = requests::mutations(input, input, mutations, "D:20260830140000Z", None);
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     }
     for stream_bytes in [0, 20 * 1024 * 1024, 512 * 1024 * 1024 + 1] {
         let input = temporary_path("nul-name-note", "pdf");
@@ -1193,7 +1127,7 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
     let root = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "AcroForm" => dictionary! {"XFA" => Object::string_literal("XFA payload")}, "StructTreeRoot" => dictionary! {}});
     document.trailer.set("Root", root);
     document.save(&input).unwrap();
-    let facts = metadata_command("pdf-conformance", &input, None);
+    let facts = metadata_command(Op::Conformance, &input, None);
     assert_eq!(facts["isSigned"], true);
     assert_eq!(facts["hasAcroForm"], true);
     assert_eq!(facts["hasXfa"], true);
@@ -1211,7 +1145,7 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         }
         document.save(&input).unwrap();
         assert_eq!(
-            metadata_command("pdf-conformance", &input, None),
+            metadata_command(Op::Conformance, &input, None),
             serde_json::json!({
                 "isSigned": true, "isEncrypted": false, "isTagged": true,
                 "hasAcroForm": true, "hasXfa": true, "needsRendering": false,
@@ -1226,7 +1160,7 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
     document.add_object(dictionary! {"V" => Object::Reference((999_999, 0))});
     document.save(&input).unwrap();
     assert_eq!(
-        metadata_command("pdf-conformance", &input, None)["isSigned"],
+        metadata_command(Op::Conformance, &input, None)["isSigned"],
         false
     );
     document
@@ -1234,7 +1168,7 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         .unwrap()
         .set("AcroForm", 7);
     document.save(&input).unwrap();
-    let bad_acroform = metadata_command("pdf-conformance", &input, None);
+    let bad_acroform = metadata_command(Op::Conformance, &input, None);
     assert_eq!(bad_acroform["hasAcroForm"], false);
     assert_eq!(bad_acroform["hasXfa"], false);
     assert_eq!(bad_acroform["isTagged"], true);
@@ -1244,7 +1178,7 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         .remove(b"AcroForm");
     document.save(&input).unwrap();
     // Conformance reads clean PDFs via SourcePdf without loading libqpdf.
-    let facts_without_libqpdf = metadata_command("pdf-conformance", &input, None);
+    let facts_without_libqpdf = metadata_command(Op::Conformance, &input, None);
     assert_eq!(facts_without_libqpdf["isSigned"], false);
     assert_eq!(facts_without_libqpdf["hasAcroForm"], false);
 
@@ -1272,23 +1206,15 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         file.write_all(b"/Length 5").unwrap();
         drop(file);
         drop(bytes);
-        let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["read-document-catalog", "--input"])
-            .arg(&input)
-            .output()
-            .unwrap();
+        let result = requests::run(Op::ReadCatalog, &[&input], None, 0, &[], b"");
         // The indexed reader finds the damaged stream's end at its
         // endstream, at either size.
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let catalog: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        let catalog: Value = serde_json::from_slice(&result.data).unwrap();
         assert_eq!(catalog["bookmarks"][0]["title"], "Untitled");
         // Conformance intentionally uses qpdf recovery, including above the
         // eager ceiling, and keeps the facts available despite this warning.
-        let facts = metadata_command("pdf-conformance", &input, None);
+        let facts = metadata_command(Op::Conformance, &input, None);
         assert_eq!(facts["isSigned"], false);
         assert_eq!(facts["isTagged"], true);
     }

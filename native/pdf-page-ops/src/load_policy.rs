@@ -7,8 +7,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering},
     Mutex,
 };
+pub(crate) use xref_admission::check_xref_chain;
+#[cfg(test)]
+pub(crate) use xref_admission::path_has_encryption_entry;
 use xref_admission::preflight_pdf_xref_chain;
-pub(crate) use xref_admission::{check_xref_chain, path_has_encryption_entry};
 
 pub(crate) const MAX_ENCODED_PDF_BYTES: usize = 512 * 1024 * 1024;
 pub(crate) const MAX_DECOMPRESSED_PDF_STREAM_BYTES: usize = 64 * 1024 * 1024;
@@ -648,6 +650,7 @@ fn admit_loaded_object(object_id: ObjectId, object: &mut Object) -> Option<(Obje
     Some((object_id, object.clone()))
 }
 
+#[cfg(test)]
 pub(crate) fn load_pdf_path(path: &Path) -> Result<Document> {
     load_pdf_path_with_password(path, None)
 }
@@ -659,6 +662,7 @@ pub(crate) const PRINT_LAYOUT_LOAD_POLICY: PdfLoadPolicy = PdfLoadPolicy {
     ..PDF_PATH_LOAD_POLICY
 };
 
+#[cfg(test)]
 pub(crate) fn load_print_layout_pdf_path(path: &Path) -> Result<Document> {
     let bytes = read_file_bounded(
         path,
@@ -669,6 +673,7 @@ pub(crate) fn load_print_layout_pdf_path(path: &Path) -> Result<Document> {
     load_pdf_bytes_with_policy(&bytes, PRINT_LAYOUT_LOAD_POLICY)
 }
 
+#[cfg(test)]
 pub(crate) fn load_pdf_path_with_password(path: &Path, password: Option<&str>) -> Result<Document> {
     let bytes = read_file_bounded(path, PDF_PATH_LOAD_POLICY.max_encoded_bytes, "PDF input")
         .map_err(|error| Box::new(error) as Box<dyn Error>)?;
@@ -685,13 +690,11 @@ pub(crate) fn load_pdf_bytes_bounded(bytes: &[u8], password: Option<&str>) -> Re
 /// the full PDF in one request buffer (large browser/WASM files instead stream
 /// by range through `HostSource`). Admit what that buffer can carry, and the
 /// pages desktop admits through its path loads.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) const BROWSER_PDF_LOAD_POLICY: PdfLoadPolicy = PdfLoadPolicy {
     max_encoded_bytes: PAGE_OP_WASM_MAX_BUFFER_BYTES,
     ..PDF_PATH_LOAD_POLICY
 };
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn load_pdf_bytes(bytes: &[u8]) -> Result<Document> {
     load_pdf_bytes_with_policy(bytes, BROWSER_PDF_LOAD_POLICY)
 }
@@ -940,7 +943,6 @@ pub(crate) fn assert_plaintext_base(document: &Document, message: &str) -> Resul
     Ok(())
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn load_pdf_bytes_with_password(
     bytes: &[u8],
     password: Option<&str>,
@@ -1974,6 +1976,14 @@ fn classify_lopdf_load_error(
 
 fn limit_error(message: impl Into<String>) -> Box<dyn Error> {
     domain_error(NativeErrorCode::TooLarge, message)
+}
+
+pub(crate) fn classify_pdf_load_error(error: Box<dyn Error>, context: &str) -> Box<dyn Error> {
+    if error.downcast_ref::<NativeError>().is_some() {
+        error
+    } else {
+        domain_error(NativeErrorCode::CorruptXref, format!("{context}: {error}"))
+    }
 }
 
 #[cfg(test)]

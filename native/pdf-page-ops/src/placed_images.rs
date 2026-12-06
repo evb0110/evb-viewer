@@ -33,7 +33,6 @@ pub(crate) fn validate_placed_image_payloads(images: &[PlacedImage]) -> Result<V
 /// (`bytes_source_index: Some(idx)`) before `append_native_mutations_to_source`
 /// runs, keeping image payloads out of the JSON request buffer and checking
 /// per-image and aggregate byte ceilings before reading.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn hydrate_placed_images_from_host_sources<S: ByteSource>(
     images: &[PlacedImage],
     source_len: impl Fn(u32) -> Result<u64>,

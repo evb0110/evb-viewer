@@ -1,10 +1,3 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
 use evb_pdf_image_combine::{
     write_pdf, FramePolicy, ImageCompression, ImageProcessing, ImageSpec, InputSource, PageSpec,
     PdfBuildOptions,
@@ -40,40 +33,6 @@ fn stamping_preserves_every_image_stream_byte() {
     assert!(stamped
         .windows(b"/Info 6 0 R".len())
         .any(|window| window == b"/Info 6 0 R"));
-}
-
-#[test]
-fn json_manifest_stamp_reaches_the_native_writer() {
-    let temp = TempDir::new("json-manifest");
-    let input_path = temp.path().join("input.ppm");
-    let manifest_path = temp.path().join("manifest.json");
-    let output_path = temp.path().join("output.pdf");
-    fs::write(&input_path, PPM).unwrap();
-    let stamp = stamp_hex();
-    fs::write(
-        &manifest_path,
-        serde_json::json!({
-            "provenanceStampHex": stamp,
-            "pages": [format!("image\t72\t72\t{}", input_path.display())],
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-image-combine"))
-        .args(["--output", output_path.to_str().unwrap()])
-        .args(["--compact-manifest", manifest_path.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let output = fs::read(output_path).unwrap();
-    assert!(output
-        .windows(b"/EVBScanCleanup (".len())
-        .any(|window| { window == b"/EVBScanCleanup (" }));
 }
 
 fn write_fixture(stamp: Option<&str>) -> Vec<u8> {
@@ -145,31 +104,4 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
-}
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("evb-pdf-image-combine-provenance-{label}-{nonce}"));
-        fs::create_dir_all(&path).unwrap();
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
 }

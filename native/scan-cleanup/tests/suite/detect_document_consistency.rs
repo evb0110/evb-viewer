@@ -1,10 +1,10 @@
+use super::requests::capture_fixture;
 use evb_scan_cleanup::split::LayoutClassification;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -107,29 +107,21 @@ fn luther_soft_gutter_batch_is_consistently_high_confidence() {
             })
         })
         .collect::<Vec<_>>();
-    let manifest = scratch.join("manifest.json");
-    fs::write(
-        &manifest,
-        serde_json::to_vec_pretty(&json!({
-            "version": 3,
-            "operation": "analyze",
-            "renderMode": "preview",
-            "canvasScope": "page",
-            "pages": pages
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-scan-cleanup"))
-        .args(["--manifest", manifest.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let output = capture_fixture(&json!({
+        "version": 3,
+        "operation": "analyze",
+        "renderMode": "preview",
+        "canvasScope": "page",
+        "pages": pages
+    }));
     assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        output.is_ok(),
+        "{}",
+        output
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default()
     );
 
     for page in 1..=4 {
@@ -181,28 +173,21 @@ fn document_reconciliation_never_touches_manual_layouts() {
             })
         })
         .collect::<Vec<_>>();
-    let manifest = scratch.join("manifest.json");
-    fs::write(
-        &manifest,
-        serde_json::to_vec_pretty(&json!({
-            "version": 3,
-            "operation": "analyze",
-            "renderMode": "preview",
-            "canvasScope": "page",
-            "pages": pages
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-scan-cleanup"))
-        .args(["--manifest", manifest.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let output = capture_fixture(&json!({
+        "version": 3,
+        "operation": "analyze",
+        "renderMode": "preview",
+        "canvasScope": "page",
+        "pages": pages
+    }));
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        output
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default()
     );
     let manual: DetectionMetadata =
         serde_json::from_slice(&fs::read(scratch.join("page-2.json")).unwrap()).unwrap();
@@ -275,24 +260,18 @@ fn mixed_layout_batch_keeps_a_confident_minority_spread() {
             })
         })
         .collect::<Vec<_>>();
-    let manifest = scratch.join("manifest.json");
-    fs::write(
-        &manifest,
-        serde_json::to_vec_pretty(&json!({
-            "version": 3, "operation": "analyze", "analysisPurpose": "classification",
-            "renderMode": "preview", "canvasScope": "page", "pages": pages
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-scan-cleanup"))
-        .args(["--manifest", manifest.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let output = capture_fixture(&json!({
+        "version": 3, "operation": "analyze", "analysisPurpose": "classification",
+        "renderMode": "preview", "canvasScope": "page", "pages": pages
+    }));
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        output
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default()
     );
     let minority: DetectionMetadata =
         serde_json::from_slice(&fs::read(scratch.join("page-2.json")).unwrap()).unwrap();
@@ -329,24 +308,18 @@ fn analyze_sheets(sheets: &[scan_primitives::GrayImage]) -> Vec<serde_json::Valu
             })
         })
         .collect::<Vec<_>>();
-    let manifest = scratch.join("manifest.json");
-    fs::write(
-        &manifest,
-        serde_json::to_vec(&json!({
-            "version": 3, "operation": "analyze", "renderMode": "preview",
-            "canvasScope": "page", "pages": pages
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-scan-cleanup"))
-        .args(["--manifest", manifest.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let output = capture_fixture(&json!({
+        "version": 3, "operation": "analyze", "renderMode": "preview",
+        "canvasScope": "page", "pages": pages
+    }));
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        output
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default()
     );
     (0..sheets.len())
         .map(|index| {

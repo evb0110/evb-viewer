@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests::{self, Op};
 
 use jpeg_encoder::{ColorType, Encoder, QuantizationTableType, SamplingFactor};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
@@ -187,22 +188,16 @@ fn run(scratch: &Scratch, skip_pages: &[u32]) -> Value {
         .unwrap(),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg("recompress-images")
-        .arg("--input")
-        .arg(scratch.path("source.pdf"))
-        .arg("--output")
-        .arg(scratch.path("output.pdf"))
-        .arg("--instructions-file")
-        .arg(scratch.path("instructions.json"))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = requests::run(
+        Op::RecompressImagesFile,
+        &[scratch.path("source.pdf").as_ref()],
+        Some(scratch.path("output.pdf").as_ref()),
+        0,
+        &[],
+        &requests::payload(scratch.path("instructions.json")),
     );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
+    let report: Value = serde_json::from_slice(&output.data).unwrap();
     assert_eq!(report["format"], "evb-pdf-recompress-images");
     report
 }
@@ -963,22 +958,16 @@ fn run_with(
         .unwrap(),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg("recompress-images")
-        .arg("--input")
-        .arg(scratch.path(input_name))
-        .arg("--output")
-        .arg(scratch.path(output_name))
-        .arg("--instructions-file")
-        .arg(scratch.path("instructions.json"))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = requests::run(
+        Op::RecompressImagesFile,
+        &[scratch.path(input_name).as_ref()],
+        Some(scratch.path(output_name).as_ref()),
+        0,
+        &[],
+        &requests::payload(scratch.path("instructions.json")),
     );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
+    let report: Value = serde_json::from_slice(&output.data).unwrap();
     assert_eq!(report["format"], "evb-pdf-recompress-images");
     report
 }
@@ -1244,20 +1233,18 @@ fn shared_image_pinned_by_retained_annotation_appearance_on_skipped_page() {
         .unwrap(),
     )
     .unwrap();
-    let replace_out = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg("replace-page-images")
-        .arg("--input")
-        .arg(scratch.path("source.pdf"))
-        .arg("--output")
-        .arg(scratch.path("replaced.pdf"))
-        .arg("--instructions-file")
-        .arg(scratch.path("replace.json"))
-        .output()
-        .unwrap();
+    let replace_out = requests::attached_instructions(
+        Op::ReplacePageImagesFile,
+        scratch.path("source.pdf").as_ref(),
+        scratch.path("replaced.pdf").as_ref(),
+        scratch.path("replace.json").as_ref(),
+        "replacement",
+        0,
+    );
     assert!(
-        replace_out.status.success(),
+        replace_out.is_ok(),
         "{}",
-        String::from_utf8_lossy(&replace_out.stderr)
+        String::from_utf8_lossy(&replace_out.error)
     );
     let before_recompress = Document::load(scratch.path("replaced.pdf")).unwrap();
 
@@ -1883,22 +1870,20 @@ fn image_scale_downscales_72_dpi_scan_and_rejects_out_of_range() {
         .unwrap(),
     )
     .unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .arg("recompress-images")
-        .arg("--input")
-        .arg(&source)
-        .arg("--output")
-        .arg(&output)
-        .arg("--instructions-file")
-        .arg(&instructions_path)
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "recompress-images failed: {}",
-        String::from_utf8_lossy(&run.stderr)
+    let run = requests::run(
+        Op::RecompressImagesFile,
+        &[&source],
+        Some(&output),
+        0,
+        &[],
+        &requests::payload(&instructions_path),
     );
-    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert!(
+        run.is_ok(),
+        "recompress-images failed: {}",
+        String::from_utf8_lossy(&run.error)
+    );
+    let report: Value = serde_json::from_slice(&run.data).unwrap();
     image_report(&report, img, "recompressed");
 
     let after = Document::load(&output).unwrap();
@@ -1918,19 +1903,14 @@ fn image_scale_downscales_72_dpi_scan_and_rejects_out_of_range() {
             .unwrap(),
         )
         .unwrap();
-        let bad_run = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .arg("recompress-images")
-            .arg("--input")
-            .arg(&source)
-            .arg("--output")
-            .arg(scratch.path("bad-out.pdf"))
-            .arg("--instructions-file")
-            .arg(&bad_path)
-            .output()
-            .unwrap();
-        assert!(
-            !bad_run.status.success(),
-            "expected imageScale={bad} to fail"
+        let bad_run = requests::run(
+            Op::RecompressImagesFile,
+            &[&source],
+            Some(scratch.path("bad-out.pdf").as_ref()),
+            0,
+            &[],
+            &requests::payload(&bad_path),
         );
+        assert!(!bad_run.is_ok(), "expected imageScale={bad} to fail");
     }
 }

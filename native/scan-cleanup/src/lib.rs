@@ -1,4 +1,3 @@
-pub mod adapters;
 pub mod auto_dewarp;
 pub mod background;
 pub mod bw;
@@ -25,7 +24,7 @@ pub mod split;
 pub mod sub_page_progress;
 pub mod text_tone;
 mod thin_strokes;
-#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 mod wasm;
+pub use wasm::{execute_request, Attachment, PlaneEncoding, Request, RequestOperation};
 
 pub use domain::options::*;
