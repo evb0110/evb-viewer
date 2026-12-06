@@ -14,7 +14,7 @@ const voidResult = v.pipe(
 );
 
 export const SHELL_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['shell'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -22,7 +22,6 @@ export const SHELL_PLATFORM_FEATURE = definePlatformFeature({
     methods: {
         openExternal: defineForwardedPlatformMethod({
             name: 'openExternal',
-            channel: 'shell:openExternal',
             args: v.strictTuple([externalUrl]),
             result: voidResult,
             main: 'openExternal',

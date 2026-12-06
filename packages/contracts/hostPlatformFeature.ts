@@ -135,7 +135,7 @@ const resourceProfileSchema = v.custom<IHostResourceProfileSnapshot | null>(() =
 const noArgs = v.strictTuple([]);
 
 export const HOST_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['host'],
+    key: 'host',
     required: {
         browser: true,
         electron: true,
@@ -150,28 +150,24 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
         },
         getRasterBudget: defineForwardedPlatformMethod({
             name: 'getRasterBudget',
-            channel: 'host:getRasterBudget',
             args: noArgs,
             result: v.nullable(hostRasterBudgetSchema),
             main: 'snapshotHostRasterBudgetForWindow',
         }),
         getEnvironment: defineForwardedPlatformMethod({
             name: 'getEnvironment',
-            channel: 'host:getEnvironment',
             args: noArgs,
             result: hostEnvironmentSchema,
             main: 'snapshotHostEnvironmentForWindow',
         }),
         getZenModeState: defineForwardedPlatformMethod({
             name: 'getZenModeState',
-            channel: 'host:getZenModeState',
             args: noArgs,
             result: hostZenModeStateSchema,
             main: 'snapshotHostZenModeForWindow',
         }),
         setZenMode: defineForwardedPlatformMethod({
             name: 'setZenMode',
-            channel: 'host:setZenMode',
             args: v.strictTuple([v.boolean('expected a boolean IPC result')]),
             result: hostZenModeStateSchema,
             main: 'setHostZenModeForWindow',
@@ -181,14 +177,12 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
         // the window reached, which may still be fullscreen or maximized.
         restoreNormalWindow: defineForwardedPlatformMethod({
             name: 'restoreNormalWindow',
-            channel: 'host:restoreNormalWindow',
             args: v.union([v.strictTuple([]), v.strictTuple([hostWindowSizeSchema])]),
             result: hostWindowStateSchema,
             main: 'restoreHostNormalWindowForWindow',
         }),
         writeBugReportBundle: defineForwardedPlatformMethod({
             name: 'writeBugReportBundle',
-            channel: 'host:writeBugReportBundle',
             args: v.strictTuple([hostBugReportBundleSchema]),
             result: hostBugReportWriteResultSchema,
             main: 'writeHostBugReportBundleForWindow',
@@ -197,23 +191,19 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onEnvironmentChange: defineForwardedPlatformEvent({
             name: 'onEnvironmentChange',
-            channel: 'host:environmentChanged',
             payload: hostEnvironmentSchema,
         }),
         onRasterBudgetChange: defineForwardedPlatformEvent({
             name: 'onRasterBudgetChange',
-            channel: 'host:rasterBudgetChanged',
             payload: hostRasterBudgetSchema,
         }),
         onZenModeChange: defineForwardedPlatformEvent({
             name: 'onZenModeChange',
-            channel: 'host:zenModeChanged',
             payload: hostZenModeStateSchema,
         }),
         // The browser process owns a wheel scroll sequence, including its inertial tail.
         onWheelScrollSequenceChange: defineForwardedPlatformEvent({
             name: 'onWheelScrollSequenceChange',
-            channel: 'host:wheelScrollSequenceChanged',
             payload: v.picklist(['begin', 'end']),
         }),
     },

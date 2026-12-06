@@ -2,17 +2,14 @@ import {getErrorMessage} from '@electron/utils/error';
 import type {IpcRenderer, IpcRendererEvent} from 'electron';
 import type {TMenuEventUnsubscribe} from '@contracts/electronApiCommon';
 import type {IIpcInvokeSpec} from '@contracts/ipcMain';
-import type {
-    TAnyDefinedPlatformFeature,
-    TFeatureCapability,
-    TFeatureDirectBindings,
-    TPlatformIpcAbortSubscription,
-} from '@contracts/platformFeature';
+import type {TPlatformFeatureByKey} from '@contracts/platformApiDescriptor';
+import type {TFeatureCapability, TFeatureDirectBindings, TPlatformIpcAbortSubscription} from '@contracts/platformFeature';
+import type {IPlatformFeatureTransport, TPlatformFeatureKey} from '@contracts/platformFeatureTransport';
 import {createRequestId} from '@contracts/shared';
 import {isAbortError} from '@contracts/isAbortError';
 import {isRecord} from '@contracts/runtimeGuards';
 import {CORE_IPC_SEND_CHANNELS, IPC_INVOKE_CANCEL_REASON_FIELD, IPC_INVOKE_REQUEST_ID_FIELD} from '@electron/platform-ipc/coreContract';
-import {toPlainIpcValue} from '@electron/preload/preloadMethodArgMappers';
+import {PRELOAD_METHOD_ARG_MAPPERS, toPlainIpcValue} from '@electron/preload/preloadMethodArgMappers';
 
 type TNoArgEventChannel<TEventMap extends {[TChannel in keyof TEventMap]: unknown}> = Extract<
     {
@@ -274,30 +271,35 @@ export interface ISharedIpcEventSubscriber {
     readonly onPayloadUnchecked: (channel: string, callback: (payload: unknown) => void) => TMenuEventUnsubscribe;
 }
 
-export function createPlatformFeaturePreloadClient<TFeature extends TAnyDefinedPlatformFeature>(
+/** Builds a feature's preload client from its schema-free transport row; main validates every request. */
+export function createPlatformFeaturePreloadClient<TKey extends TPlatformFeatureKey>(
     ipcRenderer: Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener' | 'send'>,
-    feature: TFeature,
-    directBindings?: TFeatureDirectBindings<TFeature>,
+    transport: IPlatformFeatureTransport<TKey>,
+    directBindings?: TFeatureDirectBindings<TPlatformFeatureByKey[TKey]>,
     sharedEventSubscriber?: ISharedIpcEventSubscriber,
-): TFeatureCapability<TFeature> {
+): TFeatureCapability<TPlatformFeatureByKey[TKey]> {
     let invokeTimeoutMsByChannel: Record<string, number> | undefined;
-    for (const spec of Object.values(feature.methods)) {
-        if (spec.kind === 'sync' || 'local' in spec || spec.ipc.timeoutMs === undefined) {
-            continue;
+    for (const entry of Object.values(transport.members)) {
+        if (typeof entry === 'object' && 'timeoutMs' in entry) {
+            invokeTimeoutMsByChannel ??= {};
+            invokeTimeoutMsByChannel[entry.channel] = entry.timeoutMs;
         }
-        invokeTimeoutMsByChannel ??= {};
-        invokeTimeoutMsByChannel[spec.channel] = spec.ipc.timeoutMs;
     }
     const baseInvokeOptions = invokeTimeoutMsByChannel ? {invokeTimeoutMsByChannel} : undefined;
-    const isScanCleanupFeature = feature.path[0] === 'scanCleanup';
+    const isScanCleanupFeature = transport.key === 'scanCleanup';
     const client: Record<string, unknown> = {};
     const untypedDirectBindings = directBindings as Record<string, (...args: unknown[]) => unknown> | undefined;
+    const eventEntries: Array<[string, {readonly event: string; readonly subscription?: string}]> = [];
 
-    for (const [name, spec] of Object.entries(feature.methods)) {
-        if (spec.kind === 'sync' || 'local' in spec) {
+    for (const [name, entry] of Object.entries(transport.members)) {
+        if (typeof entry === 'object' && 'event' in entry) {
+            eventEntries.push([name, entry]);
+            continue;
+        }
+        if (typeof entry === 'object' && 'direct' in entry) {
             const binding = untypedDirectBindings?.[name];
             if (typeof binding !== 'function') {
-                if (spec.optionalWhenImplemented) {
+                if (entry.optional) {
                     continue;
                 }
                 throw new Error(`Missing platform feature direct binding: ${name}`);
@@ -305,7 +307,8 @@ export function createPlatformFeaturePreloadClient<TFeature extends TAnyDefinedP
             client[name] = binding;
             continue;
         }
-        const mapArgs = spec.client?.mapArgs;
+        const channel = typeof entry === 'string' ? entry : entry.channel;
+        const mapArgs = PRELOAD_METHOD_ARG_MAPPERS[channel];
         client[name] = (...publicArgs: unknown[]) => {
             let subscribeToAbort: TPlatformIpcAbortSubscription | undefined;
             let localArgs = publicArgs;
@@ -321,7 +324,7 @@ export function createPlatformFeaturePreloadClient<TFeature extends TAnyDefinedP
                 subscribeToAbort = signal as TPlatformIpcAbortSubscription;
                 localArgs[index] = options;
             }
-            let wireArgs = mapArgs ? mapArgs(...(localArgs as never[])) : localArgs;
+            let wireArgs = mapArgs ? mapArgs(...localArgs) : localArgs;
             // Scan-cleanup arguments can be reactive Vue proxies, so convert them
             // to plain structured-cloneable IPC values before ipcRenderer.invoke.
             if (isScanCleanupFeature) {
@@ -335,35 +338,33 @@ export function createPlatformFeaturePreloadClient<TFeature extends TAnyDefinedP
                       }
                     : {subscribeToAbort}
                 : baseInvokeOptions;
-            return invokeWithChannelContext(ipcRenderer, spec.channel, wireArgs, invokeOptions);
+            return invokeWithChannelContext(ipcRenderer, channel, wireArgs, invokeOptions);
         };
     }
 
-    const eventEntries = Object.entries(feature.events);
     if (eventEntries.length > 0) {
         const eventSubscriber = sharedEventSubscriber ?? createTypedIpcEventSubscriber<Record<string, unknown>>(ipcRenderer);
         let requestedSubscriptions: Set<string> | undefined;
         let pendingSubscriptions: Set<string> | undefined;
-        for (const [name, spec] of eventEntries) {
-            const subscription = spec.subscription;
+        for (const [name, {event: channel, subscription}] of eventEntries) {
             client[name] = (callback: (payload: unknown) => void) => {
-                const unsubscribe = eventSubscriber.onPayloadUnchecked(spec.channel, callback);
-                if (subscription) {
+                const unsubscribe = eventSubscriber.onPayloadUnchecked(channel, callback);
+                if (subscription !== undefined) {
                     requestedSubscriptions ??= new Set<string>();
                     pendingSubscriptions ??= new Set<string>();
-                    if (!requestedSubscriptions.has(spec.channel) && !pendingSubscriptions.has(spec.channel)) {
+                    if (!requestedSubscriptions.has(channel) && !pendingSubscriptions.has(channel)) {
                         const requested = requestedSubscriptions;
                         const pending = pendingSubscriptions;
-                        pending.add(spec.channel);
-                        void invokeWithChannelContext(ipcRenderer, subscription.channel, [], baseInvokeOptions)
+                        pending.add(channel);
+                        void invokeWithChannelContext(ipcRenderer, subscription, [], baseInvokeOptions)
                             .then(() => {
-                                requested.add(spec.channel);
+                                requested.add(channel);
                             })
                             .catch((error) => {
-                                console.warn(`IPC event subscription failed for ${spec.channel}: ${getErrorMessage(error)}`);
+                                console.warn(`IPC event subscription failed for ${channel}: ${getErrorMessage(error)}`);
                             })
                             .finally(() => {
-                                pending.delete(spec.channel);
+                                pending.delete(channel);
                             });
                     }
                 }
@@ -371,5 +372,5 @@ export function createPlatformFeaturePreloadClient<TFeature extends TAnyDefinedP
             };
         }
     }
-    return client as TFeatureCapability<TFeature>;
+    return client as TFeatureCapability<TPlatformFeatureByKey[TKey]>;
 }

@@ -39,8 +39,6 @@ export function decodePageSourceReferences(value: unknown) {
     return v.parse(v.object({pages: v.pipe(v.array(page), v.maxLength(MAX_PAGE_SELECTION_ITEMS))}), value).pages;
 }
 
-const METHOD_TIMEOUT_MS = 30 * 60 * 1_000;
-
 type TDeleteArgs = [string, TPageOpsPageSelection, number, IPageOpsMutationOptions | undefined];
 type TDeleteRangesArgs = [string, IPageMoveRangeSegment[], number, IPageOpsMutationOptions | undefined];
 type TExtractArgs = [string, TPageOpsPageSelection];
@@ -248,18 +246,15 @@ function args<T extends unknown[]>(count: number, decode: (value: unknown[]) => 
 
 function method<
     const TName extends string,
-    const TChannel extends string,
     TArgs extends v.GenericSchema<unknown, unknown[]>,
     TResult extends v.GenericSchema<unknown, unknown>,
     TMapArgs extends (...args: never[]) => v.InferOutput<TArgs>,
->(name: TName, channel: TChannel, methodArgs: TArgs, result: TResult, mapArgs: TMapArgs) {
+>(name: TName, methodArgs: TArgs, result: TResult, mapArgs: TMapArgs) {
     return {
         kind: 'async',
-        channel,
         ipc: {
             args: methodArgs,
             result,
-            timeoutMs: METHOD_TIMEOUT_MS,
         },
         client: {mapArgs},
         main: {
@@ -272,7 +267,7 @@ function method<
 }
 
 export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['pageOps'],
+    key: 'pageOps',
     required: {
         browser: true,
         electron: true,
@@ -280,7 +275,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
     methods: {
         renderTextBoxAppearance: method(
             'renderTextBoxAppearance',
-            'page-ops:text-box-appearance',
             v.strictTuple([
                 v.nullable(v.string()),
                 v.pipe(
@@ -306,7 +300,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         delete: method(
             'delete',
-            'page-ops:delete',
             args<TDeleteArgs>(4, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodePageSelection(value, 1, 'pages'),
@@ -323,7 +316,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         deleteRanges: method(
             'deleteRanges',
-            'page-ops:delete-ranges',
             args<TDeleteRangesArgs>(4, (value) => {
                 const totalPages = decodeSafeInteger(value, 2, 'totalPages', 1);
                 return [
@@ -343,14 +335,12 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         extract: method(
             'extract',
-            'page-ops:extract',
             args<TExtractArgs>(2, (value) => [decodeString(value, 0, 'workingCopyPath'), decodePageSelection(value, 1, 'pages')]),
             extractResult,
             (workingCopyPath: string, pages: TPageOpsPageSelection): TExtractArgs => [workingCopyPath, pages],
         ),
         reorder: method(
             'reorder',
-            'page-ops:reorder',
             args<TReorderArgs>(3, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodePositiveIntegerArray(value, 1, 'newOrder'),
@@ -365,7 +355,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         move: method(
             'move',
-            'page-ops:move',
             args<TMoveArgs>(6, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodeSafeInteger(value, 1, 'startPage', 1),
@@ -386,7 +375,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         moveRanges: method(
             'moveRanges',
-            'page-ops:move-ranges',
             args<TMoveRangesArgs>(5, (value) => {
                 const totalPages = decodeSafeInteger(value, 3, 'totalPages', 1);
                 const ranges = decodePageMoveRangeSegments(value, 1, 'ranges');
@@ -407,7 +395,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         insert: method(
             'insert',
-            'page-ops:insert',
             args<TInsertArgs>(4, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodeSafeInteger(value, 1, 'totalPages'),
@@ -424,7 +411,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         insertFile: method(
             'insertFile',
-            'page-ops:insert-file',
             args<TInsertFileArgs>(6, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodeSafeInteger(value, 1, 'totalPages'),
@@ -445,7 +431,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         rotate: method(
             'rotate',
-            'page-ops:rotate',
             args<TRotateArgs>(5, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodePageSelection(value, 1, 'pages'),
@@ -464,7 +449,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         crop: method(
             'crop',
-            'page-ops:crop',
             args<TCropArgs>(5, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodePageSelection(value, 1, 'pages'),
@@ -483,7 +467,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         ),
         removeCrop: method(
             'removeCrop',
-            'page-ops:remove-crop',
             args<TRemoveCropArgs>(4, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodePageSelection(value, 1, 'pages'),
@@ -503,14 +486,12 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         // already being written completes and counts as committing.
         cancelActive: method(
             'cancelActive',
-            'page-ops:cancel-active',
             args<TCancelActiveArgs>(1, (value) => [decodeString(value, 0, 'workingCopyPath')]),
             cancelActiveResult,
             (workingCopyPath: string): TCancelActiveArgs => [workingCopyPath],
         ),
         getPageGeometry: method(
             'getPageGeometry',
-            'page-ops:get-page-geometry',
             args<TGetPageGeometryArgs>(2, (value) => [
                 decodeString(value, 0, 'workingCopyPath'),
                 decodeSafeInteger(value, 1, 'pageNumber', 1),
@@ -522,7 +503,6 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
         // and actions other than GoTo stay what the source says.
         readOutline: method(
             'readOutline',
-            'page-ops:read-outline',
             args<TReadOutlineArgs>(1, (value) => [decodeString(value, 0, 'workingCopyPath')]),
             v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA),
             (workingCopyPath: string): TReadOutlineArgs => [workingCopyPath],

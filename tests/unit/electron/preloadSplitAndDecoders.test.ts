@@ -4,7 +4,7 @@ import {DOCUMENTS_DIR, encodeJson, MANIFEST_NAME} from '@document-store/document
 import type {IStorePort} from '@document-store/storePort';
 import {decodePreloadAppUpdateStatus} from '@electron/preload/preloadDecoders';
 import {PRELOAD_METHOD_ARG_MAPPERS, toPlainIpcValue} from '@electron/preload/preloadMethodArgMappers';
-import * as preloadPlatformFeatures from '@electron/preload/platformFeatures';
+import {PLATFORM_FEATURE_REGISTRY} from '@contracts/platformApiDescriptor';
 import {findUnshownUnsavedDirectories} from '@electron/file-access/findUnshownUnsavedDirectories';
 
 describe('preload split decoders and arg mappers', () => {
@@ -53,12 +53,9 @@ describe('preload split decoders and arg mappers', () => {
 
     it('covers every platform feature method that defines client.mapArgs', () => {
         const contractChannelsWithMapArgs = new Set<string>();
-        for (const exported of Object.values(preloadPlatformFeatures)) {
-            if (!exported || typeof exported !== 'object' || !('methods' in exported)) {
-                continue;
-            }
-            for (const method of Object.values(exported.methods) as Array<{channel: string; client?: {mapArgs?: unknown}}>) {
-                if (typeof method.client?.mapArgs === 'function') {
+        for (const feature of PLATFORM_FEATURE_REGISTRY) {
+            for (const method of Object.values(feature.methods) as Array<{channel?: string; client?: {mapArgs?: unknown}}>) {
+                if (method.channel !== undefined && typeof method.client?.mapArgs === 'function') {
                     contractChannelsWithMapArgs.add(method.channel);
                 }
             }

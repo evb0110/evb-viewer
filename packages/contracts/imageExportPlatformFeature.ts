@@ -241,7 +241,7 @@ const replay = {
 } as const;
 
 export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['imageExport'],
+    key: 'imageExport',
     required: {
         browser: true,
         electron: true,
@@ -249,11 +249,9 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
     methods: {
         captureCurrentView: {
             kind: 'async',
-            channel: 'pdfExport:region',
             ipc: {
                 args: v.strictTuple([captureRegionSchema]),
                 result: capturePngSchema,
-                timeoutMs: 60_000,
             },
             client: {mapArgs: (region: ICurrentViewCaptureRegion, _local?: ICurrentViewCaptureLocal) => [region] as const},
             main: {
@@ -265,11 +263,9 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
         },
         exportPdfToImages: {
             kind: 'async',
-            channel: 'pdfExport:images',
             ipc: {
                 args: exportArgs,
                 result: imageExportResultSchema,
-                timeoutMs: 30 * 60 * 1_000,
             },
             client: {
                 mapArgs: (
@@ -288,11 +284,9 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
         },
         exportPdfToMultiPageTiff: {
             kind: 'async',
-            channel: 'pdfExport:multipage-tiff',
             ipc: {
                 args: exportArgs,
                 result: multiPageTiffResultSchema,
-                timeoutMs: 30 * 60 * 1_000,
             },
             client: {
                 mapArgs: (
@@ -314,10 +308,8 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onProgress: {
             kind: 'event',
-            channel: 'pdfExport:progress',
             payload: imageExportProgressSchema,
             subscription: {
-                channel: 'pdfExport:progress:subscribe',
                 request: 'once-per-preload-event-channel',
                 main: {
                     method: 'subscribeProgress',

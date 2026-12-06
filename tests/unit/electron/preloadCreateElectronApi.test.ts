@@ -19,7 +19,7 @@ vi.mock('@electron/preload/ipcClient', async (importOriginal) => {
         ...original,
         createPlatformFeaturePreloadClient: ((ipcRenderer, feature, directBindings) => {
             const client = original.createPlatformFeaturePreloadClient(ipcRenderer, feature, directBindings);
-            return feature.path.join('.') === 'documentOpen'
+            return feature.key === 'documentOpen'
                 ? {
                       ...client,
                       openDocumentDirect: documentsClientMock.openDocumentDirect,

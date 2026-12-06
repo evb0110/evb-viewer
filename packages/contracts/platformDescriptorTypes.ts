@@ -11,13 +11,6 @@ export interface IPlatformMethodDescriptor {
     readonly browserLazy: TBrowserPlatformLazyMode;
 }
 
-export interface IPlatformCapabilityDescriptor {
-    readonly path: readonly string[];
-    readonly required: Readonly<Record<TPlatformBackend, boolean>>;
-    readonly manifestPath?: readonly string[];
-}
-
 export interface IPlatformApiDescriptor {
-    readonly capabilities: readonly IPlatformCapabilityDescriptor[];
     readonly methods: readonly IPlatformMethodDescriptor[];
 }

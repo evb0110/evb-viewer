@@ -120,13 +120,24 @@ describe('document persistence frame contracts', () => {
             parsePdfPersistenceMainToPreloadFrame({
                 type: 'staged',
                 sessionId: 'session-1',
-                stagedOutput: {
-                    ...validStagedOutput,
-                    leaseId: '',
-                },
+                stagedOutput: null,
                 validation: validValidation,
             }),
         ).toBeNull();
+        // Main re-validates the staged artifact on commit, so preload passes it through.
+        expect(
+            parsePdfPersistenceMainToPreloadFrame({
+                type: 'staged',
+                sessionId: 'session-1',
+                stagedOutput: validStagedOutput,
+                validation: validValidation,
+            }),
+        ).toEqual({
+            type: 'staged',
+            sessionId: 'session-1',
+            stagedOutput: validStagedOutput,
+            validation: validValidation,
+        });
     });
 
     it('validates preload-to-main payloads per frame type', () => {

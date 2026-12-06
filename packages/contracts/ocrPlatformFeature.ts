@@ -1,10 +1,8 @@
 import type {IOcrProgress, IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
 import {
     OCR_CANCEL_RESULT_SCHEMA,
-    OCR_COMPLETE_EVENT_CHANNEL,
     OCR_COMPLETE_RESULT_SCHEMA,
     OCR_JOB_START_RESULT_SCHEMA,
-    OCR_PROGRESS_EVENT_CHANNEL,
     OCR_PROGRESS_SCHEMA,
     OCR_RESULT_FILE_ACK_RESULT_SCHEMA,
 } from '@contracts/electronApiOcr';
@@ -31,7 +29,6 @@ import {
 import {parseRequestId, type IOcrLanguage, type TRequestId} from '@contracts/shared';
 import * as v from 'valibot';
 
-const OCR_NATIVE_IPC_TIMEOUT_MS = 30 * 60 * 1_000;
 const OCR_REQUEST_ID_MAX_LENGTH = 128;
 const OMITTED_BROWSER_METHOD = {
     unsupported: 'omitted',
@@ -222,17 +219,14 @@ const resolveDocumentOcrPageArgs = v.strictTuple([
 
 function defineOcrMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends TPlatformFeatureSchema<unknown[]>,
     const TResult extends TPlatformResultSpec,
->(definition: {name: TName; channel: TChannel; args: TArgs; result: TResult; timeout?: boolean; optionalWhenImplemented?: boolean}) {
+>(definition: {name: TName; args: TArgs; result: TResult; optionalWhenImplemented?: boolean}) {
     return {
         kind: 'async',
-        channel: definition.channel,
         ipc: {
             args: definition.args,
             result: definition.result,
-            ...(definition.timeout ? {timeoutMs: OCR_NATIVE_IPC_TIMEOUT_MS} : {}),
         },
         main: {
             method: definition.name,
@@ -267,7 +261,7 @@ const progressReplay = {
 } as const;
 
 export const OCR_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['ocr'],
+    key: 'ocr',
     required: {
         browser: true,
         electron: true,
@@ -275,67 +269,52 @@ export const OCR_PLATFORM_FEATURE = definePlatformFeature({
     methods: {
         cancel: defineOcrMethod({
             name: 'cancel',
-            channel: 'ocr:cancel',
             args: requestIdArgs,
             result: OCR_CANCEL_RESULT_SCHEMA,
         }),
         getLanguages: defineOcrMethod({
             name: 'getLanguages',
-            channel: 'ocr:getLanguages',
             args: noArgs,
             result: languageResult,
         }),
         resolveDocumentTextCatalog: defineOcrMethod({
             name: 'resolveDocumentTextCatalog',
-            channel: 'ocr:resolveDocumentTextCatalog',
             args: resolveDocumentTextCatalogArgs,
             result: documentTextCatalogResult,
-            timeout: true,
         }),
         resolveDocumentTextCatalogWindow: defineOcrMethod({
             name: 'resolveDocumentTextCatalogWindow',
-            channel: 'ocr:resolveDocumentTextCatalogWindow',
             args: resolveDocumentTextCatalogWindowArgs,
             result: documentTextCatalogWindowResult,
-            timeout: true,
         }),
         resolveDocumentOcrAvailability: defineOcrMethod({
             name: 'resolveDocumentOcrAvailability',
-            channel: 'ocr:resolveDocumentOcrAvailability',
             args: resolveDocumentOcrAvailabilityArgs,
             result: documentOcrAvailabilityResult,
-            timeout: true,
             optionalWhenImplemented: true,
         }),
         resolveDocumentOcrPage: defineOcrMethod({
             name: 'resolveDocumentOcrPage',
-            channel: 'ocr:resolveDocumentOcrPage',
             args: resolveDocumentOcrPageArgs,
             result: documentOcrPageResult,
-            timeout: true,
             optionalWhenImplemented: true,
         }),
         acknowledgeResultFile: defineOcrMethod({
             name: 'acknowledgeResultFile',
-            channel: 'ocr:ackResultFile',
             args: acknowledgeResultFileArgs,
             result: OCR_RESULT_FILE_ACK_RESULT_SCHEMA,
         }),
         createSearchablePdf: defineOcrMethod({
             name: 'createSearchablePdf',
-            channel: 'ocr:createSearchablePdf',
             args: createSearchablePdfArgs,
             result: OCR_JOB_START_RESULT_SCHEMA,
-            timeout: true,
         }),
     },
     events: {
         onProgress: {
             kind: 'event',
-            channel: OCR_PROGRESS_EVENT_CHANNEL,
             payload: OCR_PROGRESS_SCHEMA,
             subscription: {
-                channel: 'ocr:progress:subscribe',
                 request: 'once-per-preload-event-channel',
                 main: {
                     method: 'subscribeProgress',
@@ -348,7 +327,6 @@ export const OCR_PLATFORM_FEATURE = definePlatformFeature({
         },
         onComplete: {
             kind: 'event',
-            channel: OCR_COMPLETE_EVENT_CHANNEL,
             payload: OCR_COMPLETE_RESULT_SCHEMA,
             browser: {method: 'onComplete'},
             lazy: 'forwarded',

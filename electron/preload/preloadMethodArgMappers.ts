@@ -121,13 +121,13 @@ function mapPdfSearchRequest(pdfPath: unknown, query: unknown, options: unknown)
 }
 
 /**
- * Preload-side client argument mappers for platform feature methods that declare
- * `client.mapArgs`. Main-process IPC validation still runs the canonical Valibot
- * schemas on every call; keeping these pure mappers separate lets `preload.cjs`
- * drop all main-side request schemas while preserving exact wire argument shapes.
+ * Preload-side client argument mappers, keyed by channel, for platform feature
+ * methods that declare `client.mapArgs`. Main-process IPC validation still runs
+ * the canonical Valibot schemas on every call; keeping these pure mappers here
+ * keeps every main-side request schema out of `preload.cjs`.
  *
- * `scripts/build-electron.mjs` fails the build if any platform feature method
- * with `client.mapArgs` is missing from this table.
+ * `preloadSplitAndDecoders.test.ts` requires this table to cover exactly the
+ * channels whose contract declares `client.mapArgs`.
  */
 export const PRELOAD_METHOD_ARG_MAPPERS: Readonly<Record<string, TPreloadArgMapper>> = {
     // djvu

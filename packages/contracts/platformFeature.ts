@@ -1,4 +1,10 @@
 import type {IPlatformApiDescriptor, IPlatformMethodDescriptor, TPlatformBackend} from '@contracts/platformDescriptorTypes';
+import {
+    PLATFORM_FEATURE_TRANSPORTS,
+    type IPlatformFeatureTransport,
+    type TPlatformFeatureKey,
+    type TPlatformFeatureTransports,
+} from '@contracts/platformFeatureTransport';
 import * as v from 'valibot';
 
 export type TPlatformFeatureSchema<TOutput = unknown> = v.GenericSchema<unknown, TOutput>;
@@ -72,14 +78,12 @@ function parseFeatureResult(spec: TPlatformResultSpec, value: unknown): unknown 
 
 type TForwardedPlatformMethod<
     TName extends string,
-    TChannel extends string,
     TArgs extends TPlatformFeatureSchema<unknown[]>,
     TResult extends TPlatformResultSpec,
     TMain extends string,
     TOptional extends boolean | undefined,
 > = {
     readonly kind: 'async';
-    readonly channel: TChannel;
     readonly ipc: {
         readonly args: TArgs;
         readonly result: TResult;
@@ -94,7 +98,6 @@ type TForwardedPlatformMethod<
 
 interface IForwardedPlatformMethodDefinition {
     name: string;
-    channel: string;
     args: TPlatformFeatureSchema<unknown[]>;
     result: TPlatformResultSpec;
     main: string;
@@ -103,7 +106,6 @@ interface IForwardedPlatformMethodDefinition {
 
 interface IWideForwardedPlatformMethod {
     kind: 'async';
-    channel: string;
     ipc: {
         args: TPlatformFeatureSchema<unknown[]>;
         result: TPlatformResultSpec;
@@ -119,24 +121,21 @@ interface IWideForwardedPlatformMethod {
 
 export function defineForwardedPlatformMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends TPlatformFeatureSchema<unknown[]>,
     const TResult extends TPlatformResultSpec,
     const TMain extends string,
     const TOptional extends boolean | undefined = undefined,
 >(definition: {
     name: TName;
-    channel: TChannel;
     args: TArgs;
     result: TResult;
     main: TMain;
     optionalWhenImplemented?: TOptional;
-}): TForwardedPlatformMethod<TName, TChannel, TArgs, TResult, TMain, TOptional>;
+}): TForwardedPlatformMethod<TName, TArgs, TResult, TMain, TOptional>;
 export function defineForwardedPlatformMethod(definition: IForwardedPlatformMethodDefinition): IWideForwardedPlatformMethod;
 export function defineForwardedPlatformMethod(definition: IForwardedPlatformMethodDefinition): IWideForwardedPlatformMethod {
     return {
         kind: 'async',
-        channel: definition.channel,
         ipc: {
             args: definition.args,
             result: definition.result,
@@ -151,14 +150,12 @@ export function defineForwardedPlatformMethod(definition: IForwardedPlatformMeth
     };
 }
 
-export function defineForwardedPlatformEvent<
-    const TName extends string,
-    const TChannel extends string,
-    const TPayload extends TPlatformFeatureSchema,
->(definition: {name: TName; channel: TChannel; payload: TPayload}) {
+export function defineForwardedPlatformEvent<const TName extends string, const TPayload extends TPlatformFeatureSchema>(definition: {
+    name: TName;
+    payload: TPayload;
+}) {
     return {
         kind: 'event',
-        channel: definition.channel,
         payload: definition.payload,
         browser: {method: definition.name},
         lazy: 'forwarded',
@@ -170,16 +167,14 @@ type TReadonlyArrayInput<TInput> = TInput extends readonly unknown[] ? Readonly<
 type TPlatformIpcClientArgs<TArgs extends TPlatformFeatureSchema<unknown[]>> =
     unknown extends v.InferInput<TArgs> ? readonly unknown[] : TReadonlyArrayInput<v.InferInput<TArgs>>;
 
-export interface IPlatformIpcMethodSpec<
+export interface IPlatformIpcMethodDefinition<
     TArgs extends TPlatformFeatureSchema<unknown[]> = TPlatformFeatureSchema<unknown[]>,
     TResult extends TPlatformResultSpec = TPlatformResultSpec,
 > {
     kind: 'async' | 'void';
-    channel: string;
     ipc: {
         args: TArgs;
         result: TResult;
-        timeoutMs?: number;
     };
     client?: {mapArgs: (...args: never[]) => TPlatformIpcClientArgs<TArgs>};
     main: {
@@ -190,6 +185,14 @@ export interface IPlatformIpcMethodSpec<
     required?: Partial<Record<TPlatformBackend, boolean>>;
     optionalWhenImplemented?: boolean;
     lazy: 'forwarded' | 'direct';
+}
+
+/** An IPC method bound to its transport channel by `definePlatformFeature`. */
+export interface IPlatformIpcMethodSpec<
+    TArgs extends TPlatformFeatureSchema<unknown[]> = TPlatformFeatureSchema<unknown[]>,
+    TResult extends TPlatformResultSpec = TPlatformResultSpec,
+> extends IPlatformIpcMethodDefinition<TArgs, TResult> {
+    channel: string;
 }
 
 export interface IPlatformSyncMethodSpec<
@@ -221,13 +224,12 @@ export interface IPlatformLocalMethodSpec<
 }
 
 export type TPlatformMethodSpec = IPlatformIpcMethodSpec | IPlatformLocalMethodSpec | IPlatformSyncMethodSpec;
+type TPlatformMethodDefinition = IPlatformIpcMethodDefinition | IPlatformLocalMethodSpec | IPlatformSyncMethodSpec;
 
-export interface IPlatformEventSpec<TPayload extends TPlatformFeatureSchema<TSchemaValue> = TPlatformFeatureSchema<TSchemaValue>> {
+export interface IPlatformEventDefinition<TPayload extends TPlatformFeatureSchema<TSchemaValue> = TPlatformFeatureSchema<TSchemaValue>> {
     kind: 'event';
-    channel: string;
     payload: TPayload;
     subscription?: {
-        channel: string;
         request: 'once-per-preload-event-channel';
         main: {
             method: string;
@@ -248,17 +250,44 @@ export interface IPlatformEventSpec<TPayload extends TPlatformFeatureSchema<TSch
     lazy: 'forwarded' | 'direct';
 }
 
+/** An event bound to its transport channel (and subscription channel) by `definePlatformFeature`. */
+export interface IPlatformEventSpec<
+    TPayload extends TPlatformFeatureSchema<TSchemaValue> = TPlatformFeatureSchema<TSchemaValue>,
+> extends IPlatformEventDefinition<TPayload> {
+    channel: string;
+    subscription?: NonNullable<IPlatformEventDefinition<TPayload>['subscription']> & {channel: string};
+}
+
 type TMethods = Record<string, TPlatformMethodSpec>;
 type TEvents = Record<string, IPlatformEventSpec>;
+type TMethodDefinitions = Record<string, TPlatformMethodDefinition>;
+type TEventDefinitions = Record<string, IPlatformEventDefinition>;
 
-interface IFeatureInput<TMethodMap extends TMethods, TEventMap extends TEvents> {
-    path: readonly [string, ...string[]];
-    capabilityPath?: readonly [string, ...string[]];
+interface IFeatureInput<TKey extends TPlatformFeatureKey, TMethodMap extends TMethodDefinitions, TEventMap extends TEventDefinitions> {
+    key: TKey;
     required: Record<TPlatformBackend, boolean>;
-    manifestPath?: readonly string[];
     methods: TMethodMap;
     events?: TEventMap;
 }
+
+type TTransportMember<TKey extends TPlatformFeatureKey, TName> = TPlatformFeatureTransports[TKey]['members'][TName &
+    keyof TPlatformFeatureTransports[TKey]['members']];
+type TMethodChannel<TEntry> = TEntry extends string ? TEntry : TEntry extends {readonly channel: infer C extends string} ? C : never;
+type TBoundMethods<TKey extends TPlatformFeatureKey, M extends TMethodDefinitions> = {
+    [K in keyof M]: M[K] extends IPlatformIpcMethodDefinition
+        ? M[K] & {readonly channel: TMethodChannel<TTransportMember<TKey, K>>}
+        : Extract<M[K], IPlatformLocalMethodSpec | IPlatformSyncMethodSpec>;
+};
+type TAsEvents<T> = T extends TEvents ? T : never;
+type TBoundEvents<TKey extends TPlatformFeatureKey, E extends TEventDefinitions> = {
+    [K in keyof E]: E[K] &
+        (TTransportMember<TKey, K> extends {readonly event: infer C extends string} ? {readonly channel: C} : never) &
+        (E[K] extends {subscription: object}
+            ? TTransportMember<TKey, K> extends {readonly subscription: infer C extends string}
+                ? {readonly subscription: {readonly channel: C}}
+                : never
+            : unknown);
+};
 
 type TPublicIpcMethodArgs<TSpec extends IPlatformIpcMethodSpec> = 'client' extends keyof TSpec
     ? undefined extends TSpec['client']
@@ -439,7 +468,14 @@ interface IPlatformFeatureCodec {
     decodeResult: (value: unknown) => unknown;
 }
 
-export interface IDefinedPlatformFeature<M extends TMethods, E extends TEvents> extends IFeatureInput<M, E> {
+/** A transport row with its main-side schemas bound; preload reads only the row. */
+export interface IDefinedPlatformFeature<
+    M extends TMethods,
+    E extends TEvents,
+    TKey extends string = string,
+> extends IPlatformFeatureTransport<TKey> {
+    required: Record<TPlatformBackend, boolean>;
+    methods: M;
     events: E;
     platformDescriptors: IPlatformApiDescriptor;
     invokeChannels: TFeatureInvokeChannels<M, E>;
@@ -468,111 +504,110 @@ type TCheckedPlatformMethodSpec<TSpec> = [TInvalidPlatformMethodClient<TSpec>] e
       ? TInvalidPlatformMethodClient<TSpec>
       : never;
 
-type TCheckedPlatformMethodMap<M extends TMethods> = {
+type TCheckedPlatformMethodMap<M extends TMethodDefinitions> = {
     [K in keyof M]: TCheckedPlatformMethodSpec<M[K]>;
 };
 
-export function definePlatformFeature<const M extends TMethods & TCheckedPlatformMethodMap<M>, const E extends TEvents>(
-    definition: IFeatureInput<M, E>,
-): IDefinedPlatformFeature<M, E>;
-export function definePlatformFeature(definition: IFeatureInput<TMethods, TEvents>): IDefinedPlatformFeature<TMethods, TEvents> {
-    const events = definition.events ?? {};
-    const seen = new Set<string>();
+/**
+ * Binds main-side schemas to the schema-free transport row under `key`. Every
+ * member must appear in the row the same way (IPC method, direct member, or
+ * event with or without a subscription), and every row member must be defined.
+ */
+export function definePlatformFeature<
+    const TKey extends TPlatformFeatureKey,
+    const M extends TMethodDefinitions & TCheckedPlatformMethodMap<M>,
+    const E extends TEventDefinitions = Record<never, never>,
+>(definition: IFeatureInput<TKey, M, E>): IDefinedPlatformFeature<TBoundMethods<TKey, M>, TAsEvents<TBoundEvents<TKey, E>>, TKey>;
+export function definePlatformFeature(
+    definition: IFeatureInput<TPlatformFeatureKey, TMethodDefinitions, TEventDefinitions>,
+): TAnyDefinedPlatformFeature {
+    const transport: IPlatformFeatureTransport = PLATFORM_FEATURE_TRANSPORTS[definition.key];
+    const definedEvents = definition.events ?? {};
+    const mismatch = (name: string): never => fail(`Platform feature ${definition.key}.${name} does not match its transport`);
+    const transportMember = (name: string) =>
+        (Object.hasOwn(transport.members, name) ? transport.members[name] : undefined) ?? mismatch(name);
+    for (const name of Object.keys(transport.members)) {
+        if (!Object.hasOwn(definition.methods, name) && !Object.hasOwn(definedEvents, name)) {
+            mismatch(name);
+        }
+    }
+    const boundMethods: TMethods = {};
+    const events: TEvents = {};
     const invokeChannels: Record<string, string> = {};
     const eventChannels: Record<string, string> = {};
     const ipcCodecs: Record<string, IPlatformFeatureCodec> = {};
     const methods: IPlatformMethodDescriptor[] = [];
-    const addChannel = (channel: string) => {
-        if (seen.has(channel)) {
-            fail(`Duplicate platform feature channel: ${channel}`);
-        }
-        seen.add(channel);
-    };
     const addDescriptor = (
         name: string,
         spec: {
             kind: IPlatformMethodDescriptor['kind'];
             lazy: 'forwarded' | 'direct';
+            required?: Partial<Record<TPlatformBackend, boolean>>;
+            optionalWhenImplemented?: boolean;
         },
-        required: Record<TPlatformBackend, boolean>,
-        optionalWhenImplemented = false,
     ) => {
-        const descriptor: IPlatformMethodDescriptor = {
-            path: [...definition.path, name],
+        methods.push({
+            path: [...transport.path, name],
             kind: spec.kind,
-            required,
-            ...(optionalWhenImplemented ? {optionalWhenImplemented: true} : {}),
+            required: {
+                ...definition.required,
+                ...spec.required,
+            },
+            ...(spec.optionalWhenImplemented ? {optionalWhenImplemented: true} : {}),
             browserLazy: spec.lazy,
-        };
-        methods.push(descriptor);
+        });
     };
     for (const [name, spec] of Object.entries(definition.methods)) {
+        const entry = transportMember(name);
+        addDescriptor(name, spec);
         if (spec.kind === 'sync' || 'local' in spec) {
-            addDescriptor(
-                name,
-                spec,
-                {
-                    ...definition.required,
-                    ...spec.required,
-                },
-                spec.optionalWhenImplemented,
-            );
+            if (
+                typeof entry === 'string' ||
+                !('direct' in entry) ||
+                (entry.optional === true) !== (spec.optionalWhenImplemented === true)
+            ) {
+                mismatch(name);
+            }
+            boundMethods[name] = spec;
             continue;
         }
-        addChannel(spec.channel);
-        invokeChannels[name] = spec.channel;
-        ipcCodecs[spec.channel] = {
+        const channel = typeof entry === 'string' ? entry : 'channel' in entry ? entry.channel : mismatch(name);
+        boundMethods[name] = {...spec, channel};
+        invokeChannels[name] = channel;
+        ipcCodecs[channel] = {
             encodeArgs: (value) => parseFeatureSchema(spec.ipc.args, value),
             decodeArgs: (value) => parseFeatureSchema(spec.ipc.args, value),
             decodeResult: (value) => parseFeatureResult(spec.ipc.result, value),
         };
-        addDescriptor(
-            name,
-            spec,
-            {
-                ...definition.required,
-                ...spec.required,
-            },
-            spec.optionalWhenImplemented,
-        );
     }
-    for (const [name, spec] of Object.entries(events)) {
-        addChannel(spec.channel);
-        eventChannels[name] = spec.channel;
-        addDescriptor(
-            name,
-            spec,
-            {
-                ...definition.required,
-                ...spec.required,
-            },
-            spec.optionalWhenImplemented,
-        );
-        if (spec.subscription) {
-            addChannel(spec.subscription.channel);
-            invokeChannels[spec.subscription.main.method] = spec.subscription.channel;
-            const noArgs = v.strictTuple([]);
-            const undefinedResult = v.undefined();
-            ipcCodecs[spec.subscription.channel] = {
-                encodeArgs: (value) => parseFeatureSchema(noArgs, value),
-                decodeArgs: (value) => parseFeatureSchema(noArgs, value),
-                decodeResult: (value) => parseFeatureSchema(undefinedResult, value),
-            };
+    for (const [name, spec] of Object.entries(definedEvents)) {
+        const entry = transportMember(name);
+        if (typeof entry === 'string' || !('event' in entry) || (entry.subscription === undefined) !== (spec.subscription === undefined)) {
+            return mismatch(name);
         }
+        addDescriptor(name, spec);
+        eventChannels[name] = entry.event;
+        const {subscription, ...eventSpec} = spec;
+        if (subscription === undefined || entry.subscription === undefined) {
+            events[name] = {...eventSpec, channel: entry.event};
+            continue;
+        }
+        events[name] = {...eventSpec, channel: entry.event, subscription: {...subscription, channel: entry.subscription}};
+        invokeChannels[subscription.main.method] = entry.subscription;
+        const noArgs = v.strictTuple([]);
+        const undefinedResult = v.undefined();
+        ipcCodecs[entry.subscription] = {
+            encodeArgs: (value) => parseFeatureSchema(noArgs, value),
+            decodeArgs: (value) => parseFeatureSchema(noArgs, value),
+            decodeResult: (value) => parseFeatureSchema(undefinedResult, value),
+        };
     }
     return {
-        ...definition,
+        ...transport,
+        required: definition.required,
+        methods: boundMethods,
         events,
-        platformDescriptors: {
-            capabilities: [
-                {
-                    path: definition.capabilityPath ?? definition.path,
-                    required: definition.required,
-                    ...(definition.manifestPath ? {manifestPath: definition.manifestPath} : {}),
-                },
-            ],
-            methods,
-        },
+        platformDescriptors: {methods},
         invokeChannels,
         invokeChannelSet: new Set(Object.values(invokeChannels)),
         eventChannels,

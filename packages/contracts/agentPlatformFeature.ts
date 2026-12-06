@@ -29,13 +29,11 @@ import * as v from 'valibot';
 
 function defineAgentMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends TPlatformFeatureSchema<unknown[]>,
     const TResult extends TPlatformFeatureSchema,
->(definition: {name: TName; channel: TChannel; args: TArgs; result: TResult}) {
+>(definition: {name: TName; args: TArgs; result: TResult}) {
     return {
         kind: 'async',
-        channel: definition.channel,
         ipc: {
             args: definition.args,
             result: definition.result,
@@ -65,70 +63,59 @@ const commandResponseArgs = v.strictTuple([v.custom<IAgentCommandResponse>(isRec
 const rendererAckResult = AGENT_RENDERER_ACK_SCHEMA;
 
 export const AGENT_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['agent'],
+    key: 'agent',
     required: {
         browser: true,
         electron: true,
     },
-    manifestPath: ['agent'],
     methods: {
         getMcpIntegrationStatus: defineAgentMethod({
             name: 'getMcpIntegrationStatus',
-            channel: 'agent:getMcpIntegrationStatus',
             args: noArgs,
             result: AGENT_MCP_INTEGRATION_STATUS_SCHEMA,
         }),
         setMcpIntegrationEnabled: defineAgentMethod({
             name: 'setMcpIntegrationEnabled',
-            channel: 'agent:setMcpIntegrationEnabled',
             args: enabledArgs,
             result: AGENT_MCP_INTEGRATION_UPDATE_RESULT_SCHEMA,
         }),
         getAssistantState: defineAgentMethod({
             name: 'getAssistantState',
-            channel: 'agent:getAssistantState',
             args: optionalAssistantStateArgs,
             result: ASSISTANT_STATE_SCHEMA,
         }),
         sendAssistantMessage: defineAgentMethod({
             name: 'sendAssistantMessage',
-            channel: 'agent:sendAssistantMessage',
             args: assistantMessageArgs,
             result: ASSISTANT_OPERATION_RESULT_SCHEMA,
         }),
         interruptAssistant: defineAgentMethod({
             name: 'interruptAssistant',
-            channel: 'agent:interruptAssistant',
             args: assistantChatArgs,
             result: ASSISTANT_STATE_SCHEMA,
         }),
         resetAssistantChat: defineAgentMethod({
             name: 'resetAssistantChat',
-            channel: 'agent:resetAssistantChat',
             args: assistantChatArgs,
             result: ASSISTANT_STATE_SCHEMA,
         }),
         getAssistantInstances: defineAgentMethod({
             name: 'getAssistantInstances',
-            channel: 'agent:getAssistantInstances',
             args: noArgs,
             result: ASSISTANT_INSTANCES_RESULT_SCHEMA,
         }),
         saveAssistantInstances: defineAgentMethod({
             name: 'saveAssistantInstances',
-            channel: 'agent:saveAssistantInstances',
             args: assistantInstancesArgs,
             result: ASSISTANT_INSTANCES_RESULT_SCHEMA,
         }),
         submitWorkspaceSnapshot: defineAgentMethod({
             name: 'submitWorkspaceSnapshot',
-            channel: 'agent:submitWorkspaceSnapshot',
             args: workspaceSnapshotResponseArgs,
             result: rendererAckResult,
         }),
         submitCommandResponse: defineAgentMethod({
             name: 'submitCommandResponse',
-            channel: 'agent:submitCommandResponse',
             args: commandResponseArgs,
             result: rendererAckResult,
         }),
@@ -136,7 +123,6 @@ export const AGENT_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onMcpIntegrationChanged: {
             kind: 'event',
-            channel: 'agent:mcpIntegrationChanged',
             payload: AGENT_MCP_INTEGRATION_STATUS_SCHEMA,
             browser: {
                 unsupported: 'omitted',
@@ -147,28 +133,24 @@ export const AGENT_PLATFORM_FEATURE = definePlatformFeature({
         },
         onAssistantEvent: {
             kind: 'event',
-            channel: 'agent:assistantEvent',
             payload: ASSISTANT_EVENT_SCHEMA,
             browser: {method: 'onAssistantEvent'},
             lazy: 'forwarded',
         },
         onWorkspaceSnapshotRequest: {
             kind: 'event',
-            channel: 'agent:workspaceSnapshotRequest',
             payload: AGENT_WORKSPACE_SNAPSHOT_REQUEST_SCHEMA,
             browser: {method: 'onWorkspaceSnapshotRequest'},
             lazy: 'forwarded',
         },
         onCommandCancelRequest: {
             kind: 'event',
-            channel: 'agent:commandCancelRequest',
             payload: AGENT_COMMAND_CANCEL_REQUEST_SCHEMA,
             browser: {method: 'onCommandCancelRequest'},
             lazy: 'forwarded',
         },
         onCommandRequest: {
             kind: 'event',
-            channel: 'agent:commandRequest',
             payload: AGENT_COMMAND_REQUEST_SCHEMA,
             browser: {method: 'onCommandRequest'},
             lazy: 'forwarded',

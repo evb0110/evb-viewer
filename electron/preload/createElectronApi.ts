@@ -17,30 +17,7 @@ import {decodeDebugLogEntry, type TMenuEventUnsubscribe} from '@contracts/electr
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import type {IWindowCloseResponse, TWindowCloseRequestHandler} from '@contracts/systemPlatformFeature';
 import type {IHostEnvironmentSnapshot} from '@contracts/hostPlatformFeature';
-import {
-    AGENT_PLATFORM_FEATURE,
-    DJVU_PLATFORM_FEATURE,
-    DOCUMENT_FILES_PLATFORM_FEATURE,
-    DOCUMENT_MENU_PLATFORM_FEATURE,
-    DOCUMENT_OPEN_PLATFORM_FEATURE,
-    DOCUMENT_PDF_PLATFORM_FEATURE,
-    DOCUMENT_PICKER_PLATFORM_FEATURE,
-    DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
-    DOCUMENT_WINDOW_PLATFORM_FEATURE,
-    DOCUMENT_WORKING_COPY_PLATFORM_FEATURE,
-    FULL_SCAN_CLEANUP_SUPPORT,
-    HOST_PLATFORM_FEATURE,
-    IMAGE_EXPORT_PLATFORM_FEATURE,
-    OCR_PLATFORM_FEATURE,
-    PAGE_OPS_PLATFORM_FEATURE,
-    SCAN_CLEANUP_PLATFORM_FEATURE,
-    SEARCH_PLATFORM_FEATURE,
-    SETTINGS_PLATFORM_FEATURE,
-    SHELL_PLATFORM_FEATURE,
-    SYSTEM_PLATFORM_FEATURE,
-    UPDATES_PLATFORM_FEATURE,
-    WINDOW_TABS_PLATFORM_FEATURE,
-} from '@electron/preload/platformFeatures';
+import {FULL_SCAN_CLEANUP_SUPPORT, PLATFORM_FEATURE_TRANSPORTS as TRANSPORTS} from '@contracts/platformFeatureTransport';
 import {getDebugLogMessages} from '@electron/preload/debugLogBuffer';
 import {createDocumentsPreloadStreams, type IDocumentsDirectInvokeMap} from '@electron/features/documents/createDocumentsPreloadStreams';
 import {MAX_RENDERER_FILE_OPEN_TOKENS_PER_SENDER} from '@electron/features/documents/public/maxRendererFileOpenTokensPerSender';
@@ -129,30 +106,25 @@ export function createElectronApi(
     const eventSubscriber = createTypedIpcEventSubscriber<ICoreEventMap>(ipcRenderer);
     const sharedEventSubscriber = eventSubscriber.shared;
     const documentStreams = createDocumentsPreloadStreams(ipcRenderer);
-    const documentOpenFeature = createPlatformFeaturePreloadClient(
-        ipcRenderer,
-        DOCUMENT_OPEN_PLATFORM_FEATURE,
-        undefined,
-        sharedEventSubscriber,
-    );
-    const pageOps = createPlatformFeaturePreloadClient(ipcRenderer, PAGE_OPS_PLATFORM_FEATURE, undefined, sharedEventSubscriber);
-    const imageExport = createPlatformFeaturePreloadClient(ipcRenderer, IMAGE_EXPORT_PLATFORM_FEATURE, undefined, sharedEventSubscriber);
-    const ocr = createPlatformFeaturePreloadClient(ipcRenderer, OCR_PLATFORM_FEATURE, undefined, sharedEventSubscriber);
-    const settingsIpc = createPlatformFeaturePreloadClient(ipcRenderer, SETTINGS_PLATFORM_FEATURE, undefined, sharedEventSubscriber);
-    const updatesIpc = createPlatformFeaturePreloadClient(ipcRenderer, UPDATES_PLATFORM_FEATURE, undefined, sharedEventSubscriber);
+    const documentOpenFeature = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.documentOpen, undefined, sharedEventSubscriber);
+    const pageOps = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.pageOps, undefined, sharedEventSubscriber);
+    const imageExport = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.imageExport, undefined, sharedEventSubscriber);
+    const ocr = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.ocr, undefined, sharedEventSubscriber);
+    const settingsIpc = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.settings, undefined, sharedEventSubscriber);
+    const updatesIpc = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.updates, undefined, sharedEventSubscriber);
     const hostIpc = createPlatformFeaturePreloadClient(
         ipcRenderer,
-        HOST_PLATFORM_FEATURE,
+        TRANSPORTS.host,
         {getResourceProfile: () => options.resourceProfile ?? null},
         sharedEventSubscriber,
     );
     const systemIpc = createPlatformFeaturePreloadClient(
         ipcRenderer,
-        SYSTEM_PLATFORM_FEATURE,
+        TRANSPORTS.system,
         {getMemoryInfo: readSystemMemoryInfo},
         sharedEventSubscriber,
     );
-    const windowTabsIpc = createPlatformFeaturePreloadClient(ipcRenderer, WINDOW_TABS_PLATFORM_FEATURE, undefined, sharedEventSubscriber);
+    const windowTabsIpc = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.windowTabs, undefined, sharedEventSubscriber);
     const shutdownSaveFlushCallbacks = new Set<
         () =>
             | Promise<{
@@ -407,7 +379,7 @@ export function createElectronApi(
 
     const documentPicker = createPlatformFeaturePreloadClient(
         ipcRenderer,
-        DOCUMENT_PICKER_PLATFORM_FEATURE,
+        TRANSPORTS.documentPicker,
         {
             getPathForFile,
             getPathsForFiles,
@@ -417,7 +389,7 @@ export function createElectronApi(
     ) satisfies IDocumentsPickerCapability;
     const recentFilesIpc = createPlatformFeaturePreloadClient(
         ipcRenderer,
-        DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
+        TRANSPORTS.documentRecentFiles,
         undefined,
         sharedEventSubscriber,
     );
@@ -428,12 +400,7 @@ export function createElectronApi(
     const documentRecentFiles = {recentFiles} satisfies IDocumentsRecentFilesCapability;
     let lastResolvedWindowTitle: string | null = null;
     let pendingWindowTitle: {title: string; promise: Promise<void>} | null = null;
-    const documentWindowIpc = createPlatformFeaturePreloadClient(
-        ipcRenderer,
-        DOCUMENT_WINDOW_PLATFORM_FEATURE,
-        undefined,
-        sharedEventSubscriber,
-    );
+    const documentWindowIpc = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.documentWindow, undefined, sharedEventSubscriber);
     const documentWindow = {
         ...documentWindowIpc,
         setWindowTitle: (title: string) => {
@@ -465,7 +432,7 @@ export function createElectronApi(
             return request;
         },
     } satisfies IDocumentsWindowCapability;
-    const documentMenu = createPlatformFeaturePreloadClient(ipcRenderer, DOCUMENT_MENU_PLATFORM_FEATURE, undefined, sharedEventSubscriber);
+    const documentMenu = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.documentMenu, undefined, sharedEventSubscriber);
     const documentOpen = {
         openDocumentDirect,
         openDocumentDirectBatch,
@@ -475,14 +442,14 @@ export function createElectronApi(
     } satisfies IDocumentsOpenCapability;
     const documentWorkingCopy = createPlatformFeaturePreloadClient(
         ipcRenderer,
-        DOCUMENT_WORKING_COPY_PLATFORM_FEATURE,
+        TRANSPORTS.documentWorkingCopy,
         undefined,
         sharedEventSubscriber,
     ) satisfies IDocumentsWorkingCopyCapability;
     const documentFiles = {
         ...createPlatformFeaturePreloadClient(
             ipcRenderer,
-            DOCUMENT_FILES_PLATFORM_FEATURE,
+            TRANSPORTS.documentFiles,
             {savePdfData: documentStreams.savePdfData},
             sharedEventSubscriber,
         ),
@@ -493,7 +460,7 @@ export function createElectronApi(
     } satisfies IDocumentsFileIoCapability & IDocxExportFileCapability;
     const documentPdf = createPlatformFeaturePreloadClient(
         ipcRenderer,
-        DOCUMENT_PDF_PLATFORM_FEATURE,
+        TRANSPORTS.documentPdf,
         undefined,
         sharedEventSubscriber,
     ) satisfies IDocumentsPdfCapability;
@@ -512,14 +479,14 @@ export function createElectronApi(
         ocr,
         scanCleanup: createPlatformFeaturePreloadClient(
             ipcRenderer,
-            SCAN_CLEANUP_PLATFORM_FEATURE,
+            TRANSPORTS.scanCleanup,
             {getSupport: () => FULL_SCAN_CLEANUP_SUPPORT},
             sharedEventSubscriber,
         ),
 
-        search: createPlatformFeaturePreloadClient(ipcRenderer, SEARCH_PLATFORM_FEATURE, undefined, sharedEventSubscriber),
+        search: createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.search, undefined, sharedEventSubscriber),
 
-        djvu: createPlatformFeaturePreloadClient(ipcRenderer, DJVU_PLATFORM_FEATURE, undefined, sharedEventSubscriber),
+        djvu: createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.djvu, undefined, sharedEventSubscriber),
 
         settings: {
             ...settingsIpc,
@@ -556,11 +523,11 @@ export function createElectronApi(
                 eventSubscriber.onNoArg(CORE_IPC_EVENT_CHANNELS.menuCheckForUpdates, callback),
         },
 
-        shell: createPlatformFeaturePreloadClient(ipcRenderer, SHELL_PLATFORM_FEATURE, undefined, sharedEventSubscriber),
+        shell: createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.shell, undefined, sharedEventSubscriber),
 
         host: hostIpc,
 
-        agent: createPlatformFeaturePreloadClient(ipcRenderer, AGENT_PLATFORM_FEATURE, undefined, sharedEventSubscriber),
+        agent: createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.agent, undefined, sharedEventSubscriber),
 
         windowTabs: {
             ...windowTabsIpc,

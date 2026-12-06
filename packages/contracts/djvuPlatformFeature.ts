@@ -31,7 +31,6 @@ import {parseJobId, parseRequestId, type TRequestId} from '@contracts/shared';
 import * as v from 'valibot';
 
 const IPC_REQUEST_ID_MAX_LENGTH = 128;
-const DJVU_NATIVE_IPC_TIMEOUT_MS = 30 * 60 * 1_000;
 const error = 'invalid DjVu IPC payload';
 const nonEmptyString = v.pipe(
     v.string('query must be a non-empty string'),
@@ -165,17 +164,14 @@ const textSearchProgressSchema = v.pipe(
 
 function defineDjvuMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends v.GenericSchema<unknown, unknown[]>,
     const TResult extends v.GenericSchema<unknown, unknown>,
->(definition: {name: TName; channel: TChannel; args: TArgs; result: TResult; timeout?: boolean}) {
+>(definition: {name: TName; args: TArgs; result: TResult}) {
     return {
         kind: 'async',
-        channel: definition.channel,
         ipc: {
             args: definition.args,
             result: definition.result,
-            ...(definition.timeout ? {timeoutMs: DJVU_NATIVE_IPC_TIMEOUT_MS} : {}),
         },
         main: {
             method: definition.name,
@@ -187,11 +183,10 @@ function defineDjvuMethod<
 }
 function defineDjvuClientMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends v.GenericSchema<unknown, unknown[]>,
     const TResult extends v.GenericSchema<unknown, unknown>,
     const TMapArgs extends (...args: never[]) => unknown,
->(definition: {name: TName; channel: TChannel; args: TArgs; result: TResult; mapArgs: TMapArgs; timeout?: boolean}) {
+>(definition: {name: TName; args: TArgs; result: TResult; mapArgs: TMapArgs}) {
     return {
         ...defineDjvuMethod(definition),
         client: {mapArgs: definition.mapArgs},
@@ -199,10 +194,9 @@ function defineDjvuClientMethod<
 }
 function defineOptionalNativeDjvuMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends v.GenericSchema<unknown, unknown[]>,
     const TResult extends v.GenericSchema<unknown, unknown>,
->(definition: {name: TName; channel: TChannel; args: TArgs; result: TResult; timeout?: boolean}) {
+>(definition: {name: TName; args: TArgs; result: TResult}) {
     return {
         ...defineDjvuMethod(definition),
         browser: {
@@ -218,7 +212,7 @@ function defineOptionalNativeDjvuMethod<
 }
 
 export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['djvu'],
+    key: 'djvu',
     required: {
         browser: true,
         electron: true,
@@ -226,15 +220,12 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
     methods: {
         startOpenForViewing: defineDjvuClientMethod({
             name: 'startOpenForViewing',
-            channel: 'djvu:open:start',
             args: startOpenArgs,
             result: djvuJobStartHandleSchema,
-            timeout: true,
             mapArgs: (path: TDocumentRef, requestId: TRequestId): [TDocumentRef, TRequestId] => [path, requestId],
         }),
         releaseViewingPath: defineDjvuMethod({
             name: 'releaseViewingPath',
-            channel: 'djvu:releaseViewingPath',
             args: documentArgs,
             result: v.pipe(
                 v.undefined('expected an undefined IPC result'),
@@ -243,10 +234,8 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
         }),
         startConvertToPdf: defineDjvuClientMethod({
             name: 'startConvertToPdf',
-            channel: 'djvu:convert:start',
             args: startConvertArgs,
             result: djvuJobStartHandleSchema,
-            timeout: true,
             mapArgs: (
                 source: TDocumentRef,
                 output: TDocumentRef,
@@ -255,37 +244,30 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
         }),
         printDjvuPath: defineDjvuClientMethod({
             name: 'printDjvuPath',
-            channel: 'djvu:printDjvuPath',
             args: printArgs,
             result: djvuPrintResultSchema,
-            timeout: true,
             mapArgs: (path: TDocumentRef, options: IDjvuPrintOptions): [TDocumentRef, IDjvuPrintOptions] => [path, options],
         }),
         cancel: defineDjvuMethod({
             name: 'cancel',
-            channel: 'djvu:cancel',
             args: jobArgs,
             result: djvuCanceledResultSchema,
         }),
         getJobState: defineDjvuMethod({
             name: 'getJobState',
-            channel: 'djvu:job:getState',
             args: jobArgs,
             result: djvuJobStateSchema,
         }),
         cancelPagePreview: defineDjvuClientMethod({
             name: 'cancelPagePreview',
-            channel: 'djvu:cancelPagePreview',
             args: cancelPreviewArgs,
             result: djvuCanceledResultSchema,
             mapArgs: (requestId: TRequestId): [TRequestId] => [requestId],
         }),
         searchText: defineDjvuClientMethod({
             name: 'searchText',
-            channel: 'djvu:text:search',
             args: searchTextArgs,
             result: pdfSearchResponseSchema,
-            timeout: true,
             mapArgs: (
                 path: TDocumentRef,
                 query: string,
@@ -303,52 +285,39 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
         }),
         cancelTextSearch: defineDjvuClientMethod({
             name: 'cancelTextSearch',
-            channel: 'djvu:text:cancel',
             args: cancelTextSearchArgs,
             result: djvuCanceledResultSchema,
             mapArgs: (requestId: TRequestId): [TRequestId] => [requestId],
         }),
         getInfo: defineDjvuMethod({
             name: 'getInfo',
-            channel: 'djvu:getInfo',
             args: documentArgs,
             result: djvuInfoSchema,
-            timeout: true,
         }),
         getPageSourceInfo: defineDjvuMethod({
             name: 'getPageSourceInfo',
-            channel: 'djvu:getPageSourceInfo',
             args: pageSourceInfoArgs,
             result: djvuPageSourceInfoSchema,
-            timeout: true,
         }),
         getPageSizes: defineDjvuMethod({
             name: 'getPageSizes',
-            channel: 'djvu:getPageSizes',
             args: documentArgs,
             result: v.array(djvuPageSizeSchema),
-            timeout: true,
         }),
         getPageText: defineOptionalNativeDjvuMethod({
             name: 'getPageText',
-            channel: 'djvu:getPageText',
             args: pageSourceInfoArgs,
             result: djvuPageTextSchema,
-            timeout: true,
         }),
         getOutline: defineOptionalNativeDjvuMethod({
             name: 'getOutline',
-            channel: 'djvu:getOutline',
             args: documentArgs,
             result: djvuOutlineSchema,
-            timeout: true,
         }),
         renderPagePreview: defineDjvuClientMethod({
             name: 'renderPagePreview',
-            channel: 'djvu:renderPagePreview',
             args: pagePreviewArgs,
             result: djvuPagePreviewSchema,
-            timeout: true,
             mapArgs: (
                 path: TDocumentRef,
                 page: TPageNumber,
@@ -357,14 +326,11 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
         }),
         estimateSizes: defineDjvuMethod({
             name: 'estimateSizes',
-            channel: 'djvu:estimateSizes',
             args: documentArgs,
             result: v.array(djvuSizeEstimateSchema),
-            timeout: true,
         }),
         cleanupTemp: defineDjvuMethod({
             name: 'cleanupTemp',
-            channel: 'djvu:cleanupTemp',
             args: documentArgs,
             result: v.pipe(
                 v.undefined('expected an undefined IPC result'),
@@ -375,10 +341,8 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onProgress: {
             kind: 'event',
-            channel: 'djvu:progress',
             payload: djvuProgressSchema,
             subscription: {
-                channel: 'djvu:progress:subscribe',
                 request: 'once-per-preload-event-channel',
                 main: {
                     method: 'subscribeProgress',
@@ -399,28 +363,24 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
         },
         onConvertComplete: {
             kind: 'event',
-            channel: 'djvu:convert:complete',
             payload: djvuConvertResultSchema,
             browser: {method: 'onConvertComplete'},
             lazy: 'forwarded',
         },
         onOpenComplete: {
             kind: 'event',
-            channel: 'djvu:open:complete',
             payload: djvuOpenResultSchema,
             browser: {method: 'onOpenComplete'},
             lazy: 'forwarded',
         },
         onTextSearchProgress: {
             kind: 'event',
-            channel: 'djvu:text:progress',
             payload: textSearchProgressSchema,
             browser: {method: 'onTextSearchProgress'},
             lazy: 'forwarded',
         },
         onMenuConvertToPdf: {
             kind: 'event',
-            channel: 'menu:convertToPdf',
             payload: v.undefined(),
             browser: {method: 'onMenuConvertToPdf'},
             lazy: 'forwarded',

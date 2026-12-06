@@ -101,7 +101,7 @@ const voidResult = v.pipe(
 export type TSettingsSavePatchSchema = v.InferOutput<typeof settingsPatchSchema>;
 
 export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['settings'],
+    key: 'settings',
     required: {
         browser: true,
         electron: true,
@@ -109,7 +109,6 @@ export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
     methods: {
         get: {
             kind: 'async',
-            channel: 'settings:get',
             ipc: {
                 args: v.strictTuple([]),
                 result: settingsResultSchema,
@@ -123,7 +122,6 @@ export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
         },
         getRecoveryNotice: {
             kind: 'async',
-            channel: 'settings:getRecoveryNotice',
             ipc: {
                 args: v.strictTuple([]),
                 result: settingsRecoveryNoticeSchema,
@@ -137,7 +135,6 @@ export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
         },
         save: defineForwardedPlatformMethod({
             name: 'save',
-            channel: 'settings:save',
             args: v.strictTuple([settingsPatchSchema]),
             result: voidResult,
             main: 'save',
@@ -146,7 +143,6 @@ export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onChanged: defineForwardedPlatformEvent({
             name: 'onChanged',
-            channel: 'settings:changed',
             payload: settingsResultSchema,
         }),
     },

@@ -1,7 +1,7 @@
 import type {IPlatformApi} from '@contracts/platformApi';
 import type {TPlatformBackend} from '@contracts/platformDescriptorTypes';
 import {PLATFORM_API_DESCRIPTOR} from '@contracts/platformApi';
-import type {IPlatformMethodDescriptor} from '@contracts/platformApiDescriptor';
+import type {IPlatformMethodDescriptor, TPlatformMethodKind} from '@contracts/platformApiDescriptor';
 import {isRecord} from '@contracts/runtimeGuards';
 import {createDefaultPlatformApiFixtureMethod} from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
 
@@ -61,9 +61,32 @@ function deepMerge(target: Record<string, unknown>, overrides: unknown) {
     return target;
 }
 
+// Members preload and the browser API add beside the feature specs.
+const PLATFORM_SUPPORT_METHODS: ReadonlyArray<[string, TPlatformMethodKind]> = [
+    ['documentFiles.beginDocxFileStream', 'async'],
+    ['documentFiles.writeDocxFileStreamChunk', 'async'],
+    ['documentFiles.commitDocxFileStream', 'async'],
+    ['documentFiles.cancelDocxFileStream', 'async'],
+    ['settings.getDebugLogs', 'async'],
+    ['settings.onDebugLog', 'event'],
+    ['settings.rendererLog', 'void'],
+    ['system.onShutdownSaveFlushRequest', 'event'],
+    ['system.onWindowCloseRequest', 'event'],
+    ['updates.onMenuCheckForUpdates', 'event'],
+    ['windowTabs.notifyRendererReady', 'void'],
+];
+
 function createBasePlatformApiFixture() {
     const api: Record<string, unknown> = {};
-    const methods: readonly IPlatformMethodDescriptor[] = PLATFORM_API_DESCRIPTOR.methods;
+    const methods: readonly IPlatformMethodDescriptor[] = [
+        ...PLATFORM_API_DESCRIPTOR.methods,
+        ...PLATFORM_SUPPORT_METHODS.map(([path, kind]) => ({
+            path: path.split('.'),
+            kind,
+            required: {browser: true, electron: true},
+            browserLazy: 'forwarded' as const,
+        })),
+    ];
     for (const descriptor of methods) {
         setPath(api, descriptor.path, createDefaultPlatformApiFixtureMethod(descriptor));
     }

@@ -22,21 +22,8 @@ describe('renderer IPC abort propagation', () => {
             removeListener: vi.fn(),
         };
         const feature = DOCUMENT_WORKING_COPY_PLATFORM_FEATURE;
-        const spec = feature.methods.parsePdfAnnotations;
-        const preload = createPlatformFeaturePreloadClient(ipcRenderer as never, {
-            ...feature,
-            methods: {
-                ...feature.methods,
-                parsePdfAnnotations: {
-                    ...spec,
-                    ipc: {
-                        args: spec.ipc.args,
-                        result: spec.ipc.result,
-                        ...(timed ? {timeoutMs: spec.ipc.timeoutMs} : {}),
-                    },
-                },
-            },
-        });
+        const untimed = {...feature.members, parsePdfAnnotations: feature.methods.parsePdfAnnotations.channel};
+        const preload = createPlatformFeaturePreloadClient(ipcRenderer as never, timed ? feature : {...feature, members: untimed});
         // contextBridge copies plain values and proxies callbacks. A native
         // AbortSignal must never be handed to it.
         const parsePdfAnnotations = vi.fn((path, options) => {

@@ -26,7 +26,6 @@ import {
     documentSaveResult,
     fileStatResult,
     inspectOptimizationArgs,
-    longNativeIpcTimeoutMs,
     managedHandleArgs,
     managedHandleResult,
     menuStateArgs,
@@ -129,15 +128,13 @@ const combinedFilesArgs = v.strictTuple([v.array(fileSchema), v.string(), v.opti
 
 function defineIpcMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends TPlatformFeatureSchema<unknown[]>,
     const TResult extends TPlatformFeatureSchema,
     const TMain extends string,
     const TContext extends 'none' | 'sender',
->(name: TName, channel: TChannel, args: TArgs, result: TResult, main: TMain, context: TContext) {
+>(name: TName, args: TArgs, result: TResult, main: TMain, context: TContext) {
     return {
         kind: 'async',
-        channel,
         ipc: {
             args,
             result,
@@ -168,42 +165,25 @@ function defineLocalMethod<
     } as const;
 }
 
-function defineEvent<const TName extends string, const TChannel extends string, const TPayload extends TPlatformFeatureSchema>(
-    name: TName,
-    channel: TChannel,
-    payload: TPayload,
-) {
+function defineEvent<const TName extends string, const TPayload extends TPlatformFeatureSchema>(name: TName, payload: TPayload) {
     return {
         kind: 'event',
-        channel,
         payload,
         browser: {method: name},
         lazy: 'forwarded',
     } as const;
 }
 
-const openDocumentDialog = defineIpcMethod('openDocumentDialog', 'dialog:openPdf', noArgs, openFileResult, 'openDocumentDialog', 'sender');
-const openDocumentBatchProgressEvent = defineEvent(
-    'onOpenDocumentDirectBatchProgress',
-    'dialog:openPdfDirectBatch:progress',
-    openBatchProgress,
-);
+const openDocumentDialog = defineIpcMethod('openDocumentDialog', noArgs, openFileResult, 'openDocumentDialog', 'sender');
+const openDocumentBatchProgressEvent = defineEvent('onOpenDocumentDirectBatchProgress', openBatchProgress);
 
 export const DOCUMENT_PICKER_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentPicker'],
+    key: 'documentPicker',
     required: requiredEverywhere,
-    manifestPath: ['documents', 'picker'],
     methods: {
         openDocumentDialog,
-        openCombineDialog: defineIpcMethod(
-            'openCombineDialog',
-            'dialog:openCombine',
-            noArgs,
-            openFileResult,
-            'openCombineDialog',
-            'sender',
-        ),
-        openImageDialog: defineIpcMethod('openImageDialog', 'dialog:openImage', noArgs, nullableStringResult, 'openImageDialog', 'sender'),
+        openCombineDialog: defineIpcMethod('openCombineDialog', noArgs, openFileResult, 'openCombineDialog', 'sender'),
+        openImageDialog: defineIpcMethod('openImageDialog', noArgs, nullableStringResult, 'openImageDialog', 'sender'),
         getPathForFile: {
             kind: 'sync',
             args: fileArgs,
@@ -228,36 +208,20 @@ export const DOCUMENT_PICKER_PLATFORM_FEATURE = definePlatformFeature({
 });
 
 export const DOCUMENT_OPEN_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentOpen'],
+    key: 'documentOpen',
     required: requiredEverywhere,
     methods: {
-        openDocumentDirect: defineIpcMethod(
-            'openDocumentDirect',
-            'dialog:openPdfDirect',
-            openDocumentDirectArgs,
+        openDocumentDirect: defineIpcMethod('openDocumentDirect', openDocumentDirectArgs, openFileResult, 'openDocumentDirect', 'sender'),
+        openDocumentDirectBatch: defineIpcMethod(
+            'openDocumentDirectBatch',
+            openDocumentDirectBatchArgs,
             openFileResult,
-            'openDocumentDirect',
+            'openDocumentDirectBatch',
             'sender',
         ),
-        openDocumentDirectBatch: {
-            ...defineIpcMethod(
-                'openDocumentDirectBatch',
-                'dialog:openPdfDirectBatch',
-                openDocumentDirectBatchArgs,
-                openFileResult,
-                'openDocumentDirectBatch',
-                'sender',
-            ),
-            ipc: {
-                args: openDocumentDirectBatchArgs,
-                result: openFileResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
-        },
         cancelOpenDocumentDirectBatch: {
             ...defineIpcMethod(
                 'cancelOpenDocumentDirectBatch',
-                'dialog:openPdfDirectBatch:cancel',
                 cancelOpenBatchArgs,
                 booleanResult,
                 'cancelOpenDocumentDirectBatch',
@@ -266,14 +230,7 @@ export const DOCUMENT_OPEN_PLATFORM_FEATURE = definePlatformFeature({
             ...electronImplementedOptional,
         },
         forgetKeptOriginal: {
-            ...defineIpcMethod(
-                'forgetKeptOriginal',
-                'dialog:keptOriginal:forget',
-                keptOriginalArgs,
-                voidResult,
-                'forgetKeptOriginal',
-                'none',
-            ),
+            ...defineIpcMethod('forgetKeptOriginal', keptOriginalArgs, voidResult, 'forgetKeptOriginal', 'none'),
             ...electronImplementedOptional,
         },
     },
@@ -281,12 +238,11 @@ export const DOCUMENT_OPEN_PLATFORM_FEATURE = definePlatformFeature({
 });
 
 export const DOCUMENT_WORKING_COPY_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentWorkingCopy'],
+    key: 'documentWorkingCopy',
     required: requiredEverywhere,
     methods: {
         createWorkingCopyFromData: defineIpcMethod(
             'createWorkingCopyFromData',
-            'working-copy:createFromData',
             createWorkingCopyFromDataArgs,
             documentRefResult,
             'createWorkingCopyFromData',
@@ -294,30 +250,20 @@ export const DOCUMENT_WORKING_COPY_PLATFORM_FEATURE = definePlatformFeature({
         ),
         createWorkingCopyFromPath: defineIpcMethod(
             'createWorkingCopyFromPath',
-            'working-copy:createFromPath',
             createWorkingCopyFromPathArgs,
             documentRefResult,
             'createWorkingCopyFromPath',
             'sender',
         ),
-        parsePdfAnnotations: {
-            ...defineIpcMethod(
-                'parsePdfAnnotations',
-                'working-copy:parseAnnotations',
-                parsePdfAnnotationsArgs,
-                pdfAnnotationParseResult,
-                'parsePdfAnnotations',
-                'sender',
-            ),
-            ipc: {
-                args: parsePdfAnnotationsArgs,
-                result: pdfAnnotationParseResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
-        },
+        parsePdfAnnotations: defineIpcMethod(
+            'parsePdfAnnotations',
+            parsePdfAnnotationsArgs,
+            pdfAnnotationParseResult,
+            'parsePdfAnnotations',
+            'sender',
+        ),
         restoreDocumentRevision: defineIpcMethod(
             'restoreDocumentRevision',
-            'working-copy:restoreRevision',
             restoreDocumentRevisionArgs,
             revisionResult,
             'restoreDocumentRevision',
@@ -325,28 +271,19 @@ export const DOCUMENT_WORKING_COPY_PLATFORM_FEATURE = definePlatformFeature({
         ),
         retainDocumentRevisions: defineIpcMethod(
             'retainDocumentRevisions',
-            'working-copy:retainRevisions',
             retainDocumentRevisionsArgs,
             voidResult,
             'retainDocumentRevisions',
             'sender',
         ),
-        cleanupFile: defineIpcMethod('cleanupFile', 'file:cleanup', pathArgs('path'), voidResult, 'cleanupFile', 'sender'),
+        cleanupFile: defineIpcMethod('cleanupFile', pathArgs('path'), voidResult, 'cleanupFile', 'sender'),
         pinDocumentRevision: {
-            ...defineIpcMethod(
-                'pinDocumentRevision',
-                'working-copy:pinRevision',
-                pinDocumentRevisionArgs,
-                documentRefResult,
-                'pinDocumentRevision',
-                'sender',
-            ),
+            ...defineIpcMethod('pinDocumentRevision', pinDocumentRevisionArgs, documentRefResult, 'pinDocumentRevision', 'sender'),
             ...electronImplementedOptional,
         },
         releasePinnedDocumentRevision: {
             ...defineIpcMethod(
                 'releasePinnedDocumentRevision',
-                'working-copy:releasePinnedRevision',
                 releasePinnedDocumentRevisionArgs,
                 voidResult,
                 'releasePinnedDocumentRevision',
@@ -383,101 +320,48 @@ const preparedOptimizedCandidateSaveResult = v.custom<TPreparedPdfOptimizeCandid
     (value) => value === null || typeof value === 'function',
 );
 
-/** A long-running optimize method both shells implement, with its native timeout. */
+/** A long-running optimize method both shells implement; its native timeout lives in the transport. */
 function defineOptimizeIpcMethod<
     const TName extends string,
-    const TChannel extends string,
     const TArgs extends TPlatformFeatureSchema<unknown[]>,
     const TResult extends TPlatformFeatureSchema,
->(name: TName, channel: TChannel, args: TArgs, result: TResult) {
+>(name: TName, args: TArgs, result: TResult) {
     return {
-        ...defineIpcMethod(name, channel, args, result, name, 'sender'),
-        ipc: {
-            args,
-            result,
-            timeoutMs: longNativeIpcTimeoutMs,
-        },
+        ...defineIpcMethod(name, args, result, name, 'sender'),
         ...browserImplementedOptional,
     } as const;
 }
 
 export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentFiles'],
+    key: 'documentFiles',
     required: requiredEverywhere,
     methods: {
-        readFile: defineIpcMethod('readFile', 'file:read', readFileArgs, bytesResult, 'readFile', 'sender'),
+        readFile: defineIpcMethod('readFile', readFileArgs, bytesResult, 'readFile', 'sender'),
         readPdfPageLabelRanges: defineIpcMethod(
             'readPdfPageLabelRanges',
-            'pdf:pageLabels:read',
             pathArgs('path'),
             pdfPageLabelRangesResult,
             'readPdfPageLabelRanges',
             'sender',
         ),
-        statFile: defineIpcMethod('statFile', 'file:stat', statFileArgs, fileStatResult, 'statFile', 'sender'),
-        readFileRange: defineIpcMethod('readFileRange', 'file:readRange', readFileRangeArgs, bytesResult, 'readFileRange', 'sender'),
+        statFile: defineIpcMethod('statFile', statFileArgs, fileStatResult, 'statFile', 'sender'),
+        readFileRange: defineIpcMethod('readFileRange', readFileRangeArgs, bytesResult, 'readFileRange', 'sender'),
         getPdfOpeningGeometry: {
-            ...defineIpcMethod(
-                'getPdfOpeningGeometry',
-                'pdf:openingGeometry',
-                openingGeometryArgs,
-                openingGeometryResult,
-                'getPdfOpeningGeometry',
-                'sender',
-            ),
-            ipc: {
-                args: openingGeometryArgs,
-                result: openingGeometryResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
+            ...defineIpcMethod('getPdfOpeningGeometry', openingGeometryArgs, openingGeometryResult, 'getPdfOpeningGeometry', 'sender'),
             ...electronImplementedOptional,
         },
         getPdfNativePageSizes: {
-            ...defineIpcMethod(
-                'getPdfNativePageSizes',
-                'pdf:nativePageSizes',
-                pageSizesArgs,
-                pageSizesResult,
-                'getPdfNativePageSizes',
-                'sender',
-            ),
-            ipc: {
-                args: pageSizesArgs,
-                result: pageSizesResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
+            ...defineIpcMethod('getPdfNativePageSizes', pageSizesArgs, pageSizesResult, 'getPdfNativePageSizes', 'sender'),
             ...electronImplementedOptional,
             browser: {method: 'getPdfNativePageSizes'},
         },
-        getDocumentRevision: defineIpcMethod(
-            'getDocumentRevision',
-            'document:revision:get',
-            documentRevisionArgs,
-            revisionResult,
-            'getDocumentRevision',
-            'sender',
-        ),
-        savePdfAs: defineIpcMethod('savePdfAs', 'dialog:savePdfAs', savePdfAsArgs, nullableDocumentRefResult, 'savePdfAs', 'sender'),
-        savePdfDialog: defineIpcMethod(
-            'savePdfDialog',
-            'dialog:savePdfDialog',
-            savePdfDialogArgs,
-            nullableStringResult,
-            'savePdfDialog',
-            'sender',
-        ),
-        saveDocxAs: defineIpcMethod(
-            'saveDocxAs',
-            'dialog:saveDocxAs',
-            pathArgs('workingPath'),
-            nullableDocumentRefResult,
-            'saveDocxAs',
-            'sender',
-        ),
-        writeFile: defineIpcMethod('writeFile', 'file:write', writeFileArgs, booleanResult, 'writeFile', 'sender'),
+        getDocumentRevision: defineIpcMethod('getDocumentRevision', documentRevisionArgs, revisionResult, 'getDocumentRevision', 'sender'),
+        savePdfAs: defineIpcMethod('savePdfAs', savePdfAsArgs, nullableDocumentRefResult, 'savePdfAs', 'sender'),
+        savePdfDialog: defineIpcMethod('savePdfDialog', savePdfDialogArgs, nullableStringResult, 'savePdfDialog', 'sender'),
+        saveDocxAs: defineIpcMethod('saveDocxAs', pathArgs('workingPath'), nullableDocumentRefResult, 'saveDocxAs', 'sender'),
+        writeFile: defineIpcMethod('writeFile', writeFileArgs, booleanResult, 'writeFile', 'sender'),
         replaceWorkingCopyFromPath: defineIpcMethod(
             'replaceWorkingCopyFromPath',
-            'file:replaceWorkingCopyFromPath',
             replaceWorkingCopyArgs,
             booleanResult,
             'replaceWorkingCopyFromPath',
@@ -485,7 +369,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         ),
         saveFileStructured: defineIpcMethod(
             'saveFileStructured',
-            'file:saveStructured',
             saveFileStructuredArgs,
             documentSaveResult,
             'saveFileStructured',
@@ -495,7 +378,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         createManagedTempFileHandle: {
             ...defineIpcMethod(
                 'createManagedTempFileHandle',
-                'file:createManagedHandle',
                 managedHandleArgs,
                 managedHandleResult,
                 'createManagedTempFileHandle',
@@ -506,7 +388,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         releaseManagedTempFileHandle: {
             ...defineIpcMethod(
                 'releaseManagedTempFileHandle',
-                'file:releaseManagedHandle',
                 releaseManagedHandleArgs,
                 booleanResult,
                 'releaseManagedTempFileHandle',
@@ -516,18 +397,12 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             browser: {method: 'releaseManagedTempFileHandle'},
         },
         repairPdf: {
-            ...defineIpcMethod('repairPdf', 'file:repairPdf', repairPdfArgs, validationResult, 'repairPdf', 'sender'),
-            ipc: {
-                args: repairPdfArgs,
-                result: validationResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
+            ...defineIpcMethod('repairPdf', repairPdfArgs, validationResult, 'repairPdf', 'sender'),
             ...electronImplementedOptional,
         },
         optimizePdfForInteraction: {
             ...defineIpcMethod(
                 'optimizePdfForInteraction',
-                'file:optimizePdfForInteraction',
                 optimizeInteractionArgs,
                 validationResult,
                 'optimizePdfForInteraction',
@@ -536,24 +411,11 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             ipc: {
                 args: optimizeInteractionArgs,
                 result: validationResult,
-                timeoutMs: longNativeIpcTimeoutMs,
             },
             ...electronImplementedOptional,
         },
         optimizePdfAsCopy: {
-            ...defineIpcMethod(
-                'optimizePdfAsCopy',
-                'file:optimizePdfAsCopy',
-                optimizeAsCopyArgs,
-                optimizeResult,
-                'optimizePdfAsCopy',
-                'sender',
-            ),
-            ipc: {
-                args: optimizeAsCopyArgs,
-                result: optimizeResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
+            ...defineIpcMethod('optimizePdfAsCopy', optimizeAsCopyArgs, optimizeResult, 'optimizePdfAsCopy', 'sender'),
             ...electronImplementedOptional,
             browser: {method: 'optimizePdfAsCopy'},
         },
@@ -563,25 +425,14 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             ...browserImplementedOptional,
             lazy: 'direct',
         },
-        inspectPdfForOptimization: defineOptimizeIpcMethod(
-            'inspectPdfForOptimization',
-            'file:inspectPdfForOptimization',
-            inspectOptimizationArgs,
-            optimizeInspectionResult,
-        ),
+        inspectPdfForOptimization: defineOptimizeIpcMethod('inspectPdfForOptimization', inspectOptimizationArgs, optimizeInspectionResult),
         prepareOptimizedPdfCandidate: defineOptimizeIpcMethod(
             'prepareOptimizedPdfCandidate',
-            'file:prepareOptimizedPdfCandidate',
             prepareOptimizedCandidateArgs,
             optimizeCandidateResult,
         ),
         // Desktop's Save dialog stays open inside this call.
-        saveOptimizedPdfCandidate: defineOptimizeIpcMethod(
-            'saveOptimizedPdfCandidate',
-            'file:saveOptimizedPdfCandidate',
-            saveOptimizedCandidateArgs,
-            optimizeResult,
-        ),
+        saveOptimizedPdfCandidate: defineOptimizeIpcMethod('saveOptimizedPdfCandidate', saveOptimizedCandidateArgs, optimizeResult),
         // Its picker must open inside the Save Copy gesture, so it is called directly.
         prepareSaveOptimizedPdfCandidate: {
             ...defineLocalMethod(
@@ -596,7 +447,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         discardOptimizedPdfCandidate: {
             ...defineIpcMethod(
                 'discardOptimizedPdfCandidate',
-                'file:discardOptimizedPdfCandidate',
                 discardOptimizedCandidateArgs,
                 booleanResult,
                 'discardOptimizedPdfCandidate',
@@ -605,32 +455,22 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             ...browserImplementedOptional,
         },
         cancelPdfOptimize: {
-            ...defineIpcMethod(
-                'cancelPdfOptimize',
-                'file:cancelPdfOptimize',
-                cancelRequestArgs,
-                cancellationResult,
-                'cancelPdfOptimize',
-                'sender',
-            ),
+            ...defineIpcMethod('cancelPdfOptimize', cancelRequestArgs, cancellationResult, 'cancelPdfOptimize', 'sender'),
             ...browserImplementedOptional,
         },
         renderOptimizedPdfPreviewPair: defineOptimizeIpcMethod(
             'renderOptimizedPdfPreviewPair',
-            'file:renderOptimizedPdfPreviewPair',
             renderOptimizedPreviewPairArgs,
             optimizePreviewPairResult,
         ),
         capturePdfOptimizeDraftSample: defineOptimizeIpcMethod(
             'capturePdfOptimizeDraftSample',
-            'file:capturePdfOptimizeDraftSample',
             captureOptimizeDraftSampleArgs,
             optimizeDraftSampleResult,
         ),
         cancelPdfOptimizeDraftSample: {
             ...defineIpcMethod(
                 'cancelPdfOptimizeDraftSample',
-                'file:cancelPdfOptimizeDraftSample',
                 cancelRequestArgs,
                 cancellationResult,
                 'cancelPdfOptimizeDraftSample',
@@ -641,7 +481,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         applyPdfNativeMutationsToWorkingCopy: {
             ...defineIpcMethod(
                 'applyPdfNativeMutationsToWorkingCopy',
-                'file:applyPdfNativeMutationsToWorkingCopy',
                 applyNativeMutationsArgs,
                 nativeSaveResult,
                 'applyPdfNativeMutationsToWorkingCopy',
@@ -650,7 +489,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             ipc: {
                 args: applyNativeMutationsArgs,
                 result: nativeSaveResult,
-                timeoutMs: longNativeIpcTimeoutMs,
             },
             ...electronImplementedOptional,
             browser: {method: 'applyPdfNativeMutationsToWorkingCopy'},
@@ -658,7 +496,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         commitStagedPdfNativeMutations: {
             ...defineIpcMethod(
                 'commitStagedPdfNativeMutations',
-                'file:commitStagedPdfNativeMutations',
                 commitNativeMutationsArgs,
                 nativeSaveResult,
                 'commitStagedPdfNativeMutations',
@@ -670,7 +507,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         cloneStagedPdfNativeMutationToWorkingCopy: {
             ...defineIpcMethod(
                 'cloneStagedPdfNativeMutationToWorkingCopy',
-                'file:cloneStagedPdfNativeMutationToWorkingCopy',
                 cloneStagedNativeMutationArgs,
                 documentRefResult,
                 'cloneStagedPdfNativeMutationToWorkingCopy',
@@ -679,7 +515,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             ipc: {
                 args: cloneStagedNativeMutationArgs,
                 result: documentRefResult,
-                timeoutMs: longNativeIpcTimeoutMs,
             },
             ...electronImplementedOptional,
             browser: {method: 'cloneStagedPdfNativeMutationToWorkingCopy'},
@@ -687,7 +522,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         replaceWorkingCopyFromStagedPdfNativeMutation: {
             ...defineIpcMethod(
                 'replaceWorkingCopyFromStagedPdfNativeMutation',
-                'file:replaceWorkingCopyFromStagedPdfNativeMutation',
                 replaceWorkingCopyFromStagedNativeMutationArgs,
                 booleanResult,
                 'replaceWorkingCopyFromStagedPdfNativeMutation',
@@ -696,85 +530,59 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             ipc: {
                 args: replaceWorkingCopyFromStagedNativeMutationArgs,
                 result: booleanResult,
-                timeoutMs: longNativeIpcTimeoutMs,
             },
             ...electronImplementedOptional,
             browser: {method: 'replaceWorkingCopyFromStagedPdfNativeMutation'},
         },
     },
     events: {
-        onDocumentRevisionChanged: defineEvent('onDocumentRevisionChanged', 'document:revision:changed', documentRevisionEvent),
+        onDocumentRevisionChanged: defineEvent('onDocumentRevisionChanged', documentRevisionEvent),
     },
 });
 
 export const DOCUMENT_PDF_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentPdf'],
+    key: 'documentPdf',
     required: requiredEverywhere,
     methods: {
-        analyzePdfConformance: {
-            ...defineIpcMethod(
-                'analyzePdfConformance',
-                'pdf:analyzeConformance',
-                pdfPathArgs,
-                conformanceResult,
-                'analyzePdfConformance',
-                'sender',
-            ),
-            ipc: {
-                args: pdfPathArgs,
-                result: conformanceResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
-        },
-        validatePdfPath: {
-            ...defineIpcMethod('validatePdfPath', 'pdf:validatePath', pdfValidationPathArgs, validationResult, 'validatePdfPath', 'sender'),
-            ipc: {
-                args: pdfValidationPathArgs,
-                result: validationResult,
-                timeoutMs: longNativeIpcTimeoutMs,
-            },
-        },
-        printPdfData: defineIpcMethod('printPdfData', 'pdf:printData', printPdfDataArgs, printResult, 'printPdfData', 'sender'),
+        analyzePdfConformance: defineIpcMethod('analyzePdfConformance', pdfPathArgs, conformanceResult, 'analyzePdfConformance', 'sender'),
+        validatePdfPath: defineIpcMethod('validatePdfPath', pdfValidationPathArgs, validationResult, 'validatePdfPath', 'sender'),
+        printPdfData: defineIpcMethod('printPdfData', printPdfDataArgs, printResult, 'printPdfData', 'sender'),
         cancelPdfPrint: {
-            ...defineIpcMethod('cancelPdfPrint', 'pdf:print:cancel', cancelRequestArgs, cancellationResult, 'cancelPdfPrint', 'sender'),
+            ...defineIpcMethod('cancelPdfPrint', cancelRequestArgs, cancellationResult, 'cancelPdfPrint', 'sender'),
             ...electronImplementedOptional,
         },
-        printPdfPath: defineIpcMethod('printPdfPath', 'pdf:printPath', printPdfPathArgs, printResult, 'printPdfPath', 'sender'),
+        printPdfPath: defineIpcMethod('printPdfPath', printPdfPathArgs, printResult, 'printPdfPath', 'sender'),
     },
     events: {
         onNativePrintDialogOpened: {
-            ...defineEvent('onNativePrintDialogOpened', 'pdf:print:native-dialog-opened', PDF_NATIVE_PRINT_DIALOG_OPENED_EVENT_SCHEMA),
+            ...defineEvent('onNativePrintDialogOpened', PDF_NATIVE_PRINT_DIALOG_OPENED_EVENT_SCHEMA),
             ...electronImplementedOptional,
         },
         onPrintLayoutReport: {
-            ...defineEvent('onPrintLayoutReport', 'pdf:print:layout-report', PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA),
+            ...defineEvent('onPrintLayoutReport', PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA),
             ...electronImplementedOptional,
         },
     },
 });
 
 export const DOCUMENT_RECENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentRecentFiles', 'recentFiles'],
-    capabilityPath: ['documentRecentFiles'],
+    key: 'documentRecentFiles',
     required: requiredEverywhere,
-    manifestPath: ['documents', 'recentFiles'],
     methods: {
-        get: defineIpcMethod('get', 'recentFiles:get', noArgs, recentFilesResult, 'getRecentFiles', 'sender'),
-        remove: defineIpcMethod('remove', 'recentFiles:remove', v.strictTuple([documentRefResult]), voidResult, 'removeRecentFile', 'none'),
+        get: defineIpcMethod('get', noArgs, recentFilesResult, 'getRecentFiles', 'sender'),
+        remove: defineIpcMethod('remove', v.strictTuple([documentRefResult]), voidResult, 'removeRecentFile', 'none'),
         removeIfMissing: defineIpcMethod(
             'removeIfMissing',
-            'recentFiles:removeIfMissing',
             v.strictTuple([documentRefResult]),
             booleanResult,
             'removeRecentFileIfMissing',
             'none',
         ),
-        clear: defineIpcMethod('clear', 'recentFiles:clear', noArgs, voidResult, 'clearRecentFiles', 'none'),
+        clear: defineIpcMethod('clear', noArgs, voidResult, 'clearRecentFiles', 'none'),
         // The reference is the open document's working copy: main reads the
         // source identity it was admitted with, never a renderer-supplied stat.
         readingView: defineIpcMethod(
             'readingView',
-            'recentFiles:readingView',
             v.strictTuple([documentRefResult]),
             v.nullable(RECENT_READING_VIEW_SCHEMA),
             'getRecentReadingView',
@@ -782,7 +590,6 @@ export const DOCUMENT_RECENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         ),
         rememberReadingView: defineIpcMethod(
             'rememberReadingView',
-            'recentFiles:rememberReadingView',
             v.strictTuple([documentRefResult, RECENT_READING_VIEW_SCHEMA]),
             voidResult,
             'rememberRecentReadingView',
@@ -793,20 +600,12 @@ export const DOCUMENT_RECENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
 });
 
 export const DOCUMENT_WINDOW_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentWindow'],
+    key: 'documentWindow',
     required: requiredEverywhere,
     methods: {
-        setWindowTitle: defineIpcMethod(
-            'setWindowTitle',
-            'window:setTitle',
-            v.strictTuple([v.string()]),
-            voidResult,
-            'setWindowTitle',
-            'sender',
-        ),
+        setWindowTitle: defineIpcMethod('setWindowTitle', v.strictTuple([v.string()]), voidResult, 'setWindowTitle', 'sender'),
         showItemInFolder: defineIpcMethod(
             'showItemInFolder',
-            'shell:showItemInFolder',
             v.strictTuple([documentRefResult]),
             v.boolean(),
             'showItemInFolder',
@@ -817,69 +616,54 @@ export const DOCUMENT_WINDOW_PLATFORM_FEATURE = definePlatformFeature({
 });
 
 export const DOCUMENT_MENU_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['documentMenu'],
+    key: 'documentMenu',
     required: {
         browser: false,
         electron: true,
     },
-    manifestPath: ['documents', 'menuEvents'],
     methods: {
-        setMenuDocumentState: defineIpcMethod(
-            'setMenuDocumentState',
-            'menu:setDocumentState',
-            menuStateArgs,
-            voidResult,
-            'setMenuDocumentState',
-            'sender',
-        ),
-        setMenuTabCount: defineIpcMethod(
-            'setMenuTabCount',
-            'menu:setTabCount',
-            v.strictTuple([nonNegativeInteger]),
-            voidResult,
-            'setMenuTabCount',
-            'sender',
-        ),
+        setMenuDocumentState: defineIpcMethod('setMenuDocumentState', menuStateArgs, voidResult, 'setMenuDocumentState', 'sender'),
+        setMenuTabCount: defineIpcMethod('setMenuTabCount', v.strictTuple([nonNegativeInteger]), voidResult, 'setMenuTabCount', 'sender'),
     },
     events: {
-        onPdfOptimizeProgress: defineEvent('onPdfOptimizeProgress', 'pdf:optimize:progress', optimizeProgress),
-        onMenuOpenPdf: defineEvent('onMenuOpenPdf', 'menu:openPdf', noPayload),
-        onMenuInsertImageFromFile: defineEvent('onMenuInsertImageFromFile', 'menu:insertImageFromFile', noPayload),
-        onMenuPasteImageFromClipboard: defineEvent('onMenuPasteImageFromClipboard', 'menu:pasteImageFromClipboard', noPayload),
-        onMenuSave: defineEvent('onMenuSave', 'menu:save', noPayload),
-        onMenuRepairSave: defineEvent('onMenuRepairSave', 'menu:repairSave', noPayload),
-        onMenuOptimizePdfForInteraction: defineEvent('onMenuOptimizePdfForInteraction', 'menu:optimizePdfForInteraction', noPayload),
-        onMenuSaveAs: defineEvent('onMenuSaveAs', 'menu:saveAs', noPayload),
-        onMenuPrint: defineEvent('onMenuPrint', 'menu:print', noPayload),
-        onMenuPrintCurrentPage: defineEvent('onMenuPrintCurrentPage', 'menu:printCurrentPage', noPayload),
-        onMenuExportDocx: defineEvent('onMenuExportDocx', 'menu:exportDocx', noPayload),
-        onMenuExportImages: defineEvent('onMenuExportImages', 'menu:exportImages', noPayload),
-        onMenuExportMultiPageTiff: defineEvent('onMenuExportMultiPageTiff', 'menu:exportMultiPageTiff', noPayload),
-        onMenuZoomIn: defineEvent('onMenuZoomIn', 'menu:zoomIn', noPayload),
-        onMenuZoomOut: defineEvent('onMenuZoomOut', 'menu:zoomOut', noPayload),
-        onMenuActualSize: defineEvent('onMenuActualSize', 'menu:actualSize', noPayload),
-        onMenuFitWidth: defineEvent('onMenuFitWidth', 'menu:fitWidth', noPayload),
-        onMenuFitHeight: defineEvent('onMenuFitHeight', 'menu:fitHeight', noPayload),
-        onMenuToggleContinuousScroll: defineEvent('onMenuToggleContinuousScroll', 'menu:toggleContinuousScroll', noPayload),
-        onMenuViewModeSingle: defineEvent('onMenuViewModeSingle', 'menu:viewModeSingle', noPayload),
-        onMenuViewModeFacing: defineEvent('onMenuViewModeFacing', 'menu:viewModeFacing', noPayload),
-        onMenuViewModeFacingFirstSingle: defineEvent('onMenuViewModeFacingFirstSingle', 'menu:viewModeFacingFirstSingle', noPayload),
-        onMenuViewRotationCw: defineEvent('onMenuViewRotationCw', 'menu:viewRotationCw', noPayload),
-        onMenuViewRotationCcw: defineEvent('onMenuViewRotationCcw', 'menu:viewRotationCcw', noPayload),
-        onMenuNavigateBack: defineEvent('onMenuNavigateBack', 'menu:navigateBack', noPayload),
-        onMenuNavigateForward: defineEvent('onMenuNavigateForward', 'menu:navigateForward', noPayload),
-        onMenuToggleAssistant: defineEvent('onMenuToggleAssistant', 'menu:toggleAssistant', noPayload),
-        onMenuFind: defineEvent('onMenuFind', 'menu:find', noPayload),
-        onMenuUndo: defineEvent('onMenuUndo', 'menu:undo', noPayload),
-        onMenuRedo: defineEvent('onMenuRedo', 'menu:redo', noPayload),
-        onMenuDeletePages: defineEvent('onMenuDeletePages', 'menu:deletePages', noPayload),
-        onMenuExtractPages: defineEvent('onMenuExtractPages', 'menu:extractPages', noPayload),
-        onMenuRotateCw: defineEvent('onMenuRotateCw', 'menu:rotateCw', noPayload),
-        onMenuRotateCcw: defineEvent('onMenuRotateCcw', 'menu:rotateCcw', noPayload),
-        onMenuInsertPages: defineEvent('onMenuInsertPages', 'menu:insertPages', noPayload),
-        onMenuOpenRecentFile: defineEvent('onMenuOpenRecentFile', 'menu:openRecentFile', documentRefResult),
-        onMenuOpenExternalPaths: defineEvent('onMenuOpenExternalPaths', 'menu:openExternalPaths', documentRefArrayResult),
-        onMenuClearRecentFiles: defineEvent('onMenuClearRecentFiles', 'menu:clearRecentFiles', noPayload),
+        onPdfOptimizeProgress: defineEvent('onPdfOptimizeProgress', optimizeProgress),
+        onMenuOpenPdf: defineEvent('onMenuOpenPdf', noPayload),
+        onMenuInsertImageFromFile: defineEvent('onMenuInsertImageFromFile', noPayload),
+        onMenuPasteImageFromClipboard: defineEvent('onMenuPasteImageFromClipboard', noPayload),
+        onMenuSave: defineEvent('onMenuSave', noPayload),
+        onMenuRepairSave: defineEvent('onMenuRepairSave', noPayload),
+        onMenuOptimizePdfForInteraction: defineEvent('onMenuOptimizePdfForInteraction', noPayload),
+        onMenuSaveAs: defineEvent('onMenuSaveAs', noPayload),
+        onMenuPrint: defineEvent('onMenuPrint', noPayload),
+        onMenuPrintCurrentPage: defineEvent('onMenuPrintCurrentPage', noPayload),
+        onMenuExportDocx: defineEvent('onMenuExportDocx', noPayload),
+        onMenuExportImages: defineEvent('onMenuExportImages', noPayload),
+        onMenuExportMultiPageTiff: defineEvent('onMenuExportMultiPageTiff', noPayload),
+        onMenuZoomIn: defineEvent('onMenuZoomIn', noPayload),
+        onMenuZoomOut: defineEvent('onMenuZoomOut', noPayload),
+        onMenuActualSize: defineEvent('onMenuActualSize', noPayload),
+        onMenuFitWidth: defineEvent('onMenuFitWidth', noPayload),
+        onMenuFitHeight: defineEvent('onMenuFitHeight', noPayload),
+        onMenuToggleContinuousScroll: defineEvent('onMenuToggleContinuousScroll', noPayload),
+        onMenuViewModeSingle: defineEvent('onMenuViewModeSingle', noPayload),
+        onMenuViewModeFacing: defineEvent('onMenuViewModeFacing', noPayload),
+        onMenuViewModeFacingFirstSingle: defineEvent('onMenuViewModeFacingFirstSingle', noPayload),
+        onMenuViewRotationCw: defineEvent('onMenuViewRotationCw', noPayload),
+        onMenuViewRotationCcw: defineEvent('onMenuViewRotationCcw', noPayload),
+        onMenuNavigateBack: defineEvent('onMenuNavigateBack', noPayload),
+        onMenuNavigateForward: defineEvent('onMenuNavigateForward', noPayload),
+        onMenuToggleAssistant: defineEvent('onMenuToggleAssistant', noPayload),
+        onMenuFind: defineEvent('onMenuFind', noPayload),
+        onMenuUndo: defineEvent('onMenuUndo', noPayload),
+        onMenuRedo: defineEvent('onMenuRedo', noPayload),
+        onMenuDeletePages: defineEvent('onMenuDeletePages', noPayload),
+        onMenuExtractPages: defineEvent('onMenuExtractPages', noPayload),
+        onMenuRotateCw: defineEvent('onMenuRotateCw', noPayload),
+        onMenuRotateCcw: defineEvent('onMenuRotateCcw', noPayload),
+        onMenuInsertPages: defineEvent('onMenuInsertPages', noPayload),
+        onMenuOpenRecentFile: defineEvent('onMenuOpenRecentFile', documentRefResult),
+        onMenuOpenExternalPaths: defineEvent('onMenuOpenExternalPaths', documentRefArrayResult),
+        onMenuClearRecentFiles: defineEvent('onMenuClearRecentFiles', noPayload),
     },
 });
 
