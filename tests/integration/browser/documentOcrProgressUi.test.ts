@@ -144,7 +144,7 @@ describe('browser OCR progress', () => {
             await page.context().close();
         }
         // OCR may take its full 90 s; opening, saving, reopening and searching take about 10 s more.
-    }, 120_000);
+    });
 
     it('preserves recognized words and boxes across tiled pixels, warm engines and changed recipes', async () => {
         const page = await lifecycle.browser.newPage();
@@ -204,5 +204,5 @@ describe('browser OCR progress', () => {
         } finally {
             await page.context().close();
         }
-    }, 90_000);
+    });
 });

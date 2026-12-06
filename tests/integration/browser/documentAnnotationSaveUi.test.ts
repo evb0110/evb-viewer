@@ -85,7 +85,7 @@ describe('browser document lifecycle UI', () => {
             await page.evaluate(() => Reflect.get(window, '__releaseTextLayerPublication')?.()).catch(() => undefined);
             await context.close();
         }
-    }, 90_000);
+    });
 
     it('reuses dirty recovery bytes for reading changes and protects the next note edit', async () => {
         const pdf = await PDFDocument.create();
@@ -274,5 +274,5 @@ describe('browser document lifecycle UI', () => {
             await context.close();
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 90_000);
+    });
 });

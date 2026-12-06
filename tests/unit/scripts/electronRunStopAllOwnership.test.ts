@@ -294,7 +294,6 @@ describe('Electron stop-all Nuxt ownership', () => {
                 });
             }
         },
-        30_000,
     );
 
     it.runIf(process.platform !== 'win32' && canUseSystemdSystemService())(
@@ -375,7 +374,6 @@ describe('Electron stop-all Nuxt ownership', () => {
                 });
             }
         },
-        30_000,
     );
 
     it('refuses an orphan when the listener probe fails before identity verification', async () => {

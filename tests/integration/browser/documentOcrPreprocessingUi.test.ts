@@ -307,5 +307,5 @@ describe('browser OCR preprocessing', () => {
                 await page.context().close();
             }
         }
-    }, 360_000);
+    });
 });

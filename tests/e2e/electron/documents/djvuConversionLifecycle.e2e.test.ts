@@ -22,9 +22,10 @@ import {
 } from '@tests/e2e/electron/helpers/viewerCore';
 import {activateWorkspaceTab, createNewWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
 
-// Thousands of blank pages keep the conversion running long enough to leave it midway.
-const sourcePath = resolve('tests/fixtures/electron/djvu-fixtures/djvu-open-cancellation-5010-pages.djvu');
-const SOURCE_PAGE_COUNT = 5010;
+// Eighty 500 dpi JB2 pages of a real Syriac edition (Wright, 1898) keep the
+// conversion running for seconds after the tab goes cold.
+const sourcePath = resolve('tests/fixtures/electron/djvu-fixtures/eusebius-syriac-1898-80-pages.djvu');
+const SOURCE_PAGE_COUNT = 80;
 const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const sourceSha = sha256(sourcePath);
 
@@ -131,6 +132,7 @@ describe('DjVu conversion lifecycle', () => {
             {timeout: 30_000},
             djvuTabId,
         );
+        expect(listExportScratch(switchRoot), 'the conversion is still running when its tab goes cold').not.toEqual([]);
 
         await expect
             .poll(() => listExportScratch(switchRoot), {
@@ -172,51 +174,47 @@ describe('DjVu conversion lifecycle', () => {
         await waitForPdfLoaded(session.page, 120_000);
         expect((await readToolbarPageIndicator(session.page)).totalPagesText).toContain(String(SOURCE_PAGE_COUNT));
         expect(await session.page.$('.editor-pane.is-active .djvu-banner')).toBeNull();
-    }, 600_000);
+    });
 
     // The app's temp folder is tmpfs and the destination is on another device, as
     // with a tmpfs /tmp or a USB volume. The multi-page TIFF must still publish.
-    it.skipIf(process.platform !== 'linux')(
-        'publishes a two-page DjVu as multi-page TIFF across devices',
-        async () => {
-            const fixture = resolve('tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu');
-            const tempRoot = mkdtempSync(join('/dev/shm', 'evb-tiff-'));
-            const destinationRoot = join(suiteRoot, 'cross-device-destination');
-            const savePath = join(destinationRoot, 'pencil-export.tif');
-            mkdirSync(destinationRoot, {recursive: true});
-            try {
-                expect(statSync(destinationRoot).dev, 'the destination must be on another device than the app temp folder').not.toBe(
-                    statSync(tempRoot).dev,
-                );
-                const session = await sessions.start({
-                    clean: true,
-                    sessionName: () => `e2e-djvu-tiff-cross-device-${Date.now()}`,
-                    extraEnv: {
-                        ...conversionEnv(tempRoot),
-                        EVB_E2E_SAVE_DIALOG_PATH: savePath,
-                        EVB_TIFF_COMBINE_NATIVE_ENABLE: '1',
-                    },
-                });
-                await openDjvuInApp(session.page, fixture, 120_000);
-                await waitForDjvuLoaded(session.page, 120_000);
-                const result = await session.page.evaluate(
-                    (path, requestId) => window.electronAPI!.imageExport.exportPdfToMultiPageTiff(path, undefined, requestId, 'djvu'),
-                    requireDocumentRef(fixture),
-                    createRequestId('djvu-tiff-cross-device'),
-                );
-                expect(result).toMatchObject({
-                    success: true,
-                    outputPaths: [savePath],
-                });
-                expect(UTIF.decode(new Uint8Array(readFileSync(savePath)))).toHaveLength(2);
-                expect(readdirSync(destinationRoot)).toEqual(['pencil-export.tif']);
-            } finally {
-                rmSync(tempRoot, {
-                    recursive: true,
-                    force: true,
-                });
-            }
-        },
-        180_000,
-    );
+    it.skipIf(process.platform !== 'linux')('publishes a two-page DjVu as multi-page TIFF across devices', async () => {
+        const fixture = resolve('tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu');
+        const tempRoot = mkdtempSync(join('/dev/shm', 'evb-tiff-'));
+        const destinationRoot = join(suiteRoot, 'cross-device-destination');
+        const savePath = join(destinationRoot, 'pencil-export.tif');
+        mkdirSync(destinationRoot, {recursive: true});
+        try {
+            expect(statSync(destinationRoot).dev, 'the destination must be on another device than the app temp folder').not.toBe(
+                statSync(tempRoot).dev,
+            );
+            const session = await sessions.start({
+                clean: true,
+                sessionName: () => `e2e-djvu-tiff-cross-device-${Date.now()}`,
+                extraEnv: {
+                    ...conversionEnv(tempRoot),
+                    EVB_E2E_SAVE_DIALOG_PATH: savePath,
+                    EVB_TIFF_COMBINE_NATIVE_ENABLE: '1',
+                },
+            });
+            await openDjvuInApp(session.page, fixture, 120_000);
+            await waitForDjvuLoaded(session.page, 120_000);
+            const result = await session.page.evaluate(
+                (path, requestId) => window.electronAPI!.imageExport.exportPdfToMultiPageTiff(path, undefined, requestId, 'djvu'),
+                requireDocumentRef(fixture),
+                createRequestId('djvu-tiff-cross-device'),
+            );
+            expect(result).toMatchObject({
+                success: true,
+                outputPaths: [savePath],
+            });
+            expect(UTIF.decode(new Uint8Array(readFileSync(savePath)))).toHaveLength(2);
+            expect(readdirSync(destinationRoot)).toEqual(['pencil-export.tif']);
+        } finally {
+            rmSync(tempRoot, {
+                recursive: true,
+                force: true,
+            });
+        }
+    });
 });

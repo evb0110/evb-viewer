@@ -353,7 +353,7 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
         await enableBufferedPdfTrace(session);
         await openPdfInApp(session.page, pageJumpPdfPath, 45_000);
         pageJumpReady = true;
-    }, 90_000);
+    });
 
     beforeEach(async () => {
         const session = sessionFixture.getSession();
@@ -368,7 +368,7 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
                 {timeout: 15_000},
             );
         }
-    }, 20_000);
+    });
 
     it('renders page 7 after toolbar next navigation to page 10 and previous navigation back', async () => {
         const session = sessionFixture.getSession();
@@ -431,5 +431,5 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
         expect(targetPageState).not.toBeNull();
         expect(targetPageState?.topmost).toBe(true);
         expect(blankVisiblePages).toEqual([]);
-    }, 70_000);
+    });
 });

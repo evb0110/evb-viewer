@@ -370,7 +370,7 @@ afterAll(async () => {
     await Promise.all(storeRoots.map((root) => rm(root, {recursive: true, force: true})));
 });
 
-describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
+describe('createBrowserDocumentsFileCapability', () => {
     beforeEach(() => {
         vi.unstubAllGlobals();
         qpdfRun.mockReset();

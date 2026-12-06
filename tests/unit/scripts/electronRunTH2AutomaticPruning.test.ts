@@ -169,69 +169,61 @@ async function forceKillAndWait(child: ReturnType<typeof spawn>) {
 }
 
 describe('TH-2 automatic E2E session pruning', () => {
-    it.runIf(process.platform !== 'win32')(
-        'retains an old E2E directory with a verified live controller',
-        async () => {
-            const name = freshSessionName('live-controller');
-            const controller = spawnControllerSentinel(name, false);
-            try {
-                await controller.ready;
-                const pid = childPid(controller.child);
-                const evidencePath = writeEvidence(name, 'controller-live.txt');
-                await writeSessionInfo(name, pid);
+    it.runIf(process.platform !== 'win32')('retains an old E2E directory with a verified live controller', async () => {
+        const name = freshSessionName('live-controller');
+        const controller = spawnControllerSentinel(name, false);
+        try {
+            await controller.ready;
+            const pid = childPid(controller.child);
+            const evidencePath = writeEvidence(name, 'controller-live.txt');
+            await writeSessionInfo(name, pid);
 
-                const result = await pruneStaleE2ESessions({
-                    candidates: [staleCandidate(name)],
-                    nowMs: PRUNE_NOW_MS,
-                    maxAgeMs: PRUNE_MAX_AGE_MS,
-                });
+            const result = await pruneStaleE2ESessions({
+                candidates: [staleCandidate(name)],
+                nowMs: PRUNE_NOW_MS,
+                maxAgeMs: PRUNE_MAX_AGE_MS,
+            });
 
-                expect(result.stale).toEqual([name]);
-                expect(result.removed).toEqual([]);
-                expect(result.refused).toHaveLength(1);
-                expect(result.refused[0]?.reason).toContain('verified live controller');
-                expect(existsSync(sessionFilePath(name))).toBe(true);
-                expect(existsSync(evidencePath)).toBe(true);
-                expect(isProcessAlive(pid)).toBe(true);
-            } finally {
-                await forceKillAndWait(controller.child);
-                disposeSession(name);
-            }
-        },
-        30_000,
-    );
+            expect(result.stale).toEqual([name]);
+            expect(result.removed).toEqual([]);
+            expect(result.refused).toHaveLength(1);
+            expect(result.refused[0]?.reason).toContain('verified live controller');
+            expect(existsSync(sessionFilePath(name))).toBe(true);
+            expect(existsSync(evidencePath)).toBe(true);
+            expect(isProcessAlive(pid)).toBe(true);
+        } finally {
+            await forceKillAndWait(controller.child);
+            disposeSession(name);
+        }
+    });
 
-    it.runIf(process.platform !== 'win32')(
-        'retains an old E2E directory with a verified live startup-controller',
-        async () => {
-            const name = freshSessionName('live-startup-controller');
-            const controller = spawnControllerSentinel(name, true);
-            try {
-                await controller.ready;
-                const pid = childPid(controller.child);
-                const evidencePath = writeEvidence(name, 'startup-live.txt');
-                writeSessionStarting(name, pid);
+    it.runIf(process.platform !== 'win32')('retains an old E2E directory with a verified live startup-controller', async () => {
+        const name = freshSessionName('live-startup-controller');
+        const controller = spawnControllerSentinel(name, true);
+        try {
+            await controller.ready;
+            const pid = childPid(controller.child);
+            const evidencePath = writeEvidence(name, 'startup-live.txt');
+            writeSessionStarting(name, pid);
 
-                const result = await pruneStaleE2ESessions({
-                    candidates: [staleCandidate(name)],
-                    nowMs: PRUNE_NOW_MS,
-                    maxAgeMs: PRUNE_MAX_AGE_MS,
-                });
+            const result = await pruneStaleE2ESessions({
+                candidates: [staleCandidate(name)],
+                nowMs: PRUNE_NOW_MS,
+                maxAgeMs: PRUNE_MAX_AGE_MS,
+            });
 
-                expect(result.stale).toEqual([name]);
-                expect(result.removed).toEqual([]);
-                expect(result.refused).toHaveLength(1);
-                expect(result.refused[0]?.reason).toContain('verified live startup-controller');
-                expect(existsSync(sessionStartingFilePath(name))).toBe(true);
-                expect(existsSync(evidencePath)).toBe(true);
-                expect(isProcessAlive(pid)).toBe(true);
-            } finally {
-                await forceKillAndWait(controller.child);
-                disposeSession(name);
-            }
-        },
-        30_000,
-    );
+            expect(result.stale).toEqual([name]);
+            expect(result.removed).toEqual([]);
+            expect(result.refused).toHaveLength(1);
+            expect(result.refused[0]?.reason).toContain('verified live startup-controller');
+            expect(existsSync(sessionStartingFilePath(name))).toBe(true);
+            expect(existsSync(evidencePath)).toBe(true);
+            expect(isProcessAlive(pid)).toBe(true);
+        } finally {
+            await forceKillAndWait(controller.child);
+            disposeSession(name);
+        }
+    });
 
     it('retains a live PID when an injected identity probe reports PID reuse', async () => {
         const name = freshSessionName('pid-reuse');
@@ -344,7 +336,6 @@ describe('TH-2 automatic E2E session pruning', () => {
                 disposeSession(detachedName);
             }
         },
-        30_000,
     );
 
     it('retains checkpoint bytes and session artifacts during stale pruning', async () => {

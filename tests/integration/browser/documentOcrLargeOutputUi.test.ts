@@ -92,5 +92,5 @@ describe('browser OCR output admission', () => {
         } finally {
             await page.context().close();
         }
-    }, 240_000);
+    });
 });

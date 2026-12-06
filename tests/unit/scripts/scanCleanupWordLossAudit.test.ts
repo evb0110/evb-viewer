@@ -475,7 +475,7 @@ describe('scan-cleanup word-loss audit coverage', () => {
                 recursive: true,
             });
         }
-    }, 30_000);
+    });
 });
 
 describe('scan-cleanup nonlinear split audit', () => {
@@ -535,7 +535,7 @@ describe('scan-cleanup nonlinear split audit', () => {
                 recursive: true,
             });
         }
-    }, 30_000);
+    });
 });
 
 describe('scan-cleanup invented-ink audit', () => {
@@ -744,7 +744,7 @@ describe('scan-cleanup invented-ink audit', () => {
             lossFlagged: true,
         });
         expect(result.page.lostCount).toBeGreaterThan(0);
-    }, 30_000);
+    });
 
     it('fails closed when a dewarped page omits its mapping', async () => {
         const result = await runSyntheticCase('equal', {nonlinear: 'missing'});
@@ -758,7 +758,7 @@ describe('scan-cleanup invented-ink audit', () => {
             auditCoverageComplete: false,
             skippedPages: [1],
         });
-    }, 30_000);
+    });
 
     it('flags a solid cleaned-page bar with no source-raw support', async () => {
         const result = await runSyntheticCase('invented');
@@ -783,7 +783,7 @@ describe('scan-cleanup invented-ink audit', () => {
                 }),
             ]),
         );
-    }, 30_000);
+    });
 
     it('flags a sparse connected invention without requiring a dense bounding box', async () => {
         const result = await runSyntheticCase('sparse-invented');
@@ -806,7 +806,7 @@ describe('scan-cleanup invented-ink audit', () => {
                 }),
             ]),
         );
-    }, 30_000);
+    });
 
     it('makes fail-on any fail closed when comparison alignment is unreliable', async () => {
         const result = await runSyntheticCase('unrelated');
@@ -820,7 +820,7 @@ describe('scan-cleanup invented-ink audit', () => {
             suppressedCount: 1,
             suppressedPages: [1],
         });
-    }, 30_000);
+    });
 
     it('keeps a cleaned page that only thickens existing strokes clean', async () => {
         const result = await runSyntheticCase('thick');
@@ -832,7 +832,7 @@ describe('scan-cleanup invented-ink audit', () => {
             inventedFlagged: false,
             inventedInkFraction: 0,
         });
-    }, 30_000);
+    });
 
     it('uses output-grid areas so only the larger unsupported 2x island flags', async () => {
         const result = await runSyntheticCase('scaled-islands', {
@@ -874,5 +874,5 @@ describe('scan-cleanup invented-ink audit', () => {
                 }),
             ]),
         );
-    }, 30_000);
+    });
 });

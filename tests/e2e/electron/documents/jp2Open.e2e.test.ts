@@ -76,4 +76,4 @@ it('opens a 1-bit CCITT Group 4 TIFF as a page with the source polarity', async 
             {timeout: 20_000},
         )
         .toBeCloseTo(sourceDarkFraction, 1);
-}, 120_000);
+});

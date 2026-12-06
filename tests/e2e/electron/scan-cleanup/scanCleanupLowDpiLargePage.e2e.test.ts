@@ -136,5 +136,5 @@ describe('scan cleanup of a scan stored at one pixel per point', () => {
         expect(preview.painted!.visibleHeight).toBeGreaterThan(100);
         // Text on paper, not a blank or skeleton frame.
         expect(preview.painted!.contrast).toBeGreaterThan(64);
-    }, 300_000);
+    });
 });

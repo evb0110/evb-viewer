@@ -200,7 +200,7 @@ describe('browser document lifecycle UI', () => {
                 await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
             }
         }
-    }, 90_000);
+    });
 
     it('opens URI destinations by pointer and Enter with no opener or console failure', async () => {
         const evidenceDir = resolve(process.cwd(), `.devkit/browser-external-url-${process.pid}`);
@@ -414,7 +414,7 @@ describe('browser document lifecycle UI', () => {
             );
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 120_000);
+    });
 
     async function verifyNativePdfLinks() {
         const pdf = await PDFDocument.create();

@@ -224,5 +224,5 @@ describe('DjVu converted bookmark destinations', () => {
             await expect.poll(async () => (await readToolbarPageIndicator(session.page)).renderedPage, {timeout: 15_000}).toBe(pageNumber);
             expect((await readToolbarPageIndicator(session.page)).renderedPage).toBe(pageNumber);
         }
-    }, 420_000);
+    });
 });

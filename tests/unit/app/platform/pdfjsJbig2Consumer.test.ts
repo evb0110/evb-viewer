@@ -160,5 +160,5 @@ describe('pdf.js JBIG2 consumer compatibility', () => {
         } finally {
             await task.destroy();
         }
-    }, 30_000);
+    });
 });

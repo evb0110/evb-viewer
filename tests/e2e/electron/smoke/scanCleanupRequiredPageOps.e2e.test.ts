@@ -7,7 +7,12 @@ import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWor
 import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {waitForRendererReady} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {createLargeScannedFixturePdf, createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
+import {
+    createLargeScannedFixturePdf,
+    createMultiPageTextFixturePdf,
+    readPdfPageSnapshots,
+    copyProjectFixture,
+} from '@tests/e2e/electron/helpers/fixtures';
 import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {
@@ -41,10 +46,9 @@ describe('scan cleanup required page ops', () => {
         async (mode) => {
             const session = sessionFixture.getSession();
             await session.command('windowResize', [1280, 900]);
-            const fixturePath = await createLargeScannedFixturePdf(
+            const fixturePath = copyProjectFixture(
+                'scans/reckendorf-1895-scan-1-page.pdf',
                 `scan-cleanup-page-ops-${mode.toLowerCase().replaceAll(' ', '-')}.pdf`,
-                1,
-                0,
             );
             // The managed working copy is always document.pdf; the output must keep
             // the user's own file name instead.
@@ -187,7 +191,6 @@ describe('scan cleanup required page ops', () => {
                 },
             ]);
         },
-        240_000,
     );
 });
 
@@ -316,5 +319,5 @@ describe('scan cleanup completed output recovery', () => {
         );
         await waitForPdfLoaded(session.page, 60_000);
         expect(await readOutputTabs()).toEqual([true]);
-    }, 120_000);
+    });
 });

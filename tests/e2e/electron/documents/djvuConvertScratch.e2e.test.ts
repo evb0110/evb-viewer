@@ -123,5 +123,5 @@ describe('DjVu conversion scratch', () => {
         expect((await readPdfAnnotationIndex(savePath)).pageCount).toBe(2);
         expect(listExportScratch(longPathRoot)).toEqual([]);
         expect(sourceHash()).toBe(hashBefore);
-    }, 300_000);
+    });
 });

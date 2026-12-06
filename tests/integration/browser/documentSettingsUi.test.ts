@@ -275,7 +275,6 @@ describe('browser document lifecycle UI', () => {
                 }
             }
         },
-        120_000,
     );
 
     // T2/T4: reading an information page keeps accepted work and both live views.
@@ -530,5 +529,5 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 90_000);
+    });
 });

@@ -91,7 +91,7 @@ describe('Electron E2E - page numbering start limit', () => {
             await saveViaVisibleToolbar(page, 30_000, fixture);
             expect((await readPdfCatalogWithPdfjs(fixture)).pageLabels).toEqual(retainedLabels);
         }
-    }, 180_000);
+    });
 
     it('keeps the label of a page the edit did not touch when one page is renumbered and saved', async () => {
         const {page} = sessions.getSession();
@@ -138,7 +138,7 @@ describe('Electron E2E - page numbering start limit', () => {
             style: '/A',
             startNumber: 111,
         });
-    }, 90_000);
+    });
 });
 
 async function openPagesPanel(page: Page) {

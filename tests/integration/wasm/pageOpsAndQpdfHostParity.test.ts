@@ -587,19 +587,15 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         }
     });
 
-    it.each(STARTUP_FAILURES)(
-        'qpdf reports a startup %s and executes the next command',
-        async (fault) => {
-            const input = await makePdf(['A', 'B']);
-            qpdfFault = fault;
-            injectInstantiationRejection(fault);
-            await expect(runQpdf('failed', input, {command: 'page-count'})).rejects.toMatchObject({
-                code: host === 'desktop-fd' ? 'native-failure' : 'qpdf-engine-unavailable',
-                message: expect.stringContaining(fault),
-            });
-            qpdfFault = undefined;
-            expect(await runQpdf('recovered', input, {command: 'page-count'})).toMatchObject({exitCode: 0, stdout: '2\n'});
-        },
-        3000,
-    );
+    it.each(STARTUP_FAILURES)('qpdf reports a startup %s and executes the next command', async (fault) => {
+        const input = await makePdf(['A', 'B']);
+        qpdfFault = fault;
+        injectInstantiationRejection(fault);
+        await expect(runQpdf('failed', input, {command: 'page-count'})).rejects.toMatchObject({
+            code: host === 'desktop-fd' ? 'native-failure' : 'qpdf-engine-unavailable',
+            message: expect.stringContaining(fault),
+        });
+        qpdfFault = undefined;
+        expect(await runQpdf('recovered', input, {command: 'page-count'})).toMatchObject({exitCode: 0, stdout: '2\n'});
+    });
 });

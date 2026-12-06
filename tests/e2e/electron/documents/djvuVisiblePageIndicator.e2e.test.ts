@@ -39,5 +39,5 @@ describe('Electron E2E - DjVu visible page indicator', () => {
         await waitForDjvuLoaded(page);
         await waitForViewportQuiet(page);
         expect((await readToolbarPageIndicator(page)).totalPagesText, 'requested 2 pages, not its 1-page sibling').toBe('2');
-    }, 120_000);
+    });
 });

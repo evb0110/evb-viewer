@@ -489,5 +489,5 @@ describe('browser document lifecycle UI', () => {
                 await page.context().close();
             }
         }
-    }, 90_000);
+    });
 });

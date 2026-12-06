@@ -158,5 +158,5 @@ describe('compact cleanup catalog navigation', () => {
         });
         await page.screenshot({path: resolve(evidence, 'bookmark-target.png')});
         expect(await page.$eval('.page-controls-current-secondary', (el) => el.textContent?.trim())).toBe('(2)');
-    }, 240_000);
+    });
 });

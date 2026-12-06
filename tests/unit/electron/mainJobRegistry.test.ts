@@ -74,7 +74,7 @@ function registry() {
 }
 const start = (jobs: ReturnType<typeof registry>, actor: IMainJobActor, jobId: string, run: (context: TContext) => Promise<IResult>) =>
     jobs.start({jobId, owner: actor, operation: {kind: 'abortable-work'}, initialProgress: initial(jobId), run});
-describe('createMainJobRegistry violations', {timeout: 20_000}, () => {
+describe('createMainJobRegistry violations', () => {
     beforeEach(() => {
         mocks.appTempDir = mkdtempSync(join(tmpdir(), 'main-job-registry-'));
     });

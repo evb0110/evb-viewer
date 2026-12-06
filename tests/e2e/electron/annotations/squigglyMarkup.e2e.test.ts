@@ -369,162 +369,153 @@ describe('Electron E2E - EVB text markup', () => {
         sessionName: () => `e2e-evb-text-markup-${Date.now()}`,
     });
 
-    it.each<[string, string]>([['Highlight', 'Highlight']])(
-        'authors, saves, and reopens a %s annotation',
-        async (tool, subtype) => {
-            const session = sessionFixture.getSession();
-            const {page} = session;
-            const fixturePath = await createTextMarkupAcceptanceFixturePdf(`evb-text-markup-${Date.now()}-${subtype}.pdf`, 1);
+    it.each<[string, string]>([['Highlight', 'Highlight']])('authors, saves, and reopens a %s annotation', async (tool, subtype) => {
+        const session = sessionFixture.getSession();
+        const {page} = session;
+        const fixturePath = await createTextMarkupAcceptanceFixturePdf(`evb-text-markup-${Date.now()}-${subtype}.pdf`, 1);
 
-            await openPdfInApp(page, fixturePath);
-            await waitForPdfLoaded(page);
-            await openAnnotationsTab(page);
-            await waitForViewerInteractive(page);
-            await waitForRenderedTextSpans(page, [1]);
+        await openPdfInApp(page, fixturePath);
+        await waitForPdfLoaded(page);
+        await openAnnotationsTab(page);
+        await waitForViewerInteractive(page);
+        await waitForRenderedTextSpans(page, [1]);
 
-            await clickAnnotationTool(page, tool);
-            await setAnnotationColor(page, '#ef4444');
-            const selectedText = await createTextMarkup(page, tool, 1, 0, 1, 2);
-            const comments = await waitForTextMarkupComments(page, 1);
-            expect(comments[0]?.subtype).toBe(subtype);
-            expect(comments[0]?.previewText).toContain('Markup page 1');
-            expect(comments[0]?.previewText).toContain('third line 1');
-            expect(comments[0]?.markupGeometry).toHaveLength(3);
-            expect(selectedText).toContain('Markup page 1');
+        await clickAnnotationTool(page, tool);
+        await setAnnotationColor(page, '#ef4444');
+        const selectedText = await createTextMarkup(page, tool, 1, 0, 1, 2);
+        const comments = await waitForTextMarkupComments(page, 1);
+        expect(comments[0]?.subtype).toBe(subtype);
+        expect(comments[0]?.previewText).toContain('Markup page 1');
+        expect(comments[0]?.previewText).toContain('third line 1');
+        expect(comments[0]?.markupGeometry).toHaveLength(3);
+        expect(selectedText).toContain('Markup page 1');
 
-            const visuals = await readEvbTextMarkupVisuals(page);
-            expect(visuals).toHaveLength(1);
-            expect(visuals[0]?.subtype).toBe(subtype);
-            expect(visuals[0]?.rects).toHaveLength(3);
-            await expectMarkupPaint(page, subtype, 3);
-            await expectMarkupHitTesting(page);
+        const visuals = await readEvbTextMarkupVisuals(page);
+        expect(visuals).toHaveLength(1);
+        expect(visuals[0]?.subtype).toBe(subtype);
+        expect(visuals[0]?.rects).toHaveLength(3);
+        await expectMarkupPaint(page, subtype, 3);
+        await expectMarkupHitTesting(page);
 
-            let editorMedianGreen: number | undefined;
-            if (subtype === 'Squiggly' || subtype === 'Highlight') {
-                await updateSelectedMarkupProperties(page, 35);
-                const pageElement = await page.$('.editor-pane.is-active .page_container[data-page="1"]');
-                if (!pageElement) {
-                    throw new Error('Active PDF page element is missing');
-                }
-                const editorImage = decode(await pageElement.screenshot());
-                editorMedianGreen = medianRedGreenChannel(editorImage.data, editorImage.channels);
-                expect(editorMedianGreen, `the EVB screenshot shows the 35% red ${subtype}`).toBeGreaterThan(160);
-                expect(editorMedianGreen).toBeLessThan(215);
+        let editorMedianGreen: number | undefined;
+        if (subtype === 'Squiggly' || subtype === 'Highlight') {
+            await updateSelectedMarkupProperties(page, 35);
+            const pageElement = await page.$('.editor-pane.is-active .page_container[data-page="1"]');
+            if (!pageElement) {
+                throw new Error('Active PDF page element is missing');
             }
+            const editorImage = decode(await pageElement.screenshot());
+            editorMedianGreen = medianRedGreenChannel(editorImage.data, editorImage.channels);
+            expect(editorMedianGreen, `the EVB screenshot shows the 35% red ${subtype}`).toBeGreaterThan(160);
+            expect(editorMedianGreen).toBeLessThan(215);
+        }
 
-            await saveViaWindowHandle(page);
-            if (subtype === 'Squiggly' || subtype === 'Highlight') {
-                const savedEvidencePath = join(tmpdir(), `evb-${subtype.toLowerCase()}-opacity-${Date.now()}.pdf`);
-                copyFileSync(fixturePath, savedEvidencePath);
-                console.log(`TEXT_MARKUP_OPACITY_PDF ${savedEvidencePath}`);
-                console.log(`TEXT_MARKUP_EDITOR_MEDIAN_GREEN ${subtype} ${String(editorMedianGreen)}`);
-            }
-            const savedSummary = await waitForPdfAnnotationSubtypeCount(fixturePath, subtype, 1);
-            expect(savedSummary.bySubtype[subtype] ?? 0).toBe(1);
+        await saveViaWindowHandle(page);
+        if (subtype === 'Squiggly' || subtype === 'Highlight') {
+            const savedEvidencePath = join(tmpdir(), `evb-${subtype.toLowerCase()}-opacity-${Date.now()}.pdf`);
+            copyFileSync(fixturePath, savedEvidencePath);
+            console.log(`TEXT_MARKUP_OPACITY_PDF ${savedEvidencePath}`);
+            console.log(`TEXT_MARKUP_EDITOR_MEDIAN_GREEN ${subtype} ${String(editorMedianGreen)}`);
+        }
+        const savedSummary = await waitForPdfAnnotationSubtypeCount(fixturePath, subtype, 1);
+        expect(savedSummary.bySubtype[subtype] ?? 0).toBe(1);
 
-            const popplerRedPixels = countPopplerRedPixels(
-                fixturePath,
-                createFixturePath(`evb-text-markup-poppler-${Date.now()}-${subtype}`),
-            );
-            console.log(
-                `TEXT_MARKUP_POPPLER_PIXELS ${JSON.stringify({
-                    subtype,
-                    ...popplerRedPixels,
-                })}`,
-            );
-            expect(popplerRedPixels.redPixels, `Poppler renders the saved ${subtype} in red`).toBeGreaterThan(10);
-            const pdfJsRedPixels = await countPdfJsRedPixels(fixturePath);
-            console.log(
-                `TEXT_MARKUP_PDFJS_PIXELS ${JSON.stringify({
-                    subtype,
-                    ...pdfJsRedPixels,
-                })}`,
-            );
-            expect(pdfJsRedPixels.redPixels, `restricted PDF.js renders the saved ${subtype} in red`).toBeGreaterThan(10);
-            if (editorMedianGreen !== undefined) {
-                expect(popplerRedPixels.medianGreen, 'Poppler preserves 35% opacity instead of applying it twice').toBeGreaterThan(160);
-                expect(popplerRedPixels.medianGreen).toBeLessThan(215);
-                expect(pdfJsRedPixels.medianGreen, 'restricted PDF.js preserves 35% opacity instead of applying it twice').toBeGreaterThan(
-                    160,
-                );
-                expect(pdfJsRedPixels.medianGreen).toBeLessThan(215);
-                expect(
-                    Math.abs(popplerRedPixels.medianGreen - editorMedianGreen),
-                    'Poppler and EVB render opacity at the same intensity',
-                ).toBeLessThan(30);
-                expect(
-                    Math.abs(pdfJsRedPixels.medianGreen - editorMedianGreen),
-                    'restricted PDF.js and EVB render opacity at the same intensity',
-                ).toBeLessThan(30);
-
-                await updateSelectedMarkupProperties(page, 100);
-                const opaquePageElement = await page.$('.editor-pane.is-active .page_container[data-page="1"]');
-                if (!opaquePageElement) {
-                    throw new Error('Active PDF page element is missing');
-                }
-                const opaqueEditorImage = decode(await opaquePageElement.screenshot());
-                const opaqueEditorMedianGreen = medianRedGreenChannel(opaqueEditorImage.data, opaqueEditorImage.channels);
-                console.log(`TEXT_MARKUP_OPAQUE_EDITOR_MEDIAN_GREEN ${subtype} ${opaqueEditorMedianGreen}`);
-                await saveViaWindowHandle(page);
-                const opaquePoppler = countPopplerRedPixels(
-                    fixturePath,
-                    createFixturePath(`evb-text-markup-opaque-poppler-${Date.now()}-${subtype}`),
-                );
-                const opaquePdfJs = await countPdfJsRedPixels(fixturePath);
-                console.log(
-                    `TEXT_MARKUP_OPAQUE_RENDERERS ${JSON.stringify({
-                        subtype,
-                        poppler: opaquePoppler,
-                        pdfjs: opaquePdfJs,
-                    })}`,
-                );
-                expect(Math.abs(opaquePoppler.medianGreen - 68), 'Poppler opacity 1 matches the fully opaque red mark').toBeLessThan(15);
-                const expectedPdfJsOpaqueGreen = subtype === 'Highlight' ? 68 : 84;
-                expect(
-                    Math.abs(opaquePdfJs.medianGreen - expectedPdfJsOpaqueGreen),
-                    'restricted PDF.js opacity 1 matches its fully opaque red mark',
-                ).toBeLessThan(20);
-            }
-
-            const reopenedPath = createFixturePath(`evb-text-markup-reopen-${Date.now()}-${subtype}.pdf`);
-            copyFileSync(fixturePath, reopenedPath);
-            await openPdfInApp(page, reopenedPath);
-            await waitForPdfLoaded(page);
-            await openAnnotationsTab(page);
-            await waitForViewerInteractive(page);
-            await waitForRenderedTextSpans(page, [1]);
-
-            // Saved markup reaches the canonical layer through the writer parse,
-            // which can finish after the text layer has rendered.
-            await waitForEvbTextMarkupVisualCount(page, 1);
-            const reopenedVisuals = await readEvbTextMarkupVisuals(page);
+        const popplerRedPixels = countPopplerRedPixels(fixturePath, createFixturePath(`evb-text-markup-poppler-${Date.now()}-${subtype}`));
+        console.log(
+            `TEXT_MARKUP_POPPLER_PIXELS ${JSON.stringify({
+                subtype,
+                ...popplerRedPixels,
+            })}`,
+        );
+        expect(popplerRedPixels.redPixels, `Poppler renders the saved ${subtype} in red`).toBeGreaterThan(10);
+        const pdfJsRedPixels = await countPdfJsRedPixels(fixturePath);
+        console.log(
+            `TEXT_MARKUP_PDFJS_PIXELS ${JSON.stringify({
+                subtype,
+                ...pdfJsRedPixels,
+            })}`,
+        );
+        expect(pdfJsRedPixels.redPixels, `restricted PDF.js renders the saved ${subtype} in red`).toBeGreaterThan(10);
+        if (editorMedianGreen !== undefined) {
+            expect(popplerRedPixels.medianGreen, 'Poppler preserves 35% opacity instead of applying it twice').toBeGreaterThan(160);
+            expect(popplerRedPixels.medianGreen).toBeLessThan(215);
+            expect(pdfJsRedPixels.medianGreen, 'restricted PDF.js preserves 35% opacity instead of applying it twice').toBeGreaterThan(160);
+            expect(pdfJsRedPixels.medianGreen).toBeLessThan(215);
             expect(
-                reopenedVisuals.map(({pageNumber, subtype: kind, rects}) => ({
-                    pageNumber,
-                    subtype: kind,
-                    rects: rects.map(({left, top, width, height}) =>
-                        [left, top, width, height].map((value) => Math.round(value * 10_000) / 10_000),
-                    ),
-                })),
-            ).toEqual(
-                visuals.map(({pageNumber, subtype: kind, rects}) => ({
-                    pageNumber,
-                    subtype: kind,
-                    rects: rects.map(({left, top, width, height}) =>
-                        [left, top, width, height].map((value) => Math.round(value * 10_000) / 10_000),
-                    ),
-                })),
+                Math.abs(popplerRedPixels.medianGreen - editorMedianGreen),
+                'Poppler and EVB render opacity at the same intensity',
+            ).toBeLessThan(30);
+            expect(
+                Math.abs(pdfJsRedPixels.medianGreen - editorMedianGreen),
+                'restricted PDF.js and EVB render opacity at the same intensity',
+            ).toBeLessThan(30);
+
+            await updateSelectedMarkupProperties(page, 100);
+            const opaquePageElement = await page.$('.editor-pane.is-active .page_container[data-page="1"]');
+            if (!opaquePageElement) {
+                throw new Error('Active PDF page element is missing');
+            }
+            const opaqueEditorImage = decode(await opaquePageElement.screenshot());
+            const opaqueEditorMedianGreen = medianRedGreenChannel(opaqueEditorImage.data, opaqueEditorImage.channels);
+            console.log(`TEXT_MARKUP_OPAQUE_EDITOR_MEDIAN_GREEN ${subtype} ${opaqueEditorMedianGreen}`);
+            await saveViaWindowHandle(page);
+            const opaquePoppler = countPopplerRedPixels(
+                fixturePath,
+                createFixturePath(`evb-text-markup-opaque-poppler-${Date.now()}-${subtype}`),
             );
-            const reopenedComments = await waitForTextMarkupComments(page, 1);
-            expect(reopenedComments[0]?.subtype).toBe(subtype);
-            expect(reopenedComments[0]?.previewText).toContain('Markup page 1');
-            expect(reopenedComments[0]?.markupGeometry).toHaveLength(3);
-            await waitForSidebarMarkupPreview(page, subtype, 'Markup page 1');
-            const reopenedSummary = await waitForPdfAnnotationSubtypeCount(reopenedPath, subtype, 1);
-            expect(reopenedSummary.bySubtype[subtype] ?? 0).toBe(1);
-        },
-        90_000,
-    );
+            const opaquePdfJs = await countPdfJsRedPixels(fixturePath);
+            console.log(
+                `TEXT_MARKUP_OPAQUE_RENDERERS ${JSON.stringify({
+                    subtype,
+                    poppler: opaquePoppler,
+                    pdfjs: opaquePdfJs,
+                })}`,
+            );
+            expect(Math.abs(opaquePoppler.medianGreen - 68), 'Poppler opacity 1 matches the fully opaque red mark').toBeLessThan(15);
+            const expectedPdfJsOpaqueGreen = subtype === 'Highlight' ? 68 : 84;
+            expect(
+                Math.abs(opaquePdfJs.medianGreen - expectedPdfJsOpaqueGreen),
+                'restricted PDF.js opacity 1 matches its fully opaque red mark',
+            ).toBeLessThan(20);
+        }
+
+        const reopenedPath = createFixturePath(`evb-text-markup-reopen-${Date.now()}-${subtype}.pdf`);
+        copyFileSync(fixturePath, reopenedPath);
+        await openPdfInApp(page, reopenedPath);
+        await waitForPdfLoaded(page);
+        await openAnnotationsTab(page);
+        await waitForViewerInteractive(page);
+        await waitForRenderedTextSpans(page, [1]);
+
+        // Saved markup reaches the canonical layer through the writer parse,
+        // which can finish after the text layer has rendered.
+        await waitForEvbTextMarkupVisualCount(page, 1);
+        const reopenedVisuals = await readEvbTextMarkupVisuals(page);
+        expect(
+            reopenedVisuals.map(({pageNumber, subtype: kind, rects}) => ({
+                pageNumber,
+                subtype: kind,
+                rects: rects.map(({left, top, width, height}) =>
+                    [left, top, width, height].map((value) => Math.round(value * 10_000) / 10_000),
+                ),
+            })),
+        ).toEqual(
+            visuals.map(({pageNumber, subtype: kind, rects}) => ({
+                pageNumber,
+                subtype: kind,
+                rects: rects.map(({left, top, width, height}) =>
+                    [left, top, width, height].map((value) => Math.round(value * 10_000) / 10_000),
+                ),
+            })),
+        );
+        const reopenedComments = await waitForTextMarkupComments(page, 1);
+        expect(reopenedComments[0]?.subtype).toBe(subtype);
+        expect(reopenedComments[0]?.previewText).toContain('Markup page 1');
+        expect(reopenedComments[0]?.markupGeometry).toHaveLength(3);
+        await waitForSidebarMarkupPreview(page, subtype, 'Markup page 1');
+        const reopenedSummary = await waitForPdfAnnotationSubtypeCount(reopenedPath, subtype, 1);
+        expect(reopenedSummary.bySubtype[subtype] ?? 0).toBe(1);
+    });
 
     it('tolerates a foreign no-text highlight', async () => {
         const session = sessionFixture.getSession();
@@ -541,5 +532,5 @@ describe('Electron E2E - EVB text markup', () => {
             elements.map((element) => element.textContent ?? '').join(' '),
         );
         expect(foreignSidebarText).not.toContain('Foreign highlight fixture text is elsewhere');
-    }, 90_000);
+    });
 });

@@ -863,7 +863,7 @@ describe('node store port', () => {
             spy.mockRestore();
         }
         expect(await readFile(path.join(root, 'documents', 'a', 'manifest.json'), 'utf8')).toBe('{}');
-    }, 5_000);
+    });
 });
 
 it.each(['size', 'truncate'])('#1609 closes a fork copy when its %s fails', async (operation) => {

@@ -754,5 +754,5 @@ describe('Electron E2E - text interaction contract', () => {
         expect((await frame(page)).text).toBe('Second discarded text');
         await saveViaWindowHandle(page, 30_000);
         expect((await readPdfAnnotationSummary(path)).bySubtype.FreeText ?? 0).toBe((summary.bySubtype.FreeText ?? 0) + 1);
-    }, 120_000);
+    });
 });

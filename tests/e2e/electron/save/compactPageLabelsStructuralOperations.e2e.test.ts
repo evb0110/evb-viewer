@@ -469,7 +469,7 @@ describe('Electron E2E, compact page labels through structural operations', () =
             await page.waitForSelector(mark, {visible: true});
             expect((await readState()).totalPages).toBe(3);
         }
-    }, 240_000);
+    });
 
     it(
         'keeps every compact label through mutations, save, and reopen',

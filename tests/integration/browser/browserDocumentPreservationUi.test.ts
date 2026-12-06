@@ -234,7 +234,7 @@ describe('browser document lifecycle UI', () => {
                     .click();
                 await page.locator('.page_container--rendered canvas').first().waitFor();
                 await settleActiveOpen(page);
-            }, 90_000);
+            });
 
             afterAll(async () => {
                 await fixture?.page.context().close();
@@ -399,7 +399,6 @@ describe('browser document lifecycle UI', () => {
                     }
                     await reopened.close();
                 },
-                90_000,
             );
         },
     );

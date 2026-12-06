@@ -386,16 +386,10 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
 
 describe('browser tool panel compile prewarm', () => {
     for (const mode of modes) {
-        it.skipIf(mode.mv3 && !chrome128)(
-            `opens and closes all panels with empty OCR CacheStorage in ${mode.name}`,
-            () => runTrial(mode, 'unused'),
-            90_000,
+        it.skipIf(mode.mv3 && !chrome128)(`opens and closes all panels with empty OCR CacheStorage in ${mode.name}`, () =>
+            runTrial(mode, 'unused'),
         );
     }
-    it(
-        'downloads the pinned OCR model and compiles in the engine only when asked in a cold profile',
-        () => runTrial(modes[0]!, 'cold'),
-        90_000,
-    );
-    it('uses the worker-produced module with its exact digest on a real OCR run', () => runTrial(modes[0]!, 'warm'), 90_000);
+    it('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', () => runTrial(modes[0]!, 'cold'));
+    it('uses the worker-produced module with its exact digest on a real OCR run', () => runTrial(modes[0]!, 'warm'));
 });
