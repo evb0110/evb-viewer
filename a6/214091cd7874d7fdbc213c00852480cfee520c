@@ -1,0 +1,34 @@
+tests/unit/electron/scanCleanupEngineCallCore.test.ts
+  s_b52b2089b16f5e::t_a02cb0b35f8691 62-63,69-70,76
+  s_b52b2089b16f5e::t_cfe54df1fd6ef4 39-41,87-92,97-104,138-139,141,244,247,261
+  s_b52b2089b16f5e::t_925f8137da23b2 66-68,71-75
+  ai_agent 20-23,126-129,182-186,188,190-238
+  s_b52b2089b16f5e::t_bd2335f2def1ce 1-19,24-38,42-61,64-65,77-86,93-96,105-125,130-137,140,142-181,187,189,239-243,245-246,248-260,262-302
+electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts
+  s_b52b2089b16f5e::t_cde8fe758c7ff7 2,4,26,28,33,37,44-45,52
+packages/contracts/scan-cleanup/browserScanCleanupWasm.ts
+  s_b52b2089b16f5e::t_5710dfedb67132 249-250,259,264,469-471
+electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts
+  s_b52b2089b16f5e::t_8844cf1577d648 2,12,59,61,66,86,100,109-114,121,126
+electron/features/scan-cleanup/engine/scanCleanupEngineCallCore.ts
+  s_b52b2089b16f5e::t_a52c1f0aea0d5a 395,402-416,418,423-424,426-429,454,508,558-560,566-570,579,581,603-604,624-626,634-641,643-676,678-706
+  s_b52b2089b16f5e::t_d6c1f7d2ae6d14 3-4,43-49,51-52,105-109,112-113,126,155
+  s_b52b2089b16f5e::t_5710dfedb67132 9-11,177-179
+  s_b52b2089b16f5e::t_7d81dbd20bdd5d 1-2,5-8,12-42,50,53-104,110-111,114-125,127-154,156-176,180-394,396-401,417,419-422,425,430-453,455-507,509-557,561-565,571-578,580,582-602,605-623,627-633,642,677
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a6214091cd7874d7fdbc213c00852480cfee520c",
+  "prompts": {},
+  "sessions": {
+    "s_b52b2089b16f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bf2d3e3-a76a-46a8-b795-741d02c27e8a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
