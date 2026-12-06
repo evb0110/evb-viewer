@@ -7,6 +7,11 @@ import {requireEpochMs} from '@contracts/timestamps';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {EMPTY_SOURCE_CAPABILITIES} from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
 import {createDocumentContext} from '@app/modules/workspace-shell/documentContext';
+import {describeOptimizeActivity, hasRunningDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import type {IOptimizedPdfCandidateSession} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import type {IPdfOptimizeDialogNotice} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
+import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
+import type {TTranslateFn} from '@i18n-app';
 import * as pageOpsHandlers from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
 import * as workspaceExport from '@app/modules/workspace-shell/composables/useWorkspaceExport';
 import {scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
@@ -350,5 +355,92 @@ describe('the document activity projection', () => {
         pageOperation.inProgress.value = true;
         runningExport.value = {kind: 'images', pageCount: 2, phase: 'rendering'};
         expect(context.documentActivity.value.map((activity) => activity.kind)).toEqual(['page-op', 'raster-export']);
+    });
+});
+
+describe('the Optimize activity', () => {
+    const t = cast<TTranslateFn>((key: string, params?: unknown) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`));
+
+    function createOptimizeOwner() {
+        return {
+            optimizeDialogOpen: ref(true),
+            isOptimizeDialogRunning: ref(false),
+            isOptimizeDialogCancelling: ref(false),
+            optimizeProgress: ref<IPdfOptimizeProgress | null>(null),
+            optimizeCandidate: shallowRef<IOptimizedPdfCandidateSession | null>(null),
+            optimizeNotice: shallowRef<IPdfOptimizeDialogNotice | null>(null),
+            openOptimizeDialog: vi.fn(() => true),
+            handleCancelOptimize: vi.fn(),
+        };
+    }
+
+    it('shows a run, open or hidden, with its percent, Cancel and Details', () => {
+        const owner = createOptimizeOwner();
+        expect(describeOptimizeActivity(owner, t)).toBeNull();
+
+        owner.isOptimizeDialogRunning.value = true;
+        owner.optimizeDialogOpen.value = false;
+        owner.optimizeProgress.value = cast<IPdfOptimizeProgress>({phase: 'compressingImages', percent: 42.4});
+        const activity = describeOptimizeActivity(owner, t)!;
+        expect(activity).toMatchObject({
+            id: 'optimize',
+            kind: 'optimize',
+            label: 'optimizePdf.title',
+            detail: 'activity.percent:{"percent":42}',
+            percent: 42.4,
+            surface: 'chip',
+        });
+        expect(activity.settled).toBeUndefined();
+        expect(hasRunningDocumentActivity([activity])).toBe(true);
+        activity.cancel!();
+        expect(owner.handleCancelOptimize).toHaveBeenCalledOnce();
+        activity.open!();
+        expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
+
+        owner.isOptimizeDialogCancelling.value = true;
+        const cancelling = describeOptimizeActivity(owner, t)!;
+        expect(cancelling.detail).toBe('optimizePdf.cancelling');
+        expect(cancelling.cancel).toBeUndefined();
+    });
+
+    it('holds a ready copy behind the hidden dialog with Details only, and leaves the open dialog to show it', () => {
+        const owner = createOptimizeOwner();
+        owner.optimizeCandidate.value = cast<IOptimizedPdfCandidateSession>({candidate: {candidateId: 'candidate-1'}});
+        expect(describeOptimizeActivity(owner, t)).toBeNull();
+
+        owner.optimizeDialogOpen.value = false;
+        const activity = describeOptimizeActivity(owner, t)!;
+        expect(activity).toMatchObject({
+            id: 'optimize',
+            label: 'optimizePdf.title',
+            detail: 'optimizePdf.ready.title',
+            settled: 'success',
+            surface: 'chip',
+        });
+        expect(activity.cancel).toBeUndefined();
+        expect(hasRunningDocumentActivity([activity])).toBe(false);
+        activity.open!();
+        expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
+    });
+
+    it('says the document changed when the hidden copy went stale', () => {
+        const owner = createOptimizeOwner();
+        owner.optimizeDialogOpen.value = false;
+        owner.optimizeNotice.value = {
+            kind: 'documentChanged',
+            title: 'optimizePdf.notice.documentChangedTitle',
+            message: 'optimizePdf.notice.documentChanged',
+            suggestion: null,
+            options: null,
+        };
+        const activity = describeOptimizeActivity(owner, t)!;
+        expect(activity).toMatchObject({
+            id: 'optimize',
+            detail: 'optimizePdf.notice.documentChangedTitle',
+            settled: 'warning',
+        });
+        expect(activity.cancel).toBeUndefined();
+        activity.open!();
+        expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
     });
 });

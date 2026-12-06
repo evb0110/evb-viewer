@@ -200,7 +200,7 @@ const {
     handleSaveAs,
     runEdit: runPdfEditAction,
 } = context.djvuProjection;
-const {openOptimizePdfForInteractionDialog} = save.optimizeDialog;
+const {openOptimizeDialog} = save.optimizeDialog;
 const presentation = useWorkspacePresentation(documentContext, context);
 
 const isExternalWorkspaceLayoutResizingRef = toRef(() => isExternalWorkspaceLayoutResizing === true);
@@ -354,7 +354,7 @@ const {runAgentAction, readAgentResource} = useDocumentWorkspaceAgent(documentCo
 const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     ensurePdfProjectionForEdit: ensureEditProjection,
     handleSave: handleSaveWithAutomationEvent,
-    handleOptimizePdfForInteraction: () => Promise.resolve(openOptimizePdfForInteractionDialog()),
+    handleOptimizePdfForInteraction: () => Promise.resolve(openOptimizeDialog()),
     handleSaveAs,
     handleExportDocx,
     handleGoToPage: (page, options) => documentLifecycle.goToPage(page, options),

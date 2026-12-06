@@ -2,6 +2,10 @@ import type {TTranslateFn} from '@i18n-app';
 import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
 import {describeScanCleanupTrigger, scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
 import type {IPageOperationPresentation, usePageOpsHandlers} from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
+import type {IPdfOptimizeDialogNotice} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
+import type {IOptimizedPdfCandidateSession} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
+import type {Ref} from 'vue';
 import type {IWorkspaceRunningExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
 import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
 import {displayProcessedCount, formatEtaDuration} from '@app/utils/progressFormatting';
@@ -30,6 +34,17 @@ export interface IDocumentActivity {
     open?: (view: IDocumentActivityView) => void;
     /** 'overlay': the owner draws its own pane overlay, so only the tab mark shows it. */
     surface: 'chip' | 'overlay';
+    /**
+     * Set once the job has ended and the row only holds its outcome for the
+     * owner's dialog: the row shows this tone instead of a spinner, and the tab
+     * shows no busy mark for it.
+     */
+    settled?: 'success' | 'warning';
+}
+
+/** Whether the document has a job still running, as the tab's busy mark shows it. */
+export function hasRunningDocumentActivity(activity: readonly IDocumentActivity[]) {
+    return activity.some((item) => !item.settled);
 }
 
 /** The view a chip belongs to; owners whose dialog is per view reveal it there. */
@@ -285,4 +300,71 @@ export function describeDocxExportActivity(isExporting: boolean, cancel: () => v
         cancel,
         surface: 'chip',
     };
+}
+
+/** What the Optimize dialog's owner says about its session. */
+interface IOptimizeActivitySource {
+    optimizeDialogOpen: Readonly<Ref<boolean>>;
+    isOptimizeDialogRunning: Readonly<Ref<boolean>>;
+    isOptimizeDialogCancelling: Readonly<Ref<boolean>>;
+    optimizeProgress: Readonly<Ref<IPdfOptimizeProgress | null>>;
+    optimizeCandidate: Readonly<Ref<IOptimizedPdfCandidateSession | null>>;
+    optimizeNotice: Readonly<Ref<IPdfOptimizeDialogNotice | null>>;
+    openOptimizeDialog: () => boolean;
+    handleCancelOptimize: () => void;
+}
+
+/**
+ * Optimize keeps running when its dialog is hidden. The run shows its percent
+ * with Cancel and Details; once it ends behind the hidden dialog, its ready copy
+ * or its notice (such as "The document changed") waits here until Details
+ * shows it.
+ */
+export function describeOptimizeActivity(optimize: IOptimizeActivitySource, t: TTranslateFn): IDocumentActivity | null {
+    const open = () => void optimize.openOptimizeDialog();
+    const label = t('optimizePdf.title');
+    if (optimize.isOptimizeDialogRunning.value) {
+        const percent = optimize.optimizeProgress.value?.percent ?? null;
+        const cancelling = optimize.isOptimizeDialogCancelling.value;
+        return {
+            id: 'optimize',
+            kind: 'optimize',
+            label,
+            detail: cancelling
+                ? t('optimizePdf.cancelling')
+                : t('activity.percent', {percent: Math.round(Math.max(0, Math.min(100, percent ?? 0)))}),
+            percent,
+            ...(cancelling ? {} : {cancel: optimize.handleCancelOptimize}),
+            open,
+            surface: 'chip',
+        };
+    }
+    // An open dialog shows its own outcome.
+    if (optimize.optimizeDialogOpen.value) {
+        return null;
+    }
+    if (optimize.optimizeCandidate.value) {
+        return {
+            id: 'optimize',
+            kind: 'optimize',
+            label,
+            detail: t('optimizePdf.ready.title'),
+            open,
+            surface: 'chip',
+            settled: 'success',
+        };
+    }
+    const notice = optimize.optimizeNotice.value;
+    if (notice) {
+        return {
+            id: 'optimize',
+            kind: 'optimize',
+            label,
+            detail: notice.title,
+            open,
+            surface: 'chip',
+            settled: 'warning',
+        };
+    }
+    return null;
 }

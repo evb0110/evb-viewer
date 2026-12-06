@@ -106,6 +106,24 @@ describe('DocumentActivityChip', () => {
         expect(chip().hidden).toBe(true);
     });
 
+    it('swaps the spinner for the outcome icon in the same slot once a job settles, keeping its row', async () => {
+        const open = vi.fn();
+        activity.value = [createActivity({id: 'optimize', kind: 'optimize', detail: '42%', percent: 42, open})];
+        await advance(400);
+        const row = rows()[0]!;
+        expect(row.querySelector('.document-activity-spinner')!.getAttribute('name')).toBe('i-ph-circle-notch');
+
+        activity.value = [createActivity({id: 'optimize', kind: 'optimize', detail: 'Optimized copy ready', settled: 'success', open})];
+        await nextTick();
+        expect(rows()).toHaveLength(1);
+        const icon = rows()[0]!.querySelector('.document-activity-spinner')!;
+        expect(icon.getAttribute('name')).toBe('i-ph-check-circle');
+        expect(icon.classList.contains('document-activity-outcome-success')).toBe(true);
+        expect(rows()[0]!.querySelector('.document-activity-cancel')).toBeNull();
+        rows()[0]!.querySelector<HTMLButtonElement>('.document-activity-open')!.click();
+        expect(open).toHaveBeenCalledOnce();
+    });
+
     it('keeps one row structure from the first frame through the first percent, count rollover and completion', async () => {
         const job = (detail: string | undefined, percent: number | null) => [
             createActivity({id: 'export', kind: 'raster-export', ...(detail === undefined ? {} : {detail}), percent}),

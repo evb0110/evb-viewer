@@ -51,6 +51,7 @@ import {
     describeDjvuConversionActivity,
     describeDocxExportActivity,
     describeOcrActivity,
+    describeOptimizeActivity,
     describePrintPreparationActivity,
     describeRasterExportActivity,
     describeScanCleanupActivity,
@@ -620,6 +621,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
             describeDocxExportActivity(docx.isExportingDocx.value, cancelDocxExport, t),
             describePrintPreparationActivity(print.isPrintPreparationShown.value, print.cancelPrintPreparation, t),
             describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
+            describeOptimizeActivity(save.optimizeDialog, t),
             describeDjvuConversionActivity(file.conversionState.value, () => void file.handleDjvuCancel(), t),
         ].filter(isNotNil),
     );

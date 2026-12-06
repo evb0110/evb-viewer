@@ -70,6 +70,7 @@ import DocumentWorkspaceTab from '@app/modules/workspace-shell/components/Docume
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
 import {documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
 import {useDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
+import {hasRunningDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
 
 const {
     activePaneId,
@@ -134,7 +135,7 @@ const visibleTabs = computed<TTabView[]>(() =>
                 ...describeTabDocument(session.snapshot.value),
                 id: tab.id,
                 // Linked views share the document, so each of its tabs shows its jobs.
-                isBusy: (documentContexts.get(session)?.documentActivity.value.length ?? 0) > 0,
+                isBusy: hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []),
             },
         ];
     }),

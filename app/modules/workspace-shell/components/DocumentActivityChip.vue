@@ -11,7 +11,14 @@
             class="document-activity-row"
             :data-activity-kind="activity.kind"
         >
+            <UIcon
+                v-if="activity.settled"
+                :name="activity.settled === 'success' ? 'i-ph-check-circle' : 'i-ph-warning-circle'"
+                :class="['document-activity-spinner size-3.5', `document-activity-outcome-${activity.settled}`]"
+                aria-hidden="true"
+            />
             <AppSpinner
+                v-else
                 class="document-activity-spinner"
                 size="xs"
                 tone="muted"
@@ -161,6 +168,14 @@ const overflowCount = computed(() => Math.max(0, shownActivity.value.length - MA
 
 .document-activity-spinner {
     grid-area: spinner;
+}
+
+.document-activity-outcome-success {
+    color: var(--ui-success);
+}
+
+.document-activity-outcome-warning {
+    color: var(--ui-warning);
 }
 
 .document-activity-label {

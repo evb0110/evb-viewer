@@ -285,6 +285,78 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         copyFileSync(outputPath, join(evidence, 'optimized.pdf'));
     });
 
+    // JOB-05, UI-05: Esc during a run only hides the dialog. The run goes on in
+    // the pane's activity row; Details reveals the same run, and once its copy
+    // is ready behind the hidden dialog, the menu command shows that copy
+    // instead of starting over. The dialog's edges never move.
+    it('hides a running Optimize to the pane activity row and reveals the same run and its copy', async () => {
+        const fixturePath = join(mkdtempSync(resolve('.devkit/optimize-session-')), 'many-scans.pdf');
+        const jpeg = readFileSync(resolve('tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
+        const pdf = await PDFDocument.create();
+        // Separate images on every page give the lossy run real work, so it is still running when hidden.
+        for (let index = 0; index < 80; index += 1) {
+            const image = await pdf.embedJpg(jpeg);
+            pdf.addPage([200, 218]).drawImage(image, {x: 0, y: 0, width: 200, height: 218});
+        }
+        writeFileSync(fixturePath, await pdf.save());
+        const {page, outputPath} = await openFixture(fixturePath);
+        rmSync(resolve(fixturePath, '..'), {recursive: true, force: true});
+        const row = '.document-activity-row[data-activity-kind="optimize"]';
+        // Measured once the open animation's scale has settled.
+        const dialogEdges = () =>
+            page.$eval(DIALOG, async (element) => {
+                await Promise.all(element.getAnimations().map((animation) => animation.finished));
+                const rect = element.getBoundingClientRect();
+                return {left: Math.round(rect.left), right: Math.round(rect.right)};
+            });
+        const tabIsBusy = () => page.evaluate(() => Boolean(document.querySelector('.tab.is-active.is-busy')));
+
+        await openOptimizeDialog(page);
+        const edges = await dialogEdges();
+        await choosePresetAsUser(page, 'Compact');
+        await clickDialogButtonAsUser(page, 'optimize-pdf-submit', 'Optimize in Optimize PDF');
+        await page.waitForSelector(inDialog('optimize-pdf-progress'), {visible: true});
+
+        await page.keyboard.press('Escape');
+        await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
+        await page.waitForSelector(`${row} .document-activity-cancel`, {visible: true, timeout: TIMEOUT_MS});
+        expect(await tabIsBusy()).toBe(true);
+
+        await clickFoundAsUser(
+            page,
+            (selector: string) => document.querySelector<HTMLElement>(selector),
+            `${row} .document-activity-open`,
+            {
+                description: 'Details in the Optimize activity row',
+            },
+        );
+        await page.waitForSelector(inDialog('optimize-pdf-progress'), {visible: true});
+        expect(await dialogEdges()).toEqual(edges);
+
+        await page.keyboard.press('Escape');
+        await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
+        await page.waitForFunction(
+            (selector: string) => document.querySelector(selector)?.textContent?.includes('Optimized copy ready') === true,
+            {timeout: TIMEOUT_MS},
+            row,
+        );
+        expect(await page.$(`${row} .document-activity-cancel`)).toBeNull();
+        expect(await tabIsBusy(), 'a ready copy is no running job').toBe(false);
+        expect(existsSync(outputPath), 'a hidden run writes nothing').toBe(false);
+
+        await activateMenuItemAsUser(page, {id: 'optimize-pdf'});
+        await page.waitForSelector(inDialog('optimize-pdf-ready'), {visible: true});
+        expect(await readReadySizes(page)).toMatch(/\d+% smaller/u);
+        expect(await page.$(row), 'the open dialog shows its own copy').toBeNull();
+        expect(await dialogEdges()).toEqual(edges);
+        await clickDialogButtonAsUser(page, 'optimize-pdf-inspect-toggle', 'Inspect sample in Optimize PDF');
+        expect(await dialogEdges()).toEqual(edges);
+        await clickDialogButtonAsUser(page, 'optimize-pdf-adjust', 'Adjust settings in Optimize PDF');
+        await page.waitForSelector(inDialog('optimize-pdf-submit'), {visible: true});
+        expect(await dialogEdges()).toEqual(edges);
+        await page.screenshot({path: join(scratch!, 'optimize-session-adjust.png')});
+    });
+
     // T3: emitted PDF bytes remain usable. I1: a no-op gives defined feedback.
     // Lossless re-encodes the CCITT pages as JBIG2 and keeps every pixel. On
     // that compact copy Lossless finds nothing more: the notice says so and its
