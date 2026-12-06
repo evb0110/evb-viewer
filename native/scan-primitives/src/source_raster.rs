@@ -227,22 +227,188 @@ pub enum Paint {
     },
 }
 
+/// Most page rows composited at once.
+const BAND_ROWS: usize = 128;
+/// Working bytes of one band, four a pixel (color and coverage): 128 rows of a
+/// 4,096-pixel-wide page. Wider pages composite fewer rows at a time.
+const BAND_BYTES: usize = 4 * 4096 * BAND_ROWS;
+
 /// The page raster for an admitted paint program: `width * height * 3` RGB bytes.
 pub fn rasterize(grid: &PageGrid, paints: &[Paint], max_pixels: usize) -> Result<Vec<u8>> {
-    let pixels = grid
-        .width
-        .checked_mul(grid.height)
-        .filter(|&pixels| pixels <= max_pixels)
-        .ok_or_else(|| {
-            SourceRasterError::TooLarge("page raster exceeds its pixel budget".into())
-        })?;
-    let mut page = Page {
-        width: grid.width,
-        height: grid.height,
-        color: vec![255; pixels * 3],
-        alpha: vec![0; pixels],
-    };
-    for paint in paints {
+    let raster = Raster::prepare(grid, paints, max_pixels)?;
+    let mut rgb = Vec::with_capacity(grid.width * grid.height * 3);
+    raster.write_rows(|rows| {
+        rgb.extend_from_slice(rows);
+        Ok::<_, SourceRasterError>(())
+    })?;
+    Ok(rgb)
+}
+
+/// An admitted paint program proven to rasterize: every paint is validated
+/// and scaled to its rectangle, so writing its rows fails only in the sink.
+pub struct Raster<'p> {
+    width: usize,
+    height: usize,
+    layers: Vec<Layer<'p>>,
+}
+
+impl<'p> Raster<'p> {
+    /// Checks every paint in painting order and reports the first failure
+    /// exactly as painting the whole page would.
+    pub fn prepare(grid: &PageGrid, paints: &'p [Paint], max_pixels: usize) -> Result<Self> {
+        grid.width
+            .checked_mul(grid.height)
+            .filter(|&pixels| pixels <= max_pixels)
+            .ok_or_else(|| {
+                SourceRasterError::TooLarge("page raster exceeds its pixel budget".into())
+            })?;
+        let mut raster = Self {
+            width: grid.width,
+            height: grid.height,
+            layers: Vec::with_capacity(paints.len()),
+        };
+        let mut failure = None;
+        for paint in paints {
+            match Layer::new(grid, paint) {
+                Ok(Some(layer)) => raster.layers.push(layer),
+                Ok(None) => {}
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        // Only partial paints overlapping on untouched paper fail while
+        // painting; when they might, a sink-less pass finds out first, so an
+        // earlier paint's failure still wins and no row is written for a
+        // page that fails.
+        if raster.partial_paints_may_overlap() {
+            raster.write_rows(|_| Ok::<_, SourceRasterError>(()))?;
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(raster),
+        }
+    }
+
+    /// Hands the raster to `sink` top to bottom as whole RGB rows, a bounded
+    /// band at a time.
+    pub fn write_rows<E: From<SourceRasterError>>(
+        &self,
+        sink: impl FnMut(&[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let band_rows = (BAND_BYTES / self.width.saturating_mul(4)).clamp(1, BAND_ROWS);
+        self.write_bands(band_rows, sink)
+    }
+
+    fn write_bands<E: From<SourceRasterError>>(
+        &self,
+        band_rows: usize,
+        mut sink: impl FnMut(&[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let mut band = Band {
+            width: self.width,
+            top: 0,
+            color: Vec::with_capacity(band_rows * self.width * 3),
+            alpha: Vec::with_capacity(band_rows * self.width),
+        };
+        let (mut values, mut coverage) = (Vec::new(), Vec::new());
+        for top in (0..self.height).step_by(band_rows) {
+            let rows = band_rows.min(self.height - top);
+            band.top = top;
+            band.color.clear();
+            band.color.resize(rows * self.width * 3, 255);
+            band.alpha.clear();
+            band.alpha.resize(rows * self.width, 0);
+            for layer in &self.layers {
+                let visible_rows = layer.target.rows_within(top..top + rows);
+                if visible_rows.is_empty() {
+                    continue;
+                }
+                match &layer.paint {
+                    LayerPaint::Opaque { color } => {
+                        color.scale_rows(visible_rows.clone(), &mut values);
+                        band.paint_opaque(&layer.target, visible_rows, &values, color.channels());
+                    }
+                    LayerPaint::Partial { alpha, fill } => {
+                        alpha.scale_rows(visible_rows.clone(), &mut coverage);
+                        match fill {
+                            Fill::Solid(fill) => {
+                                band.paint_masked(&layer.target, visible_rows, &coverage, |_| {
+                                    *fill
+                                })?;
+                            }
+                            Fill::Image(image) => {
+                                image.scale_rows(visible_rows.clone(), &mut values);
+                                let channels = image.channels();
+                                band.paint_masked(
+                                    &layer.target,
+                                    visible_rows,
+                                    &coverage,
+                                    |index| pixel_color(&values, channels, index),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            band.flatten();
+            sink(&band.color)?;
+        }
+        Ok(())
+    }
+
+    /// Whether two partial paints may land on the same untouched pixel. An
+    /// opaque paint over the whole page leaves no untouched pixel after it.
+    fn partial_paints_may_overlap(&self) -> bool {
+        let mut partial: Vec<&Target> = Vec::new();
+        for layer in &self.layers {
+            match layer.paint {
+                LayerPaint::Opaque { .. } => {
+                    if layer.target.covers(self.width, self.height) {
+                        return false;
+                    }
+                }
+                LayerPaint::Partial { .. } => {
+                    if partial
+                        .iter()
+                        .any(|earlier| earlier.intersects(&layer.target))
+                    {
+                        return true;
+                    }
+                    partial.push(&layer.target);
+                }
+            }
+        }
+        false
+    }
+}
+
+/// One visible paint, scaled to its rectangle.
+struct Layer<'p> {
+    target: Target,
+    paint: LayerPaint<'p>,
+}
+
+enum LayerPaint<'p> {
+    Opaque {
+        color: Scaler<'p>,
+    },
+    /// Painted through its coverage, which may be partial.
+    Partial {
+        alpha: Scaler<'p>,
+        fill: Fill<'p>,
+    },
+}
+
+enum Fill<'p> {
+    Solid([u8; 3]),
+    Image(Scaler<'p>),
+}
+
+impl<'p> Layer<'p> {
+    /// The paint's checks in painting order; `None` when no pixel is visible.
+    fn new(grid: &PageGrid, paint: &'p Paint) -> Result<Option<Self>> {
         match paint {
             Paint::Image {
                 image,
@@ -251,9 +417,9 @@ pub fn rasterize(grid: &PageGrid, paints: &[Paint], max_pixels: usize) -> Result
             } => {
                 validate_plane(image, &[1, 3])?;
                 let target = Target::new(grid, *placement)?;
-                let color = target.scale(image, ScaleRule::Image)?;
-                match soft_mask {
-                    None => page.paint_opaque(&target, &color, image.channels),
+                let color = Scaler::new(&target, image, ScaleRule::Image)?;
+                let paint = match soft_mask {
+                    None => color.map(|color| LayerPaint::Opaque { color }),
                     Some(mask) => {
                         validate_plane(mask, &[1])?;
                         if (mask.width, mask.height) != (image.width, image.height) {
@@ -261,12 +427,14 @@ pub fn rasterize(grid: &PageGrid, paints: &[Paint], max_pixels: usize) -> Result
                                 "soft mask differs from its image in size",
                             ));
                         }
-                        let alpha = target.scale(mask, ScaleRule::Image)?;
-                        page.paint_masked(&target, &alpha, |index| {
-                            pixel_color(&color, image.channels, index)
-                        })?;
+                        let alpha = Scaler::new(&target, mask, ScaleRule::Image)?;
+                        color.zip(alpha).map(|(color, alpha)| LayerPaint::Partial {
+                            alpha,
+                            fill: Fill::Image(color),
+                        })
                     }
-                }
+                };
+                Ok(paint.map(|paint| Self { target, paint }))
             }
             Paint::Stencil {
                 coverage,
@@ -280,12 +448,18 @@ pub fn rasterize(grid: &PageGrid, paints: &[Paint], max_pixels: usize) -> Result
                     ));
                 }
                 let target = Target::new(grid, *placement)?;
-                let alpha = target.scale(coverage, ScaleRule::Stencil)?;
-                page.paint_masked(&target, &alpha, |_| *fill)?;
+                Ok(
+                    Scaler::new(&target, coverage, ScaleRule::Stencil)?.map(|alpha| Self {
+                        target,
+                        paint: LayerPaint::Partial {
+                            alpha,
+                            fill: Fill::Solid(*fill),
+                        },
+                    }),
+                )
             }
         }
     }
-    Ok(page.flatten())
 }
 
 fn validate_plane(plane: &Plane, channels: &[usize]) -> Result<()> {
@@ -391,26 +565,130 @@ impl Target {
         (self.top + y as i64) as usize * page_width + (self.left + x as i64) as usize
     }
 
-    /// Scales a plane to the whole rectangle and returns its visible window,
-    /// row-major, `channels` bytes per pixel.
-    fn scale(&self, plane: &Plane, rule: ScaleRule) -> Result<Vec<u8>> {
-        let (source_width, source_height) = (plane.width, plane.height);
-        let shrink = (self.width < source_width, self.height < source_height);
-        let grow = (self.width >= source_width, self.height >= source_height);
-        let mut output = vec![0; self.visible_len() * plane.channels];
-        if output.is_empty() {
-            return Ok(output);
+    /// The visible rows, counted from the first, that fall in the page rows `band`.
+    fn rows_within(&self, band: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let first = self.top + self.visible_y.start as i64;
+        let rows = self.visible_y.len() as i64;
+        let start = (band.start as i64 - first).clamp(0, rows) as usize;
+        let end = (band.end as i64 - first).clamp(0, rows) as usize;
+        start..end.max(start)
+    }
+
+    /// The visible pixels in page coordinates.
+    fn page_rect(&self) -> (std::ops::Range<i64>, std::ops::Range<i64>) {
+        let shift = |origin: i64, visible: &std::ops::Range<usize>| {
+            origin + visible.start as i64..origin + visible.end as i64
+        };
+        (
+            shift(self.left, &self.visible_x),
+            shift(self.top, &self.visible_y),
+        )
+    }
+
+    fn covers(&self, width: usize, height: usize) -> bool {
+        self.visible_x.len() == width && self.visible_y.len() == height
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        let ((x, y), (other_x, other_y)) = (self.page_rect(), other.page_rect());
+        x.start < other_x.end
+            && other_x.start < x.end
+            && y.start < other_y.end
+            && other_y.start < y.end
+    }
+}
+
+/// A plane scaled to its whole target rectangle, produced a range of visible
+/// rows at a time. Every visible row is the same bytes however the rows are
+/// grouped.
+struct Scaler<'p> {
+    plane: &'p Plane,
+    visible_width: usize,
+    method: ScaleMethod,
+}
+
+enum ScaleMethod {
+    /// Both axes shrink: whole source pixels per output pixel, zero phase,
+    /// then the fixed-point divisor of the group's size.
+    Average {
+        rows: Vec<std::ops::Range<usize>>,
+        columns: Vec<std::ops::Range<usize>>,
+        numerator: u64,
+    },
+    /// Both axes grow, without interpolation, by at least four in an axis (or
+    /// always, for stencil coverage): each source pixel fills its zero-phase run.
+    Replicate {
+        rows: Vec<usize>,
+        columns: Vec<usize>,
+        gain: u8,
+    },
+    /// Both axes grow otherwise: positions advance by repeated binary64
+    /// addition from zero, each axis interpolates with the fused weighted
+    /// sum, and each pass truncates to a byte, horizontally first.
+    Bilinear {
+        rows: Vec<(usize, usize, f64)>,
+        columns: Vec<(usize, usize, f64)>,
+    },
+}
+
+impl<'p> Scaler<'p> {
+    /// How `plane` scales to the whole rectangle, or `None` when none of it
+    /// is visible.
+    fn new(target: &Target, plane: &'p Plane, rule: ScaleRule) -> Result<Option<Self>> {
+        if target.visible_len() == 0 {
+            return Ok(None);
         }
-        match (shrink, grow, rule) {
-            ((true, true), _, _) => self.average(plane, rule, &mut output)?,
-            (_, (true, true), ScaleRule::Stencil) => self.replicate(plane, &mut output, 255),
+        let (source_width, source_height) = (plane.width, plane.height);
+        let shrink = (target.width < source_width, target.height < source_height);
+        let grow = (target.width >= source_width, target.height >= source_height);
+        let method = match (shrink, grow, rule) {
+            ((true, true), _, _) => {
+                let rows = partition(source_height, target.height, &target.visible_y);
+                let columns = partition(source_width, target.width, &target.visible_x);
+                let extent = |groups: &[std::ops::Range<usize>]| {
+                    let lengths = groups.iter().map(|group| group.len() as u64);
+                    (
+                        lengths.clone().min().unwrap_or(0),
+                        lengths.max().unwrap_or(0),
+                    )
+                };
+                let ((fewest_rows, most_rows), (fewest_columns, most_columns)) =
+                    (extent(&rows), extent(&columns));
+                if fewest_rows * fewest_columns == 0
+                    || most_rows.saturating_mul(most_columns) > MAX_GROUP_PIXELS
+                {
+                    return Err(SourceRasterError::Unsupported(
+                        "averaging group size is out of range",
+                    ));
+                }
+                ScaleMethod::Average {
+                    rows,
+                    columns,
+                    numerator: match rule {
+                        ScaleRule::Image => FIXED_POINT_ONE,
+                        ScaleRule::Stencil => 255 * FIXED_POINT_ONE,
+                    },
+                }
+            }
+            (_, (true, true), ScaleRule::Stencil) => ScaleMethod::Replicate {
+                rows: runs(source_height, target.height, &target.visible_y),
+                columns: runs(source_width, target.width, &target.visible_x),
+                gain: 255,
+            },
             (_, (true, true), ScaleRule::Image) => {
                 let replicate = !plane.interpolate
-                    && (self.width / source_width >= 4 || self.height / source_height >= 4);
+                    && (target.width / source_width >= 4 || target.height / source_height >= 4);
                 if replicate {
-                    self.replicate(plane, &mut output, 1);
+                    ScaleMethod::Replicate {
+                        rows: runs(source_height, target.height, &target.visible_y),
+                        columns: runs(source_width, target.width, &target.visible_x),
+                        gain: 1,
+                    }
                 } else {
-                    self.bilinear(plane, &mut output);
+                    ScaleMethod::Bilinear {
+                        rows: positions(source_height, target.height, &target.visible_y),
+                        columns: positions(source_width, target.width, &target.visible_x),
+                    }
                 }
             }
             _ => {
@@ -418,106 +696,108 @@ impl Target {
                     "plane shrinks in one axis and grows in the other",
                 ))
             }
-        }
-        Ok(output)
+        };
+        Ok(Some(Self {
+            plane,
+            visible_width: target.visible_x.len(),
+            method,
+        }))
     }
 
-    /// Both axes shrink: whole source pixels per output pixel, zero phase,
-    /// then the fixed-point divisor of the group's size.
-    fn average(&self, plane: &Plane, rule: ScaleRule, output: &mut [u8]) -> Result<()> {
-        let columns = partition(plane.width, self.width, &self.visible_x);
-        let rows = partition(plane.height, self.height, &self.visible_y);
+    fn channels(&self) -> usize {
+        self.plane.channels
+    }
+
+    /// The visible rows `rows` of the scaled plane into `output`, row-major,
+    /// `channels` bytes per pixel.
+    fn scale_rows(&self, rows: std::ops::Range<usize>, output: &mut Vec<u8>) {
+        let plane = self.plane;
         let channels = plane.channels;
-        let numerator = match rule {
-            ScaleRule::Image => FIXED_POINT_ONE,
-            ScaleRule::Stencil => 255 * FIXED_POINT_ONE,
-        };
-        let mut sums = vec![0u64; channels];
-        for (out_y, row_group) in rows.iter().enumerate() {
-            for (out_x, column_group) in columns.iter().enumerate() {
-                let count = (row_group.len() * column_group.len()) as u64;
-                if count == 0 || count > MAX_GROUP_PIXELS {
-                    return Err(SourceRasterError::Unsupported(
-                        "averaging group size is out of range",
-                    ));
-                }
-                sums.fill(0);
-                for source_y in row_group.clone() {
-                    let row = &plane.samples[source_y * plane.width * channels..];
-                    for source_x in column_group.clone() {
+        let visible_width = self.visible_width;
+        output.clear();
+        output.resize(rows.len() * visible_width * channels, 0);
+        match &self.method {
+            ScaleMethod::Average {
+                rows: row_groups,
+                columns,
+                numerator,
+            } => {
+                let mut sums = vec![0u64; channels];
+                for (out_y, row_group) in row_groups[rows].iter().enumerate() {
+                    for (out_x, column_group) in columns.iter().enumerate() {
+                        let count = (row_group.len() * column_group.len()) as u64;
+                        sums.fill(0);
+                        for source_y in row_group.clone() {
+                            let row = &plane.samples[source_y * plane.width * channels..];
+                            for source_x in column_group.clone() {
+                                for channel in 0..channels {
+                                    sums[channel] += u64::from(row[source_x * channels + channel]);
+                                }
+                            }
+                        }
+                        let divisor = numerator / count;
+                        let base = (out_y * visible_width + out_x) * channels;
                         for channel in 0..channels {
-                            sums[channel] += u64::from(row[source_x * channels + channel]);
+                            output[base + channel] =
+                                ((sums[channel] * divisor) / FIXED_POINT_ONE) as u8;
                         }
                     }
                 }
-                let divisor = numerator / count;
-                let base = (out_y * self.visible_x.len() + out_x) * channels;
-                for channel in 0..channels {
-                    output[base + channel] = ((sums[channel] * divisor) / FIXED_POINT_ONE) as u8;
+            }
+            ScaleMethod::Replicate {
+                rows: sources,
+                columns,
+                gain,
+            } => {
+                for (out_y, &source_y) in sources[rows].iter().enumerate() {
+                    let row = &plane.samples[source_y * plane.width * channels..];
+                    for (out_x, &source_x) in columns.iter().enumerate() {
+                        let base = (out_y * visible_width + out_x) * channels;
+                        for channel in 0..channels {
+                            output[base + channel] = row[source_x * channels + channel] * gain;
+                        }
+                    }
                 }
             }
-        }
-        Ok(())
-    }
-
-    /// Both axes grow, without interpolation, by at least four in an axis (or
-    /// always, for stencil coverage): each source pixel fills its zero-phase run.
-    fn replicate(&self, plane: &Plane, output: &mut [u8], gain: u8) {
-        let columns = runs(plane.width, self.width, &self.visible_x);
-        let rows = runs(plane.height, self.height, &self.visible_y);
-        let channels = plane.channels;
-        for (out_y, &source_y) in rows.iter().enumerate() {
-            let row = &plane.samples[source_y * plane.width * channels..];
-            for (out_x, &source_x) in columns.iter().enumerate() {
-                let base = (out_y * self.visible_x.len() + out_x) * channels;
-                for channel in 0..channels {
-                    output[base + channel] = row[source_x * channels + channel] * gain;
+            ScaleMethod::Bilinear {
+                rows: positions,
+                columns,
+            } => {
+                let expand = |source_y: usize, into: &mut Vec<u8>| {
+                    into.clear();
+                    let row = &plane.samples[source_y * plane.width * channels
+                        ..(source_y + 1) * plane.width * channels];
+                    for &(index, next, fraction) in columns {
+                        for channel in 0..channels {
+                            into.push(weighted(
+                                row[index * channels + channel],
+                                row[next * channels + channel],
+                                fraction,
+                            ));
+                        }
+                    }
+                };
+                let (mut upper, mut lower) = (Vec::new(), Vec::new());
+                let (mut upper_row, mut lower_row) = (usize::MAX, usize::MAX);
+                for (out_y, &(index, next, fraction)) in positions[rows].iter().enumerate() {
+                    if upper_row != index {
+                        if lower_row == index {
+                            std::mem::swap(&mut upper, &mut lower);
+                            lower_row = usize::MAX;
+                        } else {
+                            expand(index, &mut upper);
+                        }
+                        upper_row = index;
+                    }
+                    if lower_row != next {
+                        expand(next, &mut lower);
+                        lower_row = next;
+                    }
+                    let base = out_y * visible_width * channels;
+                    for byte in 0..visible_width * channels {
+                        output[base + byte] = weighted(upper[byte], lower[byte], fraction);
+                    }
                 }
-            }
-        }
-    }
-
-    /// Both axes grow otherwise: positions advance by repeated binary64
-    /// addition from zero, each axis interpolates with the fused weighted
-    /// sum, and each pass truncates to a byte, horizontally first.
-    fn bilinear(&self, plane: &Plane, output: &mut [u8]) {
-        let columns = positions(plane.width, self.width, &self.visible_x);
-        let rows = positions(plane.height, self.height, &self.visible_y);
-        let channels = plane.channels;
-        let visible_width = self.visible_x.len();
-        let expand = |source_y: usize, into: &mut Vec<u8>| {
-            into.clear();
-            let row = &plane.samples
-                [source_y * plane.width * channels..(source_y + 1) * plane.width * channels];
-            for &(index, next, fraction) in &columns {
-                for channel in 0..channels {
-                    into.push(weighted(
-                        row[index * channels + channel],
-                        row[next * channels + channel],
-                        fraction,
-                    ));
-                }
-            }
-        };
-        let (mut upper, mut lower) = (Vec::new(), Vec::new());
-        let (mut upper_row, mut lower_row) = (usize::MAX, usize::MAX);
-        for (out_y, &(index, next, fraction)) in rows.iter().enumerate() {
-            if upper_row != index {
-                if lower_row == index {
-                    std::mem::swap(&mut upper, &mut lower);
-                    lower_row = usize::MAX;
-                } else {
-                    expand(index, &mut upper);
-                }
-                upper_row = index;
-            }
-            if lower_row != next {
-                expand(next, &mut lower);
-                lower_row = next;
-            }
-            let base = out_y * visible_width * channels;
-            for byte in 0..visible_width * channels {
-                output[base + byte] = weighted(upper[byte], lower[byte], fraction);
             }
         }
     }
@@ -603,23 +883,38 @@ fn weighted(first: u8, second: u8, fraction: f64) -> u8 {
     value as u8
 }
 
-/// The page while painting: untouched pixels are transparent paper, an
-/// opaque paint makes them opaque, and one partial paint over paper keeps its
-/// color and coverage until the page is flattened.
-struct Page {
+/// One band of page rows while painting: untouched pixels are transparent
+/// paper, an opaque paint makes them opaque, and one partial paint over paper
+/// keeps its color and coverage until the band is flattened.
+struct Band {
     width: usize,
-    height: usize,
+    /// The band's first page row.
+    top: usize,
     color: Vec<u8>,
     /// 0 untouched paper, 255 opaque, otherwise a partial paint's coverage.
     alpha: Vec<u8>,
 }
 
-impl Page {
-    fn paint_opaque(&mut self, target: &Target, values: &[u8], channels: usize) {
+impl Band {
+    /// The band pixel index of a visible rectangle-local pixel.
+    fn index(&self, target: &Target, x: usize, y: usize) -> usize {
+        target.page_index(self.width, x, y) - self.top * self.width
+    }
+
+    /// Paints visible rows `rows` of `target` from `values`, scaled rows of
+    /// those rows only.
+    fn paint_opaque(
+        &mut self,
+        target: &Target,
+        rows: std::ops::Range<usize>,
+        values: &[u8],
+        channels: usize,
+    ) {
         let visible_width = target.visible_x.len();
-        for (y, local_y) in target.visible_y.clone().enumerate() {
+        for (y, row) in rows.enumerate() {
+            let local_y = target.visible_y.start + row;
             for (x, local_x) in target.visible_x.clone().enumerate() {
-                let pixel = target.page_index(self.width, local_x, local_y);
+                let pixel = self.index(target, local_x, local_y);
                 let color = pixel_color(values, channels, y * visible_width + x);
                 self.color[pixel * 3..pixel * 3 + 3].copy_from_slice(&color);
                 self.alpha[pixel] = 255;
@@ -630,18 +925,20 @@ impl Page {
     fn paint_masked(
         &mut self,
         target: &Target,
+        rows: std::ops::Range<usize>,
         alpha: &[u8],
         color: impl Fn(usize) -> [u8; 3],
     ) -> Result<()> {
         let visible_width = target.visible_x.len();
-        for (y, local_y) in target.visible_y.clone().enumerate() {
+        for (y, row) in rows.enumerate() {
+            let local_y = target.visible_y.start + row;
             for (x, local_x) in target.visible_x.clone().enumerate() {
                 let index = y * visible_width + x;
                 let coverage = alpha[index];
                 if coverage == 0 {
                     continue;
                 }
-                let pixel = target.page_index(self.width, local_x, local_y);
+                let pixel = self.index(target, local_x, local_y);
                 let foreground = color(index);
                 match self.alpha[pixel] {
                     0 => {
@@ -666,10 +963,10 @@ impl Page {
         Ok(())
     }
 
-    /// The bitmap over white paper: opaque pixels as painted, untouched paper
+    /// The band over white paper: opaque pixels as painted, untouched paper
     /// white, and a partial paint flattened with the page-end rule.
-    fn flatten(mut self) -> Vec<u8> {
-        debug_assert_eq!(self.alpha.len(), self.width * self.height);
+    fn flatten(&mut self) {
+        debug_assert_eq!(self.alpha.len() * 3, self.color.len());
         for (pixel, &coverage) in self.alpha.iter().enumerate() {
             if coverage == 0 || coverage == 255 {
                 continue;
@@ -680,7 +977,6 @@ impl Page {
                 *channel = ((blended + blended / 256 + 128) / 256) as u8;
             }
         }
-        self.color
     }
 }
 
@@ -815,6 +1111,128 @@ mod tests {
             .collect();
         let raster = rasterize(&grid, &paints, 1 << 20).unwrap();
         (raster, grid.width, grid.height, grid.device, vector)
+    }
+
+    fn noise(width: usize, height: usize, channels: usize, seed: u32, map: fn(u32) -> u8) -> Plane {
+        let mut state = seed;
+        let samples = (0..width * height * channels)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                map(state)
+            })
+            .collect();
+        Plane {
+            width,
+            height,
+            channels,
+            samples,
+            interpolate: false,
+        }
+    }
+
+    /// The device rectangle `[left, top, width, height]` as a placement on a
+    /// grid whose device transform is `[1, 0, 0, -1, 0, page height]`.
+    fn rect(page_height: usize, [left, top, width, height]: [f64; 4]) -> Affine {
+        [
+            width,
+            0.0,
+            0.0,
+            height,
+            left,
+            page_height as f64 - top - height,
+        ]
+    }
+
+    #[test]
+    fn rows_are_the_same_bytes_whatever_the_band_height() {
+        let (width, height) = (301, 389);
+        let grid = PageGrid {
+            width,
+            height,
+            device: [1.0, 0.0, 0.0, -1.0, 0.0, height as f64],
+        };
+        let byte = |state: u32| state as u8;
+        let bit = |state: u32| (state & 1) as u8;
+        let paints = vec![
+            // Averaged down, partly off the page.
+            Paint::Image {
+                image: noise(613, 401, 3, 1, byte),
+                placement: rect(height, [-9.5, -7.25, 290.0, 180.5]),
+                soft_mask: None,
+            },
+            // Interpolated up, straddling band edges.
+            Paint::Image {
+                image: noise(97, 113, 1, 2, byte),
+                placement: rect(height, [40.0, 120.5, 211.0, 250.0]),
+                soft_mask: None,
+            },
+            // Replicated up through a one-bit soft mask over opaque paint.
+            Paint::Image {
+                image: noise(23, 31, 3, 3, byte),
+                soft_mask: Some(noise(23, 31, 1, 4, |state| 255 * (state & 1) as u8)),
+                placement: rect(height, [10.0, 60.0, 150.0, 200.0]),
+            },
+            // Averaged stencil coverage over paper and paint.
+            Paint::Stencil {
+                coverage: noise(500, 260, 1, 5, bit),
+                fill: [200, 30, 90],
+                placement: rect(height, [150.0, 250.0, 190.0, 160.0]),
+            },
+        ];
+        let raster = Raster::prepare(&grid, &paints, 1 << 20).unwrap();
+        let rows = |band_rows| {
+            let mut rows = Vec::new();
+            raster
+                .write_bands(band_rows, |band| {
+                    rows.extend_from_slice(band);
+                    Ok::<_, SourceRasterError>(())
+                })
+                .unwrap();
+            rows
+        };
+        let whole = rows(height);
+        assert_eq!(whole.len(), width * height * 3);
+        assert!(whole.chunks(3).any(|pixel| pixel != [255, 255, 255]));
+        for band_rows in [1, 3, BAND_ROWS] {
+            assert!(rows(band_rows) == whole, "{band_rows}-row bands differ");
+        }
+        assert!(rasterize(&grid, &paints, 1 << 20).unwrap() == whole);
+    }
+
+    #[test]
+    fn a_failing_page_writes_no_rows_and_reports_its_first_failure() {
+        let (width, height) = (40, 300);
+        let grid = PageGrid {
+            width,
+            height,
+            device: [1.0, 0.0, 0.0, -1.0, 0.0, height as f64],
+        };
+        // Averaged coverage is partial, and the two stencils meet only on the
+        // page's last rows, below the first band.
+        let stencil = |top: f64| Paint::Stencil {
+            coverage: noise(80, 80, 1, 9, |state| (state & 1) as u8),
+            fill: [0, 0, 0],
+            placement: rect(height, [0.0, top, 40.0, 40.0]),
+        };
+        let invalid = Paint::Stencil {
+            coverage: noise(4, 4, 1, 10, |_| 2),
+            fill: [0, 0, 0],
+            placement: rect(height, [0.0, 0.0, 4.0, 4.0]),
+        };
+        let overlapping = [stencil(250.0), stencil(260.0), invalid.clone()];
+        assert_eq!(
+            Raster::prepare(&grid, &overlapping, 1 << 20).err(),
+            Some(SourceRasterError::Unsupported("partial paints overlap"))
+        );
+        let apart = [stencil(0.0), stencil(260.0), invalid];
+        assert_eq!(
+            Raster::prepare(&grid, &apart, 1 << 20).err(),
+            Some(SourceRasterError::Invalid(
+                "stencil coverage must be 0 or 1".into()
+            ))
+        );
     }
 
     #[test]
