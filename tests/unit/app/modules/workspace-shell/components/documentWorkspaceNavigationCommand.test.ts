@@ -17,6 +17,8 @@ import {documentViewDetachKey, useDocumentViewContext, type TDocumentViewDetach}
 import {workspaceViewerChunkLoaders} from '@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders';
 import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 import {cast} from '@tests/helpers/cast';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {requireEpochMs} from '@contracts/timestamps';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
 import {seedOpeningSource} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import DocumentWorkspace from '@app/modules/workspace-shell/components/DocumentWorkspace.vue';
@@ -410,7 +412,14 @@ describe('DocumentWorkspace navigation command', () => {
             }
             const revision = lateRevision ? 'revision:saved' : 'revision:test-navigation';
             if (lateRevision) {
-                workspace.documentContext.file.documentRevisionToken.value = cast<never>(revision);
+                workspace.documentContext.file.documentRevisionInfo.value = {
+                    version: 1,
+                    token: requireDocumentRevisionToken(revision),
+                    documentRef: path,
+                    authority: 'electron-working-copy',
+                    contentRevision: 1,
+                    mintedAt: requireEpochMs(1),
+                };
             }
             for (const [index, surface] of [...surfaceRenders.openSurfaces.values()].entries()) {
                 surface.acquireSource(

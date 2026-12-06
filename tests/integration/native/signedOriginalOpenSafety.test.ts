@@ -4,7 +4,7 @@ import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, ref, shallowRef} from 'vue';
+import {computed, ref, shallowRef, type Ref} from 'vue';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
@@ -86,7 +86,8 @@ const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
 const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
 const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
 
-function createMinimalSessionState(): IDocumentSessionState {
+/** The conformance check reads only the revision token, which this harness sets directly. */
+function createMinimalSessionState(): IDocumentSessionState & {documentRevisionToken: Ref<TDocumentRevisionToken | null>} {
     const workingCopyPath = ref<TDocumentRef | null>(null);
     const originalPath = ref<TDocumentRef | null>(null);
     const documentRevisionToken = ref<TDocumentRevisionToken | null>(null);

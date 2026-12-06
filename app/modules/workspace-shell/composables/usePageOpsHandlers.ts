@@ -1,7 +1,7 @@
 import type {Ref} from 'vue';
 import type {ICropMargins} from '@app/types/crop';
 import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentCommitReceipt, TDocumentRevisionToken} from '@contracts/documentRevision';
+import type {IDocumentRevisionInfo, TDocumentCommitReceipt} from '@contracts/documentRevision';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {
@@ -57,7 +57,7 @@ export interface IPageOpsView {
 
 export interface IPageOpsHandlersDeps {
     workingCopyPath: Ref<TDocumentRef | null>;
-    documentRevisionToken?: Ref<TDocumentRevisionToken | null>;
+    documentRevisionInfo?: Ref<IDocumentRevisionInfo | null>;
     pageLabels: Ref<string[] | null>;
     pageLabelRanges?: Ref<IPdfPageLabelRange[]>;
     pageLabelsResolved?: Ref<boolean>;
@@ -91,7 +91,7 @@ export interface IPageOpsHandlersDeps {
 export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
     const {
         workingCopyPath,
-        documentRevisionToken,
+        documentRevisionInfo,
         pageLabels,
         pageLabelRanges,
         pageLabelsResolved,
@@ -149,7 +149,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         removeCrop: pageOpsRemoveCrop,
     } = usePageOperations({
         workingCopyPath,
-        ...(documentRevisionToken !== undefined ? {documentRevisionToken} : {}),
+        ...(documentRevisionInfo !== undefined ? {documentRevisionInfo} : {}),
         pageLabels,
         ...(pageLabelRanges !== undefined ? {pageLabelRanges} : {}),
         ...(pageLabelsResolved !== undefined ? {pageLabelsResolved} : {}),
