@@ -6,9 +6,13 @@ use evb_scan_cleanup::{
     },
     calibration::CalibrationConfig,
     dewarp::DewarpModel,
-    engine::render::clean_page_with_calibration_config,
+    engine::render::{clean_page_with_calibration_config, CleanupRaster},
     split::LayoutClassification,
-    BinarizationMode,
+    tonal_evidence::{
+        low_gradient_midtone_band, low_gradient_midtone_fraction_in_band,
+        measure_bilevel_tonal_evidence,
+    },
+    BinarizationMode, OutputMode,
 };
 use scan_primitives::{BinaryImage, ComponentMap, Point, Rect};
 use serde::{Deserialize, Serialize};
@@ -75,6 +79,8 @@ pub struct MetricReport {
     pub composed: Vec<ComposedPageMetrics>,
     #[serde(default)]
     pub dewarp: DewarpMetrics,
+    #[serde(default)]
+    pub tonal: TonalPreservationMetrics,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -200,6 +206,35 @@ pub struct DewarpSample {
     pub identity_residual_px: f64,
     pub dewarped_residual_px: f64,
     pub improvement_fraction: f64,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TonalPreservationMetrics {
+    pub plate_evaluated: usize,
+    pub text_control_evaluated: usize,
+    pub tonal_collapses: usize,
+    pub oracle_misses: usize,
+    pub oracle_false_positives: usize,
+    pub collapsed_ids: Vec<String>,
+    pub oracle_miss_ids: Vec<String>,
+    pub oracle_false_positive_ids: Vec<String>,
+    pub samples: Vec<TonalPreservationSample>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TonalPreservationSample {
+    pub id: String,
+    pub expected_tonal: bool,
+    pub oracle_requires_tone: bool,
+    pub source_low_gradient_midtone: f64,
+    pub source_coherent_residual: f64,
+    pub source_sub_paper_plate: f64,
+    pub output_mode: Option<String>,
+    pub output_distinct_gray_levels: Option<usize>,
+    pub output_low_gradient_midtone: Option<f64>,
+    pub collapsed: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -341,6 +376,7 @@ pub fn evaluate_corpus(
     let despeckle_metrics = finish_despeckle(despeckle);
     let binarization_metrics = finish_binarization(binarization);
     let (dewarp_metrics, auto_dewarp_timing) = evaluate_dewarp(entries);
+    let tonal_metrics = evaluate_tonal_preservation(entries, calibration)?;
     let mut catastrophes = catastrophe_map(
         &split_metrics,
         &deskew_metrics,
@@ -348,6 +384,7 @@ pub fn evaluate_corpus(
         &despeckle_metrics,
         &binarization_metrics,
         &dewarp_metrics,
+        &tonal_metrics,
     );
     catastrophes.insert("composed".into(), composed_catastrophes(&composed));
     let total_wall_time_ms = timings
@@ -390,6 +427,7 @@ pub fn evaluate_corpus(
                 binarization: binarization_metrics,
                 composed,
                 dewarp: dewarp_metrics,
+                tonal: tonal_metrics,
             },
             stub_hooks: StubHooks {
                 ocr_proxy: "stub: optional Tesseract CER is deferred".into(),
@@ -580,6 +618,18 @@ fn compare_load_bearing_metrics(current: &MetricReport, baseline: &MetricReport)
         "metrics.dewarp.photoSparseGuardEvaluated",
         current.dewarp.photo_sparse_guard_evaluated,
         baseline.dewarp.photo_sparse_guard_evaluated,
+    );
+    compare_metric_count(
+        &mut regressions,
+        "metrics.tonal.plateEvaluated",
+        current.tonal.plate_evaluated,
+        baseline.tonal.plate_evaluated,
+    );
+    compare_metric_count(
+        &mut regressions,
+        "metrics.tonal.textControlEvaluated",
+        current.tonal.text_control_evaluated,
+        baseline.tonal.text_control_evaluated,
     );
 
     // These metrics have independent fixture truth and a clear direction:
@@ -1240,6 +1290,147 @@ fn straightness_residual(points: &[Point]) -> f64 {
         / points.len() as f64
 }
 
+fn evaluate_tonal_preservation(
+    entries: &[CorpusEntry],
+    calibration: CalibrationConfig,
+) -> Result<TonalPreservationMetrics, String> {
+    let mut metrics = TonalPreservationMetrics::default();
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(expected_tonal) = entry.truth.requires_tonal_preservation else {
+            continue;
+        };
+        let source_evidence = measure_bilevel_tonal_evidence(&entry.image);
+        let oracle_requires_tone = source_evidence.requires_tonal_preservation();
+        if expected_tonal {
+            metrics.plate_evaluated += 1;
+            if !oracle_requires_tone {
+                metrics.oracle_misses += 1;
+                metrics.oracle_miss_ids.push(entry.id.clone());
+            }
+        } else {
+            metrics.text_control_evaluated += 1;
+            if oracle_requires_tone {
+                metrics.oracle_false_positives += 1;
+                metrics.oracle_false_positive_ids.push(entry.id.clone());
+            }
+        }
+
+        let (output_mode, output_distinct_gray_levels, output_low_gradient_midtone, collapsed) =
+            if expected_tonal {
+                let mut auto_options = entry.options.clone();
+                auto_options.output_mode = OutputMode::Auto;
+                auto_options.normalize_illumination = true;
+                let rendered = clean_page_with_calibration_config(
+                    &entry.image,
+                    &auto_options,
+                    index,
+                    calibration,
+                )
+                .map_err(|error| format!("{} auto tonal render failed: {error}", entry.id))?;
+                if rendered.outputs.is_empty() {
+                    return Err(format!("{} produced no auto output", entry.id));
+                }
+                let mut worst_mode: Option<String> = None;
+                let mut min_levels: Option<usize> = None;
+                let mut min_out_lgm: Option<f64> = None;
+                let mut any_collapsed = false;
+                let multi_leaf = rendered.outputs.len() > 1;
+                for leaf in &rendered.outputs {
+                    let leaf_source = if multi_leaf {
+                        crop_gray_region(&entry.image, leaf.metadata.source_region)
+                    } else {
+                        entry.image.clone()
+                    };
+                    let leaf_source_ev = if multi_leaf {
+                        measure_bilevel_tonal_evidence(&leaf_source)
+                    } else {
+                        source_evidence
+                    };
+                    if multi_leaf && !leaf_source_ev.requires_tonal_preservation() {
+                        continue;
+                    }
+                    let src_band = low_gradient_midtone_band(&leaf_source);
+                    let mode_name = format!("{:?}", leaf.metadata.output_mode);
+                    let (levels, out_lgm, is_bilevel) = match &leaf.image {
+                        CleanupRaster::Bilevel(_) => (2usize, 0.0, true),
+                        CleanupRaster::Gray(gray) => {
+                            let out_lgm = src_band.map_or(0.0, |(lo, hi)| {
+                                low_gradient_midtone_fraction_in_band(gray, lo, hi)
+                            });
+                            (distinct_gray_levels(gray), out_lgm, false)
+                        }
+                    };
+                    let leaf_collapsed = is_bilevel
+                        || leaf.metadata.output_mode == OutputMode::Bw
+                        || levels < 8
+                        || (leaf_source_ev.low_gradient_midtone_fraction >= 0.08
+                            && out_lgm < leaf_source_ev.low_gradient_midtone_fraction * 0.15);
+                    if leaf_collapsed || worst_mode.is_none() {
+                        worst_mode = Some(mode_name);
+                    }
+                    min_levels = Some(min_levels.map_or(levels, |prev| prev.min(levels)));
+                    min_out_lgm = Some(min_out_lgm.map_or(out_lgm, |prev| prev.min(out_lgm)));
+                    any_collapsed |= leaf_collapsed;
+                }
+                if any_collapsed {
+                    metrics.tonal_collapses += 1;
+                    metrics.collapsed_ids.push(entry.id.clone());
+                }
+                (
+                    worst_mode,
+                    min_levels,
+                    min_out_lgm.map(round6),
+                    any_collapsed,
+                )
+            } else {
+                (None, None, None, false)
+            };
+
+        metrics.samples.push(TonalPreservationSample {
+            id: entry.id.clone(),
+            expected_tonal,
+            oracle_requires_tone,
+            source_low_gradient_midtone: round6(source_evidence.low_gradient_midtone_fraction),
+            source_coherent_residual: round6(
+                source_evidence.coherent_binarization_residual_fraction,
+            ),
+            source_sub_paper_plate: round6(source_evidence.sub_paper_plate_tile_fraction),
+            output_mode,
+            output_distinct_gray_levels,
+            output_low_gradient_midtone,
+            collapsed,
+        });
+    }
+    Ok(metrics)
+}
+
+fn crop_gray_region(
+    source: &scan_primitives::GrayImage,
+    region: Rect,
+) -> scan_primitives::GrayImage {
+    let left = (region.x.floor().max(0.0) as usize).min(source.width());
+    let top = (region.y.floor().max(0.0) as usize).min(source.height());
+    let right = ((region.x + region.width).ceil().max(0.0) as usize).min(source.width());
+    let bottom = ((region.y + region.height).ceil().max(0.0) as usize).min(source.height());
+    let width = right.saturating_sub(left).max(1);
+    let height = bottom.saturating_sub(top).max(1);
+    let mut output = scan_primitives::GrayImage::new(width, height, 255);
+    for y in 0..height.min(source.height().saturating_sub(top)) {
+        for x in 0..width.min(source.width().saturating_sub(left)) {
+            output.set(x, y, source.get(left + x, top + y));
+        }
+    }
+    output
+}
+
+fn distinct_gray_levels(gray: &scan_primitives::GrayImage) -> usize {
+    let mut seen = [false; 256];
+    for &value in gray.data() {
+        seen[usize::from(value)] = true;
+    }
+    seen.into_iter().filter(|&present| present).count()
+}
+
 fn catastrophe_map(
     split: &SplitMetrics,
     deskew: &DeskewMetrics,
@@ -1247,6 +1438,7 @@ fn catastrophe_map(
     despeckle: &DespeckleMetrics,
     binarization: &BinarizationMetrics,
     dewarp: &DewarpMetrics,
+    tonal: &TonalPreservationMetrics,
 ) -> BTreeMap<String, BTreeMap<String, u64>> {
     BTreeMap::from([
         (
@@ -1306,6 +1498,17 @@ fn catastrophe_map(
                     "offcutMisclassifications".into(),
                     split.offcut_misclassifications as u64,
                 ),
+            ]),
+        ),
+        (
+            "tonal".into(),
+            BTreeMap::from([
+                (
+                    "oracleFalsePositives".into(),
+                    tonal.oracle_false_positives as u64,
+                ),
+                ("oracleMisses".into(), tonal.oracle_misses as u64),
+                ("tonalCollapses".into(), tonal.tonal_collapses as u64),
             ]),
         ),
     ])

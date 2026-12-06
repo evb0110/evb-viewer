@@ -113,7 +113,28 @@ pub(crate) fn detect_picture_mask_with_continuous_tone(
     // only the candidate would split a photograph at the detector boundary.
     let corroborated =
         corroborate_picture_components(candidate, continuous_tone, source, raster_dpi, calibration);
-    qualify_picture_owner(source, &corroborated, None)
+    // Bounded sub-paper plates (such as light-parchment manuscript facsimiles
+    // whose background sits only 10–30 levels below the white page paper) and
+    // tightly cropped full-bleed tonal plates can fall below the halftone depth
+    // ceiling. Union them here so every tonal plate shares the single
+    // picture_mask owner and crosses the exact same qualification gate.
+    let bounded_plate = crate::tonal_evidence::detect_bounded_tonal_plate_mask(source);
+    let owned_candidates = if bounded_plate.count_black() > 0 {
+        corroborated.or(&bounded_plate)
+    } else {
+        corroborated
+    };
+    let qualified = qualify_picture_owner(source, &owned_candidates, None);
+    if qualified.count_black() > 0 {
+        qualified
+    } else {
+        let full_bleed = crate::tonal_evidence::detect_full_bleed_tonal_plate_mask(source);
+        if full_bleed.count_black() > 0 {
+            qualify_picture_owner(source, &full_bleed, None)
+        } else {
+            qualified
+        }
+    }
 }
 
 /// Finds source regions with a genuinely distributed local tone histogram.
@@ -1016,10 +1037,12 @@ pub(crate) fn qualify_picture_owner(
         let text_counts = picture_map.mask_counts_by_component(&text.or(vicinity));
         let text_page =
             text_counts.iter().skip(1).sum::<usize>().saturating_mul(2) >= candidate.count_black();
+        let lgm_mask = crate::tonal_evidence::low_gradient_midtone_mask(source);
+        let tone_interior = tone.or(&lgm_mask).subtract(text);
         (
             text_page,
             text_counts,
-            picture_map.mask_counts_by_component(&tone.subtract(text)),
+            picture_map.mask_counts_by_component(&tone_interior),
         )
     });
     picture_map.retain(|component| {
@@ -1678,6 +1701,8 @@ pub(crate) fn veto_text_like_regions(
         return candidate;
     }
     let candidate_components = ComponentMap::from_binary(&candidate);
+    let lgm_mask = crate::tonal_evidence::low_gradient_midtone_mask(source);
+    let lgm_counts = candidate_components.mask_counts_by_component(&lgm_mask);
     let text = threshold_global(source, otsu_threshold(source));
     let text_components = ComponentMap::from_binary(&text);
     let distance_to_white = squared_euclidean_distance(&text.invert());
@@ -1687,9 +1712,17 @@ pub(crate) fn veto_text_like_regions(
     let body_height = calibration.x_height_px * scale;
     let mut matched_strokes = vec![Vec::<f64>::new(); candidate_components.components().len() + 1];
     let mut contained_counts = vec![0usize; candidate_components.components().len() + 1];
+    let mut total_page_matched_strokes = 0usize;
     for component in text_components.components() {
         if component.area < 4 {
             continue;
+        }
+        let stroke = 2.0 * f64::from(maxima[component.label as usize]).sqrt();
+        let height = (component.bottom - component.top + 1) as f64;
+        let matches_body = (body_stroke * 0.6..=body_stroke * 1.6).contains(&stroke)
+            && (body_height * 0.55..=body_height * 1.8).contains(&height);
+        if matches_body {
+            total_page_matched_strokes += 1;
         }
         let center_x = (component.left + component.right) / 2;
         let center_y = (component.top + component.bottom) / 2;
@@ -1698,11 +1731,7 @@ pub(crate) fn veto_text_like_regions(
             continue;
         }
         contained_counts[candidate_label] += 1;
-        let stroke = 2.0 * f64::from(maxima[component.label as usize]).sqrt();
-        let height = (component.bottom - component.top + 1) as f64;
-        if (body_stroke * 0.6..=body_stroke * 1.6).contains(&stroke)
-            && (body_height * 0.55..=body_height * 1.8).contains(&height)
-        {
+        if matches_body {
             matched_strokes[candidate_label].push(stroke);
         }
     }
@@ -1713,6 +1742,18 @@ pub(crate) fn veto_text_like_regions(
     candidate_components.retain(|component| {
         let label = component.label as usize;
         let strokes = &matched_strokes[label];
+        // A photographic plate containing handwritten manuscript script
+        // calibrates the page's stroke/x-height to its own writing. Never
+        // self-veto a component that carries genuine low-gradient interior
+        // midtones AND accounts for the majority of the page's calibrated
+        // text components (whereas a smear over a book's printed text column
+        // leaves most body text outside the smear and is still vetoed).
+        let lgm_fraction = lgm_counts[label] as f64 / component.area.max(1) as f64;
+        if lgm_fraction >= crate::tonal_evidence::COMPONENT_MIN_LOW_GRADIENT_MIDTONE_FRACTION
+            && strokes.len().saturating_mul(5) >= total_page_matched_strokes.saturating_mul(3)
+        {
+            return true;
+        }
         if strokes.len() < MIN_TEXT_COMPONENTS_FOR_VETO
             || strokes.len() * 2 < contained_counts[label]
         {
