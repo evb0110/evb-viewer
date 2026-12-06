@@ -17,6 +17,7 @@ import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import {config} from '@electron/config';
+import {resolvePdfjsSnapshotFile, resolvePdfjsSnapshotInDir} from '@electron/pdf/pdfjsAssets';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
@@ -221,20 +222,27 @@ export async function resolveScanCleanupHostRasterProducerIdentity(options?: {
     let pdfjsVersion: string | null = null;
     let pdfjsAssetDigest: string | null = null;
     if (pdfjsDir !== null) {
-        const versionPath = join(pdfjsDir, '.pdfjs-version');
-        if (existsSync(versionPath)) {
+        const snapshot = resolvePdfjsSnapshotInDir(pdfjsDir);
+        const versionPath = resolvePdfjsSnapshotFile(snapshot, '.pdfjs-version');
+        if (versionPath !== null) {
             const rawVersion = (await readFile(versionPath, 'utf8').catch(() => '')).trim();
             pdfjsVersion = rawVersion.length > 0 ? rawVersion : null;
         }
-        const pdfjsFiles = [join(pdfjsDir, 'assets.json')];
-        if (existsSync(versionPath)) {
+        const pdfjsFiles: string[] = [];
+        const manifestPath = join(pdfjsDir, 'assets.json');
+        if (existsSync(manifestPath)) {
+            pdfjsFiles.push(manifestPath);
+        }
+        if (versionPath !== null) {
             pdfjsFiles.push(versionPath);
         }
-        const workerPath = join(pdfjsDir, 'pdf.worker.min.mjs');
-        if (existsSync(workerPath)) {
+        const workerPath = resolvePdfjsSnapshotFile(snapshot, 'pdf.worker.min.mjs');
+        if (workerPath !== null) {
             pdfjsFiles.push(workerPath);
         }
-        pdfjsAssetDigest = await hashFilesDeterministically(pdfjsFiles);
+        if (pdfjsFiles.length > 0) {
+            pdfjsAssetDigest = await hashFilesDeterministically(pdfjsFiles);
+        }
     }
 
     const rasterDir = options?.rasterAssetsDir ?? resolveDefaultRasterHostBundleDir();

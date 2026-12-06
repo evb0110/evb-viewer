@@ -1,5 +1,5 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -30,6 +30,7 @@ import {
 import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {config} from '@electron/config';
+import {resolvePdfjsSnapshotFile, resolvePdfjsSnapshotInDir} from '@electron/pdf/pdfjsAssets';
 import {OCR_RASTER_PAINT_OPTIONS, OCR_RASTER_POLICY_VERSION} from '@electron/features/ocr/pipeline/popplerStage';
 import {getScanCleanupEngineIdentitySync, type IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCommand';
@@ -173,8 +174,6 @@ export interface IOcrRasterRecipeIdentity {
     pdfjsAssetDigest: string | null;
 }
 
-const PDFJS_ASSET_DIGEST_PATTERN = /^[\da-f]{64}$/u;
-
 interface IBundledPdfjsAssetIdentity {
     pdfjsVersion: string | null;
     pdfjsAssetDigest: string | null;
@@ -194,20 +193,14 @@ function readBundledPdfjsAssetIdentity(): IBundledPdfjsAssetIdentity {
         join(process.cwd(), 'public', 'pdf'),
     ];
     for (const candidate of candidates) {
-        const assetsManifestPath = join(candidate, 'assets.json');
-        if (!existsSync(assetsManifestPath)) {
-            continue;
-        }
         try {
-            const manifest = JSON.parse(readFileSync(assetsManifestPath, 'utf8')) as unknown;
-            const ids = typeof manifest === 'string' ? [manifest] : Array.isArray(manifest) ? manifest : [];
-            const firstId = typeof ids[0] === 'string' && PDFJS_ASSET_DIGEST_PATTERN.test(ids[0]) ? ids[0] : null;
-            const versionPath = join(candidate, '.pdfjs-version');
-            const version = existsSync(versionPath) ? readFileSync(versionPath, 'utf8').trim() || null : null;
-            if (firstId !== null || version !== null) {
+            const snapshot = resolvePdfjsSnapshotInDir(candidate);
+            const versionPath = resolvePdfjsSnapshotFile(snapshot, '.pdfjs-version');
+            const version = versionPath !== null ? readFileSync(versionPath, 'utf8').trim() || null : null;
+            if (snapshot.snapshotId !== null || version !== null) {
                 cachedPdfjsAssetIdentity = {
                     pdfjsVersion: version,
-                    pdfjsAssetDigest: firstId,
+                    pdfjsAssetDigest: snapshot.snapshotId,
                 };
                 return cachedPdfjsAssetIdentity;
             }
