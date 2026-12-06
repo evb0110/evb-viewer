@@ -125,11 +125,11 @@ fn catalog_source() -> Vec<u8> {
 
 /// The catalog source with searchable text on its first page, so an overlay
 /// copies text as well as annotations.
-fn catalog_source_with_text() -> Vec<u8> {
+fn catalog_source_with_text(base_font: &str) -> Vec<u8> {
     let mut document = Document::load_mem(&catalog_source()).unwrap();
     let page = *document.get_pages().get(&1).unwrap();
     let font = document.add_object(dictionary! {
-        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base_font,
         "Encoding" => "WinAnsiEncoding",
     });
     let text = document.add_object(Stream::new(
@@ -260,18 +260,23 @@ fn split_pages_keeps_tags_for_an_unchanged_page_order_and_says_nothing() {
 #[test]
 fn overlay_text_returns_the_file_the_desktop_command_writes() {
     let scratch = Scratch::new("overlay");
-    let source = catalog_source_with_text();
-    // The staged output, as compact assembly writes it: the source pages in
-    // order under an assembly catalog.
+    // Stage a catalog without the source text so only the overlay can add it.
     let staged = run_wasm(
         OP_SPLIT_PAGES,
-        &source,
+        &catalog_source(),
         &split_instructions([0, 1, 2], 200, true, false),
         &[],
     )
     .data;
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    for stamp in [None, Some("54455354")] {
+    // Widthless Helvetica uses standard metrics. An unknown font still
+    // leaves its glyphs off the output and reports the affected source page.
+    for (base_font, stamp, text_kept) in [
+        ("Helvetica", None, true),
+        ("Helvetica", Some("54455354"), true),
+        ("UnknownFont", None, false),
+    ] {
+        let source = catalog_source_with_text(base_font);
         let mut instructions = serde_json::json!({"pages": [
             {"sourcePageIndex": 0, "outputPageIndex": 0, "matrix": identity,
              "filterToOutputPage": true},
@@ -297,18 +302,21 @@ fn overlay_text_returns_the_file_the_desktop_command_writes() {
             "overlay-text bytes differ: {instructions}"
         );
         assert_eq!(browser.page_count, 3);
-        // The filtered page's font has no widths, so its text stays off the
-        // output page and the report names its source page.
-        assert_eq!(
-            browser.report,
-            serde_json::json!({"accessibilityTagsRemoved": true, "textOmittedSourcePages": [1]})
-        );
+        let mut expected_report = serde_json::json!({"accessibilityTagsRemoved": true});
+        if !text_kept {
+            expected_report["textOmittedSourcePages"] = serde_json::json!([1]);
+        }
+        assert_eq!(browser.report, expected_report, "{base_font}");
         let raw = String::from_utf8_lossy(&browser.data);
         assert!(raw.contains("EVBScanCleanup") == stamp.is_some());
         let overlaid = Document::load_mem(&browser.data).unwrap();
         let first_page = *overlaid.get_pages().get(&1).unwrap();
         let content = overlaid.get_page_content(first_page);
-        assert!(String::from_utf8_lossy(&content).contains("Source text"));
+        assert_eq!(
+            String::from_utf8_lossy(&content).contains("Source text"),
+            text_kept,
+            "{base_font}"
+        );
     }
 }
 

@@ -434,11 +434,15 @@ fn pdftotext_page(pdf: &Path, page: usize, extra_args: &[&str]) -> std::process:
 }
 
 fn bbox_word_x(xml: &str, word: &str) -> f64 {
+    bbox_word_coordinate(xml, word, "xMin")
+}
+
+fn bbox_word_coordinate(xml: &str, word: &str, coordinate: &str) -> f64 {
     let word_end = xml
         .find(&format!(">{word}</word>"))
         .unwrap_or_else(|| panic!("word {word:?} is absent from bbox output"));
     let tag = &xml[xml[..word_end].rfind("<word ").unwrap()..word_end];
-    let value = tag.split_once("xMin=\"").unwrap().1;
+    let value = tag.split_once(&format!("{coordinate}=\"")).unwrap().1;
     value[..value.find('"').unwrap()].parse().unwrap()
 }
 
@@ -1275,6 +1279,145 @@ fn split_text_filter_tracks_consecutive_shows_and_splits_strings_and_tj_arrays_a
 
     for path in [source, input, output, instructions] {
         let _ = remove_file(path);
+    }
+}
+
+#[test]
+fn split_text_filter_places_widthless_helvetica_glyphs_at_their_own_advances() {
+    let source = path("standard-font-source", "pdf");
+    let input = path("standard-font-target", "pdf");
+    let output = path("standard-font-output", "pdf");
+    let instructions = path("standard-font-instructions", "json");
+    save_half_pages(&input, 2);
+
+    for (content, left_x, offset_x, offset_y) in [
+        ("93 60 Tm (Wi) Tj", 93.0, 0, 0),
+        ("92 60 Tm [(W) 200 (i)] TJ", 95.0, 3, 13),
+    ] {
+        save_single_page(
+            &source,
+            format!("BT /F1 10 Tf 3 Tr 1 0 0 1 {content} ET").into_bytes(),
+            dictionary! {"Font" => dictionary! {"F1" => dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                "Encoding" => "WinAnsiEncoding",
+            }}},
+        );
+        write(
+            &instructions,
+            serde_json::json!({"pages": [
+                {"sourcePageIndex": 0, "outputPageIndex": 0, "matrix": [1, 0, 0, 1, offset_x, offset_y], "filterToOutputPage": true},
+                {"sourcePageIndex": 0, "outputPageIndex": 1, "matrix": [1, 0, 0, 1, offset_x - 100, offset_y], "filterToOutputPage": true},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let result = run_overlay_text(&input, &source, &output, &instructions);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(result.stdout.is_empty(), "{:?}", result.stdout);
+        let baseline = pdftotext_page(&source, 1, &["-bbox"]);
+        assert!(baseline.status.success());
+        let source_y =
+            bbox_word_coordinate(&String::from_utf8_lossy(&baseline.stdout), "Wi", "yMin");
+
+        // W advances 9.44 pt. TJ's 200 brings the next start back 2 pt,
+        // before the output placement adds (3, 13) pt.
+        for (page, word, x) in [(1, "W", left_x), (2, "i", 2.44)] {
+            let text = pdftotext_page(&output, page, &[]);
+            assert!(text.status.success());
+            assert_eq!(String::from_utf8_lossy(&text.stdout).trim(), word);
+            let bbox = pdftotext_page(&output, page, &["-bbox"]);
+            assert!(bbox.status.success());
+            let bbox = String::from_utf8_lossy(&bbox.stdout);
+            let actual_x = bbox_word_x(&bbox, word);
+            let actual_y = bbox_word_coordinate(&bbox, word, "yMin");
+            assert!(
+                (actual_x - x).abs() < 0.01,
+                "{content}, page {page}: x={actual_x}"
+            );
+            assert!(
+                (actual_y - (source_y - f64::from(offset_y))).abs() < 0.01,
+                "{content}, page {page}: y={actual_y}"
+            );
+        }
+    }
+
+    for file in [source, input, output, instructions] {
+        remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn split_text_filter_reports_unknown_widths_and_keeps_the_raster_pdf() {
+    let source = path("unknown-font-source", "pdf");
+    let input = path("unknown-font-target", "pdf");
+    let output = path("unknown-font-output", "pdf");
+    let instructions = path("unknown-font-instructions", "json");
+    save_single_page(
+        &source,
+        b"BT /F1 10 Tf 3 Tr 20 60 Td (unmeasurable) Tj ET".to_vec(),
+        dictionary! {"Font" => dictionary! {"F1" => dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "UnknownFont",
+            "Encoding" => "WinAnsiEncoding",
+        }}},
+    );
+    let raster_operators = b"q 200 0 0 120 0 0 cm /Im Do Q";
+    let mut target = save_single_page(&input, raster_operators.to_vec(), Dictionary::new());
+    let image = target.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        vec![128],
+    ));
+    let page = target.get_pages()[&1];
+    target.get_dictionary_mut(page).unwrap().set(
+        "Resources",
+        dictionary! {"XObject" => dictionary! {"Im" => image}},
+    );
+    target.save(&input).unwrap();
+    let identity = [1, 0, 0, 1, 0, 0];
+    write(
+        &instructions,
+        serde_json::json!({"pages": [
+            {"sourcePageIndex": 0, "outputPageIndex": 0, "matrix": identity, "filterToOutputPage": true},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+
+    let result = run_overlay_text(&input, &source, &output, &instructions);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report, serde_json::json!({"textOmittedSourcePages": [1]}));
+    let check = Command::new(qpdf_path())
+        .arg("--check")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stdout)
+    );
+    let saved = Document::load(&output).unwrap();
+    assert_eq!(saved.get_pages().len(), 1);
+    let page = saved.get_pages()[&1];
+    assert_eq!(saved.get_page_content(page), target.get_page_content(page));
+    assert_eq!(saved.get_page_images(page).unwrap()[0].content, &[128]);
+    let text = pdftotext_page(&output, 1, &[]);
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).trim().is_empty());
+
+    for file in [source, input, output, instructions] {
+        remove_file(file).unwrap();
     }
 }
 
