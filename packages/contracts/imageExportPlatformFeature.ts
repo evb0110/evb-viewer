@@ -136,6 +136,27 @@ const exportArgs = v.strictTuple([
     v.optional(sourceKindSchema),
 ]);
 type TImageExportArgs = v.InferOutput<typeof exportArgs>;
+const cancelExportArgs = v.strictTuple([
+    v.pipe(
+        v.string('requestId must be a string'),
+        v.trim(),
+        v.nonEmpty('requestId must not be empty'),
+        v.maxLength(IMAGE_EXPORT_REQUEST_ID_MAX_LENGTH, `requestId exceeds maximum length (${IMAGE_EXPORT_REQUEST_ID_MAX_LENGTH})`),
+        v.transform((value) => requireRequestId(value)),
+    ),
+]);
+const cancelExportResult = v.object({canceled: v.boolean()});
+
+/** Renderer-local export options. These values never cross IPC. */
+export interface IImageExportLocal {
+    /** Ends the export in the page; a desktop export is canceled by its request id instead. */
+    signal?: AbortSignal;
+    /**
+     * Called once the destination is chosen, so the picker still opens inside the click's activation: resolves the
+     * immutable copy of the document to read in place of `workingCopyPath`. The caller owns and releases that copy.
+     */
+    pinSource?: () => Promise<TDocumentRef>;
+}
 
 const outputPathsSchema = v.pipe(
     v.unknown(),
@@ -273,6 +294,7 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                     pageNumbers?: TPageNumber[],
                     requestId?: TRequestId,
                     sourceKind?: TDocumentImageExportSourceKind,
+                    _local?: IImageExportLocal,
                 ): TImageExportArgs => [workingCopyPath, pageNumbers, requestId, sourceKind],
             },
             main: {
@@ -294,7 +316,7 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                     pageNumbers?: TPageNumber[],
                     requestId?: TRequestId,
                     sourceKind?: TDocumentImageExportSourceKind,
-                    _signal?: AbortSignal,
+                    _local?: IImageExportLocal,
                 ): TImageExportArgs => [workingCopyPath, pageNumbers, requestId, sourceKind],
             },
             main: {
@@ -302,6 +324,28 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                 context: 'sender',
             },
             browser: {method: 'exportPdfToMultiPageTiff'},
+            lazy: 'forwarded',
+        },
+        /** Cancels this window's export `requestId`; a browser export ends through its signal instead. */
+        cancelExport: {
+            kind: 'async',
+            ipc: {
+                args: cancelExportArgs,
+                result: cancelExportResult,
+            },
+            main: {
+                method: 'cancelExport',
+                context: 'sender',
+            },
+            browser: {
+                unsupported: 'omitted',
+                reason: 'requires-native-backend',
+            },
+            required: {
+                browser: false,
+                electron: false,
+            },
+            optionalWhenImplemented: true,
             lazy: 'forwarded',
         },
     },

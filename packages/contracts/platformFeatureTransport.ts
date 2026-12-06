@@ -243,6 +243,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         captureCurrentView: {channel: 'pdfExport:region', timeoutMs: 60_000},
         exportPdfToImages: long('pdfExport:images'),
         exportPdfToMultiPageTiff: long('pdfExport:multipage-tiff'),
+        cancelExport: 'pdfExport:cancel',
         onProgress: {event: 'pdfExport:progress', subscription: 'pdfExport:progress:subscribe'},
     },
     ocr: {

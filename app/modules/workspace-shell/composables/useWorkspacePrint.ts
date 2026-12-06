@@ -2,13 +2,7 @@ import {getErrorMessage} from '@app/utils/error';
 import {createAbortError, isAbortError} from '@contracts/isAbortError';
 import {isBrowserLegacyDocumentRef} from '@contracts/documentRef';
 import type {Ref} from 'vue';
-import {useTimeoutFn} from '@vueuse/core';
-import {
-    BROWSER_PRINT_CLEANUP_TIMEOUT_MS,
-    BROWSER_PRINT_LOAD_SETTLE_DELAY_MS,
-    BROWSER_PRINT_LOAD_TIMEOUT_MS,
-    PRINT_PREPARING_TOAST_DELAY_MS,
-} from '@app/constants/timeouts';
+import {BROWSER_PRINT_CLEANUP_TIMEOUT_MS, BROWSER_PRINT_LOAD_SETTLE_DELAY_MS, BROWSER_PRINT_LOAD_TIMEOUT_MS} from '@app/constants/timeouts';
 import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
 import {uniq} from 'es-toolkit/array';
 import {createRequestId, type TPdfViewMode, type TRequestId} from '@contracts/shared';
@@ -164,21 +158,10 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
     let nextPrintRunId = 0;
     let printScopeDisposed = false;
     let closeDialogForSystemPrint = false;
-    let preparingPrintToastId: string | number | null = null;
-    const {
-        isPending: isPreparingPrintToastScheduled,
-        start: startPreparingPrintToastDelay,
-        stop: stopPreparingPrintToastDelay,
-    } = useTimeoutFn(
-        () => {
-            if (!isPreparingPrint.value) {
-                return;
-            }
-            showPreparingPrintToast();
-        },
-        PRINT_PREPARING_TOAST_DELAY_MS,
-        {immediate: false},
-    );
+    // The system print dialog took over the run: preparation is over and can no longer be canceled here.
+    const isPrintHandedOff = ref(false);
+    // The document's activity shows preparation while the print dialog does not.
+    const isPrintPreparationShown = computed(() => isPreparingPrint.value && !printDialogOpen.value && !isPrintHandedOff.value);
 
     const supportsAdvancedPrintOptions = computed(() => {
         const sourcePdf = deps.sourcePdf.value;
@@ -226,42 +209,14 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         activePrintResourceOwner = null;
     }
 
-    function clearPreparingPrintToast() {
-        stopPreparingPrintToastDelay();
-
-        if (preparingPrintToastId !== null) {
-            toast.remove(preparingPrintToastId);
-            preparingPrintToastId = null;
+    function markPrintHandedOff(owner?: IPrintRunOwner) {
+        if (!owner || isPrintRunCurrent(owner)) {
+            isPrintHandedOff.value = true;
         }
-    }
-
-    function showPreparingPrintToast() {
-        if (preparingPrintToastId !== null || !isPreparingPrint.value) {
-            return;
-        }
-        stopPreparingPrintToastDelay();
-        const preparingToast = toast.add({
-            close: false,
-            color: 'neutral',
-            description: t('print.systemDialogHint'),
-            duration: 0,
-            icon: 'i-ph-circle-notch',
-            title: t('print.preparing'),
-        });
-        preparingPrintToastId = preparingToast.id;
-    }
-
-    function schedulePreparingPrintToast() {
-        if (typeof window === 'undefined' || isPreparingPrintToastScheduled.value || preparingPrintToastId !== null) {
-            return;
-        }
-
-        startPreparingPrintToastDelay();
     }
 
     function cancelActivePrintPreparation() {
         activePrintAbortController?.abort();
-        clearPreparingPrintToast();
         cleanupPrintFrame();
         isPreparingPrint.value = false;
         activePrintAction.value = null;
@@ -272,7 +227,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             return null;
         }
         if (isPreparingPrint.value) {
-            showPreparingPrintToast();
             return null;
         }
 
@@ -288,11 +242,9 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         };
         activePrintAbortController = abortController;
         closeDialogForSystemPrint = false;
+        isPrintHandedOff.value = false;
         isPreparingPrint.value = true;
         activePrintAction.value = action;
-        if (!printDialogOpen.value) {
-            schedulePreparingPrintToast();
-        }
         return owner;
     }
 
@@ -382,7 +334,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             return;
         }
         activePrintAbortController = null;
-        clearPreparingPrintToast();
         isPreparingPrint.value = false;
         activePrintAction.value = null;
         closeDialogForSystemPrint = false;
@@ -395,7 +346,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         }
         activeOwner.abort();
         activePrintAbortController = null;
-        clearPreparingPrintToast();
         cleanupPrintFrame();
         isPreparingPrint.value = false;
         activePrintAction.value = null;
@@ -625,6 +575,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             closePrintDialogForSystemDialog();
             frameWindow.focus();
             throwIfPrintAborted(signal);
+            markPrintHandedOff(printRunOwner);
             frameWindow.print();
         } catch (error) {
             cleanupPrintFrame(owner);
@@ -692,13 +643,12 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         ) {
             const requestId = createNativePrintRequestId();
             const stopNativeDialogOpenedListener = documentPdfCapability.onNativePrintDialogOpened?.((event) => {
-                if (event.requestId === requestId && (!printRunOwner || isPrintRunCurrent(printRunOwner))) {
-                    clearPreparingPrintToast();
+                if (event.requestId === requestId) {
+                    markPrintHandedOff(printRunOwner);
                 }
             });
             const stopNativePrintCancellation = registerNativePrintCancellation(documentPdfCapability.cancelPdfPrint, requestId, signal);
             closePrintDialogForSystemDialog();
-            showPreparingPrintToast();
             if (printRunOwner) {
                 assertPrintRunCurrent(printRunOwner);
             }
@@ -725,7 +675,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 stopNativePrintCancellation();
                 stopNativeDialogOpenedListener?.();
             }
-            clearPreparingPrintToast();
         }
 
         try {
@@ -839,7 +788,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 throw new NativePrintRequiredError('Native PDF printing is required because the print path is invalid');
             }
             closePrintDialogForSystemDialog();
-            showPreparingPrintToast();
             const requestId = createNativePrintRequestId();
             let reportedOmittedAnnotations = false;
             const notifyOmittedAnnotations = (omittedAnnotationCount: number) => {
@@ -856,8 +804,8 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 });
             };
             const stopNativeDialogOpenedListener = documentPdfCapability.onNativePrintDialogOpened?.((event) => {
-                if (event.requestId === requestId && (!printRunOwner || isPrintRunCurrent(printRunOwner))) {
-                    clearPreparingPrintToast();
+                if (event.requestId === requestId) {
+                    markPrintHandedOff(printRunOwner);
                 }
             });
             const stopPrintLayoutReportListener = documentPdfCapability.onPrintLayoutReport?.((event) => {
@@ -904,7 +852,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
 
             if (isNativePrintCapabilityUnavailable(result)) {
                 if (!isPathSource) {
-                    clearPreparingPrintToast();
                     return false;
                 }
                 throw new NativePrintRequiredError(
@@ -981,6 +928,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                         }
                         nativePrintHandoff.started = true;
                         closePrintDialogForSystemDialog();
+                        markPrintHandedOff(printOwner);
                     },
                 });
                 if (driverResult.status === 'printable-pdf') {
@@ -1137,7 +1085,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         printScopeDisposed = true;
         activePrintAbortController?.abort();
         activePrintAbortController = null;
-        clearPreparingPrintToast();
         cleanupPrintFrame();
         printDialogOpen.value = false;
         printDialogSelectedPages.value = [];
@@ -1158,6 +1105,8 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         printDialogPageSelection,
         isPreparingPrint,
         isPreparingCurrentPagePrint,
+        isPrintPreparationShown,
+        cancelPrintPreparation: cancelActivePrintPreparation,
         printStatus,
         supportsAdvancedPrintOptions,
         supportsFirstPageSinglePrintLayout,

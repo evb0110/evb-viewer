@@ -1203,6 +1203,13 @@ async function endPins(matches: (pin: IPinnedRevision) => boolean) {
     await Promise.all([...pinnedRevisions.values()].filter(matches).map(endPin));
 }
 
+/** Whether `ref` names a live pin `senderId` made: an immutable revision a native reader may name. */
+export function isPinnedDocumentRevisionRef(ref: string, senderId?: number) {
+    const key = typeof ref === 'string' ? parsePinnedRevisionKey(ref) : null;
+    const pin = key === null ? undefined : pinnedRevisions.get(key);
+    return pin !== undefined && (senderId === undefined || pin.ownerWebContentsId === senderId);
+}
+
 /** Ends a pin `senderId` made; `false` for a pin that is gone or another window's. */
 export async function releasePinnedDocumentRevision(ref: string, senderId?: number) {
     const key = typeof ref === 'string' ? parsePinnedRevisionKey(ref) : null;

@@ -2390,6 +2390,8 @@ export default {
         statusImages: 'Export des images...',
         statusTiff: 'Export du TIFF...',
         statusDocx: 'Export du DOCX...',
+        savingBeforeExport: 'Enregistrement avant l’export…',
+        canceling: 'Annulation…',
         successImages: 'Images exportées',
         successTiff: 'TIFF exporté',
         pageCount: plural({

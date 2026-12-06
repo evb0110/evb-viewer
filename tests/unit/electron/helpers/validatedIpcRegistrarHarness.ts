@@ -313,6 +313,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     ],
     'pdfExport:images': ['/tmp/fixture.pdf', undefined, 'image-export-fixture', 'pdf'],
     'pdfExport:multipage-tiff': ['/tmp/fixture.pdf', undefined, 'image-export-fixture', 'pdf'],
+    'pdfExport:cancel': ['image-export-fixture'],
     'pdfExport:region': [
         {
             x: 0,

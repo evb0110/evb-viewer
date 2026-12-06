@@ -689,9 +689,17 @@ async function writeBrowserImagePages(
     destination: TImageExportDestination,
     sourceKind: 'pdf' | 'djvu',
     targetPages: number[],
-    renderPage: TImagePageRenderer,
+    renderPageBytes: TImagePageRenderer,
     requestId: TRequestId | undefined,
+    signal: AbortSignal | undefined,
 ) {
+    // A canceled export stops before its next page; what it staged goes as a failed one's does.
+    const renderPage: TImagePageRenderer = async (pageNumber, format) => {
+        signal?.throwIfAborted();
+        const bytes = await renderPageBytes(pageNumber, format);
+        signal?.throwIfAborted();
+        return bytes;
+    };
     const onPageWritten = (processed: number) =>
         emitBrowserImageExportProgress(requestId, 'images', {
             phase: 'rendering',
@@ -738,6 +746,7 @@ async function exportBrowserDjvuPagesAsImages(
     workingCopyPath: TDocumentRef,
     pageNumbers: number[] | undefined,
     requestId: TRequestId | undefined,
+    signal: AbortSignal | undefined,
 ) {
     const worker = await createDjvuWorkerFromPath(workingCopyPath, {priority: 'batch'});
     try {
@@ -791,6 +800,7 @@ async function exportBrowserDjvuPagesAsImages(
                 }
             },
             requestId,
+            signal,
         );
     } finally {
         worker.terminate();
@@ -1258,18 +1268,23 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                 }
             }
         },
-        async exportPdfToImages(workingCopyPath, pageNumbers, requestId, sourceKind) {
+        async exportPdfToImages(workingCopyPath, pageNumbers, requestId, sourceKind, local) {
             assertBrowserImageExportSource(workingCopyPath);
+            const signal = local?.signal;
+            signal?.throwIfAborted();
             if (sourceKind === 'djvu') {
-                return exportBrowserDjvuPagesAsImages(workingCopyPath, pageNumbers, requestId);
+                return exportBrowserDjvuPagesAsImages(workingCopyPath, pageNumbers, requestId, signal);
             }
             // An explicit selection knows its size, so its picker opens before
-            // the document loads; all pages need the page count first.
+            // the document is pinned and loads; all pages need the page count first.
             let destination = pageNumbers?.length ? await chooseImageExportDestination(pageNumbers.length, pageNumbers[0]!) : undefined;
             if (destination === null) {
                 return CANCELED_IMAGE_EXPORT;
             }
-            const pdfDocument = await loadBrowserPdfjsDocument(workingCopyPath);
+            signal?.throwIfAborted();
+            const sourceRef = local?.pinSource ? await local.pinSource() : workingCopyPath;
+            signal?.throwIfAborted();
+            const pdfDocument = await loadBrowserPdfjsDocument(sourceRef);
             try {
                 const targetPages = getTargetPages(pdfDocument, pageNumbers);
                 destination ??= targetPages.length ? await chooseImageExportDestination(targetPages.length, targetPages[0]!) : null;
@@ -1283,13 +1298,15 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                     targetPages,
                     (pageNumber, format) => renderPdfPageToImageBytes(pdfDocument, pageNumber, format, dpi),
                     requestId,
+                    signal,
                 );
             } finally {
                 await pdfDocument.loadingTask.destroy();
             }
         },
-        async exportPdfToMultiPageTiff(workingCopyPath, pageNumbers, requestId, sourceKind, signal) {
+        async exportPdfToMultiPageTiff(workingCopyPath, pageNumbers, requestId, sourceKind, local) {
             assertBrowserImageExportSource(workingCopyPath);
+            const signal = local?.signal;
             signal?.throwIfAborted();
             if (sourceKind === 'djvu') {
                 return exportBrowserDjvuAsTiff(workingCopyPath, pageNumbers, requestId, signal);
@@ -1309,7 +1326,9 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                     canceled: true,
                 };
             }
-            const pdfDocument = await loadBrowserPdfjsDocument(workingCopyPath);
+            const sourceRef = local?.pinSource ? await local.pinSource() : workingCopyPath;
+            signal?.throwIfAborted();
+            const pdfDocument = await loadBrowserPdfjsDocument(sourceRef);
             try {
                 signal?.throwIfAborted();
                 const targetPages = getTargetPages(pdfDocument, pageNumbers);

@@ -135,18 +135,54 @@ export function usePageOperationActivity(pageOps: TPageOps, t: TTranslateFn) {
     });
 }
 
-export function describeRasterExportActivity(runningExport: IWorkspaceRunningExport | null, t: TTranslateFn): IDocumentActivity | null {
+/**
+ * The raster export's row. While the save-first Save runs it cannot be canceled, since that Save commits to the
+ * person's file; once the export renders from its pinned revision, Cancel stops it.
+ */
+export function describeRasterExportActivity(
+    runningExport: IWorkspaceRunningExport | null,
+    cancel: () => void,
+    t: TTranslateFn,
+): IDocumentActivity | null {
     if (!runningExport) {
         return null;
     }
+    const label = runningExport.kind === 'images' ? t('export.statusImages') : t('export.statusTiff');
+    if (runningExport.phase === 'saving') {
+        return {
+            id: 'raster-export',
+            kind: 'raster-export',
+            label,
+            detail: t('export.savingBeforeExport'),
+            percent: null,
+            surface: 'chip',
+        };
+    }
     const pageCount = t('export.pageCount', {count: runningExport.pageCount});
     const percent = runningExport.progressPercent;
+    const progress = typeof percent === 'number' ? `${pageCount} · ${t('activity.percent', {percent: Math.round(percent)})}` : pageCount;
     return {
         id: 'raster-export',
         kind: 'raster-export',
-        label: runningExport.kind === 'images' ? t('export.statusImages') : t('export.statusTiff'),
-        detail: typeof percent === 'number' ? `${pageCount} · ${t('activity.percent', {percent: Math.round(percent)})}` : pageCount,
+        label,
+        detail: runningExport.canceling ? t('export.canceling') : progress,
         percent: percent ?? null,
+        ...(runningExport.canceling ? {} : {cancel}),
+        surface: 'chip',
+    };
+}
+
+/** Print preparation, until the system print dialog takes over; Cancel aborts the preparation. */
+export function describePrintPreparationActivity(isPreparing: boolean, cancel: () => void, t: TTranslateFn): IDocumentActivity | null {
+    if (!isPreparing) {
+        return null;
+    }
+    return {
+        id: 'print-prep',
+        kind: 'print-prep',
+        label: t('print.preparing'),
+        percent: null,
+        cancel,
         surface: 'chip',
     };
 }

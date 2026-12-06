@@ -1193,13 +1193,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
 
             // 1. Production PDF entry point receives and honors workspace/export AbortSignal.
             await expect(
-                capability.exportPdfToMultiPageTiff(
-                    docRef,
-                    [requirePageNumber(1), requirePageNumber(2)],
-                    undefined,
-                    'pdf',
-                    pdfController.signal,
-                ),
+                capability.exportPdfToMultiPageTiff(docRef, [requirePageNumber(1), requirePageNumber(2)], undefined, 'pdf', {
+                    signal: pdfController.signal,
+                }),
             ).rejects.toMatchObject({name: 'AbortError'});
             expect(observedSignals[0]).toBe(pdfController.signal);
             expect(disposeCalls).toBe(1);
@@ -1208,13 +1204,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
 
             // 2. Production DjVu entry point receives and honors workspace/export AbortSignal.
             await expect(
-                capability.exportPdfToMultiPageTiff(
-                    docRef,
-                    [requirePageNumber(1), requirePageNumber(2)],
-                    undefined,
-                    'djvu',
-                    djvuController.signal,
-                ),
+                capability.exportPdfToMultiPageTiff(docRef, [requirePageNumber(1), requirePageNumber(2)], undefined, 'djvu', {
+                    signal: djvuController.signal,
+                }),
             ).rejects.toMatchObject({name: 'AbortError'});
             expect(observedSignals[1]).toBe(djvuController.signal);
             expect(disposeCalls).toBe(2);

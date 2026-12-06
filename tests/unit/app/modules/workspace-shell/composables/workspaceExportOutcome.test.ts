@@ -17,9 +17,13 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     ...(await importOriginal<typeof PlatformDocuments>()),
     getImageExportCapability: () => ({
         exportPdfToImages: imageExportMocks.exportPdfToImages,
+        cancelExport: async () => ({canceled: true}),
         onProgress: () => () => undefined,
     }),
-    getDocumentWorkingCopyCapability: () => ({cleanupFile: async () => undefined}),
+    getDocumentWorkingCopyCapability: () => ({
+        cleanupFile: async () => undefined,
+        createWorkingCopyFromPath: async () => WORKING_COPY,
+    }),
 }));
 
 const WORKING_COPY = requireDocumentRef('/tmp/export.pdf');
@@ -60,7 +64,7 @@ describe('an image export outcome', () => {
             expect(imageExportMocks.exportPdfToImages).toHaveBeenCalledOnce();
         });
         // While it runs, the document's activity shows it.
-        expect(exportWorkflow.runningExport.value).toEqual({kind: 'images', pageCount: 2});
+        expect(exportWorkflow.runningExport.value).toEqual({kind: 'images', pageCount: 2, phase: 'rendering'});
         finished.resolve(result);
         await exporting;
     }

@@ -2328,6 +2328,8 @@ export default {
         statusImages: 'Exporting images...',
         statusTiff: 'Exporting TIFF...',
         statusDocx: 'Exporting DOCX...',
+        savingBeforeExport: 'Saving before export…',
+        canceling: 'Canceling…',
         successImages: 'Images exported',
         successTiff: 'TIFF exported',
         pageCount: plural({

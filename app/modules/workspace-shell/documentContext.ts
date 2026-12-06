@@ -51,14 +51,18 @@ import {
     describeDjvuConversionActivity,
     describeDocxExportActivity,
     describeOcrActivity,
+    describePrintPreparationActivity,
     describeRasterExportActivity,
     describeScanCleanupActivity,
     usePageOperationActivity,
     type IDocumentActivity,
 } from '@app/modules/workspace-shell/documentActivity';
 
-/** Jobs that hold the document's lease for their whole run, so a commit queued behind them would wait out the job. */
-const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['raster-export', 'docx-export']);
+/**
+ * Jobs that hold the document's lease for their whole run, so a commit queued behind them would wait out the job.
+ * A raster export holds it only while it pins the revision it renders.
+ */
+const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['docx-export']);
 
 /**
  * One document's context: the controller, the working copy and its
@@ -122,10 +126,10 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         resetDocumentPresentation: () => resetDocumentPresentation(),
     });
     // Commits on this document wait while a job owns its bytes: OCR from recognition through applying its result, a
-    // DjVu conversion, and the exports that hold the lease for their whole run. Reading stays live. The lock is a flag
-    // each owner's state sets, never a lease turn: OCR apply takes its own turn. It is checked where Save, Undo, Redo
-    // and page operations are admitted, never inside a lease turn, so a job's own saves are not refused by it. OCR's
-    // run is created further down; nothing reads the lock before then.
+    // DjVu conversion, and a DOCX export, which holds the lease for its whole run. Reading stays live. The lock is a
+    // flag each owner's state sets, never a lease turn: OCR apply takes its own turn. It is checked where Save, Undo,
+    // Redo and page operations are admitted, never inside a lease turn, so a job's own saves are not refused by it.
+    // OCR's run is created further down; nothing reads the lock before then.
     const isMutationLocked = computed(() => {
         const leaseKind = controller.operationLease.activeKind.value;
         return ocr.isActive.value || file.conversionState.value.isConverting || (leaseKind !== null && LONG_LEASE_KINDS.has(leaseKind));
@@ -437,6 +441,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         },
         documentRevisionToken: file.documentRevisionToken,
         totalPages,
+        hasUnsavedChanges: hasPendingUnsavedChanges,
         ensureWorkingCopyFreshForRead: saveService.saveForExternalRead,
         runWithDocumentOperationLease: runExclusive,
     });
@@ -611,8 +616,9 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         [
             describeOcrActivity(ocr, t),
             pageOperationActivity.value,
-            describeRasterExportActivity(exportWorkflow.runningExport.value, t),
+            describeRasterExportActivity(exportWorkflow.runningExport.value, exportWorkflow.cancelExport, t),
             describeDocxExportActivity(docx.isExportingDocx.value, cancelDocxExport, t),
+            describePrintPreparationActivity(print.isPrintPreparationShown.value, print.cancelPrintPreparation, t),
             describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
             describeDjvuConversionActivity(file.conversionState.value, () => void file.handleDjvuCancel(), t),
         ].filter(isNotNil),

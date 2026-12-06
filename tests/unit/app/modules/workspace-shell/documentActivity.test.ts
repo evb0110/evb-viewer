@@ -224,8 +224,19 @@ describe('the document activity projection', () => {
         expect(toastAdd).toHaveBeenCalledOnce();
     });
 
-    it('describes a raster export while it holds the document', () => {
-        runningExport.value = {kind: 'images', pageCount: 4};
+    it('describes a raster export saving first without Cancel, then rendering with Cancel', () => {
+        runningExport.value = {kind: 'images', pageCount: 4, phase: 'saving'};
+        expect(context.documentActivity.value).toEqual([
+            {
+                id: 'raster-export',
+                kind: 'raster-export',
+                label: 'export.statusImages',
+                detail: 'export.savingBeforeExport',
+                percent: null,
+                surface: 'chip',
+            },
+        ]);
+        runningExport.value = {kind: 'images', pageCount: 4, phase: 'rendering'};
         expect(context.documentActivity.value).toEqual([
             {
                 id: 'raster-export',
@@ -233,15 +244,44 @@ describe('the document activity projection', () => {
                 label: 'export.statusImages',
                 detail: 'export.pageCount:{"count":4}',
                 percent: null,
+                cancel: expect.any(Function),
                 surface: 'chip',
             },
         ]);
-        runningExport.value = {kind: 'multipage-tiff', pageCount: 4, progressPercent: 9.6};
+        runningExport.value = {kind: 'multipage-tiff', pageCount: 4, phase: 'rendering', progressPercent: 9.6};
         expect(context.documentActivity.value[0]).toMatchObject({
             label: 'export.statusTiff',
             detail: 'export.pageCount:{"count":4} · activity.percent:{"percent":10}',
             percent: 9.6,
         });
+
+        // Cancel is told once; the row stays, without Cancel, until the export settles.
+        context.documentActivity.value[0]!.cancel!();
+        expect(runningExport.value).toMatchObject({phase: 'rendering', canceling: true});
+        expect(context.documentActivity.value[0]).toMatchObject({detail: 'export.canceling'});
+        expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
+    });
+
+    it('describes print preparation with Cancel until the system print dialog takes over', () => {
+        context.print.isPreparingPrint.value = true;
+        expect(context.documentActivity.value).toEqual([
+            {
+                id: 'print-prep',
+                kind: 'print-prep',
+                label: 'print.preparing',
+                percent: null,
+                cancel: expect.any(Function),
+                surface: 'chip',
+            },
+        ]);
+        // The print dialog shows its own preparation.
+        context.print.printDialogOpen.value = true;
+        expect(context.documentActivity.value).toEqual([]);
+        context.print.printDialogOpen.value = false;
+
+        context.documentActivity.value[0]!.cancel!();
+        expect(context.print.isPreparingPrint.value).toBe(false);
+        expect(context.documentActivity.value).toEqual([]);
     });
 
     it("describes this document's Scan Cleanup run, never another document's", () => {
@@ -308,7 +348,7 @@ describe('the document activity projection', () => {
 
     it('lists concurrent jobs side by side', () => {
         pageOperation.inProgress.value = true;
-        runningExport.value = {kind: 'images', pageCount: 2};
+        runningExport.value = {kind: 'images', pageCount: 2, phase: 'rendering'};
         expect(context.documentActivity.value.map((activity) => activity.kind)).toEqual(['page-op', 'raster-export']);
     });
 });

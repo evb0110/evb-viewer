@@ -6,7 +6,7 @@ import {extname} from 'path';
 import {getAutomationSaveDialogPath} from '@electron/utils/dialogDefaultPaths';
 import {requireOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getAdmittedDjvuViewingSource, isAllowedDjvuViewingPath} from '@electron/features/djvu/public';
-import {getWorkingCopyBackingEntry, runWithWorkingCopyReadBacking} from '@electron/file-access/documentStore';
+import {getWorkingCopyBackingEntry, isPinnedDocumentRevisionRef, runWithWorkingCopyReadBacking} from '@electron/file-access/documentStore';
 import {
     IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME,
     ImageExportOutputBudgetError,
@@ -129,7 +129,11 @@ const imageExportJobs = createMainJobRegistry<IImageExportProgress, IImageExport
     },
 });
 
-function validatePdfWorkingCopyRef(path: unknown, senderWebContentsId: number) {
+/**
+ * A PDF this window may export: its document's working copy, or a revision of it the window pinned. A pin names
+ * immutable bytes, so the destination picker and the render read the revision the renderer chose.
+ */
+export function validatePdfWorkingCopyRef(path: unknown, senderWebContentsId: number) {
     if (!path || typeof path !== 'string' || path.trim() === '') {
         throw new Error('Invalid working copy path');
     }
@@ -137,7 +141,10 @@ function validatePdfWorkingCopyRef(path: unknown, senderWebContentsId: number) {
     if (extname(normalizedPath).toLowerCase() !== '.pdf') {
         throw new Error('Working file must be a PDF');
     }
-    if (!getWorkingCopyBackingEntry(normalizedPath, senderWebContentsId)) {
+    if (
+        !getWorkingCopyBackingEntry(normalizedPath, senderWebContentsId) &&
+        !isPinnedDocumentRevisionRef(normalizedPath, senderWebContentsId)
+    ) {
         throw new Error('Path is not a managed working copy');
     }
     return normalizedPath;
@@ -220,7 +227,9 @@ async function prepareImageExportSource(
             : validateDjvuSourcePath(workingCopyPath, senderWebContentsId);
     const normalizedPageNumbers = normalizeRequestedPageNumbers(pageNumbers);
     type TReadOperation<T> = (physicalReadPath: string, assertOriginalUnchanged: () => Promise<void>) => Promise<T>;
-    const readSource = getWorkingCopyBackingEntry(normalizedWorkingCopyPath, senderWebContentsId)
+    // A PDF ref is a working copy or a pin, which the document store reads; a DjVu may be an open file of its own.
+    const readsStoredDocument = sourceKind === 'pdf' || getWorkingCopyBackingEntry(normalizedWorkingCopyPath, senderWebContentsId);
+    const readSource = readsStoredDocument
         ? <T>(operation: TReadOperation<T>) =>
               runWithWorkingCopyReadBacking(normalizedWorkingCopyPath, operation, {ownerWebContentsId: senderWebContentsId})
         : async <T>(operation: TReadOperation<T>) => {
@@ -259,6 +268,12 @@ function buildSuggestedName(pageNumbers: number[] | undefined, format: TImageExp
 
 function normalizeExportRequestId(requestId: unknown) {
     return parseRequestId(normalizeOptionalIpcRequestId(requestId)) ?? createRequestId('image-export');
+}
+
+/** Cancels the export `requestId` names, only when `sender` started it. */
+export function cancelImageExport(sender: WebContents, requestId: string) {
+    const jobId = parseRequestId(normalizeOptionalIpcRequestId(requestId));
+    return {canceled: jobId !== null && imageExportJobs.cancel(jobId, {sender}, 'Image export canceled')};
 }
 
 async function runImageExportJob(
@@ -573,5 +588,6 @@ export const imageExportMainBindings = {
     },
     exportImages: (context, ...args) => handlePdfExportImages(createImageExportOperationContext(context), ...args),
     exportMultiPageTiff: (context, ...args) => handlePdfExportMultiPageTiff(createImageExportOperationContext(context), ...args),
+    cancelExport: ({sender}, requestId) => cancelImageExport(sender, requestId),
     subscribeProgress: ({sender}) => imageExportJobs.subscribeOwner({sender}),
 } satisfies TFeatureMainBindings<typeof IMAGE_EXPORT_PLATFORM_FEATURE, IpcMainInvokeEvent>;
