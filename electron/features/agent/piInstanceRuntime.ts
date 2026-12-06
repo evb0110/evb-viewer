@@ -504,7 +504,9 @@ export async function probePiAssistant(
     context: IAssistantLaunchContext,
     cwd: string,
     budgetMs = PI_PROBE_BUDGET_MS,
+    signal?: AbortSignal,
 ): Promise<IPiProbeResult> {
+    signal?.throwIfAborted();
     if (!context.binaryPath) {
         throw new Error(te('dialogs.agentAssistant.piMissing'));
     }
@@ -516,6 +518,12 @@ export async function probePiAssistant(
         () => undefined,
         () => undefined,
     );
+    let stopping: Promise<void> | undefined;
+    const stop = () => (stopping ??= client.shutdown());
+    const abort = () => {
+        void stop();
+    };
+    signal?.addEventListener('abort', abort, {once: true});
     const work = (async (): Promise<IPiProbeResult> => {
         try {
             const stateData = await client.request({type: 'get_state'}, PI_CONTROL_TIMEOUT_MS);
@@ -548,10 +556,10 @@ export async function probePiAssistant(
                         seconds: PI_PROBE_BUDGET_MS / 1000,
                     }),
                 ),
-            onTimeout: () => void client.shutdown(),
         });
     } finally {
-        await client.shutdown();
+        signal?.removeEventListener('abort', abort);
+        await stop();
     }
 }
 
