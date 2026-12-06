@@ -3,7 +3,6 @@
         v-if="workingCopyPath"
         v-model:open="isOpen"
         :title="t('ocr.runTitle')"
-        :dismissible="!progress.isRunning && !isExporting"
         :ui="ocrModalUi"
     >
         <template #description>
@@ -452,7 +451,6 @@
                     color="neutral"
                     variant="outline"
                     :label="t('common.close')"
-                    :disabled="isExporting"
                     @click="isOpen = false"
                 />
                 <UButton

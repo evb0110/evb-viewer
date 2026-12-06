@@ -13,6 +13,7 @@ import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {cast} from '@tests/helpers/cast';
 import type {IAgentOcrRunOptions} from '@contracts/agentOcr';
+import type {TTranslateFn} from '@i18n-app';
 
 const useOcrMock = vi.hoisted(() => vi.fn());
 const copyClipboardTextMock = vi.hoisted(() => vi.fn());
@@ -51,6 +52,7 @@ vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {warn: browserLoggerW
 
 const {useOcrPopupPresenter} = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
 const {applyAgentOcrOptionsToSettings} = await import('@app/modules/ocr-panel/runtime/ocrPopupSettings');
+const {describeOcrActivity} = await import('@app/modules/workspace-shell/documentActivity');
 
 function createSettings(): IOcrSettings {
     return {
@@ -937,6 +939,86 @@ describe('useOcrPopupPresenter', () => {
             expect(harness.documentPresenter.isActive.value).toBe(false);
             expect(harness.presenter.viewState.value).toBe('results');
             expect(harness.presenter.showSuccessState.value).toBe(true);
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('hides with the dialog while it runs or applies, keeping a chip row that reopens it, and closing over results dismisses', async () => {
+        const harness = createPresenterHarness();
+        const recognized = Promise.withResolvers<undefined>();
+        harness.ocr.runOcr.mockImplementation(async () => {
+            harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: true, phase: 'processing', totalPages: 12};
+            await recognized.promise;
+            setSearchableResult(harness.ocr, 'req-hidden', '/tmp/hidden.pdf');
+            harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: false};
+        });
+        const activity = () => describeOcrActivity(harness.documentPresenter, cast<TTranslateFn>(translateMock));
+        const view = {openDropdown: vi.fn((_dropdown: 'ocr') => {})};
+
+        try {
+            expect(activity()).toBeNull();
+            harness.isOpen.value = true;
+            await nextTick();
+            harness.presenter.handleRunOcr();
+            harness.ocr.progress.value = {...harness.ocr.progress.value, processedCount: 5};
+
+            // Esc while recognizing hides the dialog and keeps the run.
+            harness.isOpen.value = false;
+            await nextTick();
+            expect(harness.ocr.cancelOcr).not.toHaveBeenCalled();
+            expect(harness.ocr.clearRunSettingsHistory).not.toHaveBeenCalled();
+            expect(harness.presenter.viewState.value).toBe('running');
+            expect(activity()).toMatchObject({
+                id: 'ocr',
+                kind: 'ocr',
+                label: 'ocr.button',
+                detail: 'activity.count:{"completed":5,"total":12}',
+                surface: 'chip',
+            });
+
+            // Details reopens this view's dialog at the live progress.
+            expect(activity()).toHaveProperty('cancel', expect.any(Function));
+            activity()!.open!(view);
+            expect(view.openDropdown).toHaveBeenCalledWith('ocr');
+
+            recognized.resolve(undefined);
+            await vi.waitFor(() => {
+                expect(harness.events.onOcrComplete).toHaveBeenCalled();
+            });
+            await nextTick();
+            expect(harness.presenter.viewState.value).toBe('applying');
+            expect(activity()).toMatchObject({detail: 'ocr.progressStage.applying', percent: null, open: expect.any(Function)});
+            expect(activity()).not.toHaveProperty('cancel');
+
+            await harness.completeApply();
+            expect(activity()).toBeNull();
+            harness.isOpen.value = true;
+            await nextTick();
+            expect(harness.presenter.viewState.value).toBe('results');
+
+            // Closing the finished run's dialog dismisses it, as before.
+            harness.isOpen.value = false;
+            await nextTick();
+            expect(harness.ocr.clearResults).toHaveBeenCalled();
+            expect(harness.presenter.viewState.value).toBe('configure');
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('cancels a hidden run from its chip row, and offers no second Cancel once one is requested', async () => {
+        const harness = createPresenterHarness();
+        const activity = () => describeOcrActivity(harness.documentPresenter, cast<TTranslateFn>(translateMock));
+
+        try {
+            harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: true, phase: 'model-prep'};
+            expect(activity()).toMatchObject({detail: 'ocr.preparing', cancel: expect.any(Function)});
+            activity()!.cancel!();
+            expect(harness.ocr.cancelOcr).toHaveBeenCalledOnce();
+
+            harness.ocr.progress.value = {...harness.ocr.progress.value, status: 'cancel-requested'};
+            expect(activity()).not.toHaveProperty('cancel');
         } finally {
             stopHarness(harness.scope);
         }

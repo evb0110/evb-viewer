@@ -428,7 +428,9 @@ describe('menu per-window document state', () => {
             canExportDocx: true,
             isExportingDocx: true,
         });
-        expect(getExportMenuSubmenu(getLastMenuTemplate()).find((item: IMenuItemLike) => item.label === 'ocr.cancel')).toMatchObject({
+        expect(
+            getExportMenuSubmenu(getLastMenuTemplate()).find((item: IMenuItemLike) => item.label === 'toolbar.cancelDocxExport'),
+        ).toMatchObject({
             enabled: true,
         });
     });

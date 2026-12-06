@@ -32,7 +32,7 @@
                     variant="ghost"
                     color="neutral"
                     size="xs"
-                    @click="activity.open()"
+                    @click="activity.open(view)"
                 />
                 <UButton
                     v-if="activity.cancel"
@@ -64,6 +64,7 @@
 import {clamp} from 'es-toolkit/math';
 import AppSpinner from '@app/components/AppSpinner.vue';
 import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
+import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
 
 /** A row appears this long after its job starts, so an instant operation never flickers. */
 const DISPLAY_DELAY_MS = 400;
@@ -71,6 +72,8 @@ const MAX_ROWS = 3;
 
 const {t} = useTypedI18n();
 const {documentActivity} = useDocumentContext();
+// Details opens the owner's dialog in this pane's view.
+const {view} = useDocumentViewContext();
 
 const chipActivity = computed(() => documentActivity.value.filter((activity) => activity.surface === 'chip'));
 const shownIds = reactive(new Set<string>());

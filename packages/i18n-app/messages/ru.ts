@@ -263,6 +263,7 @@ export default {
         print: 'Печать',
         printCurrentPage: 'Печать текущей страницы',
         exportDocx: 'Экспорт DOCX',
+        cancelDocxExport: 'Отменить экспорт DOCX',
         undo: 'Отменить',
         redo: 'Повторить',
         navigateBack: 'Назад',
@@ -2414,6 +2415,7 @@ export default {
         summaryRangeHint: 'Введите полный диапазон, например 3-12, или одну страницу, например 7.',
         statusImages: 'Идет экспорт изображений...',
         statusTiff: 'Идет экспорт TIFF...',
+        statusDocx: 'Идет экспорт DOCX...',
         successImages: 'Изображения экспортированы',
         successTiff: 'TIFF экспортирован',
         pageCount: plural({

@@ -3,6 +3,7 @@ import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
 import {describeScanCleanupTrigger, scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
 import type {IPageOperationPresentation, usePageOpsHandlers} from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
 import type {IWorkspaceRunningExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
 import {displayProcessedCount, formatEtaDuration} from '@app/utils/progressFormatting';
 
 export type TDocumentActivityKind =
@@ -25,10 +26,15 @@ export interface IDocumentActivity {
     percent?: number | null;
     /** Absent while this phase cannot be canceled. */
     cancel?: () => void;
-    /** Reveals the owner's dialog. */
-    open?: () => void;
+    /** Reveals the owner's dialog in the view whose chip asked. */
+    open?: (view: IDocumentActivityView) => void;
     /** 'overlay': the owner draws its own pane overlay, so only the tab mark shows it. */
     surface: 'chip' | 'overlay';
+}
+
+/** The view a chip belongs to; owners whose dialog is per view reveal it there. */
+export interface IDocumentActivityView {
+    openDropdown: (dropdown: 'ocr') => void;
 }
 
 type TPageOps = ReturnType<typeof usePageOpsHandlers>;
@@ -197,5 +203,50 @@ export function describeDjvuConversionActivity(
         percent: state.percent,
         cancel,
         surface: 'overlay',
+    };
+}
+
+/**
+ * The document's OCR run while it recognizes or applies. Hiding its dialog
+ * keeps the run; Details reopens the dialog at the live progress. Applying
+ * commits under its own lease and cannot be canceled.
+ */
+export function describeOcrActivity(ocr: TOcrPopupPresenter, t: TTranslateFn): IDocumentActivity | null {
+    if (!ocr.isActive.value) {
+        return null;
+    }
+    const progress = ocr.progress.value;
+    const shared = {
+        id: 'ocr',
+        kind: 'ocr',
+        label: t('ocr.button'),
+        open: (view: IDocumentActivityView) => view.openDropdown('ocr'),
+        surface: 'chip',
+    } as const;
+    if (!progress.isRunning) {
+        return {...shared, detail: ocr.applyingStatusText.value, percent: null};
+    }
+    return {
+        ...shared,
+        detail:
+            progress.phase === 'processing'
+                ? t('activity.count', {completed: progress.processedCount, total: progress.totalPages})
+                : ocr.progressStatusText.value,
+        percent: ocr.progressPercent.value,
+        ...(progress.status === 'cancel-requested' ? {} : {cancel: () => void ocr.cancel()}),
+    };
+}
+
+/** A DOCX export, from the toolbar or the OCR results alike: the one exporter's run. */
+export function describeDocxExportActivity(isExporting: boolean, cancel: () => void, t: TTranslateFn): IDocumentActivity | null {
+    if (!isExporting) {
+        return null;
+    }
+    return {
+        id: 'docx-export',
+        kind: 'docx-export',
+        label: t('export.statusDocx'),
+        cancel,
+        surface: 'chip',
     };
 }

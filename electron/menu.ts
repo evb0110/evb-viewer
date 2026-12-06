@@ -338,7 +338,7 @@ function getFileMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
         ...(state.supportsExportDocx
             ? [
                   createWindowMenuAction({
-                      label: state.isExportingDocx ? te('ocr.cancel') : te('menu.exportDocx'),
+                      label: state.isExportingDocx ? te('toolbar.cancelDocxExport') : te('menu.exportDocx'),
                       accelerator: 'CmdOrCtrl+Shift+E',
                       enabled: state.canExportDocx,
                       channel: DOCUMENTS_EVENT_CHANNELS.onMenuExportDocx,

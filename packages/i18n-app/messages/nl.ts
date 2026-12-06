@@ -806,6 +806,7 @@ export default {
         print: 'Afdrukken',
         printCurrentPage: 'Huidige pagina afdrukken',
         exportDocx: 'DOCX exporteren',
+        cancelDocxExport: 'DOCX-export annuleren',
         undo: 'Ongedaan maken',
         redo: 'Opnieuw',
         navigateBack: 'Terug',
@@ -2368,6 +2369,7 @@ export default {
         summaryRangeHint: 'Voer een volledig bereik in, zoals 3-12, of één pagina, zoals 7.',
         statusImages: 'Afbeeldingen exporteren...',
         statusTiff: 'TIFF exporteren...',
+        statusDocx: 'DOCX exporteren...',
         successImages: 'Afbeeldingen geëxporteerd',
         successTiff: 'TIFF geëxporteerd',
         pageCount: plural({

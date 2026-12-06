@@ -49,6 +49,8 @@ import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
 import {isNotNil} from 'es-toolkit/predicate';
 import {
     describeDjvuConversionActivity,
+    describeDocxExportActivity,
+    describeOcrActivity,
     describeRasterExportActivity,
     describeScanCleanupActivity,
     usePageOperationActivity,
@@ -607,8 +609,10 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
     const pageOperationActivity = usePageOperationActivity(pageOps, t);
     const documentActivity = computed<readonly IDocumentActivity[]>(() =>
         [
+            describeOcrActivity(ocr, t),
             pageOperationActivity.value,
             describeRasterExportActivity(exportWorkflow.runningExport.value, t),
+            describeDocxExportActivity(docx.isExportingDocx.value, cancelDocxExport, t),
             describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
             describeDjvuConversionActivity(file.conversionState.value, () => void file.handleDjvuCancel(), t),
         ].filter(isNotNil),

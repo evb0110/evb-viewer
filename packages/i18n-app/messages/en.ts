@@ -255,6 +255,7 @@ export default {
         print: 'Print',
         printCurrentPage: 'Print Current Page',
         exportDocx: 'Export DOCX',
+        cancelDocxExport: 'Cancel DOCX export',
         undo: 'Undo',
         redo: 'Redo',
         navigateBack: 'Back',
@@ -2326,6 +2327,7 @@ export default {
         summaryRangeHint: 'Enter a full range like 3-12 or a single page like 7.',
         statusImages: 'Exporting images...',
         statusTiff: 'Exporting TIFF...',
+        statusDocx: 'Exporting DOCX...',
         successImages: 'Images exported',
         successTiff: 'TIFF exported',
         pageCount: plural({

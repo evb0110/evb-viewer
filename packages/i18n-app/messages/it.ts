@@ -806,6 +806,7 @@ export default {
         print: 'Stampa',
         printCurrentPage: 'Stampa pagina corrente',
         exportDocx: 'Esporta DOCX',
+        cancelDocxExport: 'Annulla esportazione DOCX',
         undo: 'Annulla',
         redo: 'Ripristina',
         navigateBack: 'Indietro',
@@ -2367,6 +2368,7 @@ export default {
         summaryRangeHint: 'Inserisci un intervallo completo come 3-12 oppure una singola pagina come 7.',
         statusImages: 'Esportazione immagini...',
         statusTiff: 'Esportazione TIFF...',
+        statusDocx: 'Esportazione DOCX...',
         successImages: 'Immagini esportate',
         successTiff: 'TIFF esportato',
         pageCount: plural({

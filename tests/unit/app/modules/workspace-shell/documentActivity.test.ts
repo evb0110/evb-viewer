@@ -269,6 +269,43 @@ describe('the document activity projection', () => {
         ]);
     });
 
+    it('describes a hidden OCR run with Details for the asking view and Cancel while it recognizes', () => {
+        context.ocr.progress.value = {
+            ...context.ocr.progress.value,
+            isRunning: true,
+            phase: 'processing',
+            processedCount: 7,
+            totalPages: 50,
+        };
+        expect(context.documentActivity.value).toEqual([
+            {
+                id: 'ocr',
+                kind: 'ocr',
+                label: 'ocr.button',
+                detail: 'activity.count:{"completed":7,"total":50}',
+                percent: 14,
+                open: expect.any(Function),
+                cancel: expect.any(Function),
+                surface: 'chip',
+            },
+        ]);
+        const view = {openDropdown: vi.fn((_dropdown: 'ocr') => {})};
+        context.documentActivity.value[0]!.open!(view);
+        expect(view.openDropdown).toHaveBeenCalledWith('ocr');
+    });
+
+    it('describes a DOCX export with the shared Cancel, whichever entry point started it', () => {
+        const cancel = vi.spyOn(context.docx, 'cancelDocxExport');
+        context.docx.isExportingDocx.value = true;
+        expect(context.documentActivity.value).toEqual([
+            {id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', cancel: expect.any(Function), surface: 'chip'},
+        ]);
+        context.documentActivity.value[0]!.cancel!();
+        expect(cancel).toHaveBeenCalledOnce();
+        context.docx.isExportingDocx.value = false;
+        expect(context.documentActivity.value).toEqual([]);
+    });
+
     it('lists concurrent jobs side by side', () => {
         pageOperation.inProgress.value = true;
         runningExport.value = {kind: 'images', pageCount: 2};
