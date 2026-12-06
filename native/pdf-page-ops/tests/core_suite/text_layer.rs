@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 use super::sparse_file;
 
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
@@ -87,39 +88,26 @@ fn save_half_pages(path: &Path, count: usize) {
 }
 
 fn run_split_pages(input: &Path, output: &Path, instructions: &Path) {
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["split-pages", "--input"])
-        .arg(input)
-        .arg("--output")
-        .arg(output)
-        .arg("--instructions-file")
-        .arg(instructions)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::SplitPagesFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(instructions),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 }
 
-fn run_overlay_text(
-    input: &Path,
-    source: &Path,
-    output: &Path,
-    instructions: &Path,
-) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["overlay-text", "--input"])
-        .arg(input)
-        .arg("--source")
-        .arg(source)
-        .arg("--output")
-        .arg(output)
-        .arg("--instructions-file")
-        .arg(instructions)
-        .output()
-        .unwrap()
+fn run_overlay_text(input: &Path, source: &Path, output: &Path, instructions: &Path) -> Reply {
+    requests::run(
+        Op::OverlayTextFile,
+        &[input, source],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(instructions),
+    )
 }
 
 fn qpdf_path() -> std::path::PathBuf {
@@ -131,18 +119,8 @@ fn run_overlay_text_with_qpdf(
     source: &Path,
     output: &Path,
     instructions: &Path,
-) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command
-        .args(["overlay-text", "--input"])
-        .arg(input)
-        .arg("--source")
-        .arg(source)
-        .arg("--output")
-        .arg(output)
-        .arg("--instructions-file")
-        .arg(instructions);
-    command.output().unwrap()
+) -> Reply {
+    run_overlay_text(input, source, output, instructions)
 }
 
 fn write_raw_object(file: &mut File, offsets: &mut [u64], object_number: usize, body: &[u8]) {
@@ -552,11 +530,7 @@ fn overlay_without_annotations_preserves_absent_and_empty_page_arrays() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let saved = Document::load(&output).unwrap();
     let pages = saved.get_pages();
     assert!(
@@ -595,11 +569,7 @@ fn overlay_text_repairs_visual_order_without_changing_glyph_positions() {
     save_identity_overlay_target(&input, &instructions);
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let extracted = pdftotext_page(&output, 1, &[]);
     assert!(extracted.status.success());
@@ -619,11 +589,7 @@ fn overlay_text_repairs_visual_order_without_changing_glyph_positions() {
         .set("Contents", positioned_content);
     source_document.save(&source).unwrap();
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let source_bbox = pdftotext_page(&source, 1, &["-bbox"]);
     let saved_bbox = pdftotext_page(&output, 1, &["-bbox"]);
     assert!(source_bbox.status.success());
@@ -661,11 +627,7 @@ fn overlay_text_normalizes_the_greek_micro_sign_in_extracted_text() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     // Poppler reads the logical line's /ActualText, so it must carry Greek mu too.
     let extracted = pdftotext_page(&output, 1, &[]);
     assert!(extracted.status.success());
@@ -698,11 +660,7 @@ fn overlay_text_treats_a_tounicode_cmap_past_the_stream_ceiling_as_unreadable() 
         let output = path(&format!("{label}-output"), "pdf");
         save_identity_text_source(&source, "Latin .كلذ 123", to_unicode);
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let document = Document::load(&output).unwrap();
         let content = document.get_page_content(*document.get_pages().get(&1).unwrap());
         for path in [source, output] {
@@ -774,11 +732,7 @@ fn overlay_text_copies_only_invisible_text_and_renames_colliding_fonts() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let overlaid = Document::load(&output).unwrap();
     let page_id = *overlaid.get_pages().get(&1).unwrap();
@@ -887,11 +841,7 @@ fn overlay_text_small_rewrite_is_safe_for_same_path_and_hardlink_output() {
         .unwrap();
 
         let result = run_overlay_text(&input, &source, &destination, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
         let overlaid = Document::load(&destination).unwrap();
         assert!(overlaid
@@ -924,8 +874,8 @@ fn overlay_text_rejects_singular_affines_before_mutating_the_pdf() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("matrix must be invertible"));
+    assert!(!result.is_ok());
+    assert!(String::from_utf8_lossy(&result.error).contains("matrix must be invertible"));
     assert!(!output.exists());
 
     for path in [source, input, instructions] {
@@ -951,8 +901,8 @@ fn overlay_text_rejects_page_index_overflow_before_seeding_path_output() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("sourcePageIndex is too large"));
+    assert!(!result.is_ok());
+    assert!(String::from_utf8_lossy(&result.error).contains("sourcePageIndex is too large"));
     assert!(!output.exists());
 
     for path in [source, input, output, instructions] {
@@ -1031,11 +981,7 @@ fn overlay_text_shares_one_cloned_font_program_across_pages() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let overlaid = Document::load(&output).unwrap();
     let font_references = overlaid
@@ -1112,11 +1058,7 @@ fn overlay_text_filters_each_split_page_to_its_visible_source_half() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let left = pdftotext_page(&output, 1, &[]);
     let right = pdftotext_page(&output, 2, &[]);
@@ -1187,11 +1129,7 @@ fn overlay_text_keeps_text_state_selected_outside_text_objects() {
         }
         write(&instructions, json).unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let texts = (1..=pages)
             .map(|page| {
                 let extracted = pdftotext_page(&output, page, &[]);
@@ -1246,11 +1184,7 @@ fn split_text_filter_tracks_consecutive_shows_and_splits_strings_and_tj_arrays_a
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let left = pdftotext_page(&output, 1, &[]);
     let right = pdftotext_page(&output, 2, &[]);
     let left = String::from_utf8_lossy(&left.stdout);
@@ -1312,12 +1246,11 @@ fn split_text_filter_places_widthless_helvetica_glyphs_at_their_own_advances() {
         )
         .unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&result.data).unwrap(),
+            serde_json::json!({})
         );
-        assert!(result.stdout.is_empty(), "{:?}", result.stdout);
         let baseline = pdftotext_page(&source, 1, &["-bbox"]);
         assert!(baseline.status.success());
         let source_y =
@@ -1390,12 +1323,8 @@ fn split_text_filter_reports_unknown_widths_and_keeps_the_raster_pdf() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
     assert_eq!(report, serde_json::json!({"textOmittedSourcePages": [1]}));
     let check = Command::new(qpdf_path())
         .arg("--check")
@@ -1465,11 +1394,7 @@ fn split_text_filter_measures_each_source_page_with_its_own_font_of_a_shared_nam
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let text =
         |page| String::from_utf8_lossy(&pdftotext_page(&output, page, &[]).stdout).into_owned();
     let (wide_left, wide_right, narrow_left, narrow_right) = (text(1), text(2), text(3), text(4));
@@ -1525,8 +1450,8 @@ fn split_text_filter_measures_a_code_outside_the_font_widths_at_missing_width() 
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    let warnings = String::from_utf8_lossy(&result.stderr);
-    assert!(result.status.success(), "{warnings}");
+    let warnings = String::from_utf8_lossy(&result.error);
+    assert!(result.is_ok(), "{warnings}");
     assert!(
         !warnings.contains("scan_cleanup_text_overlay_skipped"),
         "{warnings}"
@@ -1561,15 +1486,8 @@ fn split_text_filter_skips_an_unbalanced_graphics_state_without_aborting_cleanup
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let warning = String::from_utf8_lossy(&result.stderr);
-    assert!(warning.contains("scan_cleanup_text_overlay_skipped"));
-    assert!(warning.contains("unmatched Q"));
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
     assert_eq!(report["textOmittedSourcePages"], serde_json::json!([1]));
     let text = pdftotext_page(&output, 1, &[]);
     assert!(text.status.success());
@@ -1625,9 +1543,9 @@ fn overlay_text_extracts_a_high_index_page_from_a_sparse_source_above_the_byte_b
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "overlay-text failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     let text = pdftotext_page(&output, 66, &[]);
     assert!(
@@ -1709,9 +1627,9 @@ fn assert_link_survives_source_subsets(kind: LinkTarget) {
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "overlay-text failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     let overlaid = Document::load(&output).unwrap();
     let pages = overlaid.get_pages();
@@ -1786,9 +1704,9 @@ fn overlay_text_caps_the_link_targets_one_source_subset_adds() {
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "overlay-text failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     let overlaid = Document::load(&output).unwrap();
     let link_page_id = *overlaid.get_pages().get(&1).unwrap();
@@ -1847,11 +1765,11 @@ fn overlay_text_failure_preserves_existing_output_after_a_prior_batch() {
     write(&output, existing_output).unwrap();
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(!result.status.success());
+    assert!(!result.is_ok());
     assert!(
-        String::from_utf8_lossy(&result.stderr).contains("missing from Resources"),
+        String::from_utf8_lossy(&result.error).contains("missing from Resources"),
         "unexpected overlay-text error: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     assert_eq!(fs::read(&output).unwrap(), existing_output);
     assert!(atomic_output_siblings(&output).is_empty());
@@ -1946,22 +1864,21 @@ fn save_page_layer_words(path: &Path, size: [i64; 2], words: Vec<serde_json::Val
     .unwrap();
 }
 
-fn run_ocr_text_layer(input: &Path, output: &Path, layer: &Path) -> std::process::Output {
+fn run_ocr_text_layer(input: &Path, output: &Path, layer: &Path) -> Reply {
     let instructions = path("ocr-instructions", "json");
     fs::write(
         &instructions,
         serde_json::json!({"pages": [{"pageNumber": 1, "source": layer}]}).to_string(),
     )
     .unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["ocr-text-layer", "--input"])
-        .arg(input)
-        .arg("--output")
-        .arg(output)
-        .arg("--instructions-file")
-        .arg(&instructions)
-        .output()
-        .unwrap();
+    let result = requests::attached_instructions(
+        Op::OcrTextLayer,
+        input,
+        output,
+        &instructions,
+        "source",
+        1,
+    );
     let _ = fs::remove_file(instructions);
     result
 }
@@ -2006,11 +1923,7 @@ fn ocr_places_each_word_box_where_recognition_found_its_ink() {
     save_ocr_page(&input, [0, 0, 400, 120], None, vec![], dictionary! {});
 
     let result = run_ocr_text_layer(&input, &output, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let actual = pdftotext_all(&output, &["-bbox"]);
     for (word, x, y, width, height) in boxes {
         let tag = actual
@@ -2074,11 +1987,7 @@ fn replaces_previous_ocr_text_and_keeps_the_page_ink() {
     );
 
     let result = run_ocr_text_layer(&input, &output, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let text = pdftotext_all(&output, &[]);
     assert!(text.contains("Recognized words"), "{text}");
@@ -2095,11 +2004,7 @@ fn replaces_previous_ocr_text_and_keeps_the_page_ink() {
     // Running again replaces the layer written above instead of stacking it.
     let rerun = path("ocr-rerun", "pdf");
     let result = run_ocr_text_layer(&output, &rerun, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     assert_eq!(
         pdftotext_all(&rerun, &[])
             .matches("Recognized words")
@@ -2131,11 +2036,7 @@ fn places_words_in_the_displayed_orientation_of_a_rotated_page() {
     );
 
     let result = run_ocr_text_layer(&input, &output, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let bbox = pdftotext_all(&output, &["-bbox"]);
     let tag = bbox
@@ -2175,11 +2076,7 @@ fn keeps_the_ink_of_a_scale_that_an_old_ocr_stream_only_sets() {
     );
 
     let result = run_ocr_text_layer(&input, &output, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let text = pdftotext_all(&output, &[]);
     assert!(text.contains("Recognized"), "{text}");
@@ -2214,11 +2111,7 @@ fn keeps_the_spacing_a_removed_hidden_quote_show_sets_for_later_text() {
     );
 
     let result = run_ocr_text_layer(&input, &output, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let text = pdftotext_all(&output, &[]);
     assert!(text.contains("Recognized"), "{text}");
@@ -2253,11 +2146,7 @@ fn places_words_where_the_page_leaves_a_transform_open() {
         );
 
         let result = run_ocr_text_layer(&input, &output, &source);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
         let bbox = pdftotext_all(&output, &["-bbox"]);
         let x = bbox_word_x(&bbox, "Recognized");
@@ -2344,21 +2233,17 @@ fn save_ocr_page_with_image(
 fn run_ocr_text_visibility(input: &Path) -> serde_json::Value {
     let pages = path("ocr-visibility-pages", "txt");
     fs::write(&pages, "1\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["ocr-text-visibility", "--input"])
-        .arg(input)
-        .arg("--pages-file")
-        .arg(&pages)
-        .arg("--with-evb-ocr-text")
-        .output()
-        .unwrap();
-    let _ = fs::remove_file(pages);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::OcrTextVisibility,
+        &[input],
+        None,
+        0,
+        &requests::pages(&pages),
+        b"with-evb-ocr-text",
     );
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let _ = fs::remove_file(pages);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
     assert_eq!(report["format"], "evb-pdf-ocr-text-visibility");
     report["pages"][0].clone()
 }
@@ -2561,9 +2446,9 @@ fn reads_an_opaque_scan_over_text_across_content_streams() {
         );
         assert_eq!(run_ocr_text_visibility(&input), expected, "{label}");
         let result = run_ocr_text_layer(&input, &output, &source);
-        let stderr = String::from_utf8_lossy(&result.stderr);
+        let stderr = String::from_utf8_lossy(&result.error);
         if expected["unsupported"].is_null() {
-            assert!(result.status.success(), "{label}: {stderr}");
+            assert!(result.is_ok(), "{label}: {stderr}");
             let text = pdftotext_all(&output, &[]);
             assert!(text.contains("Recognized words"), "{label}: {text}");
             // Covered text goes with the scan; text left showing stays.
@@ -2573,7 +2458,7 @@ fn reads_an_opaque_scan_over_text_across_content_streams() {
                 "{label}: {text}"
             );
         } else {
-            assert!(!result.status.success(), "{label}");
+            assert!(!result.is_ok(), "{label}");
             assert!(stderr.contains(EARLIER_STREAM_COVERED), "{label}: {stderr}");
         }
         for file in [input, output] {
@@ -2620,9 +2505,9 @@ fn an_optional_content_scan_does_not_cover_earlier_text() {
         );
         let result = run_ocr_text_layer(&input, &output, &source);
         assert!(
-            result.status.success(),
+            result.is_ok(),
             "{label}: {}",
-            String::from_utf8_lossy(&result.stderr)
+            String::from_utf8_lossy(&result.error)
         );
         let text = pdftotext_all(&output, &[]);
         assert!(text.contains("Recognized words"), "{label}: {text}");
@@ -2663,20 +2548,16 @@ fn the_writer_refuses_exactly_the_pages_the_inspection_reports_unsupported() {
         match unsupported {
             Some(reason) => {
                 assert_eq!(reported, reason);
-                assert!(!result.status.success());
+                assert!(!result.is_ok());
                 assert!(
-                    String::from_utf8_lossy(&result.stderr).contains(reason),
+                    String::from_utf8_lossy(&result.error).contains(reason),
                     "{}",
-                    String::from_utf8_lossy(&result.stderr)
+                    String::from_utf8_lossy(&result.error)
                 );
             }
             None => {
                 assert_eq!(reported, serde_json::Value::Null);
-                assert!(
-                    result.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
+                assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
                 // The hidden object is removed and the visible one stays.
                 let text = pdftotext_all(&output, &[]);
                 assert!(
@@ -2707,11 +2588,7 @@ fn keeps_page_content_that_only_mentions_the_ocr_marker() {
     );
 
     let result = run_ocr_text_layer(&input, &output, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let text = pdftotext_all(&output, &[]);
     assert!(text.contains("Authored heading"), "{text}");
     assert!(text.contains("Recognized words"), "{text}");
@@ -2739,11 +2616,7 @@ fn keeps_page_ink_in_a_stream_that_an_evb_layer_shares() {
     );
 
     let result = run_ocr_text_layer(&input, &output, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let text = pdftotext_all(&output, &[]);
     assert!(text.contains("Recognized"), "{text}");
     assert!(!text.contains("old OCR"), "{text}");
@@ -2778,11 +2651,7 @@ fn replacing_a_written_layer_removes_it_whole_and_keeps_the_page_ink() {
     // The layer is written in front of the page's content, so a graphics state
     // it leaves open would move the ink that follows it.
     let result = run_ocr_text_layer(&input, &written, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     assert_eq!(
         red_pixels(&written),
         before,
@@ -2792,11 +2661,7 @@ fn replacing_a_written_layer_removes_it_whole_and_keeps_the_page_ink() {
     // Replacing the layer removes it whole: the page keeps two streams, the new
     // layer and the ink, and the ink stays where it was.
     let result = run_ocr_text_layer(&written, &replaced, &source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     assert_eq!(
         red_pixels(&replaced),
         before,
@@ -2847,11 +2712,7 @@ fn overlay_links_target_output_pages_without_copying_source_page_trees() {
         save_empty_pages(&input, 2);
         write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":1,"matrix":[1,0,0,1,0,0]},{"sourcePageIndex":1,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#).unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let saved = Document::load(&output).unwrap();
         let pages = saved.get_pages().into_values().collect::<Vec<_>>();
         for index in 0..2 {
@@ -2989,11 +2850,7 @@ fn overlay_maps_a_link_to_an_output_page_that_copies_no_text() {
         // Output page 2 is a source page with no text: it only receives the link.
         write(&instructions, format!(r#"{{"pages":[{{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}},{{"sourcePageIndex":1,"outputPageIndex":1,"matrix":[1,0,0,1,0,0],{page_geometry}}}]}}"#)).unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let saved = Document::load(&output).unwrap();
         let pages = saved.get_pages().into_values().collect::<Vec<_>>();
         let annots = saved
@@ -3026,11 +2883,7 @@ fn overlay_resolves_named_destinations_to_the_output_page_they_name() {
         save_empty_pages(&input, 2);
         write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]},{"sourcePageIndex":1,"outputPageIndex":1,"matrix":[1,0,0,1,0,0]}]}"#).unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let saved = Document::load(&output).unwrap();
         let pages = saved.get_pages().into_values().collect::<Vec<_>>();
         let annots = saved
@@ -3117,11 +2970,7 @@ fn overlay_rebinds_a_link_a_preserved_page_retains_to_its_output_page() {
     .unwrap();
 
     let result = run_overlay_text(&assembled, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let saved = Document::load(&output).unwrap();
     let pages = saved.get_pages().into_values().collect::<Vec<_>>();
     let link_on = |page: ObjectId| {
@@ -3182,11 +3031,7 @@ fn overlay_keeps_a_link_whose_destination_no_output_shows_and_drops_only_the_des
         )
         .unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let saved = Document::load(&output).unwrap();
         let page = saved.get_pages().into_values().next().unwrap();
         let annots = saved
@@ -3266,12 +3111,8 @@ fn overlay_keeps_a_seam_note_and_its_reply_on_the_page_that_owns_it() {
     )
     .unwrap();
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    run_text_box_command("parse-annotations", &output, &parsed, None);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    run_text_box_command(&output, &parsed, None);
     // A note entry carries its reply thread, so the reply is read back with it.
     let notes = fs::read_to_string(&parsed)
         .unwrap()
@@ -3488,11 +3329,7 @@ fn overlay_split_notes_belong_to_source_regions_before_canvas_padding() {
         )
         .unwrap();
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let compact = Command::new(qpdf_path())
             .arg(&output)
             .arg(&inspected)
@@ -3616,7 +3453,7 @@ fn overlay_split_notes_belong_to_source_regions_before_canvas_padding() {
         );
         // Read the split output back as the viewer does: the seam notes must
         // be editable notes on their owning half, not foreign entries.
-        run_text_box_command("parse-annotations", &output, &parsed, None);
+        run_text_box_command(&output, &parsed, None);
         let read_back_of_kind = |kind: &str| {
             fs::read_to_string(&parsed)
                 .unwrap()
@@ -3715,11 +3552,7 @@ fn overlay_split_notes_belong_to_source_regions_before_canvas_padding() {
             document.save(&source).unwrap();
             write(&output, b"existing output").unwrap();
             let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+            assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
             let compact = Command::new(qpdf_path())
                 .arg(&output)
                 .arg(&inspected)
@@ -3781,7 +3614,7 @@ fn overlay_split_notes_belong_to_source_regions_before_canvas_padding() {
         document.save(&source).unwrap();
         write(&output, b"existing output").unwrap();
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-        assert!(!result.status.success());
+        assert!(!result.is_ok());
         assert_eq!(fs::read(&output).unwrap(), b"existing output");
         for file in [source, input, output, inspected, instructions, parsed] {
             remove_file(file).unwrap();
@@ -3905,11 +3738,7 @@ fn overlay_legacy_point_note_thread_lands_on_one_split_half() {
         )
         .unwrap();
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let compact = Command::new(qpdf_path())
             .arg(&output)
             .arg(&inspected)
@@ -4054,28 +3883,16 @@ fn unfiltered_overlay_keeps_a_legacy_note_marker_a_note_on_a_narrower_page() {
     .unwrap();
 
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let parse = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[output.as_ref()],
+        Some(parsed.as_ref()),
+        0,
+        &[],
+        "D:20260830130000Z".as_bytes(),
     );
-    let parse = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "parse-annotations",
-            "--input",
-            output.to_str().unwrap(),
-            "--output",
-            parsed.to_str().unwrap(),
-            "--modified-at",
-            "D:20260830130000Z",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        parse.status.success(),
-        "{}",
-        String::from_utf8_lossy(&parse.stderr)
-    );
+    assert!(parse.is_ok(), "{}", String::from_utf8_lossy(&parse.error));
     let sidecar = fs::read_to_string(&parsed).unwrap();
     let chunk = serde_json::from_str::<serde_json::Value>(sidecar.lines().nth(1).unwrap()).unwrap();
     let marker = chunk["entries"]
@@ -4151,29 +3968,17 @@ fn overlay_split_keeps_a_legacy_note_marker_a_note_on_the_narrower_half() {
     )
     .unwrap();
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
-    let parse = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "parse-annotations",
-            "--input",
-            output.to_str().unwrap(),
-            "--output",
-            parsed.to_str().unwrap(),
-            "--modified-at",
-            "D:20260830130000Z",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        parse.status.success(),
-        "{}",
-        String::from_utf8_lossy(&parse.stderr)
+    let parse = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[output.as_ref()],
+        Some(parsed.as_ref()),
+        0,
+        &[],
+        "D:20260830130000Z".as_bytes(),
     );
+    assert!(parse.is_ok(), "{}", String::from_utf8_lossy(&parse.error));
     let sidecar = fs::read_to_string(&parsed).unwrap();
     let chunk = serde_json::from_str::<serde_json::Value>(sidecar.lines().nth(1).unwrap()).unwrap();
     let marker = chunk["entries"]
@@ -4269,11 +4074,7 @@ fn overlay_composes_appearance_placement_in_rewrite_and_incremental_outputs() {
         )
         .unwrap();
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         // A page-content control applies the source appearance fitting, then the
         // requested affine. It does not use the annotation writer under test.
         let fit = if form_matrix[0] == 1.0 {
@@ -4386,11 +4187,7 @@ fn overlay_clips_a_seam_highlight_appearance_without_rescaling_its_marks() {
     )
     .unwrap();
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     // A viewer fits an appearance's BBox to the annotation Rect. Poppler draws
     // a Highlight from its quads, not its appearance, so the saved geometry is
     // checked here: each half's Rect is its clipped part, and the BBox matches it
@@ -4462,11 +4259,7 @@ fn overlay_keeps_a_highlight_whose_quad_array_is_malformed() {
         )
         .unwrap();
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         // Readers ignore a quad array that is not whole quads, but the saved
         // annotation keeps its data: the Rect admits it and its quads stay as read.
         let saved = Document::load(&output).unwrap();
@@ -4540,11 +4333,7 @@ fn overlay_admits_a_highlight_by_its_indirect_quads_not_its_rect() {
     )
     .unwrap();
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     // Only the left half holds the highlight; the right half's copy would sit
     // off that page's content.
     let saved = Document::load(&output).unwrap();
@@ -4595,11 +4384,7 @@ fn overlay_places_a_highlight_without_a_rect_by_its_quads() {
     )
     .unwrap();
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     // The left half keeps the highlight at its moved quads; the right half is
     // off the quads' x 40..70 span after its shift, so it is not copied there.
     let saved = Document::load(&output).unwrap();
@@ -4635,23 +4420,20 @@ fn real_numbers(object: &Object) -> Vec<f64> {
         .collect()
 }
 
-fn run_text_box_command(operation: &str, input: &Path, output: &Path, mutations: Option<&Path>) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command
-        .args([operation, "--input"])
-        .arg(input)
-        .arg("--output")
-        .arg(output)
-        .args(["--modified-at", "D:19700101000000Z"]);
-    if let Some(mutations) = mutations {
-        command.arg("--mutations-file").arg(mutations);
-    }
-    let result = command.output().unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+fn run_text_box_command(input: &Path, output: &Path, mutations: Option<&Path>) {
+    let result = if let Some(mutations) = mutations {
+        requests::mutations(input, output, mutations, "D:19700101000000Z", None)
+    } else {
+        requests::run(
+            Op::ParseAnnotationsToSink,
+            &[input],
+            Some(output),
+            0,
+            &[],
+            b"D:19700101000000Z",
+        )
+    };
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 }
 
 #[test]
@@ -4661,7 +4443,7 @@ fn overlay_preserves_editable_text_box_geometry_and_refuses_unrepresentable_affi
     let mutations = path("canonical-mutations", "json");
     save_empty_pages(&blank, 1);
     write(&mutations, br#"{"textBoxes":[{"pageIndex":0,"stableKey":"canonical-box","text":"Editable","rect":[20,30,60,45],"rotation":0,"fontSize":6,"color":[0,0,0]}]}"#).unwrap();
-    run_text_box_command("save-mutations", &blank, &source, Some(&mutations));
+    run_text_box_command(&blank, &source, Some(&mutations));
     for (incremental, matrix, expected_rotation, expected_rect, font_size) in [
         (
             false,
@@ -4704,12 +4486,8 @@ fn overlay_preserves_editable_text_box_geometry_and_refuses_unrepresentable_affi
         }
         write(&instructions, serde_json::to_vec(&serde_json::json!({"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":matrix}]})).unwrap()).unwrap();
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        run_text_box_command("parse-annotations", &output, &parsed, None);
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        run_text_box_command(&output, &parsed, None);
         let entries = fs::read_to_string(&parsed)
             .unwrap()
             .lines()
@@ -4732,8 +4510,8 @@ fn overlay_preserves_editable_text_box_geometry_and_refuses_unrepresentable_affi
             "pageIndex":0,"stableKey":"canonical-box","annotationId":format!("{}R{}", entries[0]["objectNumber"], entries[0]["generationNumber"]),
             "text":"Edited after cleanup","rect":expected_rect,"rotation":expected_rotation,"fontSize":font_size,"color":[0,0,0],
         }]})).unwrap()).unwrap();
-        run_text_box_command("save-mutations", &output, &edited, Some(&mutations));
-        run_text_box_command("parse-annotations", &edited, &parsed, None);
+        run_text_box_command(&output, &edited, Some(&mutations));
+        run_text_box_command(&edited, &parsed, None);
         let saved: serde_json::Value =
             serde_json::from_str(fs::read_to_string(&parsed).unwrap().lines().nth(1).unwrap())
                 .unwrap();
@@ -4753,8 +4531,8 @@ fn overlay_preserves_editable_text_box_geometry_and_refuses_unrepresentable_affi
     )
     .unwrap();
     let result = run_overlay_text(&blank, &source, &output, &instructions);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr)
+    assert!(!result.is_ok());
+    assert!(String::from_utf8_lossy(&result.error)
         .contains("cannot preserve editable text-box geometry"));
     assert_eq!(fs::read(&output).unwrap(), b"existing output");
     for file in [blank, source, mutations, output, instructions] {
@@ -4779,11 +4557,7 @@ fn assert_overlay_accepts_annotation_entries(entries: &[Object]) {
         save_empty_pages(&input, 1);
         write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,5,7],"filterToOutputPage":true}]}"#).unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let saved = Document::load(&output).unwrap();
         let annots = saved
             .get_dictionary(saved.get_pages()[&1])
@@ -4847,7 +4621,7 @@ fn canonical_text_box_geometry_defaults_only_an_absent_rotation() {
     .unwrap();
     save_empty_pages(&blank, 1);
     write(&mutations, r#"{"textBoxes":[{"pageIndex":0,"stableKey":"rotation-box","text":"Editable","rect":[20,30,60,45],"rotation":0,"fontSize":6,"color":[0,0,0]}]}"#).unwrap();
-    run_text_box_command("save-mutations", &blank, &source, Some(&mutations));
+    run_text_box_command(&blank, &source, Some(&mutations));
     let mut original = Document::load(&source).unwrap();
     let id = original
         .get_dictionary(original.get_pages()[&1])
@@ -4893,28 +4667,18 @@ fn canonical_text_box_geometry_defaults_only_an_absent_rotation() {
             let result = if overlay {
                 run_overlay_text(&blank, &source, &output, &instructions)
             } else {
-                Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-                    .arg("save-mutations")
-                    .arg("--input")
-                    .arg(&source)
-                    .arg("--output")
-                    .arg(&output)
-                    .arg("--mutations-file")
-                    .arg(&mutations)
-                    .args(["--append", "--modified-at", "D:19700101000000Z"])
-                    .output()
-                    .unwrap()
+                requests::mutations(&source, &output, &mutations, "D:19700101000000Z", None)
             };
             assert_eq!(
-                result.status.success(),
+                result.is_ok(),
                 !invalid,
                 "{}",
-                String::from_utf8_lossy(&result.stderr)
+                String::from_utf8_lossy(&result.error)
             );
             if invalid {
                 assert_eq!(fs::read(&output).unwrap(), previous);
             } else {
-                run_text_box_command("parse-annotations", &output, &parsed, None);
+                run_text_box_command(&output, &parsed, None);
                 let entries: serde_json::Value = serde_json::from_str(
                     fs::read_to_string(&parsed).unwrap().lines().nth(1).unwrap(),
                 )
@@ -4988,11 +4752,7 @@ fn overlay_destinations_choose_the_source_region_independently_of_link_ownership
           {"sourcePageIndex":1,"outputPageIndex":2,"matrix":[1,0,0,1,-195,0],"filterToOutputPage":true,"sourceRegion":{"matrix":[1,0,0,1,0,0],"rect":{"x":200,"y":0,"width":200,"height":120}}}
         ]}"#).unwrap();
         let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let compact = Command::new(qpdf_path())
             .arg(&output)
             .arg(&inspected)
@@ -5076,11 +4836,7 @@ fn overlay_selects_the_first_surviving_destination_output() {
         write(&output, b"existing output").unwrap();
         write(&instructions, plan).unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let saved = Document::load(&output).unwrap();
         let first = saved.get_pages()[&1];
         let annotation = saved
@@ -5163,11 +4919,7 @@ fn overlay_transforms_fitted_and_partial_destination_coordinates() {
         )
         .unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let saved = Document::load(&output).unwrap();
         let page = saved.get_pages()[&1];
         let id = saved
@@ -5282,12 +5034,8 @@ fn overlay_keeps_a_legacy_marker_with_an_indirect_rect_as_a_note() {
     .unwrap();
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    run_text_box_command("parse-annotations", &output, &parsed, None);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    run_text_box_command(&output, &parsed, None);
     assert_eq!(parsed_note_contents(&parsed), ["Legacy marker"]);
     for file in [source, input, output, instructions, parsed] {
         remove_file(file).unwrap();
@@ -5309,11 +5057,7 @@ fn overlay_keeps_indirect_creation_and_modified_dates_on_a_converted_marker() {
     .unwrap();
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let converted = Document::load(&output).unwrap();
     let note = converted
         .objects
@@ -5372,7 +5116,7 @@ fn assert_overlay_refuses_note_wider_than_output(label: &str, rect: [i64; 4]) {
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
     assert!(
-        !result.status.success(),
+        !result.is_ok(),
         "an 11 pt note on a 10 pt page must be refused"
     );
     assert!(!output.exists(), "a refused overlay publishes no output");
@@ -5425,11 +5169,7 @@ fn overlay_copies_a_text_annotation_its_source_page_already_shows_as_foreign() {
     .unwrap();
 
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     assert!(output.exists(), "the overlay publishes its output");
     for file in [source, input, output, instructions] {
         remove_file(file).unwrap();
@@ -5511,7 +5251,7 @@ fn overlay_refuses_a_note_whose_indirect_subtype_is_wider_than_its_output_page()
         let result = run_overlay_text(&input, &source, &output, &instructions);
 
         assert!(
-            !result.status.success(),
+            !result.is_ok(),
             "indirect subtype {indirect_subtype}: an admitted note was published on a page it cannot fit"
         );
         for file in [source, input, instructions] {
@@ -5534,11 +5274,7 @@ fn overlay_leaves_a_foreign_note_where_it_is_on_any_output_page() {
         write(&instructions, overlay_whole_source_instructions()).unwrap();
 
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
         let saved = Document::load(&output).unwrap();
         let page = saved.get_pages()[&1];
@@ -5562,15 +5298,15 @@ fn overlay_leaves_a_foreign_note_where_it_is_on_any_output_page() {
         );
 
         let parsed = path("foreign-note-parsed", "jsonl");
-        let parse = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["parse-annotations", "--input"])
-            .arg(&output)
-            .arg("--output")
-            .arg(&parsed)
-            .args(["--modified-at", "D:20261011000000Z"])
-            .output()
-            .unwrap();
-        assert!(parse.status.success());
+        let parse = requests::run(
+            Op::ParseAnnotationsToSink,
+            &[&output],
+            Some(&parsed),
+            0,
+            &[],
+            "D:20261011000000Z".as_bytes(),
+        );
+        assert!(parse.is_ok());
         let kinds: Vec<String> = fs::read_to_string(&parsed)
             .unwrap()
             .lines()
@@ -5670,9 +5406,9 @@ fn overlay_text_refused_retained_destination_leaves_existing_output_bytes() {
     // A separate output and an input that is also the output: both keep their
     // bytes, the run fails on the retained destination itself, and no staged
     // sibling is left behind.
-    let assert_refused_on_destination = |refused: std::process::Output| {
-        assert!(!refused.status.success());
-        let stderr = String::from_utf8_lossy(&refused.stderr);
+    let assert_refused_on_destination = |refused: Reply| {
+        assert!(!refused.is_ok());
+        let stderr = String::from_utf8_lossy(&refused.error);
         assert!(
             stderr.contains("retained destination page is invalid"),
             "unexpected failure: {stderr}"
@@ -5841,11 +5577,7 @@ fn assemble_compact_cleanup(
     .unwrap();
     let output = path(&format!("{label}-output"), "pdf");
     let result = run_overlay_text(&assembled, source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let check = Command::new(qpdf_path())
         .arg("--check")
         .arg(&output)
@@ -5868,19 +5600,15 @@ fn assemble_compact_cleanup(
 /// Each note with its page and the contents of its replies, read the way a reader does.
 fn note_threads(pdf: &Path, label: &str) -> Vec<(u64, String, Vec<String>)> {
     let parsed = path(&format!("{label}-threads"), "jsonl");
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["parse-annotations", "--input"])
-        .arg(pdf)
-        .arg("--output")
-        .arg(&parsed)
-        .args(["--modified-at", "D:20261011000000Z"])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[pdf],
+        Some(&parsed),
+        0,
+        &[],
+        "D:20261011000000Z".as_bytes(),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let entries = fs::read_to_string(&parsed)
         .unwrap()
         .lines()
@@ -6067,17 +5795,13 @@ fn overlay_text_filters_reordered_rtl_glyphs_at_their_own_positions() {
     doc.save(&source).unwrap();
     save_identity_overlay_target(&input, &instructions);
     let result = run_overlay_text(&input, &source, &control, &instructions);
-    assert!(result.status.success());
+    assert!(result.is_ok());
     let full = pdftotext_page(&control, 1, &[]);
     assert!(full.status.success());
     save_half_pages(&input, 2);
     write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0],"filterToOutputPage":true},{"sourcePageIndex":0,"outputPageIndex":1,"matrix":[1,0,0,1,-100,0],"filterToOutputPage":true}]}"#).unwrap();
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     for (page, kept, removed, x) in [(1, "א", "ב", 90.0), (2, "ב", "א", 10.0)] {
         let text = pdftotext_page(&output, page, &[]);
         assert!(text.status.success());
@@ -6123,28 +5847,21 @@ fn overlay_text_preserves_source_actual_text_and_refuses_partial_semantic_spans(
             assert!(source_text.status.success());
             assert!(String::from_utf8_lossy(&source_text.stdout).contains("Recognized"));
             let result = run_overlay_text(&input, &source, &output, &instructions);
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+            assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
             let saved = pdftotext_page(&output, 1, &[]);
             assert!(saved.status.success());
             assert_eq!(saved.stdout, source_text.stdout);
             // A strict full-page copy must keep the same authoritative text.
             write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0],"filterToOutputPage":true}]}"#).unwrap();
             let result = run_overlay_text(&input, &source, &output, &instructions);
-            assert!(result.status.success());
+            assert!(result.is_ok());
             assert_eq!(pdftotext_page(&output, 1, &[]).stdout, source_text.stdout);
             // One semantic string describes both glyphs across the seam.
             save_half_pages(&input, 1);
             let result = run_overlay_text(&input, &source, &output, &instructions);
-            assert!(result.status.success());
-            assert!(
-                String::from_utf8_lossy(&result.stderr).contains("ActualText"),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+            assert!(result.is_ok());
+            let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
+            assert_eq!(report["textOmittedSourcePages"], serde_json::json!([1]));
             let saved = pdftotext_page(&output, 1, &[]);
             assert!(saved.status.success());
             assert!(!String::from_utf8_lossy(&saved.stdout).contains('X'));
@@ -6182,8 +5899,8 @@ fn overlay_rejects_form_text_without_publishing() {
         doc.save(&source).unwrap();
         write(&output, b"unchanged").unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("Form XObject"));
+        assert!(!result.is_ok());
+        assert!(String::from_utf8_lossy(&result.error).contains("Form XObject"));
         assert_eq!(fs::read(&output).unwrap(), b"unchanged");
     }
     doc.get_object_mut(inner)
@@ -6195,7 +5912,7 @@ fn overlay_rejects_form_text_without_publishing() {
     doc.save(&source).unwrap();
     write(&output, b"unchanged").unwrap();
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(!result.status.success());
+    assert!(!result.is_ok());
     assert_eq!(fs::read(&output).unwrap(), b"unchanged");
     doc.get_object_mut(inner)
         .unwrap()
@@ -6210,11 +5927,7 @@ fn overlay_rejects_form_text_without_publishing() {
         .set_content(b"0 0 10 10 re f".to_vec());
     doc.save(&source).unwrap();
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     assert!(Document::load(&output).is_ok());
     let image = doc.add_object(Stream::new(dictionary! {"Subtype" => "Image", "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8}, vec![128]));
     let form = doc.get_object_mut(inner).unwrap().as_stream_mut().unwrap();
@@ -6225,11 +5938,7 @@ fn overlay_rejects_form_text_without_publishing() {
     form.set_content(b"/Im Do".to_vec());
     doc.save(&source).unwrap();
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     assert!(Document::load(&output).is_ok());
     for file in [source, input, output, instructions] {
         remove_file(file).unwrap();
@@ -6272,11 +5981,7 @@ fn overlay_moves_an_annotation_whose_rect_and_appearance_are_indirect() {
     )
     .unwrap();
     let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let saved = Document::load(&output).unwrap();
     let annotation = saved
         .dereference(
@@ -6396,19 +6101,18 @@ fn ocr_text_layer_inherits_parent_resources_through_null_direct_and_indirect_dic
         )
         .unwrap();
 
-        let status = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["ocr-text-layer", "--input"])
-            .arg(&input)
-            .arg("--output")
-            .arg(&output)
-            .arg("--instructions-file")
-            .arg(&instructions)
-            .output()
-            .unwrap();
+        let status = requests::attached_instructions(
+            Op::OcrTextLayer,
+            &input,
+            &output,
+            &instructions,
+            "source",
+            1,
+        );
         assert!(
-            status.status.success(),
+            status.is_ok(),
             "ocr-text-layer failed on {label}: {}",
-            String::from_utf8_lossy(&status.stderr)
+            String::from_utf8_lossy(&status.error)
         );
         let extracted = pdftotext_all(&output, &[]);
         assert!(
@@ -6449,19 +6153,18 @@ fn ocr_text_layer_keeps_dates_and_numbers_upright_in_rtl_lines_for_pdftotext() {
     )
     .unwrap();
 
-    let status = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["ocr-text-layer", "--input"])
-        .arg(&input)
-        .arg("--output")
-        .arg(&output)
-        .arg("--instructions-file")
-        .arg(&instructions)
-        .output()
-        .unwrap();
+    let status = requests::attached_instructions(
+        Op::OcrTextLayer,
+        &input,
+        &output,
+        &instructions,
+        "source",
+        1,
+    );
     assert!(
-        status.status.success(),
+        status.is_ok(),
         "ocr-text-layer failed: {}",
-        String::from_utf8_lossy(&status.stderr)
+        String::from_utf8_lossy(&status.error)
     );
 
     let extracted_layout = pdftotext_all(&output, &["-layout"]);

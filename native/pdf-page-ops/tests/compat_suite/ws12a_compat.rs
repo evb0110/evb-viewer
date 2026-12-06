@@ -1,9 +1,9 @@
+use super::requests::{self, Op, Reply};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -60,26 +60,20 @@ fn parse_annotations(input: &Path) -> Vec<Value> {
 
 fn parse_annotations_pages(input: &Path, pages: Option<&str>) -> Vec<Value> {
     let output = temp_path("parse", "jsonl");
-    let mut cleanup_paths = vec![output.clone()];
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command
-        .args(["parse-annotations", "--input"])
-        .arg(input)
-        .args(["--output"])
-        .arg(&output)
-        .args(["--modified-at", MODIFIED_AT]);
-    if let Some(pages) = pages {
-        let pages_file = temp_path("pages", "txt");
-        fs::write(&pages_file, pages).unwrap();
-        command.args(["--pages-file"]).arg(&pages_file);
-        cleanup_paths.push(pages_file);
-    }
-    let _cleanup = Cleanup(cleanup_paths);
-    let result = command.output().unwrap();
+    let _cleanup = Cleanup(vec![output.clone()]);
+    let pages = pages.map(requests::parse_pages).unwrap_or_default();
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[input],
+        Some(&output),
+        0,
+        &pages,
+        MODIFIED_AT.as_bytes(),
+    );
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "parse-annotations failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     let text = fs::read_to_string(&output).unwrap();
     let mut entries = Vec::new();
@@ -92,28 +86,11 @@ fn parse_annotations_pages(input: &Path, pages: Option<&str>) -> Vec<Value> {
     entries
 }
 
-fn run_save_mutations(input: &Path, output: &Path, payload: &Value, append: bool) -> Output {
+fn run_save_mutations(input: &Path, output: &Path, payload: &Value, _append: bool) -> Reply {
     let mutations = temp_path("mutations", "json");
     let _cleanup = Cleanup(vec![mutations.clone()]);
     fs::write(&mutations, serde_json::to_vec(payload).unwrap()).unwrap();
-    if append && input != output {
-        fs::copy(input, output).unwrap();
-    }
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    command.arg("save-mutations");
-    if append {
-        command.arg("--append");
-    }
-    command
-        .arg("--input")
-        .arg(if append { output } else { input })
-        .arg("--output")
-        .arg(output)
-        .arg("--mutations-file")
-        .arg(&mutations)
-        .args(["--modified-at", MODIFIED_AT])
-        .output()
-        .unwrap()
+    requests::mutations(input, output, &mutations, MODIFIED_AT, None)
 }
 
 fn save_single_page_doc(annots: Vec<Object>) -> (Document, ObjectId, ObjectId) {
@@ -240,7 +217,7 @@ fn l54_group_and_reply_cycle_surface_as_foreign_and_refuse_mutations_while_prese
                 true,
             );
             assert!(
-                !update_out.status.success(),
+                !update_out.is_ok(),
                 "update on {fixture:?} obj {id} must be refused"
             );
 
@@ -258,7 +235,7 @@ fn l54_group_and_reply_cycle_surface_as_foreign_and_refuse_mutations_while_prese
                 true,
             );
             assert!(
-                !geom_out.status.success(),
+                !geom_out.is_ok(),
                 "geometry update on {fixture:?} obj {id} must be refused"
             );
 
@@ -271,7 +248,7 @@ fn l54_group_and_reply_cycle_surface_as_foreign_and_refuse_mutations_while_prese
                 true,
             );
             assert!(
-                !delete_out.status.success(),
+                !delete_out.is_ok(),
                 "delete on {fixture:?} obj {id} must be refused"
             );
         }
@@ -286,10 +263,7 @@ fn l54_group_and_reply_cycle_surface_as_foreign_and_refuse_mutations_while_prese
         &json!({ "deletes": [{ "pageIndex": 0, "stableKey": "parent" }] }),
         true,
     );
-    assert!(
-        !res.status.success(),
-        "stable-key delete of group primary must fail"
-    );
+    assert!(!res.is_ok(), "stable-key delete of group primary must fail");
 
     // 7. Appending an unrelated note preserves original group/cycle objects byte-identically
     for (label, fixture, check_ids) in [
@@ -317,9 +291,9 @@ fn l54_group_and_reply_cycle_surface_as_foreign_and_refuse_mutations_while_prese
             true,
         );
         assert!(
-            result.status.success(),
+            result.is_ok(),
             "append unrelated note failed on {label}: {}",
-            String::from_utf8_lossy(&result.stderr)
+            String::from_utf8_lossy(&result.error)
         );
         let after_bytes = fs::read(&saved).unwrap();
         assert!(
@@ -457,24 +431,21 @@ fn l54_unreachable_tail_into_cycle_and_unsupported_rt_surface_as_foreign_and_ref
         &json!({ "updates": [{ "objectNumber": popup_of_a.0, "generationNumber": 0, "text": "x" }] }),
         true,
     )
-    .status
-    .success());
+    .is_ok());
     assert!(!run_save_mutations(
         &input,
         &out,
         &json!({ "deletes": [{ "pageIndex": 0, "objectNumber": popup_of_a.0, "generationNumber": 0 }] }),
         true,
     )
-    .status
-    .success());
+    .is_ok());
     assert!(!run_save_mutations(
         &input,
         &out,
         &json!({ "deletes": [{ "pageIndex": 0, "objectNumber": tail_c.0, "generationNumber": 0 }] }),
         true,
     )
-    .status
-    .success());
+    .is_ok());
 }
 
 #[test]
@@ -678,9 +649,9 @@ fn l56_transparent_shape_stroke_distinguishes_empty_c_from_missing_and_round_tri
         true,
     );
     assert!(
-        res.status.success(),
+        res.is_ok(),
         "transparent shape save failed: {}",
-        String::from_utf8_lossy(&res.stderr)
+        String::from_utf8_lossy(&res.error)
     );
 
     let saved_doc = Document::load(&saved).unwrap();
@@ -768,9 +739,9 @@ fn l56_transparent_shape_stroke_distinguishes_empty_c_from_missing_and_round_tri
         true,
     );
     assert!(
-        recolor_res.status.success(),
+        recolor_res.is_ok(),
         "opaque recolor failed: {}",
-        String::from_utf8_lossy(&recolor_res.stderr)
+        String::from_utf8_lossy(&recolor_res.error)
     );
     let recolored_parsed = parse_annotations(&recolored);
     let sq_after = recolored_parsed
@@ -799,11 +770,7 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
         &json!({ "deletes": [{ "pageIndex": 0, "objectNumber": 5, "generationNumber": 0 }] }),
         true,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.is_ok(), "{}", String::from_utf8_lossy(&out.error));
     let doc_a = Document::load(&del_a).unwrap();
     let page_id = *doc_a.get_pages().values().next().unwrap();
     let annots_a = doc_a
@@ -836,11 +803,7 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
         &json!({ "deletes": [{ "pageIndex": 0, "objectNumber": 6, "generationNumber": 0 }] }),
         true,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.is_ok(), "{}", String::from_utf8_lossy(&out.error));
     let doc_b = Document::load(&del_b).unwrap();
     let page_id = *doc_b.get_pages().values().next().unwrap();
     let annots_b = doc_b
@@ -878,11 +841,7 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
         }),
         true,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.is_ok(), "{}", String::from_utf8_lossy(&out.error));
     let doc_both = Document::load(&del_both).unwrap();
     let page_id = *doc_both.get_pages().values().next().unwrap();
     let annots_both = doc_both
@@ -906,11 +865,7 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
         &json!({ "deletes": [{ "pageIndex": 0, "objectNumber": 7, "generationNumber": 0 }] }),
         true,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.is_ok(), "{}", String::from_utf8_lossy(&out.error));
     let doc_p = Document::load(&del_popup).unwrap();
     assert!(doc_p.get_dictionary((5, 0)).is_err());
     assert!(doc_p.get_dictionary((6, 0)).is_ok());
@@ -996,11 +951,7 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
         &json!({ "deletes": [{ "pageIndex": 0, "objectNumber": popup_alias.0, "generationNumber": 0 }] }),
         true,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.is_ok(), "{}", String::from_utf8_lossy(&out.error));
     let reloaded = Document::load(&cross_out).unwrap();
     assert!(reloaded.get_dictionary(owner_a).is_err());
     assert!(reloaded.get_dictionary(owner_b_larger).is_ok());
@@ -1066,11 +1017,7 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
         &json!({ "deletes": [{ "pageIndex": 0, "objectNumber": indirect_owner.0, "generationNumber": 0 }] }),
         true,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.is_ok(), "{}", String::from_utf8_lossy(&out.error));
     let ireloaded = Document::load(&inline_out).unwrap();
     assert!(ireloaded.get_dictionary(indirect_owner).is_err());
     let kept_popup = ireloaded.get_dictionary(ipopup).unwrap();
@@ -1135,11 +1082,7 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
         }),
         true,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.is_ok(), "{}", String::from_utf8_lossy(&out.error));
     let sreloaded = Document::load(&shape_out).unwrap();
     let spage_annots = sreloaded
         .get_dictionary(spage)
@@ -1225,11 +1168,8 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
         json!({ "deletes": [{ "pageIndex": 0, "stableKey": "note" }] }),
     ] {
         let res = run_save_mutations(&inline_pdf, &out, &payload, true);
-        assert!(
-            !res.status.success(),
-            "forced inline mutation must fail: {payload}"
-        );
-        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(!res.is_ok(), "forced inline mutation must fail: {payload}");
+        let stderr = String::from_utf8_lossy(&res.error);
         assert!(
             !stderr.contains("0R0"),
             "error must not mention synthetic 0R0: {stderr}"
@@ -1255,11 +1195,7 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
         }),
         true,
     );
-    assert!(
-        res.status.success(),
-        "{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let after = parse_annotations(&appended);
     assert_eq!(after.len(), 2, "after: {after:?}");
     assert_eq!(after[0]["kind"], "foreign");

@@ -18,6 +18,7 @@ use serde::Serialize;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+#[cfg(test)]
 use std::path::{Path, PathBuf};
 
 #[path = "ocr_layer_visibility.rs"]
@@ -25,9 +26,8 @@ pub(crate) mod visibility;
 
 #[cfg(test)]
 pub(crate) use visibility::ocr_text_visibility_from_source;
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) use visibility::OcrTextVisibilitySession;
-pub(crate) use visibility::{write_ocr_text_visibility, OcrLayerLine, PageCover};
+pub(crate) use visibility::{OcrLayerLine, PageCover};
 #[cfg(test)]
 use visibility::{
     OcrPageTextVisibility, OcrTextVisibilityReport, MAX_OCR_PAGE_FORM_VISITS,
@@ -322,6 +322,7 @@ pub(crate) fn ocr_page_layer_length_error(
     )
 }
 
+#[cfg(test)]
 fn load_ocr_page_layer(path: &Path) -> Result<OcrStructuredPageLayer> {
     let length = fs::metadata(path)
         .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?
@@ -1113,12 +1114,6 @@ fn affine(matrix: [f64; 6]) -> Matrix3 {
         [matrix[1], matrix[3], matrix[5]],
         [0.0, 0.0, 1.0],
     ]
-}
-
-pub(crate) fn read_ocr_text_layer_file(path: &Path) -> Result<OcrTextLayerFile<PathBuf>> {
-    let instructions = read_json_sidecar(path, "OCR text-layer instructions")?;
-    validate_ocr_text_layer(&instructions)?;
-    Ok(instructions)
 }
 
 /// The checks every host's instructions pass before any page is written.
@@ -1953,6 +1948,7 @@ fn apply_ocr_text_layer_with_resolver<S>(
 /// bounded batches onto the single staged output file, retaining the parsed
 /// base xref and page-tree state in memory across batches while sharing one
 /// deduplicated OCR font.
+#[cfg(test)]
 pub(crate) fn write_ocr_text_layer_path(
     input_path: &Path,
     output_path: &Path,
@@ -2046,7 +2042,6 @@ pub(crate) fn write_ocr_text_layer_path(
 
 /// The append base `source` holds, with the text layer `pages` write
 /// into it, and the document's page count.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn ocr_text_layer_base<S: ByteSource, P>(
     source: S,
     len: u64,
@@ -2075,7 +2070,6 @@ fn ocr_text_layer_base<S: ByteSource, P>(
 /// document `source` holds, through `write` as a save appends its revision.
 /// Instructions name serialized page layers by the index `page_layer` reads
 /// them at. Returns the document's page count.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn ocr_text_layer_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -2108,7 +2102,6 @@ pub(crate) fn ocr_text_layer_to_source<S: ByteSource>(
 /// (64-page) batches onto the sink file with one shared `OcrFontCache` and one
 /// retained append base, advancing `/Prev`, the object allocator, and visible
 /// sink length only after `write_at` and readback verification succeed.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
     source: S,
     len: u64,

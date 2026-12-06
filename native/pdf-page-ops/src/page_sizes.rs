@@ -1,11 +1,13 @@
+#[cfg(test)]
 use evb_native_support::output::AtomicOutput;
 use lopdf::{
     content::{Content, Operation},
     DecompressError, Dictionary, Document, Error as LopdfError, Object, ObjectId, Stream,
 };
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::{
-    collections::{HashMap, HashSet},
     fs,
     io::{Seek, SeekFrom, Write},
     path::Path,
@@ -113,12 +115,10 @@ impl Matrix {
     }
 
     /// This matrix applied inside `outer`: the CTM after `outer` concatenates it.
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn concat_onto(self, outer: Self) -> Self {
         outer.concat(self)
     }
 
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn transform(self, x: f64, y: f64) -> (f64, f64) {
         (
             self.a * x + self.c * y + self.e,
@@ -233,7 +233,6 @@ fn covers_page(matrix: Matrix, page_view: PdfRect) -> bool {
 }
 
 /// A stream whose document holds its bytes.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn borrowed_stream(
     _: ObjectId,
     stream: &Stream,
@@ -578,7 +577,6 @@ pub(crate) fn dominant_full_page_image_with_limit<'d>(
     }
     Ok(dominant)
 }
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn dominant_full_page_image(
     document: &Document,
     page_id: ObjectId,
@@ -661,6 +659,7 @@ pub(crate) fn page_size_entry(
 /// every following line is one bounded page chunk. Only the current chunk is
 /// held in memory, so sidecar size and page count do not turn into one JSON
 /// allocation.
+#[cfg(test)]
 pub(crate) fn write_page_sizes_sidecar(
     document: &impl PdfObjectSource,
     output_path: &Path,
@@ -693,6 +692,7 @@ pub(crate) fn write_page_sizes_sidecar(
 
 /// Page sizes with the dominant image of each page, whose content streams
 /// `source` reads by range one page at a time.
+#[cfg(test)]
 fn write_page_sizes_sidecar_source<S: ByteSource>(
     source: &SourcePdf<S>,
     output_path: &Path,
@@ -761,6 +761,7 @@ fn write_page_sizes_sidecar_with_chunk_limit(
     )
 }
 
+#[cfg(test)]
 fn write_page_sizes_from_resolver<F>(
     document: &impl PdfObjectSource,
     page_resolver: &PageTreeResolver,
@@ -800,33 +801,9 @@ where
     writer.finish(reachable_page_count)
 }
 
-pub(crate) fn write_page_sizes_path(
-    input_path: &Path,
-    output_path: &Path,
-    metadata_only: bool,
-) -> Result<()> {
-    if page_sizes_paths_alias(input_path, output_path)? {
-        return Err(domain_error(
-            NativeErrorCode::InvalidRequest,
-            "Page-size output must not alias the PDF input",
-        ));
-    }
-    // Encryption is refused from the index, before any decryption.
-    if metadata_only {
-        let (file, len) = crate::open_source_file(input_path)?;
-        let source = crate::load_page_geometry_source(file, len)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        return write_page_sizes_sidecar(&source, output_path);
-    }
-    let source = SourcePdf::open_plaintext_path(input_path)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    write_page_sizes_sidecar_source(&source, output_path)
-}
-
 /// Reads the complete metadata-only page geometry table (effective crop box,
 /// rotation, and direct `/UserUnit` per page) by range from `bytes`, touching
 /// only the cross-reference index and page-tree objects.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Result<Vec<u8>> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -907,7 +884,6 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
 /// set, reads only the cross-reference index and page-tree geometry objects;
 /// otherwise opens the full indexed graph and reads one page's content stream
 /// at a time.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
     bytes: S,
     len: u64,
@@ -1042,29 +1018,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
     Ok(u32::try_from(declared_page_count)?)
 }
 
-fn page_sizes_paths_alias(input_path: &Path, output_path: &Path) -> Result<bool> {
-    if input_path == output_path {
-        return Ok(true);
-    }
-    let input_path = fs::canonicalize(input_path).map_err(|error| {
-        domain_error(
-            NativeErrorCode::Io,
-            format!("Failed to resolve PDF input path: {error}"),
-        )
-    })?;
-    let output_path = match fs::canonicalize(output_path) {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(domain_error(
-                NativeErrorCode::Io,
-                format!("Failed to resolve page-size output path: {error}"),
-            ))
-        }
-    };
-    Ok(input_path == output_path)
-}
-
+#[cfg(test)]
 struct PageSizesSidecarWriter {
     output: AtomicOutput,
     chunk_limit: usize,
@@ -1075,7 +1029,9 @@ struct PageSizesSidecarWriter {
     reachable_page_count_offset: u64,
 }
 
+#[cfg(test)]
 impl PageSizesSidecarWriter {
+    #[cfg(test)]
     fn new(
         output_path: &Path,
         page_count: u64,
@@ -1119,6 +1075,7 @@ impl PageSizesSidecarWriter {
         Ok(writer)
     }
 
+    #[cfg(test)]
     fn push(&mut self, page_number: u32, entry: PageSizeEntry) -> Result<()> {
         let encoded_entry = serde_json::to_vec(&entry)?;
         if self.chunk.is_none() {
@@ -1163,6 +1120,7 @@ impl PageSizesSidecarWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn flush_chunk(&mut self) -> Result<()> {
         let Some(chunk) = self.chunk.take() else {
             return Ok(());
@@ -1178,6 +1136,7 @@ impl PageSizesSidecarWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn write_bounded(&mut self, bytes: &[u8]) -> Result<()> {
         let byte_count = u64::try_from(bytes.len())?;
         let next_total = self
@@ -1189,6 +1148,7 @@ impl PageSizesSidecarWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn finish(mut self, reachable_page_count: u64) -> Result<()> {
         if reachable_page_count != self.declared_page_count {
             return Err(domain_error(

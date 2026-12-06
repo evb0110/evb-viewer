@@ -1,9 +1,10 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use std::fs::{remove_file, write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(1);
@@ -16,41 +17,30 @@ fn temp_path(prefix: &str, extension: &str) -> PathBuf {
     ))
 }
 
-fn run_cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn run_split(input: &Path, output: &Path, instructions_json: &str) -> Output {
+fn run_split(input: &Path, output: &Path, instructions_json: &str) -> Reply {
     let instructions = temp_path("split-inst", "json");
     write(&instructions, instructions_json).unwrap();
-    let result = run_cli(&[
-        "split-pages",
-        "--input",
-        input.to_str().unwrap(),
-        "--output",
-        output.to_str().unwrap(),
-        "--instructions-file",
-        instructions.to_str().unwrap(),
-    ]);
+    let result = requests::run(
+        Op::SplitPagesFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(instructions.to_str().unwrap()),
+    );
     let _ = remove_file(instructions);
     result
 }
 
-fn run_print_layout(input: &Path, output: &Path, view_mode: &str, orientation: &str) -> Output {
-    run_cli(&[
-        "print-layout",
-        "--input",
-        input.to_str().unwrap(),
-        "--output",
-        output.to_str().unwrap(),
-        "--view-mode",
-        view_mode,
-        "--orientation",
-        orientation,
-    ])
+fn run_print_layout(input: &Path, output: &Path, view_mode: &str, orientation: &str) -> Reply {
+    requests::run(
+        Op::PrintLayoutFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        format!("{} {}", view_mode, orientation).as_bytes(),
+    )
 }
 
 fn pdftoppm_path() -> PathBuf {
@@ -215,9 +205,9 @@ fn split_clip_isolates_extra_q_missing_q_and_preserves_balanced_stream_object_id
 
         let res = run_split(&input, &output, WRAP_LEFT_HALF_JSON);
         assert!(
-            res.status.success(),
+            res.is_ok(),
             "{name} split failed: {}",
-            String::from_utf8_lossy(&res.stderr)
+            String::from_utf8_lossy(&res.error)
         );
 
         let reopened = Document::load(&output).unwrap();
@@ -335,9 +325,9 @@ fn split_clip_handles_cross_stream_tokens_and_literal_q_in_strings_comments_and_
 
     let res = run_split(&input, &output, WRAP_LEFT_HALF_JSON);
     assert!(
-        res.status.success(),
+        res.is_ok(),
         "split failed: {}",
-        String::from_utf8_lossy(&res.stderr)
+        String::from_utf8_lossy(&res.error)
     );
 
     let reopened = Document::load(&output).unwrap();
@@ -398,7 +388,7 @@ fn split_clip_refuses_malformed_ambiguous_and_unsupported_inline_image_streams()
 
         let res = run_split(&input, &output, WRAP_LEFT_HALF_JSON);
         assert!(
-            !res.status.success(),
+            !res.is_ok(),
             "{name} should be refused cleanly instead of emitting an unisolated clip"
         );
         assert!(
@@ -496,9 +486,9 @@ fn composed_print_isolates_unclosed_q_and_unmatched_q_before_flattening_annotati
     ] {
         let res = run_print_layout(inp, out, "single", "portrait");
         assert!(
-            res.status.success(),
+            res.is_ok(),
             "print-layout ({label}) failed: {}",
-            String::from_utf8_lossy(&res.stderr)
+            String::from_utf8_lossy(&res.error)
         );
     }
 

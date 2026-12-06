@@ -324,20 +324,7 @@ fn path_crop_and_remove_crop_append_page_dictionary_revisions() {
         .expect("test PDF should be serializable");
     std::fs::write(&pages_file, b"1\n").unwrap();
 
-    mutate_pdf(Config {
-        operation: Operation::Crop {
-            pages_file: pages_file.clone(),
-            margins: CropMargins {
-                physical: false,
-                top: 4.1,
-                bottom: 3.2,
-                left: 2.3,
-                right: 1.4,
-            },
-        },
-        input_path: pdf.clone(),
-        output_path: Some(pdf.clone()),
-    })
+    crate::test_requests::execute(Op::CropFile, &[&pdf], Some(&pdf), 0, &[1], &serde_json::to_vec(&serde_json::json!({"top": 4.1, "bottom": 3.2, "left": 2.3, "right": 1.4})).unwrap())
     .expect("path crop should append a revision");
 
     let cropped = Document::load(&pdf).unwrap();
@@ -348,13 +335,7 @@ fn path_crop_and_remove_crop_append_page_dictionary_revisions() {
     );
     assert_eq!(cropped_page.get(b"Rotate").unwrap().as_i64().unwrap(), 180);
 
-    mutate_pdf(Config {
-        operation: Operation::RemoveCrop {
-            pages_file: pages_file.clone(),
-        },
-        input_path: pdf.clone(),
-        output_path: Some(pdf.clone()),
-    })
+    crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
     .expect("path crop removal should append a revision");
 
     let restored = Document::load(&pdf).unwrap();
@@ -392,7 +373,7 @@ fn page_geometry_writes_json() {
 }
 
 #[test]
-fn cli_crops_a_physical_inch_on_a_user_unit_two_page() {
+fn request_crops_a_physical_inch_on_a_user_unit_two_page() {
     let pdf = temp_pdf_path("physical-crop");
     let pages = temp_pdf_path("physical-crop-pages");
     let (mut document, page_id) = create_test_document();
@@ -402,25 +383,7 @@ fn cli_crops_a_physical_inch_on_a_user_unit_two_page() {
         .set("UserUnit", 2);
     document.save(&pdf).unwrap();
     std::fs::write(&pages, b"1\n").unwrap();
-    run_cli_entry(vec![
-        "crop".into(),
-        "--input".into(),
-        pdf.to_string_lossy().into_owned(),
-        "--output".into(),
-        pdf.to_string_lossy().into_owned(),
-        "--pages-file".into(),
-        pages.to_string_lossy().into_owned(),
-        "--physical".into(),
-        "--left".into(),
-        "72".into(),
-        "--top".into(),
-        "0".into(),
-        "--bottom".into(),
-        "0".into(),
-        "--right".into(),
-        "0".into(),
-    ])
-    .unwrap();
+    crate::test_requests::execute(Op::CropFile, &[&pdf], Some(&pdf), 1, &[1], br#"{"top":0,"bottom":0,"left":72,"right":0}"#).unwrap();
     let reopened = Document::load(&pdf).unwrap();
     assert_eq!(crop_box(&reopened, page_id), vec![36.0, 0.0, 200.0, 100.0]);
     let geometry = get_page_geometry(&reopened, 1).unwrap();
@@ -624,13 +587,7 @@ fn a_large_base_whose_startxref_value_is_not_an_integer_takes_no_append() {
         append_admission(&pdf).unwrap(),
         AppendAdmission::Repairable { .. }
     ));
-    let error = mutate_pdf(Config {
-        operation: Operation::RemoveCrop {
-            pages_file: pages_file.clone(),
-        },
-        input_path: pdf.clone(),
-        output_path: Some(pdf.clone()),
-    })
+    let error = crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
     .unwrap_err();
     assert_eq!(
         error.downcast_ref::<NativeError>().unwrap().code,
@@ -661,7 +618,7 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
     assert_eq!(geometry["mediaBox"]["height"], 100.0);
     for metadata_only in [true, false] {
         let sizes = temp_pdf_path("large-path-crop-sizes");
-        write_page_sizes_path(&pdf, &sizes, metadata_only).expect("large path sizes read by index");
+        crate::test_requests::execute(Op::ReadPageSizesSidecar, &[&pdf], Some(&sizes), u32::from(metadata_only), &[], b"").expect("large path sizes read by index");
         let lines = std::fs::read_to_string(&sizes).unwrap();
         std::fs::remove_file(&sizes).unwrap();
         let chunk: serde_json::Value = serde_json::from_str(lines.lines().nth(1).unwrap()).unwrap();
@@ -672,20 +629,7 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
 
     std::fs::write(&pages_file, b"1\n").unwrap();
     let original_len = std::fs::metadata(&pdf).unwrap().len();
-    mutate_pdf(Config {
-        operation: Operation::Crop {
-            pages_file: pages_file.clone(),
-            margins: CropMargins {
-                physical: false,
-                top: 4.0,
-                bottom: 3.0,
-                left: 2.0,
-                right: 1.0,
-            },
-        },
-        input_path: pdf.clone(),
-        output_path: Some(pdf.clone()),
-    })
+    crate::test_requests::execute(Op::CropFile, &[&pdf], Some(&pdf), 0, &[1], &serde_json::to_vec(&serde_json::json!({"top": 4.0, "bottom": 3.0, "left": 2.0, "right": 1.0})).unwrap())
     .expect("large path crop should read the source by index");
 
     let after_crop_len = std::fs::metadata(&pdf).unwrap().len();
@@ -699,13 +643,7 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
     assert!(appended_text.contains("2 3 199 96"));
     assert!(appended_text.contains("/CustomKey/keep"));
 
-    mutate_pdf(Config {
-        operation: Operation::RemoveCrop {
-            pages_file: pages_file.clone(),
-        },
-        input_path: pdf.clone(),
-        output_path: Some(pdf.clone()),
-    })
+    crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
     .expect("large path crop removal should read the source by index");
 
     let mut appended_removal = Vec::new();
@@ -722,13 +660,7 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
     junk.seek(SeekFrom::End(0)).unwrap();
     junk.write_all(&[b'x'; 4096]).unwrap();
     drop(junk);
-    let error = mutate_pdf(Config {
-        operation: Operation::RemoveCrop {
-            pages_file: pages_file.clone(),
-        },
-        input_path: pdf.clone(),
-        output_path: Some(pdf.clone()),
-    })
+    let error = crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
     .unwrap_err();
     assert_eq!(
         error.downcast_ref::<NativeError>().unwrap().code,
@@ -974,13 +906,7 @@ fn a_large_base_whose_startxref_value_ends_at_a_vertical_tab_takes_an_append() {
     write_large_sparse_pdf(&pdf, "\x0b", b"");
     std::fs::write(&pages_file, b"1\n").unwrap();
     let len = std::fs::metadata(&pdf).unwrap().len();
-    mutate_pdf(Config {
-        operation: Operation::RemoveCrop {
-            pages_file: pages_file.clone(),
-        },
-        input_path: pdf.clone(),
-        output_path: Some(pdf.clone()),
-    })
+    crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
     .expect("a startxref value ended by \\v is qpdf's terminal revision");
     let new_len = std::fs::metadata(&pdf).unwrap().len();
     assert!(new_len > len);

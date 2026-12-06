@@ -10,23 +10,29 @@ use crate::engine::render::{
     LayeredForegroundKind, MixedLayers,
 };
 use crate::engine::render::{quantize_decimal, CleanupWarningEvent};
-use crate::engine::staged_input::{invalid, map_raster_error};
+use crate::engine::staged_input::invalid;
+#[cfg(test)]
+use crate::engine::staged_input::map_raster_error;
 use crate::ink_consistency::PageInkConsistencyContext;
 use crate::io::{pbm, png, raster};
+#[cfg(test)]
+use crate::protocol::manifest_v3::Page;
 use crate::protocol::{
-    manifest_v3::{CanvasScope, DetailRenderGeometry, DocumentCanvas, Page, PageOutput},
+    manifest_v3::{CanvasScope, DetailRenderGeometry, DocumentCanvas},
     progress::PageStageTimings,
 };
 use crate::split::LayoutClassification;
 use crate::{CleanupOptions, OrthogonalRotation, OutputMode};
-use evb_native_support::{bounded_io::deserialize_json_file_bounded, NativeError, NativeErrorCode};
+#[cfg(test)]
+use evb_native_support::bounded_io::deserialize_json_file_bounded;
+use evb_native_support::{NativeError, NativeErrorCode};
 use scan_primitives::{BinaryImage, GrayImage, RgbImage};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::path::Path;
 use std::{
     borrow::Cow,
     error::Error,
-    fs,
-    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -122,13 +128,6 @@ pub(crate) struct PageResultMetadata {
     pub(crate) calibration_x_height_px: Option<f64>,
 }
 
-pub(crate) struct PageRunResult {
-    pub(crate) outputs: Vec<WrittenOutput>,
-    pub(crate) metadata: PageResultMetadata,
-    pub(crate) page_metadata_path: PathBuf,
-    pub(crate) timings: PageStageTimings,
-}
-
 pub(crate) const MAX_DETAIL_METADATA_BYTES: usize = 16 * 1024 * 1024;
 const SOFT_FOREGROUND_MAX_DPI: f64 = 300.0;
 type DecodedPageInputs = (Option<Arc<raster::DecodedRaster>>, Option<Arc<GrayImage>>);
@@ -180,6 +179,7 @@ pub(crate) struct DetailSourceRasters {
     pub(crate) base_cleaned: Option<raster::DecodedRaster>,
 }
 
+#[cfg(test)]
 fn page_raster_path(page: &Page, raster: PageRaster) -> Option<&Path> {
     match raster {
         PageRaster::Input => Some(&page.input_path),
@@ -189,6 +189,7 @@ fn page_raster_path(page: &Page, raster: PageRaster) -> Option<&Path> {
     }
 }
 
+#[cfg(test)]
 impl Page {
     fn read_raster<T>(
         &self,
@@ -201,6 +202,7 @@ impl Page {
     }
 }
 
+#[cfg(test)]
 impl PageRasterSource for Page {
     fn has(&self, raster: PageRaster) -> bool {
         page_raster_path(self, raster).is_some()
@@ -309,6 +311,7 @@ pub(crate) struct PageRenderRequest<'a> {
 }
 
 impl<'a> PageRenderRequest<'a> {
+    #[cfg(test)]
     fn for_page(
         page: &'a Page,
         canvas_scope: CanvasScope,
@@ -323,13 +326,7 @@ impl<'a> PageRenderRequest<'a> {
             detail_render_plan: page.detail_render_plan.as_ref().map(|plan| &plan.geometry),
             canvas_scope,
             final_render,
-            layer_destinations: OutputPlanes::take_layers(
-                &page
-                    .outputs
-                    .iter()
-                    .map(OutputPlanes::of_destination)
-                    .collect::<Vec<_>>(),
-            ),
+            layer_destinations: false,
             page_ink_consistency,
         }
     }
@@ -342,7 +339,6 @@ pub(crate) struct RenderedPage {
     pub(crate) metadata: PageResultMetadata,
     /// The options the page was cleaned with, at its scan resolution.
     pub(crate) options: CleanupOptions,
-    pub(crate) timings: PageStageTimings,
 }
 
 pub(crate) fn map_analysis_error(error: crate::engine::render::AnalysisError) -> NativeError {
@@ -356,62 +352,6 @@ pub(crate) fn map_analysis_error(error: crate::engine::render::AnalysisError) ->
         crate::engine::render::AnalysisError::Canceled(message) => (NativeErrorCode::Io, message),
     };
     NativeError::new(code, message)
-}
-
-fn resolve_destinations(
-    page: &Page,
-    output_count: usize,
-    fallback: Option<(&Path, &Path)>,
-) -> Result<Vec<PageOutput>, NativeError> {
-    if !page.outputs.is_empty() {
-        if page.outputs.len() < output_count {
-            return Err(invalid(format!(
-            "Cleanup produced {output_count} pages but only {} output destinations were supplied",
-            page.outputs.len()
-        )));
-        }
-        return Ok(page.outputs.iter().take(output_count).cloned().collect());
-    }
-    let (output, metadata) =
-        fallback.ok_or_else(|| invalid("Render page requires output destinations"))?;
-    if output_count == 1 {
-        return Ok(vec![PageOutput {
-            output_path: output.to_path_buf(),
-            metadata_path: metadata.to_path_buf(),
-            bilevel_output_path: None,
-            background_output_path: None,
-            foreground_mask_output_path: None,
-            foreground_alpha_output_path: None,
-            picture_mask_output_path: None,
-            tone_preservation_alpha_output_path: None,
-        }]);
-    }
-    Ok((0..output_count)
-        .map(|index| PageOutput {
-            output_path: suffixed_path(output, index),
-            metadata_path: suffixed_path(metadata, index),
-            bilevel_output_path: None,
-            background_output_path: None,
-            foreground_mask_output_path: None,
-            foreground_alpha_output_path: None,
-            picture_mask_output_path: None,
-            tone_preservation_alpha_output_path: None,
-        })
-        .collect())
-}
-
-pub(crate) fn suffixed_path(path: &Path, index: usize) -> std::path::PathBuf {
-    let suffix = if index == 0 { "left" } else { "right" };
-    let stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("page");
-    let extension = path.extension().and_then(|value| value.to_str());
-    let name = match extension {
-        Some(extension) => format!("{stem}-{suffix}.{extension}"),
-        None => format!("{stem}-{suffix}"),
-    };
-    path.with_file_name(name)
 }
 
 pub(crate) fn decode_page_inputs(
@@ -790,7 +730,6 @@ pub(crate) fn render_page(
         classification: result.classification,
         metadata: page_metadata,
         options,
-        timings,
     })
 }
 
@@ -807,15 +746,7 @@ pub(crate) enum BackgroundFile {
     Pgm,
 }
 
-impl BackgroundFile {
-    fn of_path(path: &Path) -> Self {
-        match path.extension().and_then(|extension| extension.to_str()) {
-            Some(extension) if extension.eq_ignore_ascii_case("ppm") => Self::Ppm,
-            Some(extension) if extension.eq_ignore_ascii_case("pgm") => Self::Pgm,
-            _ => Self::Png,
-        }
-    }
-}
+impl BackgroundFile {}
 
 /// The planes one output's destination takes besides its composite and
 /// metadata, which every destination takes. The CLI reads them off a manifest
@@ -845,20 +776,6 @@ pub(crate) struct OutputPlanes {
 }
 
 impl OutputPlanes {
-    pub(crate) fn of_destination(output: &PageOutput) -> Self {
-        Self {
-            bilevel: output.bilevel_output_path.is_some(),
-            background: output
-                .background_output_path
-                .as_deref()
-                .map(BackgroundFile::of_path),
-            foreground_mask: output.foreground_mask_output_path.is_some(),
-            foreground_alpha: output.foreground_alpha_output_path.is_some(),
-            picture_mask: output.picture_mask_output_path.is_some(),
-            tone_preservation_alpha: output.tone_preservation_alpha_output_path.is_some(),
-        }
-    }
-
     /// Every output can take a background and a foreground layer, so a final
     /// render may publish the separable layers instead of the composite.
     pub(crate) fn take_layers(outputs: &[Self]) -> bool {
@@ -904,7 +821,6 @@ pub(crate) struct OutputPlane<'a> {
 }
 
 impl OutputPlane<'_> {
-    #[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
         match (&self.pixels, self.file) {
             (PlanePixels::Gray(image), PlaneFile::Png) => png::encode_gray(image),
@@ -917,28 +833,6 @@ impl OutputPlane<'_> {
         }
     }
 
-    pub(crate) fn write_atomic_as(&self, path: &Path, file: PlaneFile) -> Result<(), String> {
-        match (&self.pixels, file) {
-            (PlanePixels::Gray(image), PlaneFile::Png) => png::write_gray_atomic(path, image),
-            (PlanePixels::Gray(image), PlaneFile::Ppm) => {
-                raster::write_gray_ppm_atomic(path, image)
-            }
-            (PlanePixels::Gray(image), PlaneFile::Pgm) => {
-                raster::write_gray_pgm_atomic(path, image)
-            }
-            (PlanePixels::Rgb(image), PlaneFile::Png) => png::write_rgb_atomic(path, image),
-            (PlanePixels::Rgb(image), PlaneFile::Ppm) => raster::write_rgb_ppm_atomic(path, image),
-            (PlanePixels::Bilevel(image), PlaneFile::Pbm) => {
-                pbm::write_p4_bilevel_atomic(path, image)
-            }
-            _ => Err(format!(
-                "The {:?} plane has no {:?} encoding",
-                self.role, file
-            )),
-        }
-    }
-
-    #[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
     fn unsupported(&self) -> String {
         format!("The {:?} plane has no {:?} encoding", self.role, self.file)
     }
@@ -959,7 +853,6 @@ pub(crate) struct FinishedPage {
     pub(crate) metadata: PageResultMetadata,
     /// The options the page was cleaned with, at its scan resolution.
     pub(crate) options: CleanupOptions,
-    pub(crate) timings: PageStageTimings,
 }
 
 pub(crate) struct FinishedOutput {
@@ -1054,7 +947,6 @@ pub(crate) fn finish_page(
         classification,
         metadata,
         options,
-        timings,
     } = rendered;
     debug_assert_eq!(outputs.len(), planes.len());
     let matched_canvas = if final_render && options.match_page_size && !options.ocr_mode {
@@ -1232,7 +1124,6 @@ pub(crate) fn finish_page(
         outputs: finished,
         metadata,
         options,
-        timings,
     })
 }
 
@@ -1434,228 +1325,6 @@ impl FinishedOutput {
     }
 }
 
-pub(crate) fn run_page(
-    page: &Page,
-    canvas_scope: CanvasScope,
-    final_render: bool,
-    document_canvas: Option<DocumentCanvas>,
-    fallback_destination: Option<(&Path, &Path)>,
-    page_ink_consistency: Option<PageInkConsistencyContext>,
-    cache: &PageCache,
-    is_canceled: &AtomicBool,
-) -> Result<PageRunResult, Box<dyn Error>> {
-    let rendered = render_page(
-        page,
-        PageRenderRequest::for_page(page, canvas_scope, final_render, page_ink_consistency),
-        cache,
-        is_canceled,
-    )?;
-    let destinations = resolve_destinations(page, rendered.outputs.len(), fallback_destination)?;
-    let mut written = Vec::with_capacity(destinations.len());
-    let write_started = Instant::now();
-    let publication_result = (|| -> Result<PageFinishTail, Box<dyn Error>> {
-        let FinishedPage {
-            mut outputs,
-            metadata,
-            options,
-            mut timings,
-        } = finish_page(
-            rendered,
-            final_render,
-            document_canvas,
-            destinations
-                .iter()
-                .map(OutputPlanes::of_destination)
-                .collect(),
-        )?;
-        let total_outputs = u32::try_from(outputs.len()).unwrap_or(u32::MAX);
-        for (output_index, (output, destination)) in
-            outputs.iter_mut().zip(&destinations).enumerate()
-        {
-            if is_canceled.load(Ordering::Acquire) {
-                return Err(crate::engine::cancellation_error().into());
-            }
-            crate::sub_page_progress::report_sub_page_progress(
-                crate::sub_page_progress::SubPageStage::Encode,
-                u32::try_from(output_index).unwrap_or(u32::MAX),
-                total_outputs,
-            );
-            let mut sink = FilePlaneSink {
-                destination,
-                published: Vec::new(),
-            };
-            output.publish(&mut sink)?;
-            write_json_atomic(&destination.metadata_path, &output.result.metadata)?;
-            crate::sub_page_progress::report_sub_page_progress(
-                crate::sub_page_progress::SubPageStage::Encode,
-                u32::try_from(output_index + 1).unwrap_or(u32::MAX),
-                total_outputs,
-            );
-            let published_path = |role: PlaneRole, path: &Option<PathBuf>| {
-                sink.published
-                    .contains(&role)
-                    .then(|| path.clone())
-                    .flatten()
-            };
-            written.push(WrittenOutput {
-                output_path: destination.output_path.clone(),
-                metadata_path: destination.metadata_path.clone(),
-                bilevel_output_path: published_path(
-                    PlaneRole::Bilevel,
-                    &destination.bilevel_output_path,
-                ),
-                background_output_path: published_path(
-                    PlaneRole::Background,
-                    &destination.background_output_path,
-                ),
-                foreground_mask_output_path: published_path(
-                    PlaneRole::ForegroundMask,
-                    &destination.foreground_mask_output_path,
-                ),
-                foreground_alpha_output_path: published_path(
-                    PlaneRole::ForegroundAlpha,
-                    &destination.foreground_alpha_output_path,
-                ),
-                picture_mask_output_path: published_path(
-                    PlaneRole::PictureMask,
-                    &destination.picture_mask_output_path,
-                ),
-                tone_preservation_alpha_output_path: published_path(
-                    PlaneRole::TonePreservationAlpha,
-                    &destination.tone_preservation_alpha_output_path,
-                ),
-                geometry: output.geometry(&options, page.source_page_index, document_canvas),
-                matched_in_memory: output.matched_in_memory(),
-            });
-        }
-        if is_canceled.load(Ordering::Acquire) {
-            return Err(crate::engine::cancellation_error().into());
-        }
-        timings.write_ms += write_started.elapsed().as_secs_f64() * 1_000.0;
-        Ok(PageFinishTail { metadata, timings })
-    })();
-    let PageFinishTail { metadata, timings } = match publication_result {
-        Ok(tail) => tail,
-        Err(error) => {
-            for destination in &destinations {
-                let _ = fs::remove_file(&destination.output_path);
-                let _ = fs::remove_file(&destination.metadata_path);
-                for path in [
-                    &destination.bilevel_output_path,
-                    &destination.background_output_path,
-                    &destination.foreground_mask_output_path,
-                    &destination.foreground_alpha_output_path,
-                    &destination.picture_mask_output_path,
-                    &destination.tone_preservation_alpha_output_path,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    let _ = fs::remove_file(path);
-                }
-            }
-            let _ = fs::remove_file(&page.page_metadata_path);
-            return Err(error);
-        }
-    };
-    Ok(PageRunResult {
-        outputs: written,
-        metadata,
-        page_metadata_path: page.page_metadata_path.clone(),
-        timings,
-    })
-}
-
-struct PageFinishTail {
-    metadata: PageResultMetadata,
-    timings: PageStageTimings,
-}
-
-/// Publishes an output's planes to its manifest destination's files.
-struct FilePlaneSink<'a> {
-    destination: &'a PageOutput,
-    published: Vec<PlaneRole>,
-}
-
-impl FilePlaneSink<'_> {
-    fn path(&self, role: PlaneRole) -> Option<&Path> {
-        let destination = self.destination;
-        match role {
-            PlaneRole::Composite => Some(&destination.output_path),
-            PlaneRole::Bilevel => destination.bilevel_output_path.as_deref(),
-            PlaneRole::Background => destination.background_output_path.as_deref(),
-            PlaneRole::ForegroundMask => destination.foreground_mask_output_path.as_deref(),
-            PlaneRole::ForegroundAlpha => destination.foreground_alpha_output_path.as_deref(),
-            PlaneRole::PictureMask => destination.picture_mask_output_path.as_deref(),
-            PlaneRole::TonePreservationAlpha => {
-                destination.tone_preservation_alpha_output_path.as_deref()
-            }
-        }
-    }
-
-    fn composite_file(path: &Path, pixels: &PlanePixels<'_>, default: PlaneFile) -> PlaneFile {
-        match path.extension().and_then(|extension| extension.to_str()) {
-            Some(extension) if extension.eq_ignore_ascii_case("pnm") => match pixels {
-                PlanePixels::Rgb(_) => PlaneFile::Ppm,
-                PlanePixels::Gray(_) => PlaneFile::Pgm,
-                PlanePixels::Bilevel(_) => default,
-            },
-            _ => default,
-        }
-    }
-}
-
-impl PlaneSink for FilePlaneSink<'_> {
-    fn publish(&mut self, plane: &OutputPlane<'_>) -> Result<(), String> {
-        let path = self
-            .path(plane.role)
-            .ok_or_else(|| format!("No destination for the {:?} plane", plane.role))?;
-        let file = if plane.role == PlaneRole::Composite {
-            Self::composite_file(path, &plane.pixels, plane.file)
-        } else {
-            plane.file
-        };
-        plane.write_atomic_as(path, file)?;
-        self.published.push(plane.role);
-        Ok(())
-    }
-
-    fn discard(&mut self, role: PlaneRole) {
-        if let Some(path) = self.path(role) {
-            let _ = fs::remove_file(path);
-        }
-        self.published.retain(|published| *published != role);
-    }
-}
-
-pub(crate) fn run_classification(
-    page: &Page,
-    canvas_scope: CanvasScope,
-    document_prior: Option<crate::split::DocumentPrior>,
-    recommend_output_mode: bool,
-    plan_content: bool,
-    cache: &PageCache,
-    is_canceled: &AtomicBool,
-) -> Result<PageRunResult, Box<dyn Error>> {
-    let (metadata, timings) = classify_page(
-        page,
-        &page.options,
-        page.source_page_index,
-        canvas_scope,
-        document_prior,
-        recommend_output_mode,
-        plan_content,
-        cache,
-        is_canceled,
-    )?;
-    Ok(PageRunResult {
-        outputs: Vec::new(),
-        metadata,
-        page_metadata_path: page.page_metadata_path.clone(),
-        timings,
-    })
-}
-
 /// Analyzes one page in memory: its layout, content plan and diagnostics.
 pub(crate) fn classify_page(
     source: &impl PageRasterSource,
@@ -1853,9 +1522,8 @@ pub(crate) fn normalize_trusted_foreground_selection(
 #[cfg(test)]
 mod moved_tests {
     use super::*;
-    use crate::engine::resource_planning::{manifest_cache, page_cache_for, PlanningOperation};
+    use crate::engine::resource_planning::{page_cache_for, request_cache};
     use crate::engine::staged_input::map_raster_error;
-    use crate::engine::staged_input::planning_page;
     use crate::io::raster::RasterReadError;
     use crate::protocol::manifest_v3::Page;
     use crate::{CleanupOptions, OutputMode};
@@ -1922,25 +1590,18 @@ mod moved_tests {
             alternate_view: None,
             outputs: Vec::new(),
         };
-        let output = dir.join("cleaned.png");
-        let output_metadata = dir.join("cleaned.json");
-        let cache = manifest_cache(PlanningOperation::Render, None);
-        let cache = page_cache_for(&planning_page(&page), &cache).unwrap();
-        let rendered = run_page(
+        let cache = page_cache_for(&page, &request_cache()).unwrap();
+        let rendered = render_page(
             &page,
-            CanvasScope::Page,
-            true,
-            None,
-            Some((&output, &output_metadata)),
-            None,
+            PageRenderRequest::for_page(&page, CanvasScope::Page, true, None),
             &cache,
             &AtomicBool::new(false),
         )
         .unwrap();
-
-        write_json_atomic(&rendered.page_metadata_path, &rendered.metadata).unwrap();
-        let metadata: PageResultMetadata =
-            serde_json::from_slice(&fs::read(&rendered.page_metadata_path).unwrap()).unwrap();
+        let outputs = rendered.outputs.len();
+        let metadata = finish_page(rendered, true, None, vec![OutputPlanes::default(); outputs])
+            .unwrap()
+            .metadata;
         fs::remove_dir_all(dir).unwrap();
         let geometry = metadata.source_cleanup_geometry.expect("measured geometry");
         assert!(!geometry.vertical_ownership.is_empty());
@@ -1984,8 +1645,8 @@ mod moved_tests {
         };
         for mode in [OutputMode::Grayscale, OutputMode::Bw] {
             page.options.output_mode = mode;
-            let cache = manifest_cache(PlanningOperation::Render, None);
-            let cache = page_cache_for(&planning_page(&page), &cache).unwrap();
+            let cache = request_cache();
+            let cache = page_cache_for(&page, &cache).unwrap();
             let rendered = render_page(
                 &page,
                 PageRenderRequest::for_page(&page, CanvasScope::Page, true, None),
@@ -2035,8 +1696,8 @@ mod moved_tests {
             alternate_view: None,
             outputs: Vec::new(),
         };
-        let render_cache = manifest_cache(PlanningOperation::Render, None);
-        let render_page_cache = page_cache_for(&planning_page(&page), &render_cache).unwrap();
+        let render_cache = request_cache();
+        let render_page_cache = page_cache_for(&page, &render_cache).unwrap();
         decode_page_inputs(&page, &page.options, &render_page_cache, false, true).unwrap();
         let render_key =
             crate::cache::StageCacheKey::decoded(&render_page_cache.source, true, &page.options);
@@ -2046,8 +1707,8 @@ mod moved_tests {
             .get::<crate::io::raster::DecodedRaster>(&render_key)
             .is_none());
 
-        let analyze_cache = manifest_cache(PlanningOperation::Analyze, None);
-        let analyze_page_cache = page_cache_for(&planning_page(&page), &analyze_cache).unwrap();
+        let analyze_cache = request_cache();
+        let analyze_page_cache = page_cache_for(&page, &analyze_cache).unwrap();
         decode_page_inputs(&page, &page.options, &analyze_page_cache, true, true).unwrap();
         assert!(analyze_cache
             .lock()
@@ -2150,10 +1811,6 @@ mod moved_tests {
 
     #[test]
     fn gray_background_uses_pgm_encoding_for_pgm_paths() {
-        let path = std::env::temp_dir().join(format!(
-            "evb-scan-cleanup-gray-background-{}.pgm",
-            std::process::id()
-        ));
         let layers = MixedLayers {
             foreground_mask: BinaryImage::new(2, 1),
             foreground_alpha: None,
@@ -2162,7 +1819,7 @@ mod moved_tests {
             source_mrc: false,
         };
         let plan = LayerPlan {
-            background_file: BackgroundFile::of_path(&path),
+            background_file: BackgroundFile::Pgm,
             background_width: 2,
             background_height: 1,
             background_dpi: 300.0,
@@ -2171,13 +1828,10 @@ mod moved_tests {
             foreground_dpi: None,
         };
         let plane = plan.background_plane(&layers);
-        plane.write_atomic_as(&path, plane.file).unwrap();
-        assert_eq!(plane.encode().unwrap(), fs::read(&path).unwrap());
-        let bytes = fs::read(&path).unwrap();
+        let bytes = plane.encode().unwrap();
         let header = b"P5\n2 1\n255\n";
         assert!(bytes.starts_with(header));
         assert_eq!(&bytes[header.len()..], &[127, 127]);
-        fs::remove_file(path).unwrap();
     }
 
     #[test]

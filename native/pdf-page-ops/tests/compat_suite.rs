@@ -1,3 +1,6 @@
+#[path = "support/requests.rs"]
+mod requests;
+
 #[path = "../../test-support/external_tool.rs"]
 mod external_tool;
 #[path = "../../test-support/sparse_file.rs"]

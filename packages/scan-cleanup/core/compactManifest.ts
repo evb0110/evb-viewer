@@ -90,10 +90,6 @@ export function toLegacyScanCleanupPageOpsInstructions(instructions: IScanCleanu
     return {pages: instructions.pages};
 }
 
-export function serializeLegacyScanCleanupPageOpsInstructions(instructions: IScanCleanupPageOpsInstructionEnvelope) {
-    return JSON.stringify(toLegacyScanCleanupPageOpsInstructions(instructions));
-}
-
 export interface IScanCleanupTextLayerInstruction {
     sourcePageIndex: number;
     outputPageIndex: number;

@@ -178,10 +178,6 @@ impl RecompressSummary {
     }
 }
 
-pub(crate) fn read_recompress_images_file(path: &Path) -> Result<RecompressImagesFile> {
-    validate_recompress_images(read_json_sidecar(path, "recompress-images instructions")?)
-}
-
 fn validate_recompress_images(instructions: RecompressImagesFile) -> Result<RecompressImagesFile> {
     if !(instructions.max_byte_ratio > 0.0 && instructions.max_byte_ratio <= 1.0) {
         return Err("recompress-images maxByteRatio must be in (0, 1]".into());
@@ -959,33 +955,8 @@ pub(crate) fn recompress_admits_image(document: &Document, dict: &Dictionary) ->
     jpeg_admission(document, dict).is_some() || flate_admission(document, dict).is_some()
 }
 
-pub(crate) fn write_recompress_images_path(
-    input_path: &Path,
-    output_path: &Path,
-    instructions: &RecompressImagesFile,
-) -> Result<()> {
-    let (source, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
-    let structural = Some(&source as StructuralSource);
-    let report = recompress_images_in(&mut incremental, structural, instructions)?;
-    if report.changed {
-        let revision_bytes = build_incremental_revision(&mut incremental)?;
-        let expected_object_ids = collect_incremental_append_object_ids(&incremental);
-        with_staged_incremental_output(input_path, output_path, |staged_output_path| {
-            write_incremental_revision(
-                staged_output_path,
-                &incremental,
-                &revision_bytes,
-                &expected_object_ids,
-            )
-        })?;
-    }
-    serde_json::to_writer(std::io::stdout().lock(), &report.json)?;
-    Ok(())
-}
-
 /// The browser's `recompressImages`: the revision `write_recompress_images_path`
 /// appends, empty when no image got smaller, and the report it prints.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn recompress_images_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
     let instructions = validate_recompress_images(parse_json_sidecar_bytes(
         instructions,
@@ -1010,7 +981,6 @@ pub(crate) fn recompress_images_bytes(data: &[u8], instructions: &[u8]) -> Resul
 
 /// Streaming host-file `recompress-images`: opens `source` by range, appends
 /// the revision via `write` when any image got smaller, and returns `(page_count, report_json)`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn recompress_images_to_source<S: ByteSource>(
     source: S,
     len: u64,

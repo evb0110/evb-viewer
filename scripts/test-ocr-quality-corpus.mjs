@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
+import {tsImport} from 'tsx/esm/api';
 import {createCanvas, GlobalFonts} from '@napi-rs/canvas';
 import {build} from 'esbuild';
 import {PDFDocument} from 'pdf-lib';
@@ -61,6 +62,7 @@ const workDirectory = await mkdtemp(join(scratchRoot, 'evb-ocr-quality-'));
 const recognitionPreset = process.env.EVB_OCR_QUALITY_OPTIONS ?? 'defaults';
 let recognitionOptions;
 let runEngine;
+let pageOpsAdapter;
 
 function deterministicNoise(seed) {
     let state = seed >>> 0;
@@ -174,30 +176,20 @@ async function loadProductionPipeline() {
 async function writeSinglePageTextLayer(pdfPageOpsBinary, result, dpi, directory) {
     const inputPath = join(directory, 'page.pdf');
     const outputPath = join(directory, 'searchable.pdf');
-    const instructionsPath = join(directory, 'text-layer.json');
     const page = await PDFDocument.create();
     page.addPage([(result.imageWidth * 72) / dpi, (result.imageHeight * 72) / dpi]);
     await writeFile(inputPath, await page.save());
     if (result.layerPath === null) {
         return inputPath;
     }
-    await writeFile(instructionsPath, JSON.stringify({pages: [{pageNumber: 1, source: result.layerPath}]}));
-    const pageOpsArgs = ['ocr-text-layer', '--input', inputPath, '--output', outputPath, '--instructions-file', instructionsPath];
-    if (pdfPageOpsBinary.toLowerCase().endsWith('.wasm')) {
-        await execFileAsync(
-            process.execPath,
-            ['--import', 'tsx', join(repositoryRoot, 'scripts', 'runPdfPageOpsWasmCli.ts'), ...pageOpsArgs],
-            {
-                env: {
-                    ...process.env,
-                    EVB_PDF_PAGE_OPS_PATH: pdfPageOpsBinary,
-                },
-                timeout: 30_000,
-            },
-        );
-    } else {
-        await execFileAsync(pdfPageOpsBinary, pageOpsArgs, {timeout: 30_000});
-    }
+    pageOpsAdapter ??= tsImport('./scanCleanupCliAdapters.ts', import.meta.url);
+    const {runCliPageOps} = await pageOpsAdapter;
+    await runCliPageOps(pdfPageOpsBinary, {
+        kind: 'ocrTextLayer',
+        inputPath,
+        outputPath,
+        instructions: {pages: [{pageNumber: 1, source: result.layerPath}]},
+    });
     return outputPath;
 }
 
@@ -1118,7 +1110,10 @@ function probeWasmScanCleanupArtifacts(scanCleanupEngineIdentity) {
 
 async function resolveOptionalPdfPageOps() {
     try {
-        await access(pdfPageOps, pdfPageOps.toLowerCase().endsWith('.wasm') ? fsConstants.R_OK : fsConstants.X_OK);
+        if (!pdfPageOps.toLowerCase().endsWith('.wasm')) {
+            throw new Error('EVB_PDF_PAGE_OPS_PATH must select a WASM artifact');
+        }
+        await access(pdfPageOps, fsConstants.R_OK);
         return pdfPageOps;
     } catch {
         return undefined;

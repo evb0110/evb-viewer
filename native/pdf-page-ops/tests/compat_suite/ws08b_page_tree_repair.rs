@@ -1,11 +1,12 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::Document;
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -150,40 +151,31 @@ fn build_xref_stream_pdf_with_compressed_page(
 }
 
 fn run_append_admission(input: &Path) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["append-admission", "--input"])
-        .arg(input)
-        .output()
-        .unwrap();
+    let output = requests::run(Op::AppendAdmission, &[input], None, 1, &[], b"");
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "append-admission failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&output.data).unwrap()
 }
 
-fn run_repair_page_tree(input: &Path, output: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["repair-page-tree", "--input"])
-        .arg(input)
-        .args(["--output"])
-        .arg(output)
-        .output()
-        .unwrap()
+fn run_repair_page_tree(input: &Path, output: &Path) -> Reply {
+    requests::run(Op::RepairPageTreeFile, &[input], Some(output), 0, &[], b"")
 }
 
-fn run_page_sizes(input: &Path) -> (Output, Vec<Value>) {
+fn run_page_sizes(input: &Path) -> (Reply, Vec<Value>) {
     let output_path = temp_path("page-sizes", "jsonl");
     let _cleanup = Cleanup(vec![output_path.clone()]);
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["page-sizes", "--input"])
-        .arg(input)
-        .args(["--output"])
-        .arg(&output_path)
-        .output()
-        .unwrap();
-    let lines = if result.status.success() {
+    let result = requests::run(
+        Op::ReadPageSizesSidecar,
+        &[input],
+        Some(&output_path),
+        0,
+        &[],
+        b"",
+    );
+    let lines = if result.is_ok() {
         fs::read_to_string(&output_path)
             .unwrap()
             .lines()
@@ -195,9 +187,9 @@ fn run_page_sizes(input: &Path) -> (Output, Vec<Value>) {
     (result, lines)
 }
 
-fn error_code(output: &Output) -> String {
-    assert!(!output.status.success(), "expected failure, got success");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn error_code(output: &Reply) -> String {
+    assert!(!output.is_ok(), "expected failure, got success");
+    let stderr = String::from_utf8_lossy(&output.error);
     let envelope: Value = serde_json::from_str(stderr.trim())
         .unwrap_or_else(|error| panic!("invalid error envelope ({error}): {stderr}"));
     envelope["code"].as_str().unwrap().to_string()
@@ -228,9 +220,9 @@ fn assert_repaired_leaves(
 
     let repair = run_repair_page_tree(&input_path, &output_path);
     assert!(
-        repair.status.success(),
+        repair.is_ok(),
         "{label}: repair-page-tree failed: {}",
-        String::from_utf8_lossy(&repair.stderr)
+        String::from_utf8_lossy(&repair.error)
     );
 
     let repaired_bytes = fs::read(&output_path).unwrap();
@@ -250,9 +242,9 @@ fn assert_repaired_leaves(
     // Verify native page-sizes succeeds with exact page count.
     let (sizes_res, lines) = run_page_sizes(&output_path);
     assert!(
-        sizes_res.status.success(),
+        sizes_res.is_ok(),
         "{label}: page-sizes failed after repair: {}",
-        String::from_utf8_lossy(&sizes_res.stderr)
+        String::from_utf8_lossy(&sizes_res.error)
     );
     assert_eq!(
         lines[0]["pageCount"].as_u64(),
@@ -646,9 +638,9 @@ fn mixed_xref_and_page_tree_damage_repairs_in_two_bounded_steps_preserving_strea
     // Step 3: native page-tree repair fixes the tree; stream bytes remain untouched.
     let repair = run_repair_page_tree(&qpdf_path, &final_path);
     assert!(
-        repair.status.success(),
+        repair.is_ok(),
         "repair-page-tree failed: {}",
-        String::from_utf8_lossy(&repair.stderr)
+        String::from_utf8_lossy(&repair.error)
     );
     let adm3 = run_append_admission(&final_path);
     assert_eq!(adm3["verdict"].as_str(), Some("appendable"));

@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(test)]
 use evb_native_support::output::{AtomicOutput, PathRevisionWitness};
 
+#[cfg(test)]
 const SEED_COMPARE_CHUNK_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_CLASSIC_XREF_OFFSET: u64 = 9_999_999_999;
 const XREF_STREAM_OFFSET_BYTES: usize = 8;
@@ -8,11 +10,13 @@ const XREF_STREAM_OFFSET_BYTES: usize = 8;
 mod save_report;
 pub(crate) use save_report::*;
 
+#[cfg(test)]
 pub(crate) trait AppendRollback: Write {
     fn rollback_to(&mut self, len: u64) -> std::io::Result<()>;
     fn sync_all(&mut self) -> std::io::Result<()>;
 }
 
+#[cfg(test)]
 impl AppendRollback for File {
     fn rollback_to(&mut self, len: u64) -> std::io::Result<()> {
         self.set_len(len)?;
@@ -25,6 +29,7 @@ impl AppendRollback for File {
     }
 }
 
+#[cfg(test)]
 fn rollback_incremental_write<W: AppendRollback>(
     output: &mut W,
     previous_len: u64,
@@ -46,6 +51,7 @@ fn rollback_incremental_write<W: AppendRollback>(
     Err(error)
 }
 
+#[cfg(test)]
 pub(crate) fn write_incremental_revision_transactionally<W>(
     output: &mut W,
     previous_len: u64,
@@ -69,6 +75,7 @@ where
     Ok(())
 }
 
+#[cfg(test)]
 fn rollback_incremental_append(
     output: &mut File,
     previous_len: u64,
@@ -77,6 +84,7 @@ fn rollback_incremental_append(
     rollback_incremental_write(output, previous_len, error, "invalid")
 }
 
+#[cfg(test)]
 fn assert_append_target_unchanged(
     output: &mut File,
     previous_len: u64,
@@ -95,6 +103,7 @@ fn assert_append_target_unchanged(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn assert_append_path_unchanged(
     path: &Path,
     previous_len: u64,
@@ -110,6 +119,7 @@ pub(crate) fn assert_append_path_unchanged(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn append_paths_refer_to_same_file(input_path: &Path, output_path: &Path) -> bool {
     if input_path == output_path {
         return true;
@@ -121,6 +131,7 @@ pub(crate) fn append_paths_refer_to_same_file(input_path: &Path, output_path: &P
     }
 }
 
+#[cfg(test)]
 pub(crate) fn assert_append_output_seeded(
     input_path: &Path,
     output_path: &Path,
@@ -156,6 +167,7 @@ pub(crate) fn assert_append_output_seeded(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn assert_append_output_length(output_path: &Path, previous_len: u64) -> Result<()> {
     if fs::metadata(output_path)?.len() != previous_len {
         return Err(
@@ -169,6 +181,7 @@ pub(crate) fn assert_append_output_length(output_path: &Path, previous_len: u64)
 /// the input, then replace the requested output only after every revision has
 /// been validated. This includes same-file operations, so a working-copy save
 /// has the same crash boundary as a save to a distinct output path.
+#[cfg(test)]
 pub(crate) fn with_staged_incremental_output(
     input_path: &Path,
     output_path: &Path,
@@ -177,6 +190,7 @@ pub(crate) fn with_staged_incremental_output(
     with_staged_incremental_output_for_revision(input_path, output_path, None, write_revisions)
 }
 
+#[cfg(test)]
 pub(crate) fn with_staged_incremental_output_for_revision(
     input_path: &Path,
     output_path: &Path,
@@ -237,6 +251,7 @@ fn with_staged_incremental_output_after_admission(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn apply_native_mutations(
     document: &mut impl PdfObjectStore,
     mutations: &NativeMutationsFile,
@@ -341,7 +356,6 @@ fn is_page_label_continuation(mutations: &NativeMutationsFile) -> bool {
 }
 
 /// What an append over an indexed source reports.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) struct IndexedAppend {
     pub(crate) page_count: u32,
     pub(crate) identity_bindings: Vec<AnnotationIdentityBinding>,
@@ -382,6 +396,7 @@ pub(crate) fn open_mutation_base<S: ByteSource>(
     Ok(incremental)
 }
 
+#[cfg(test)]
 fn open_mutation_base_path(
     path: &Path,
     mutations: &NativeMutationsFile,
@@ -395,7 +410,6 @@ fn open_mutation_base_path(
 /// appends its revision through `write`, which writes it after the base's
 /// `len` bytes and returns what the file then holds there: that is what is
 /// checked, not the bytes meant for it.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn append_native_mutations_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -488,6 +502,7 @@ pub(crate) fn append_native_mutations(
 
 /// Appends one revision to `output_path`, which must already hold a copy of
 /// the input, through an unpublished sibling of it.
+#[cfg(test)]
 pub(crate) fn append_native_mutations_path(
     input_path: &Path,
     output_path: &Path,
@@ -507,6 +522,7 @@ pub(crate) fn append_native_mutations_path(
 
 /// The non-append CLI form: the requested output is seeded from the input
 /// and takes the same appended revision, so no caller loads a PDF whole.
+#[cfg(test)]
 pub(crate) fn write_native_mutations_path(
     input_path: &Path,
     output_path: &Path,
@@ -527,6 +543,7 @@ pub(crate) fn write_native_mutations_path(
 /// Writes the revision into a staged copy of the input that replaces
 /// `output_path` once it is verified. `seeded_destination`, when given, is an
 /// output that already holds the input and must still hold it.
+#[cfg(test)]
 fn stage_native_mutations(
     input_path: &Path,
     output_path: &Path,
@@ -579,6 +596,7 @@ fn stage_native_mutations(
 /// a durable copy-on-write backup and recovery journal. Native still validates
 /// the admitted file and rolls back a partial revision on every write or
 /// postcondition failure, but it does not create another sibling clone.
+#[cfg(test)]
 pub(crate) fn append_native_mutations_in_place(
     input_path: &Path,
     output_path: &Path,
@@ -615,6 +633,7 @@ pub(crate) fn append_native_mutations_in_place(
     )
 }
 
+#[cfg(test)]
 fn write_native_mutations_revision(
     incremental: &mut IncrementalDocument,
     output_path: &Path,
@@ -686,6 +705,7 @@ fn write_native_mutations_revision(
     result
 }
 
+#[cfg(test)]
 pub(crate) fn write_incremental_revision(
     output_path: &Path,
     incremental: &IncrementalDocument,
@@ -1643,6 +1663,7 @@ pub(crate) fn validate_incremental_append_output(
     )
 }
 
+#[cfg(test)]
 fn validate_incremental_append_output_matching(
     output_path: &Path,
     previous_len: u64,

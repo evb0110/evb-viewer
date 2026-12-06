@@ -39,7 +39,7 @@ use crate::engine::page_workflow::{
     PlanePixels, PlaneRole, PlaneSink, MAX_DETAIL_METADATA_BYTES,
 };
 use crate::engine::render::CleanupMetadata;
-use crate::engine::resource_planning::{manifest_cache, PlanningOperation};
+use crate::engine::resource_planning::request_cache;
 use crate::ink_consistency::{DocumentInkPrior, DocumentInkSample};
 use crate::io::raster;
 use crate::protocol::manifest_v3::{
@@ -51,14 +51,19 @@ use crate::split::DocumentPrior;
 use crate::{CleanupOptions, OutputMode};
 use evb_native_support::{
     bounded_io::{deserialize_bounded_vec, deserialize_json_slice},
-    wasm_request_allocation::{
-        WasmRequestAllocation, WASM_MAX_BUFFER_BYTES, WASM_REQUEST_ALLOCATION_ABI_VERSION,
-    },
-    NativeError, NativeErrorCode, NativeErrorEnvelope,
+    wasm_request_allocation::WASM_MAX_BUFFER_BYTES,
+    NativeError, NativeErrorCode,
+};
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+use evb_native_support::{
+    wasm_request_allocation::{WasmRequestAllocation, WASM_REQUEST_ALLOCATION_ABI_VERSION},
+    NativeErrorEnvelope,
 };
 use scan_primitives::{BinaryImage, GrayImage};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, error::Error, slice, sync::atomic::AtomicBool};
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+use std::{cell::RefCell, slice};
+use std::{error::Error, sync::atomic::AtomicBool};
 
 // Stable Rust exposes no `target_feature = "atomics"` to `cfg`, so the WASI
 // target stands for the threads build: the engine is built for WASI only as
@@ -67,7 +72,9 @@ use std::{cell::RefCell, error::Error, slice, sync::atomic::AtomicBool};
 #[path = "wasm_threads.rs"]
 mod threads;
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 pub(crate) const REQUEST_MAGIC: &[u8; 4] = b"ESCW";
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 pub(crate) const REQUEST_VERSION: u32 = 3;
 /// Renders one page as a one-page render manifest does, preview or final.
 pub(crate) const OP_RENDER_PAGE: u32 = 1;
@@ -115,7 +122,9 @@ pub(crate) const U32_BYTES: usize = std::mem::size_of::<u32>();
 /// magic, version, operation, plane encoding, request JSON length and
 /// attachment count; then each attachment's role and length, the JSON, and the
 /// attachments' bytes in table order.
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 pub(crate) const REQUEST_HEADER_BYTES: usize = REQUEST_MAGIC.len() + 5 * U32_BYTES;
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 pub(crate) const ATTACHMENT_HEADER_BYTES: usize = 2 * U32_BYTES;
 /// Result: page metadata JSON length, details JSON length and output count,
 /// then the two JSONs, then each output.
@@ -126,9 +135,11 @@ pub(crate) const OUTPUT_HEADER_BYTES: usize = 2 * U32_BYTES;
 pub(crate) const PLANE_HEADER_BYTES: usize = 6 * U32_BYTES;
 /// A request's JSON is one manifest's worth of pages at most, as the CLI reads.
 pub(crate) const MAX_REQUEST_JSON_BYTES: usize = MAX_MANIFEST_BYTES;
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 pub(crate) const MAX_REQUEST_BYTES: usize = WASM_MAX_BUFFER_BYTES;
 pub(crate) const MAX_OUTPUT_BYTES: usize = WASM_MAX_BUFFER_BYTES;
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 thread_local! {
     static REQUEST_ALLOCATION: WasmRequestAllocation = const { WasmRequestAllocation::new(MAX_REQUEST_BYTES) };
     static LAST_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -338,6 +349,65 @@ pub(crate) enum WasmPlanAnalysisResultV3 {
     Finished { pages: Vec<String> },
 }
 
+/// An operation on Scan Cleanup's typed request boundary.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum RequestOperation {
+    RenderPage = OP_RENDER_PAGE,
+    AnalyzePage = OP_ANALYZE_PAGE,
+    PlanAnalysis = OP_PLAN_ANALYSIS,
+    SampleInk = OP_SAMPLE_INK,
+    ReduceInkPrior = OP_REDUCE_INK_PRIOR,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum PlaneEncoding {
+    Raw = PLANES_RAW,
+    Encoded = PLANES_ENCODED,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum Attachment {
+    Input = ATTACHMENT_INPUT,
+    Analysis = ATTACHMENT_ANALYSIS,
+    TrustedForeground = ATTACHMENT_TRUSTED_FOREGROUND_SELECTION,
+    TrustedBackground = ATTACHMENT_TRUSTED_MRC_BACKGROUND,
+    DetailBaseMetadata = ATTACHMENT_DETAIL_BASE_METADATA,
+    DetailBaseSource = ATTACHMENT_DETAIL_BASE_SOURCE,
+    DetailBaseCleaned = ATTACHMENT_DETAIL_BASE_CLEANED,
+}
+
+/// The operation's wire metadata and its role-tagged positional attachments.
+pub struct Request<'a> {
+    pub operation: RequestOperation,
+    pub plane_encoding: PlaneEncoding,
+    pub metadata: &'a [u8],
+    pub attachments: &'a [(Attachment, &'a [u8])],
+}
+
+/// Runs the same engine operation as the WASM wrapper, without the ABI frame.
+pub fn execute_request(request: Request<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut attachments = [None; ATTACHMENT_ROLES];
+    for &(role, bytes) in request.attachments {
+        let slot = &mut attachments[role as usize - 1];
+        if slot.is_some() || bytes.is_empty() {
+            return Err(invalid(
+                "Scan-cleanup request repeats an attachment or carries an empty one",
+            )
+            .into());
+        }
+        *slot = Some(bytes);
+    }
+    execute_frame(&RequestFrame {
+        operation: request.operation as u32,
+        plane_encoding: request.plane_encoding as u32,
+        request_json: request.metadata,
+        attachments,
+    })
+}
+
 struct RequestFrame<'a> {
     operation: u32,
     plane_encoding: u32,
@@ -536,12 +606,14 @@ impl PageRasterSource for RequestRasters<'_> {
     }
 }
 
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub extern "C" fn evb_wasm_request_allocation_abi_version() -> u32 {
     WASM_REQUEST_ALLOCATION_ABI_VERSION
 }
 
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub extern "C" fn evb_scan_cleanup_alloc(len: usize) -> *mut u8 {
     REQUEST_ALLOCATION.with(|allocation| allocation.allocate(len))
 }
@@ -549,7 +621,8 @@ pub extern "C" fn evb_scan_cleanup_alloc(len: usize) -> *mut u8 {
 /// # Safety
 /// `pointer` and `byte_length` must be the values `evb_scan_cleanup_alloc`
 /// returned and was called with; any other pair is ignored.
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub unsafe extern "C" fn evb_scan_cleanup_free(pointer: *mut u8, byte_length: usize) {
     REQUEST_ALLOCATION.with(|allocation| allocation.free(pointer, byte_length));
 }
@@ -569,7 +642,8 @@ pub unsafe extern "C" fn evb_scan_cleanup_free(pointer: *mut u8, byte_length: us
 ///
 /// # Safety
 /// `request_pointer` must be the live allocation of `request_len` bytes.
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub unsafe extern "C" fn evb_scan_cleanup_run(
     request_pointer: *const u8,
     request_len: usize,
@@ -619,6 +693,7 @@ pub unsafe extern "C" fn evb_scan_cleanup_run(
 }
 
 /// One request's result frame, or the error envelope the host reads instead.
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 fn execute(request: &[u8]) -> Result<Vec<u8>, NativeErrorEnvelope> {
     match std::panic::catch_unwind(|| run_request(request)) {
         Ok(Ok(output)) if output.len() <= MAX_OUTPUT_BYTES => Ok(output),
@@ -634,30 +709,36 @@ fn execute(request: &[u8]) -> Result<Vec<u8>, NativeErrorEnvelope> {
     }
 }
 
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub extern "C" fn evb_scan_cleanup_output_ptr() -> *const u8 {
     LAST_OUTPUT.with(|slot| slot.borrow().as_ptr())
 }
 
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub extern "C" fn evb_scan_cleanup_output_len() -> usize {
     LAST_OUTPUT.with(|slot| slot.borrow().len())
 }
 
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub extern "C" fn evb_scan_cleanup_error_ptr() -> *const u8 {
     LAST_ERROR.with(|slot| slot.borrow().as_ptr())
 }
 
-#[no_mangle]
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+#[cfg_attr(target_family = "wasm", no_mangle)]
 pub extern "C" fn evb_scan_cleanup_error_len() -> usize {
     LAST_ERROR.with(|slot| slot.borrow().len())
 }
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 fn set_error_envelope(envelope: NativeErrorEnvelope) {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = envelope.to_json().into_bytes());
 }
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 fn clear_last_result() {
     // Release the previous result's capacity: a page's planes can be large.
     LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
@@ -668,14 +749,25 @@ fn invalid(message: impl Into<String>) -> NativeError {
     NativeError::new(NativeErrorCode::InvalidRequest, message)
 }
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 pub(crate) fn run_request(request: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
-    let frame = parse_request_frame(request)?;
+    execute_frame(&parse_request_frame(request)?)
+}
+
+fn execute_frame(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    if frame.request_json.len() > MAX_REQUEST_JSON_BYTES {
+        return Err(NativeError::new(
+            NativeErrorCode::TooLarge,
+            "Scan-cleanup request JSON exceeds the admission ceiling",
+        )
+        .into());
+    }
     match frame.operation {
-        OP_RENDER_PAGE => run_render_page(&frame),
-        OP_ANALYZE_PAGE => run_analyze_page(&frame),
-        OP_PLAN_ANALYSIS => run_plan_analysis(&frame),
-        OP_SAMPLE_INK => run_sample_ink(&frame),
-        OP_REDUCE_INK_PRIOR => run_reduce_ink_prior(&frame),
+        OP_RENDER_PAGE => run_render_page(frame),
+        OP_ANALYZE_PAGE => run_analyze_page(frame),
+        OP_PLAN_ANALYSIS => run_plan_analysis(frame),
+        OP_SAMPLE_INK => run_sample_ink(frame),
+        OP_REDUCE_INK_PRIOR => run_reduce_ink_prior(frame),
         operation => Err(invalid(format!(
             "Unsupported scan-cleanup WASM operation: {operation}"
         ))
@@ -683,6 +775,7 @@ pub(crate) fn run_request(request: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
     }
 }
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 fn parse_request_frame(request: &[u8]) -> Result<RequestFrame<'_>, NativeError> {
     if request.len() < REQUEST_HEADER_BYTES {
         return Err(invalid("Truncated scan-cleanup WASM request"));
@@ -759,7 +852,7 @@ fn page_cache(source_page_index: usize) -> PageCache {
     // One request is one page, so its cache only ever holds that page's
     // stages; the render budget bounds it as it bounds a render manifest's.
     PageCache::new(
-        manifest_cache(PlanningOperation::Render, None),
+        request_cache(),
         SourceFingerprint::in_memory(source_page_index),
     )
 }
@@ -1386,6 +1479,7 @@ fn write_len(bytes: &mut Vec<u8>, value: usize) -> Result<(), NativeError> {
     Ok(())
 }
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 fn take<'a>(request: &'a [u8], offset: &mut usize, len: usize) -> Result<&'a [u8], NativeError> {
     let end = offset
         .checked_add(len)
@@ -1396,6 +1490,7 @@ fn take<'a>(request: &'a [u8], offset: &mut usize, len: usize) -> Result<&'a [u8
     Ok(bytes)
 }
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 fn read_u32(request: &[u8], offset: &mut usize) -> Result<u32, NativeError> {
     let bytes = take(request, offset, U32_BYTES)?;
     Ok(u32::from_le_bytes(
@@ -1403,6 +1498,7 @@ fn read_u32(request: &[u8], offset: &mut usize) -> Result<u32, NativeError> {
     ))
 }
 
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 fn read_len(request: &[u8], offset: &mut usize) -> Result<usize, NativeError> {
     usize::try_from(read_u32(request, offset)?)
         .map_err(|_| invalid("Scan-cleanup WASM request length exceeds the address space"))

@@ -1,5 +1,4 @@
 use super::*;
-use evb_native_support::output::AtomicOutput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageTreeWalkMode {
@@ -993,72 +992,6 @@ pub(crate) fn repair_page_tree_to_source<S: ByteSource>(
     )?;
 
     Ok(u32::try_from(actions.expected_leaves.len())?)
-}
-
-/// CLI entry point for `repair-page-tree --input --output`: copies the input
-/// range into an atomic staged output, appends the incremental page-tree
-/// revision, validates the written revision, and publishes atomically.
-pub(crate) fn write_repair_page_tree_path(input_path: &Path, output_path: &Path) -> Result<()> {
-    if same_path(input_path, output_path) {
-        return Err(domain_error(
-            NativeErrorCode::InvalidRequest,
-            "repair-page-tree requires a distinct --output path",
-        ));
-    }
-    let (file, len) = open_source_file(input_path)?;
-    let mut staged: Option<AtomicOutput> = None;
-    repair_page_tree_to_source(&file, len, |revision| {
-        let mut atomic = AtomicOutput::create(output_path).map_err(io_domain_error)?;
-        {
-            let output_file = atomic.file_mut().map_err(io_domain_error)?;
-            copy_file_range(&file, len, output_file)?;
-            output_file.write_all(revision).map_err(io_domain_error)?;
-            output_file.flush().map_err(io_domain_error)?;
-            output_file.sync_all().map_err(io_domain_error)?;
-        }
-        let mut readback = vec![0; revision.len()];
-        if !revision.is_empty() {
-            let output_file = atomic.file_mut().map_err(io_domain_error)?;
-            output_file
-                .seek(SeekFrom::Start(len))
-                .map_err(io_domain_error)?;
-            output_file
-                .read_exact(&mut readback)
-                .map_err(io_domain_error)?;
-        }
-        staged = Some(atomic);
-        Ok(readback)
-    })?;
-    if let Some(atomic) = staged {
-        atomic.publish().map_err(io_domain_error)?;
-    }
-    Ok(())
-}
-
-fn same_path(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
-fn copy_file_range(source: &File, len: u64, dest: &mut File) -> Result<()> {
-    let mut buffer = vec![0_u8; 256 * 1024];
-    let mut offset = 0_u64;
-    while offset < len {
-        let remaining = len - offset;
-        let to_read = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
-        source
-            .read_at(offset, &mut buffer[..to_read])
-            .map_err(io_domain_error)?;
-        dest.write_all(&buffer[..to_read])
-            .map_err(io_domain_error)?;
-        offset += to_read as u64;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

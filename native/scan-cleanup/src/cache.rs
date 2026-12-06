@@ -3,12 +3,12 @@ use serde::Serialize;
 use std::{
     any::Any,
     collections::{BTreeMap, HashMap},
-    fs,
     mem::size_of,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
-    time::UNIX_EPOCH,
 };
+#[cfg(test)]
+use std::{fs, path::Path, time::UNIX_EPOCH};
 
 pub(crate) const DEFAULT_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
@@ -21,6 +21,7 @@ pub(crate) struct SourceFingerprint {
 }
 
 impl SourceFingerprint {
+    #[cfg(test)]
     pub(crate) fn from_path(path: &Path, page_index: usize) -> Result<Self, std::io::Error> {
         let metadata = fs::metadata(path)?;
         let modified = metadata.modified()?;
@@ -38,7 +39,6 @@ impl SourceFingerprint {
 
     /// A raster the caller handed over in memory. Its cache lives for one
     /// request, so the page index alone tells its entries apart.
-    #[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
     pub(crate) fn in_memory(page_index: usize) -> Self {
         Self {
             path: PathBuf::new(),

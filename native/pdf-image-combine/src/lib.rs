@@ -1,13 +1,7 @@
-//! Image-to-PDF combination used by the native CLI and browser WASM build.
-//!
-//! Set `EVB_PDF_COMBINE_TIMING=1` when running the native CLI to emit one
-//! `jbig2-encode-timing` JSON object on stderr for every bilevel base image or
-//! image mask. `elapsedMs` is the verified JBIG2 candidate's encode-and-decode
-//! wall time for that page; records appear in page-encoding order, which is not
-//! page order once more than one encoder runs. `EVB_PDF_COMBINE_THREADS` caps
-//! that fan-out; the written PDF is byte-identical at every setting.
+//! Image-to-PDF assembly from typed page requests.
 
-pub mod compact_manifest_line;
+#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
+mod compact_manifest_line;
 mod flate;
 mod image;
 mod jpx;
@@ -35,6 +29,14 @@ mod wasm;
 ))]
 mod wasm_host;
 
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
 use jpeg_encoder::{
     ColorType as JpegColorType, Encoder as JpegEncoder, PixelDensity, SamplingFactor,
 };
@@ -50,10 +52,28 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(not(unix))]
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+use crate::netpbm::is_rgb_data_grayscale;
+#[cfg(all(test, not(unix)))]
 use evb_native_support::output::ValidatedInputFiles;
-use evb_native_support::{output::AtomicOutput, NativeError, NativeErrorCode};
-use evb_raster_io::{decode_png_gray, write_png, write_png_with_dpi, DecodeLimits, PixelBuffer};
+use evb_native_support::{NativeError, NativeErrorCode};
+use evb_raster_io::{decode_png_gray, DecodeLimits};
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+use evb_raster_io::{write_png, write_png_with_dpi, PixelBuffer};
 
 use crate::{
     image::{
@@ -63,18 +83,15 @@ use crate::{
         visit_image_pages_from_loaded_file_bytes, PdfImageCompression,
     },
     netpbm::{
-        is_rgb_data_grayscale, parse_netpbm, parse_pbm_p4, read_netpbm_file,
-        read_netpbm_file_admitted, read_pbm_p4_file_admitted, OwnedNetpbm, PbmP4Image,
+        parse_netpbm, parse_pbm_p4, read_netpbm_file_admitted, read_pbm_p4_file_admitted,
+        OwnedNetpbm, PbmP4Image,
     },
     pdf::{
         write_pdf_to_writer, AffineMaskedLayeredPdfPage, BilevelStream, ImagePage, ImagePayload,
         LayeredImagePayload, LayeredPdfImage, LayeredPdfPage, MaskPdfPage, PdfWriter,
         SoftLayeredPdfPage, SoftMaskStream,
     },
-    tiff_io::{
-        combine_tiff_pages, combine_tiff_pages_with_limits,
-        visit_tiff_pdf_pages_from_file_budgeted, TiffBudget,
-    },
+    tiff_io::{visit_tiff_pdf_pages_from_file_budgeted, TiffBudget},
 };
 #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 use crate::{
@@ -104,7 +121,6 @@ use crate::{
 
 pub use crate::{
     image::JpegSizeGuardrail,
-    netpbm::{probe_netpbm_path, NetpbmProbe},
     pdf::{PdfImagePlacement, PdfPageSize},
 };
 pub use evb_image_codecs::{
@@ -356,6 +372,7 @@ impl PdfPageSpec<'_> {
     }
 }
 
+#[cfg(test)]
 impl PageSpec<PathBuf> {
     fn streams_frames_path(&self) -> bool {
         matches!(
@@ -396,8 +413,7 @@ pub struct PdfBuildOptions {
     pub max_pixels: u64,
     pub max_bilevel_pixels: u64,
     pub max_output_bytes: u64,
-    /// Allows the file-backed CLI and in-process WASM to use their available
-    /// resources. Byte-returning IPC adapters leave this disabled.
+    /// Allows a file-backed sink to exceed the byte-returning output cap.
     pub allow_large_output: bool,
     pub max_tiff_frames: usize,
     /// Lowercase hex encoding of the canonical JSON provenance payload to
@@ -408,12 +424,8 @@ pub struct PdfBuildOptions {
     pub worker_threads: usize,
     /// Upper bound on simultaneously open input file descriptors.
     ///
-    /// [`write_pdf_paths`] enforces this limit across the entire batch by
-    /// opening and closing input files lazily. [`write_pdf`] accepts
-    /// caller-owned [`InputSource::File`] handles and can only account for
-    /// descriptors after the caller's iterator yields them; an eager iterator
-    /// (such as a pre-collected `Vec`) already holds its descriptors open
-    /// before yielding.
+    /// The writer accounts for handles after the iterator yields them. Open
+    /// file sources lazily when supplying a large batch.
     pub max_open_input_fds: usize,
     /// Upper bound on in-flight decoded and buffered page bytes across
     /// concurrent workers and the ordered write queue.
@@ -441,13 +453,7 @@ impl Default for PdfBuildOptions {
 /// Combines pre-opened or in-memory page specs into a PDF under bounded
 /// in-flight byte limits.
 ///
-/// Because callers supply pre-opened [`InputSource::File`] handles, `write_pdf`
-/// can only account for and bound descriptors after `page_specs` yields them
-/// (and rejects any single spec whose open handle count exceeds
-/// `options.max_open_input_fds`). An eager iterator such as a pre-collected
-/// `Vec` already holds all of its descriptors open before yielding; use
-/// [`write_pdf_paths`] to enforce `max_open_input_fds` across an entire
-/// path-backed batch.
+/// The caller opens each source and supplies the sink.
 pub fn write_pdf<'a, W, I, P>(
     output: W,
     page_specs: I,
@@ -467,7 +473,8 @@ where
 /// each page's input files under bounded file-descriptor and in-flight byte
 /// limits. Each opened input is checked against `output_path` for same-file and
 /// hard-link aliasing before reading.
-pub fn write_pdf_paths<W, I, P>(
+#[cfg(test)]
+fn write_pdf_paths<W, I, P>(
     output: W,
     output_path: &Path,
     page_specs: I,
@@ -611,6 +618,7 @@ where
     Ok((output.into_inner(), metrics))
 }
 
+#[cfg(test)]
 fn write_pdf_paths_impl<W, I, P>(
     output: W,
     output_path: &Path,
@@ -1662,6 +1670,7 @@ fn load_input_page_spec_budgeted<'a>(
     })
 }
 
+#[cfg(test)]
 fn open_single_page_spec_files(
     spec: PageSpec<PathBuf>,
     output_path: &Path,
@@ -1673,11 +1682,14 @@ fn open_single_page_spec_files(
 }
 
 #[cfg(not(target_family = "wasm"))]
+#[cfg(test)]
 type PathLoadBudget<'a, 'b> = (&'a PipelineBudget, usize, &'b mut PageBytesReservation<'a>);
 
 #[cfg(target_family = "wasm")]
+#[cfg(test)]
 type PathLoadBudget<'a, 'b> = (&'a PipelineBudget, usize, &'b mut PageBytesReservation<'a>);
 
+#[cfg(test)]
 fn load_single_path_source(
     path: PathBuf,
     output_path: &Path,
@@ -1744,6 +1756,7 @@ fn load_single_path_source(
     Ok(loaded)
 }
 
+#[cfg(test)]
 fn load_path_page_spec(
     spec: PageSpec<PathBuf>,
     output_path: &Path,
@@ -2311,6 +2324,7 @@ impl PipelineBudget {
         self.release_admit_turn(seq);
     }
 
+    #[cfg(any(test, feature = "wasm-host-io"))]
     pub(crate) fn acquire_standalone_fd(&self, seq: usize) -> Result<FdPermit<'_>> {
         // Reserve up to 2 FD slots during `open_validated_input_file` (1 for
         // the input descriptor + 1 for the transient destination identity check).
@@ -2655,6 +2669,7 @@ pub(crate) struct FdPermit<'a> {
 
 #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 impl FdPermit<'_> {
+    #[cfg(any(test, feature = "wasm-host-io"))]
     pub(crate) fn release_transient_output_slot(&mut self) {
         if self.held > 1 {
             let excess = self.held - 1;
@@ -2924,6 +2939,7 @@ impl<T> Drop for PipelineShutdownGuard<'_, '_, T> {
 
 #[cfg(not(target_family = "wasm"))]
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn run_path_pipeline<W, I, P>(
     pdf: &mut PdfWriter<W>,
     output_path: &Path,
@@ -3773,6 +3789,7 @@ fn image_page_to_layered_image(page: ImagePage) -> Result<LayeredPdfImage> {
 }
 
 #[cfg(unix)]
+#[cfg(test)]
 const UNIX_O_NONBLOCK: i32 = {
     #[cfg(any(
         target_os = "macos",
@@ -3811,6 +3828,7 @@ const UNIX_O_NONBLOCK: i32 = {
 };
 
 #[cfg(unix)]
+#[cfg(test)]
 fn inspect_output_identity_unix(output_path: &Path) -> Result<Option<(u64, u64)>> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -3852,7 +3870,8 @@ fn inspect_output_identity_unix(output_path: &Path) -> Result<Option<(u64, u64)>
 
 /// Validates that an existing output path is a regular file without blocking on
 /// unread Unix FIFOs or special files.
-pub fn validate_output_path_non_blocking(output_path: &Path) -> Result<()> {
+#[cfg(test)]
+fn validate_output_path_non_blocking(output_path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         let _ = inspect_output_identity_unix(output_path)?;
@@ -3867,6 +3886,7 @@ pub fn validate_output_path_non_blocking(output_path: &Path) -> Result<()> {
 
 /// Opens a single regular input file non-blocking (on Unix) and rejects any
 /// non-regular file or same-file / hard-link alias of `output_path`.
+#[cfg(test)]
 pub(crate) fn open_validated_input_file(input_path: &Path, output_path: &Path) -> Result<File> {
     #[cfg(unix)]
     {
@@ -3918,10 +3938,6 @@ pub(crate) fn open_validated_input_file(input_path: &Path, output_path: &Path) -
     }
 }
 
-fn open_validated_input(input_path: &Path, output_path: &Path) -> Result<File> {
-    open_validated_input_file(input_path, output_path)
-}
-
 #[cfg(any(
     test,
     all(
@@ -3941,6 +3957,14 @@ pub(crate) fn encode_netpbm_reader_as_png_with_dpi<R: std::io::Read + std::io::S
     encode_owned_netpbm_as_png_with_dpi(&netpbm, writer, dpi)
 }
 
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
 fn encode_owned_netpbm_as_png_with_dpi<W: Write>(
     netpbm: &OwnedNetpbm,
     writer: &mut W,
@@ -4002,6 +4026,14 @@ pub(crate) fn encode_netpbm_reader_as_jpeg<R: std::io::Read + std::io::Seek, W: 
     encode_owned_netpbm_as_jpeg(&netpbm, writer, dpi, quality)
 }
 
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
 fn encode_owned_netpbm_as_jpeg<W: Write>(
     netpbm: &OwnedNetpbm,
     writer: &mut W,
@@ -4024,73 +4056,6 @@ fn encode_owned_netpbm_as_jpeg<W: Write>(
     }
     encoder.encode(&pixels, width, height, color_type)?;
     Ok((netpbm.width, netpbm.height, netpbm.channels))
-}
-
-pub fn encode_netpbm_path_as_png(
-    input_path: &Path,
-    output_path: &Path,
-    max_pixels: u64,
-) -> Result<()> {
-    encode_netpbm_path_as_png_with_dpi(input_path, output_path, max_pixels, None)
-}
-
-pub fn encode_netpbm_path_as_png_with_dpi(
-    input_path: &Path,
-    output_path: &Path,
-    max_pixels: u64,
-    dpi: Option<u32>,
-) -> Result<()> {
-    let netpbm = read_netpbm_file(open_validated_input(input_path, output_path)?, max_pixels)?;
-    let mut output = AtomicOutput::create(output_path)?;
-    encode_owned_netpbm_as_png_with_dpi(&netpbm, output.file_mut()?, dpi)?;
-    output.publish()?;
-    Ok(())
-}
-
-pub fn encode_netpbm_path_as_jpeg(
-    input_path: &Path,
-    output_path: &Path,
-    max_pixels: u64,
-    dpi: Option<u32>,
-) -> Result<()> {
-    let netpbm = read_netpbm_file(open_validated_input(input_path, output_path)?, max_pixels)?;
-    let mut bytes = Vec::new();
-    encode_owned_netpbm_as_jpeg(&netpbm, &mut bytes, dpi, 90)?;
-    let mut output = AtomicOutput::create(output_path)?;
-    output.file_mut()?.write_all(&bytes)?;
-    output.publish()?;
-    Ok(())
-}
-
-pub fn combine_tiff_paths(
-    input_paths: &[PathBuf],
-    output_path: &Path,
-    max_pixels: u64,
-    max_pages: usize,
-    dpi: Option<u32>,
-) -> Result<()> {
-    combine_tiff_pages(input_paths, output_path, max_pixels, max_pages, dpi)
-}
-
-pub fn combine_tiff_paths_with_limits(
-    input_paths: &[PathBuf],
-    output_path: &Path,
-    max_pixels: u64,
-    max_pages: usize,
-    dpi: Option<u32>,
-    max_open_fds: usize,
-    max_in_flight_bytes: u64,
-) -> Result<()> {
-    let _metrics = combine_tiff_pages_with_limits(
-        input_paths,
-        output_path,
-        max_pixels,
-        max_pages,
-        dpi,
-        max_open_fds,
-        max_in_flight_bytes,
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -5450,7 +5415,7 @@ mod tests {
         }
 
         // 3. TIFF export honors FD and byte admission.
-        let export_metrics = combine_tiff_pages_with_limits(
+        let export_metrics = tiff_io::combine_tiff_pages_with_limits(
             &paths,
             &tiff_out,
             DEFAULT_MAX_IMAGE_PIXELS,

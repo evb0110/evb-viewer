@@ -1,4 +1,5 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::{dictionary, Document, Object};
 use serde_json::Value;
@@ -52,63 +53,44 @@ fn run_command(command: &mut Command) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn run_page_sizes(input: &Path, output: &Path) -> Output {
-    run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["page-sizes", "--input"])
-            .arg(input)
-            .arg("--output")
-            .arg(output),
+fn run_page_sizes(input: &Path, output: &Path) -> Reply {
+    requests::run(
+        Op::ReadPageSizesSidecar,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        b"",
     )
 }
 
-fn run_page_geometry(input: &Path, page_number: u32) -> Output {
-    run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["page-geometry", "--input"])
-            .arg(input)
-            .arg("--page")
-            .arg(page_number.to_string()),
+fn run_page_geometry(input: &Path, page_number: u32) -> Reply {
+    requests::run(Op::GetPageGeometry, &[input], None, 0, &[page_number], b"")
+}
+
+fn run_save_mutations(input: &Path, output: &Path, mutations: &Path) -> Reply {
+    requests::mutations(input, output, mutations, "D:20260809120000Z", None)
+}
+
+fn run_crop(input: &Path, output: &Path, pages: &Path) -> Reply {
+    requests::run(
+        Op::CropFile,
+        &[input],
+        Some(output),
+        0,
+        &requests::pages(pages),
+        &serde_json::to_vec(&serde_json::json!({"top": 4, "bottom": 3, "left": 2, "right": 1}))
+            .unwrap(),
     )
 }
 
-fn run_save_mutations(input: &Path, output: &Path, mutations: &Path) -> Output {
-    run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["save-mutations", "--input"])
-            .arg(input)
-            .arg("--output")
-            .arg(output)
-            .arg("--mutations-file")
-            .arg(mutations)
-            .args(["--modified-at", "D:20260809120000Z", "--append"]),
-    )
+fn run_pdf_conformance(input: &Path) -> Reply {
+    requests::run(Op::Conformance, &[input], None, 0, &[], b"")
 }
 
-fn run_crop(input: &Path, output: &Path, pages: &Path) -> Output {
-    run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["crop", "--input"])
-            .arg(input)
-            .arg("--output")
-            .arg(output)
-            .arg("--pages-file")
-            .arg(pages)
-            .args(["--top", "4", "--bottom", "3", "--left", "2", "--right", "1"]),
-    )
-}
-
-fn run_pdf_conformance(input: &Path) -> Output {
-    run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["pdf-conformance", "--input"])
-            .arg(input),
-    )
-}
-
-fn error_code(output: &Output) -> String {
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn error_code(output: &Reply) -> String {
+    assert!(!output.is_ok());
+    let stderr = String::from_utf8_lossy(&output.error);
     let envelope: Value = serde_json::from_str(stderr.trim())
         .unwrap_or_else(|error| panic!("invalid native error envelope ({error}): {stderr}"));
     envelope["code"].as_str().unwrap().to_string()
@@ -143,11 +125,7 @@ fn crop_seeds_a_distinct_output_before_appending() {
     write(&pages, b"1\n").unwrap();
 
     let result = run_crop(&input, &output, &pages);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 
     let input_bytes = read(&input).unwrap();
     let output_bytes = read(&output).unwrap();
@@ -230,26 +208,26 @@ fn bytes_after_eof_keep_conformance_readable_and_appends_unambiguous() {
             assert_eq!(error_code(&conformance), "corrupt-xref", "{label}");
         } else {
             assert!(
-                conformance.status.success(),
+                conformance.is_ok(),
                 "{label}: {}",
-                String::from_utf8_lossy(&conformance.stderr)
+                String::from_utf8_lossy(&conformance.error)
             );
-            let facts: Value = serde_json::from_slice(&conformance.stdout).unwrap();
+            let facts: Value = serde_json::from_slice(&conformance.data).unwrap();
             assert_eq!(facts["isEncrypted"], false, "{label}");
         }
 
         let crop = run_crop(&input, &output, &pages);
         if !appendable {
             assert!(
-                !crop.status.success(),
+                !crop.is_ok(),
                 "{label}: an ambiguous revision chain must not take an append"
             );
             continue;
         }
         assert!(
-            crop.status.success(),
+            crop.is_ok(),
             "{label}: {}",
-            String::from_utf8_lossy(&crop.stderr)
+            String::from_utf8_lossy(&crop.error)
         );
         let output_bytes = read(&output).unwrap();
         assert!(output_bytes.starts_with(&input_bytes), "{label}");
@@ -349,11 +327,11 @@ fn page_geometry_reports_inherited_boxes_and_rotation() {
 
     let result = run_page_geometry(&input, 1);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "native page geometry failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
-    let geometry: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let geometry: Value = serde_json::from_slice(&result.data).unwrap();
     assert_eq!(
         geometry,
         serde_json::json!({
@@ -403,11 +381,11 @@ fn page_geometry_loads_a_path_pdf_above_the_byte_input_page_ceiling() {
 
     let result = run_page_geometry(&input.0, PAGE_COUNT as u32);
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "large path-backed page geometry failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
-    let geometry: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let geometry: Value = serde_json::from_slice(&result.data).unwrap();
     assert_eq!(
         geometry,
         serde_json::json!({
@@ -467,9 +445,9 @@ fn save_mutations_reports_typed_aggregate_limit_for_nested_shape_sidecar() {
         error_code(&result),
         "too-large",
         "native stderr: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
-    let envelope: Value = serde_json::from_slice(&result.stderr).unwrap();
+    let envelope: Value = serde_json::from_slice(&result.error).unwrap();
     assert!(envelope["message"]
         .as_str()
         .unwrap()
@@ -485,18 +463,12 @@ fn save_mutations_reports_typed_aggregate_limit_for_nested_shape_sidecar() {
 }
 
 #[test]
-fn save_mutations_cli_dispatches_text_box_and_identity_binding() {
+fn save_mutations_reports_text_box_identity_binding() {
     let input = path("text-box-cli-input", "pdf");
     let output = path("text-box-cli-output", "pdf");
     let mutations = path("text-box-cli-mutations", "json");
-    let identity_bindings = path("text-box-cli-bindings", "json");
 
-    let _cleanup = RemovePdfFilesOnDrop([
-        input.clone(),
-        output.clone(),
-        mutations.clone(),
-        identity_bindings.clone(),
-    ]);
+    let _cleanup = RemovePdfFilesOnDrop([input.clone(), output.clone(), mutations.clone()]);
 
     let mut document = Document::with_version("1.4");
     let pages_id = document.new_object_id();
@@ -528,30 +500,15 @@ fn save_mutations_cli_dispatches_text_box_and_identity_binding() {
     )
     .unwrap();
 
-    let result = run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["save-mutations", "--input"])
-            .arg(&input)
-            .arg("--output")
-            .arg(&output)
-            .arg("--mutations-file")
-            .arg(&mutations)
-            .args([
-                "--modified-at",
-                "D:20260831150000Z",
-                "--append",
-                "--identity-bindings-file",
-            ])
-            .arg(&identity_bindings),
-    );
+    let result = requests::reported_mutations(&input, &output, &mutations, "D:20260831150000Z");
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "save-mutations failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
 
     let saved = Document::load(&output).unwrap();
-    let report: Value = serde_json::from_slice(&read(&identity_bindings).unwrap()).unwrap();
+    let report: Value = serde_json::from_slice(&result.data).unwrap();
     let bindings = report["identityBindings"].as_array().unwrap();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0]["annotationId"], "cli-text-box");
@@ -600,18 +557,12 @@ fn save_mutations_cli_dispatches_text_box_and_identity_binding() {
 }
 
 #[test]
-fn save_mutations_cli_accepts_legacy_text_box_alias() {
+fn save_mutations_accepts_legacy_text_box_alias() {
     let input = path("legacy-text-box-cli-input", "pdf");
     let output = path("legacy-text-box-cli-output", "pdf");
     let mutations = path("legacy-text-box-cli-mutations", "json");
-    let identity_bindings = path("legacy-text-box-cli-bindings", "json");
 
-    let _cleanup = RemovePdfFilesOnDrop([
-        input.clone(),
-        output.clone(),
-        mutations.clone(),
-        identity_bindings.clone(),
-    ]);
+    let _cleanup = RemovePdfFilesOnDrop([input.clone(), output.clone(), mutations.clone()]);
     let mut document = Document::with_version("1.4");
     let pages_id = document.new_object_id();
     let page_id = document.add_object(dictionary! {
@@ -641,27 +592,19 @@ fn save_mutations_cli_accepts_legacy_text_box_alias() {
     )
     .unwrap();
 
-    let result = run_command(Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops")).args([
-        "save-mutations",
-        "--input",
-        input.to_str().unwrap(),
-        "--output",
-        output.to_str().unwrap(),
-        "--mutations-file",
-        mutations.to_str().unwrap(),
-        "--modified-at",
+    let result = requests::reported_mutations(
+        input.as_ref(),
+        output.as_ref(),
+        mutations.as_ref(),
         "D:20260831150000Z",
-        "--append",
-        "--identity-bindings-file",
-        identity_bindings.to_str().unwrap(),
-    ]));
+    );
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "legacy save-mutations failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
 
-    let report: Value = serde_json::from_slice(&read(&identity_bindings).unwrap()).unwrap();
+    let report: Value = serde_json::from_slice(&result.data).unwrap();
     let bindings = report["identityBindings"].as_array().unwrap();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0]["annotationId"], "legacy-cli-text-box");
@@ -699,22 +642,19 @@ fn visibility_rejects_page_zero_as_an_invalid_request() {
     let pages = path("visibility-pages", "txt");
     let _pages_cleanup = RemovePdfFilesOnDrop([pages.clone()]);
     write(&pages, "0\n").unwrap();
-    let result = run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args(["ocr-text-visibility", "--input"])
-            .arg(&input)
-            .arg("--pages-file")
-            .arg(&pages),
+    let result = requests::run(
+        Op::OcrTextVisibility,
+        &[&input],
+        None,
+        0,
+        &requests::pages(&pages),
+        b"",
     );
     assert_eq!(error_code(&result), "invalid-request");
 }
 
-fn run_catalog_read(command: &str, input: &Path) -> Output {
-    run_command(
-        Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-            .args([command, "--input"])
-            .arg(input),
-    )
+fn run_catalog_read(input: &Path) -> Reply {
+    requests::run(Op::ReadCatalog, &[input], None, 0, &[], b"")
 }
 
 #[test]
@@ -758,13 +698,13 @@ fn catalog_reads_documents_with_forms_attachments_and_scripts() {
         document.trailer.set("Root", catalog_id);
         document.save(&input).unwrap();
 
-        let outline = run_catalog_read("read-document-catalog", &input);
+        let outline = run_catalog_read(&input);
         assert!(
-            outline.status.success(),
+            outline.is_ok(),
             "{label}: {}",
-            String::from_utf8_lossy(&outline.stderr)
+            String::from_utf8_lossy(&outline.error)
         );
-        let outline: Value = serde_json::from_slice(&outline.stdout).unwrap();
+        let outline: Value = serde_json::from_slice(&outline.data).unwrap();
         assert_eq!(outline["bookmarks"][0]["title"], "Site");
         assert_eq!(
             outline["bookmarks"][0]["originalAction"]["dict"][1][1]["literal"]
@@ -822,13 +762,13 @@ fn read_document_catalog_reads_the_outline_and_page_labels_independently() {
         document.trailer.set("Root", catalog_id);
         document.save(&input).unwrap();
 
-        let read = run_catalog_read("read-document-catalog", &input);
+        let read = run_catalog_read(&input);
         assert!(
-            read.status.success(),
+            read.is_ok(),
             "{broken}: {}",
-            String::from_utf8_lossy(&read.stderr)
+            String::from_utf8_lossy(&read.error)
         );
-        let catalog: Value = serde_json::from_slice(&read.stdout).unwrap();
+        let catalog: Value = serde_json::from_slice(&read.data).unwrap();
         if broken == "page labels" {
             assert_eq!(catalog["bookmarks"][0]["title"], "Chapter");
             assert!(catalog["pageLabels"].is_null() && catalog["pageLabelsError"].is_string());
@@ -908,13 +848,13 @@ fn read_catalog_matches_pdfjs_for_recoverable_page_label_trees() {
             serde_json::json!([])
         };
         {
-            let read = run_catalog_read("read-document-catalog", &input);
+            let read = run_catalog_read(&input);
             assert!(
-                read.status.success(),
+                read.is_ok(),
                 "{variant}: {}",
-                String::from_utf8_lossy(&read.stderr)
+                String::from_utf8_lossy(&read.error)
             );
-            let catalog: Value = serde_json::from_slice(&read.stdout).unwrap();
+            let catalog: Value = serde_json::from_slice(&read.data).unwrap();
             assert_eq!(catalog["pageLabels"], expected, "{variant}: {catalog}");
             assert!(
                 catalog.get("pageLabelsError").is_none(),
@@ -969,13 +909,9 @@ fn read_catalog_refuses_invalid_visible_labels_and_unbounded_trees() {
             .unwrap()
             .set("PageLabels", labels);
         document.save(&input).unwrap();
-        let read = run_catalog_read("read-document-catalog", &input);
-        assert!(
-            read.status.success(),
-            "{}",
-            String::from_utf8_lossy(&read.stderr)
-        );
-        let catalog: Value = serde_json::from_slice(&read.stdout).unwrap();
+        let read = run_catalog_read(&input);
+        assert!(read.is_ok(), "{}", String::from_utf8_lossy(&read.error));
+        let catalog: Value = serde_json::from_slice(&read.data).unwrap();
         assert_eq!(catalog["pageLabels"], serde_json::json!([]), "{catalog}");
         assert!(catalog.get("pageLabelsError").is_none(), "{catalog}");
     }
@@ -987,13 +923,9 @@ fn read_catalog_refuses_invalid_visible_labels_and_unbounded_trees() {
             .unwrap()
             .set("PageLabels", labels);
         document.save(&input).unwrap();
-        let read = run_catalog_read("read-document-catalog", &input);
-        assert!(
-            read.status.success(),
-            "{}",
-            String::from_utf8_lossy(&read.stderr)
-        );
-        let catalog: Value = serde_json::from_slice(&read.stdout).unwrap();
+        let read = run_catalog_read(&input);
+        assert!(read.is_ok(), "{}", String::from_utf8_lossy(&read.error));
+        let catalog: Value = serde_json::from_slice(&read.data).unwrap();
         assert!(catalog["pageLabelsError"].is_string(), "{catalog}");
         assert!(catalog.get("pageLabels").is_none(), "{catalog}");
     }

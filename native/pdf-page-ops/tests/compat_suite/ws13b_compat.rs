@@ -1,11 +1,12 @@
 use super::external_tool;
+use super::requests::{self, Op};
 
 use lopdf::{dictionary, Document, Object, Stream};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MODIFIED_AT: &str = "D:20261202000000Z";
@@ -34,44 +35,28 @@ impl Drop for TempDir {
     }
 }
 
-fn run_cli(args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "cli {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
-}
-
 fn print_layout(input: &Path, output: &Path, orientation: &str) {
-    run_cli(&[
-        "print-layout",
-        "--input",
-        input.to_str().unwrap(),
-        "--output",
-        output.to_str().unwrap(),
-        "--view-mode",
-        "single",
-        "--orientation",
-        orientation,
-    ]);
+    assert!(requests::run(
+        Op::PrintLayoutFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        format!("{} {}", "single", orientation).as_bytes()
+    )
+    .is_ok());
 }
 
 fn parse_annotations(pdf: &Path, sidecar: &Path) -> Vec<Value> {
-    run_cli(&[
-        "parse-annotations",
-        "--input",
-        pdf.to_str().unwrap(),
-        "--output",
-        sidecar.to_str().unwrap(),
-        "--modified-at",
-        MODIFIED_AT,
-    ]);
+    assert!(requests::run(
+        Op::ParseAnnotationsToSink,
+        &[pdf],
+        Some(sidecar),
+        0,
+        &[],
+        MODIFIED_AT.as_bytes()
+    )
+    .is_ok());
     fs::read_to_string(sidecar)
         .unwrap()
         .lines()

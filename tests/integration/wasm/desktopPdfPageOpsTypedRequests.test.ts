@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import * as fsModule from 'node:fs';
 import {appendFileSync, copyFileSync, existsSync, openSync, utimesSync, writeFileSync} from 'node:fs';
-import {link, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
+import {link, mkdtemp, open, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
@@ -146,6 +146,58 @@ describe('typed PageOps host requests', () => {
             expect.objectContaining({code: 'invalid-request'}),
         );
         expect(executeDesktopPageOpsRequest(runner, request)).toMatchObject({bookmarks: [], pageLabels: []});
+    });
+
+    it.each([2, 4, 10])('appends and reads a revision beyond %i GiB through wasm32', async (gib) => {
+        const boundary = gib * 1024 ** 3;
+        const length = await createSparsePdf(inputPath, boundary + 64 * 1024);
+        expect(length).toBeGreaterThan(boundary);
+        expect(executeDesktopPageOpsRequest(runner, {kind: 'appendAdmission', inputPath})).toMatchObject({
+            verdict: 'unverified',
+            reason: expect.stringContaining('verified through indexed reader'),
+        });
+        const title = `Bookmark beyond ${gib} GiB`;
+        const reply = executeDesktopPageOpsRequest(runner, {
+            kind: 'saveMutations',
+            inputPath,
+            outputPath: inputPath,
+            mode: 'in-place',
+            modifiedAt: 'D:20261001000000Z',
+            mutations: {
+                bookmarks: {
+                    totalPages: 1,
+                    untitledLabel: 'Untitled',
+                    items: [
+                        {
+                            title,
+                            pageIndex: requirePageIndex(0),
+                            pageYRatio: 0.5,
+                            namedDest: null,
+                            bold: false,
+                            italic: false,
+                            color: null,
+                            items: [],
+                        },
+                    ],
+                },
+            },
+        });
+        expect(reply.report).toBeDefined();
+        const appended = (await stat(inputPath)).size - length;
+        expect(appended).toBeGreaterThan(0);
+        expect(appended).toBeLessThan(64 * 1024);
+        const file = await open(inputPath, 'r');
+        try {
+            const tail = Buffer.alloc(appended);
+            expect((await file.read(tail, 0, appended, length)).bytesRead).toBe(appended);
+            expect(tail.toString('latin1')).toMatch(gib === 10 ? /\/Type\s*\/XRef/u : /\nxref\b/u);
+        } finally {
+            await file.close();
+        }
+        expect(executeDesktopPageOpsRequest(runner, {kind: 'readCatalog', inputPath})).toMatchObject({
+            bookmarks: [expect.objectContaining({title})],
+        });
+        await expect(runQpdf({command: 'check', inputPath})).resolves.toMatchObject({exitCode: 0});
     });
 
     it('rejects conformance facts without the required PDF/A field', () => {

@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(test)]
 use evb_native_support::output::AtomicOutput;
 use serde::Serialize;
+#[cfg(test)]
 use std::{fs, io::Write, path::Path};
 
 const ANNOTATION_INDEX_FORMAT: &str = "evb-pdf-annotation-name-index";
@@ -63,6 +65,7 @@ fn annotation_index_entry(
 /// Build the private annotation index sidecar without loading the source path
 /// here. Callers that have already selected a structural source can use this
 /// function directly in tests and in future native bridges.
+#[cfg(test)]
 pub(crate) fn write_annotation_name_index(
     document: &impl PdfObjectSource,
     output_path: &Path,
@@ -74,6 +77,7 @@ pub(crate) fn write_annotation_name_index(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn write_annotation_name_index_path(
     input_path: &Path,
     output_path: &Path,
@@ -97,7 +101,6 @@ pub(crate) fn write_annotation_name_index_path(
 }
 
 /// Streams the JSONL annotation name index of `source` into `write_chunk`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn write_annotation_name_index_to_sink<S: ByteSource>(
     source: S,
     len: u64,
@@ -173,6 +176,7 @@ pub(crate) fn write_annotation_name_index_to_sink<S: ByteSource>(
     Ok(page_count_u32)
 }
 
+#[cfg(test)]
 pub(crate) fn annotation_index_paths_alias(input_path: &Path, output_path: &Path) -> Result<bool> {
     if input_path == output_path {
         return Ok(true);
@@ -197,6 +201,7 @@ pub(crate) fn annotation_index_paths_alias(input_path: &Path, output_path: &Path
     Ok(input_path == output_path)
 }
 
+#[cfg(test)]
 fn write_annotation_name_index_with_chunk_limit(
     document: &impl PdfObjectSource,
     output_path: &Path,
@@ -253,6 +258,7 @@ fn annotation_subtype_text(annotation: &Dictionary) -> String {
         .unwrap_or_else(|| "Unknown".to_string())
 }
 
+#[cfg(test)]
 struct AnnotationIndexWriter {
     output: AtomicOutput,
     chunk_limit: usize,
@@ -261,7 +267,9 @@ struct AnnotationIndexWriter {
     total_bytes: u64,
 }
 
+#[cfg(test)]
 impl AnnotationIndexWriter {
+    #[cfg(test)]
     fn new(output_path: &Path, page_count: u64, chunk_limit: usize) -> Result<Self> {
         if !(64..=ANNOTATION_INDEX_CHUNK_BYTES).contains(&chunk_limit) {
             return Err(domain_error(
@@ -290,6 +298,7 @@ impl AnnotationIndexWriter {
         Ok(writer)
     }
 
+    #[cfg(test)]
     fn push(&mut self, entry: AnnotationIndexEntry) -> Result<()> {
         let encoded_entry = serde_json::to_vec(&entry)?;
         if !self.chunk.try_push(&encoded_entry, self.chunk_limit) {
@@ -310,6 +319,7 @@ impl AnnotationIndexWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn flush_chunk(&mut self) -> Result<()> {
         if self.chunk.entry_count == 0 {
             return Ok(());
@@ -328,6 +338,7 @@ impl AnnotationIndexWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn write_bounded(&mut self, bytes: &[u8]) -> Result<()> {
         let next_total = self
             .total_bytes
@@ -338,6 +349,7 @@ impl AnnotationIndexWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn finish(mut self) -> Result<()> {
         self.flush_chunk()?;
         self.output.publish()?;
@@ -683,23 +695,6 @@ mod tests {
         assert_eq!(entries(&sidecar).len(), 0);
         fs::remove_file(input).unwrap();
         fs::remove_file(output).unwrap();
-    }
-
-    #[test]
-    fn parses_annotation_name_index_command() {
-        let config = parse_args(
-            [
-                "annotation-name-index".to_string(),
-                "--input".to_string(),
-                "/tmp/input.pdf".to_string(),
-                "--output".to_string(),
-                "/tmp/index.json".to_string(),
-            ]
-            .into_iter(),
-        )
-        .unwrap();
-
-        assert!(matches!(config.operation, Operation::AnnotationNameIndex));
     }
 
     struct SparsePdfObjectSource {

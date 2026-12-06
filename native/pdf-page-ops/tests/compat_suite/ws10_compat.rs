@@ -1,11 +1,12 @@
 use super::external_tool;
+use super::requests::{self, Op, Reply};
 
 use lopdf::{Dictionary, Stream};
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -33,27 +34,24 @@ impl Drop for Cleanup {
     }
 }
 
-fn run_conformance(input: &Path, extra_args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    cmd.args(["pdf-conformance", "--input"]).arg(input);
-    cmd.args(extra_args);
-    cmd.output().unwrap()
+fn run_conformance(input: &Path, flags: u32) -> Reply {
+    requests::run(Op::Conformance, &[input], None, flags, &[], b"")
 }
 
-fn conformance_json(input: &Path, extra_args: &[&str]) -> Value {
-    let output = run_conformance(input, extra_args);
+fn conformance_json(input: &Path, flags: u32) -> Value {
+    let output = run_conformance(input, flags);
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "pdf-conformance failed for {}: {}",
         input.display(),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&output.data).unwrap()
 }
 
-fn error_code(output: &Output) -> String {
-    assert!(!output.status.success(), "expected failure, got success");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn error_code(output: &Reply) -> String {
+    assert!(!output.is_ok(), "expected failure, got success");
+    let stderr = String::from_utf8_lossy(&output.error);
     let envelope: Value = serde_json::from_str(stderr.trim())
         .unwrap_or_else(|err| panic!("invalid error JSON ({err}): {stderr}"));
     envelope["code"].as_str().unwrap().to_string()
@@ -294,7 +292,7 @@ fn l46_l49_authoritative_catalog_xmp_variants_and_orphan_rejection() {
         let path = temp_path(label, "pdf");
         let _cleanup = Cleanup(vec![path.clone()]);
         fs::write(&path, pdf_bytes).unwrap();
-        let facts = conformance_json(&path, &[]);
+        let facts = conformance_json(&path, 0);
         assert_eq!(
             facts["pdfaLevel"].as_str(),
             expected_level,
@@ -307,7 +305,7 @@ fn l46_l49_authoritative_catalog_xmp_variants_and_orphan_rejection() {
         );
         // `--with-markers` on a successful structural read must never override
         // authoritative structural XMP facts (including cap verdicts and orphan XMP).
-        let with_markers = conformance_json(&path, &["--with-markers"]);
+        let with_markers = conformance_json(&path, 2);
         assert_eq!(with_markers, facts, "{label}: --with-markers drifted");
     }
 }
@@ -332,7 +330,7 @@ fn l48_wrong_typed_optional_catalog_dicts_and_unreachable_bad_object_tolerance()
     let mut objs = base_objects("/AcroForm 17 /StructTreeRoot 5 0 R");
     objs.push((5, b"<< /Type /StructTreeRoot >>".to_vec()));
     fs::write(&bad_acroform_path, build_pdf(&objs, 1, "")).unwrap();
-    let facts = conformance_json(&bad_acroform_path, &[]);
+    let facts = conformance_json(&bad_acroform_path, 0);
     assert_eq!(facts["hasAcroForm"], false);
     assert_eq!(facts["hasXfa"], false);
     assert_eq!(facts["isTagged"], true);
@@ -341,7 +339,7 @@ fn l48_wrong_typed_optional_catalog_dicts_and_unreachable_bad_object_tolerance()
         "/AcroForm [1 2] /StructTreeRoot 42 /Metadata << /NotAStream true >> /Perms (bad)",
     );
     fs::write(&bad_others_path, build_pdf(&objs_bad_others, 1, "")).unwrap();
-    let facts = conformance_json(&bad_others_path, &[]);
+    let facts = conformance_json(&bad_others_path, 0);
     assert_eq!(facts["hasAcroForm"], false);
     assert_eq!(facts["isTagged"], false);
     assert_eq!(facts["pdfaLevel"], Value::Null);
@@ -351,12 +349,12 @@ fn l48_wrong_typed_optional_catalog_dicts_and_unreachable_bad_object_tolerance()
     let mut unreachable_objs = base_objects("");
     unreachable_objs.push((5, b"<< /Broken".to_vec()));
     fs::write(&unreachable_bad_path, build_pdf(&unreachable_objs, 1, "")).unwrap();
-    let facts = conformance_json(&unreachable_bad_path, &[]);
+    let facts = conformance_json(&unreachable_bad_path, 0);
     assert_eq!(facts["isSigned"], false);
     assert_eq!(facts["isEncrypted"], false);
-    let strict_out = run_conformance(&unreachable_bad_path, &["--strict"]);
+    let strict_out = run_conformance(&unreachable_bad_path, 1);
     assert!(
-        !strict_out.status.success(),
+        !strict_out.is_ok(),
         "StrictVerify must still reject unreachable bad objects"
     );
 
@@ -365,7 +363,7 @@ fn l48_wrong_typed_optional_catalog_dicts_and_unreachable_bad_object_tolerance()
     let mut reachable_objs = base_objects("/ViewerPreferences 5 0 R");
     reachable_objs.push((5, b"<< /Broken".to_vec()));
     fs::write(&reachable_bad_path, build_pdf(&reachable_objs, 1, "")).unwrap();
-    let reachable_out = run_conformance(&reachable_bad_path, &[]);
+    let reachable_out = run_conformance(&reachable_bad_path, 0);
     assert_eq!(
         error_code(&reachable_out),
         "invalid-request",
@@ -381,7 +379,7 @@ fn l48_wrong_typed_optional_catalog_dicts_and_unreachable_bad_object_tolerance()
         b"<< /Type /Sig /ByteRange [0 10 20 30] /Contents <00> >>".to_vec(),
     ));
     fs::write(&orphan_sig_path, build_pdf(&orphan_sig_objs, 1, "")).unwrap();
-    let facts = conformance_json(&orphan_sig_path, &[]);
+    let facts = conformance_json(&orphan_sig_path, 0);
     assert_eq!(facts["isSigned"], true);
 }
 
@@ -484,16 +482,16 @@ fn l48_compressed_member_unreachable_tolerated_reachable_fails_closed_and_orphan
         ),
     )
     .unwrap();
-    let facts = conformance_json(&orphan_bad, &[]);
-    let strict_out = run_conformance(&orphan_bad, &["--strict"]);
+    let facts = conformance_json(&orphan_bad, 0);
+    let strict_out = run_conformance(&orphan_bad, 1);
     assert_eq!(
         facts["isSigned"],
         true,
         "facts={facts}, strict_stderr={}",
-        String::from_utf8_lossy(&strict_out.stderr)
+        String::from_utf8_lossy(&strict_out.error)
     );
     assert!(
-        !strict_out.status.success(),
+        !strict_out.is_ok(),
         "StrictVerify must reject malformed compressed orphan"
     );
 
@@ -504,7 +502,7 @@ fn l48_compressed_member_unreachable_tolerated_reachable_fails_closed_and_orphan
     )
     .unwrap();
     assert_eq!(
-        error_code(&run_conformance(&reachable_bad, &[])),
+        error_code(&run_conformance(&reachable_bad, 0)),
         "invalid-request"
     );
 }
@@ -528,7 +526,7 @@ fn l51_encrypt_comment_is_not_encrypted_and_real_encrypted_controls_stay_authori
         b"<< /Length 36 >>\nstream\n% /Encrypt\n0 0 0 rg 10 10 30 40 re f\nendstream".to_vec(),
     );
     fs::write(&comment_path, build_pdf(&objs, 1, "")).unwrap();
-    let comment_facts = conformance_json(&comment_path, &[]);
+    let comment_facts = conformance_json(&comment_path, 0);
     assert_eq!(comment_facts["isEncrypted"], false);
     assert_eq!(comment_facts["pdfaLevel"], Value::Null);
 
@@ -553,7 +551,7 @@ fn l51_encrypt_comment_is_not_encrypted_and_real_encrypted_controls_stay_authori
         comment_path.to_str().unwrap(),
         empty_pw_objstm.to_str().unwrap(),
     ]);
-    let empty_pw_facts = conformance_json(&empty_pw_objstm, &[]);
+    let empty_pw_facts = conformance_json(&empty_pw_objstm, 0);
     assert_eq!(empty_pw_facts["isEncrypted"], true);
 
     // Password-required encrypted PDF WITH object streams -> must fail closed
@@ -568,7 +566,7 @@ fn l51_encrypt_comment_is_not_encrypted_and_real_encrypted_controls_stay_authori
         comment_path.to_str().unwrap(),
         user_pw_objstm.to_str().unwrap(),
     ]);
-    let pw_objstm_out = run_conformance(&user_pw_objstm, &[]);
+    let pw_objstm_out = run_conformance(&user_pw_objstm, 0);
     assert_eq!(error_code(&pw_objstm_out), "needs-password");
 
     // Password-required encrypted PDF WITHOUT object streams -> all direct objects
@@ -583,7 +581,7 @@ fn l51_encrypt_comment_is_not_encrypted_and_real_encrypted_controls_stay_authori
         comment_path.to_str().unwrap(),
         user_pw_direct.to_str().unwrap(),
     ]);
-    let direct_facts = conformance_json(&user_pw_direct, &[]);
+    let direct_facts = conformance_json(&user_pw_direct, 0);
     assert_eq!(direct_facts["isEncrypted"], true);
 }
 
@@ -595,7 +593,7 @@ fn p3_01_catalog_needs_rendering_reads_by_range_across_xref_forms_and_empty_pass
     let xfa = "/AcroForm << /Fields [] /XFA (<xdp/>) >>";
     let needs_rendering = |pdf: Vec<u8>| {
         fs::write(&path, pdf).unwrap();
-        let facts = conformance_json(&path, &[]);
+        let facts = conformance_json(&path, 0);
         assert_eq!(facts["hasXfa"], true, "{facts}");
         facts["needsRendering"].clone()
     };
@@ -659,7 +657,7 @@ fn p3_01_catalog_needs_rendering_reads_by_range_across_xref_forms_and_empty_pass
         "qpdf failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let encrypted = conformance_json(&encrypted_path, &[]);
+    let encrypted = conformance_json(&encrypted_path, 0);
     assert_eq!(encrypted["isEncrypted"], true);
     assert_eq!(encrypted["hasXfa"], true);
     assert_eq!(encrypted["needsRendering"], true);

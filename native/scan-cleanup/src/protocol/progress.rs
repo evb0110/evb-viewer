@@ -81,11 +81,7 @@ pub struct PageStageTimings {
     pub write_ms: f64,
 }
 
-impl PageStageTimings {
-    pub(crate) fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
+impl PageStageTimings {}
 
 /// Single owner for timing accumulation. The exhaustive destructuring without
 /// `..` is the guard: a new timing field stops compiling here until its

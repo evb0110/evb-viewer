@@ -1,9 +1,9 @@
+use super::requests::{self, Op, Reply};
 use lopdf::{content::Content, dictionary, Document, Object, Stream};
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -84,36 +84,30 @@ fn write_two_page_pdf(path: &Path, page1_media_box: [Object; 4], page1_rotate: O
 }
 
 fn run_page_geometry(input: &Path, page: u32) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["page-geometry", "--input"])
-        .arg(input)
-        .args(["--page", &page.to_string()])
-        .output()
-        .unwrap();
+    let output = requests::run(Op::GetPageGeometry, &[input], None, 0, &[page], b"");
     assert!(
-        output.status.success(),
+        output.is_ok(),
         "page-geometry failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.error)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&output.data).unwrap()
 }
 
 fn run_page_sizes(input: &Path, metadata_only: bool) -> Vec<Value> {
     let output_path = temp_path("sizes", "jsonl");
     let _cleanup = Cleanup(vec![output_path.clone()]);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"));
-    cmd.args(["page-sizes", "--input"])
-        .arg(input)
-        .arg("--output")
-        .arg(&output_path);
-    if metadata_only {
-        cmd.arg("--metadata-only");
-    }
-    let result = cmd.output().unwrap();
+    let result = requests::run(
+        Op::ReadPageSizesSidecar,
+        &[input],
+        Some(&output_path),
+        u32::from(metadata_only),
+        &[],
+        b"",
+    );
     assert!(
-        result.status.success(),
+        result.is_ok(),
         "page-sizes failed: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&result.error)
     );
     let text = fs::read_to_string(&output_path).unwrap();
     let mut pages = Vec::new();
@@ -126,7 +120,7 @@ fn run_page_sizes(input: &Path, metadata_only: bool) -> Vec<Value> {
     pages
 }
 
-fn run_split_pages(input: &Path, output: &Path, instructions: &Value) -> Output {
+fn run_split_pages(input: &Path, output: &Path, instructions: &Value) -> Reply {
     let instructions_path = temp_path("split-instructions", "json");
     let _cleanup = Cleanup(vec![instructions_path.clone()]);
     fs::write(
@@ -134,47 +128,39 @@ fn run_split_pages(input: &Path, output: &Path, instructions: &Value) -> Output 
         serde_json::to_vec(instructions).unwrap(),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["split-pages", "--input"])
-        .arg(input)
-        .arg("--instructions-file")
-        .arg(&instructions_path)
-        .arg("--output")
-        .arg(output)
-        .output()
-        .unwrap()
+    requests::run(
+        Op::SplitPagesFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        &requests::payload(&instructions_path),
+    )
 }
 
-fn run_extract_pages(input: &Path, output: &Path, pages: &str) -> Output {
+fn run_extract_pages(input: &Path, output: &Path, pages: &str) -> Reply {
     let pages_file = temp_path("extract-pages", "txt");
     let _cleanup = Cleanup(vec![pages_file.clone()]);
     fs::write(&pages_file, pages).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["extract-pages", "--input"])
-        .arg(input)
-        .arg("--pages-file")
-        .arg(&pages_file)
-        .arg("--output")
-        .arg(output)
-        .output()
-        .unwrap()
+    requests::run(
+        Op::ExtractPages,
+        &[input],
+        Some(output),
+        0,
+        &requests::pages(&pages_file),
+        b"",
+    )
 }
 
-fn run_print_layout(input: &Path, output: &Path, view_mode: &str, orientation: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args([
-            "print-layout",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-            "--view-mode",
-            view_mode,
-            "--orientation",
-            orientation,
-        ])
-        .output()
-        .unwrap()
+fn run_print_layout(input: &Path, output: &Path, view_mode: &str, orientation: &str) -> Reply {
+    requests::run(
+        Op::PrintLayoutFile,
+        &[input],
+        Some(output),
+        0,
+        &[],
+        format!("{} {}", view_mode, orientation).as_bytes(),
+    )
 }
 
 #[test]
@@ -220,9 +206,9 @@ fn real_rotate_passes_geometry_sizes_split_and_extract() {
         }),
     );
     assert!(
-        split_result.status.success(),
+        split_result.is_ok(),
         "split-pages failed: {}",
-        String::from_utf8_lossy(&split_result.stderr)
+        String::from_utf8_lossy(&split_result.error)
     );
     let split_doc = Document::load(&split_out).unwrap();
     let split_page_id = split_doc.get_pages()[&1];
@@ -239,9 +225,9 @@ fn real_rotate_passes_geometry_sizes_split_and_extract() {
 
     let extract_result = run_extract_pages(&input, &extract_out, "1\n");
     assert!(
-        extract_result.status.success(),
+        extract_result.is_ok(),
         "extract-pages failed: {}",
-        String::from_utf8_lossy(&extract_result.stderr)
+        String::from_utf8_lossy(&extract_result.error)
     );
     let extracted_geometry = run_page_geometry(&extract_out, 1);
     assert_eq!(extracted_geometry["rotation"], 90);
@@ -311,9 +297,9 @@ fn non_quarter_turn_and_signed_rotations_match_reference_readers_and_compose_upr
         }),
     );
     assert!(
-        split_result.status.success(),
+        split_result.is_ok(),
         "split-pages failed: {}",
-        String::from_utf8_lossy(&split_result.stderr)
+        String::from_utf8_lossy(&split_result.error)
     );
     let split_doc = Document::load(&split_out).unwrap();
     assert_eq!(
@@ -329,9 +315,9 @@ fn non_quarter_turn_and_signed_rotations_match_reference_readers_and_compose_upr
 
     let print_result = run_print_layout(&bad_rotate, &print_out, "single", "portrait");
     assert!(
-        print_result.status.success(),
+        print_result.is_ok(),
         "print-layout failed: {}",
-        String::from_utf8_lossy(&print_result.stderr)
+        String::from_utf8_lossy(&print_result.error)
     );
     let printed = Document::load(&print_out).unwrap();
     let sheet1 = printed.get_pages()[&1];

@@ -1,11 +1,6 @@
 use super::*;
-use evb_native_support::output::AtomicOutput;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
-    io::Write,
-    path::Path,
-};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub(crate) const ANNOTATION_PARSE_FORMAT: &str = "evb-pdf-annotation-parse";
 pub(crate) const ANNOTATION_PARSE_SCHEMA_VERSION: u64 = 1;
@@ -481,60 +476,6 @@ where
     Ok(scan)
 }
 
-/// `pages` are one-based page numbers: the parse reads only those pages.
-pub(crate) fn write_annotation_parse_path(
-    input_path: &Path,
-    output_path: &Path,
-    modified_at: &str,
-    pages: Option<&[u32]>,
-) -> Result<()> {
-    if annotation_index_paths_alias(input_path, output_path)? {
-        return Err(domain_error(
-            NativeErrorCode::InvalidRequest,
-            "Annotation parse output must not alias the PDF input",
-        ));
-    }
-
-    let indexes = pages.map(|pages| {
-        pages
-            .iter()
-            .map(|page| page.saturating_sub(1))
-            .collect::<BTreeSet<_>>()
-    });
-    let (file, len) = open_source_file(input_path)?;
-    let incremental = annotation_parse_base(file, len, indexes.as_ref())
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-
-    let mut output = AtomicOutput::create(output_path)?;
-    #[cfg(unix)]
-    output
-        .file()?
-        .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-    let mut total_bytes = 0_u64;
-    write_annotation_parse_stream(
-        &incremental,
-        modified_at,
-        incremental.located_pages.as_ref(),
-        ANNOTATION_PARSE_CHUNK_BYTES,
-        |bytes| {
-            let next_total = total_bytes
-                .checked_add(u64::try_from(bytes.len())?)
-                .ok_or("Annotation parse sidecar byte count overflow")?;
-            if next_total > u64::try_from(MAX_SIDECAR_BYTES)? {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    "Annotation parse exceeds the sidecar byte limit",
-                ));
-            }
-            output.file_mut()?.write_all(bytes)?;
-            total_bytes = next_total;
-            Ok(())
-        },
-    )?;
-    output.publish()?;
-    Ok(())
-}
-
 /// The document a parse reads, through its cross-reference index, with the
 /// appearance and stamp streams the parse decodes read by range. A page scope
 /// (zero-based `indexes`) locates its pages, and only their streams are read.
@@ -553,7 +494,6 @@ fn annotation_parse_base<S: ByteSource>(
 }
 
 /// The browser's annotation parse of a document read by range.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn annotation_parse_from_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -568,7 +508,6 @@ pub(crate) fn annotation_parse_from_source<S: ByteSource>(
 
 /// Streams the JSONL annotation parse of `source` into `write_chunk`, optionally
 /// restricted to one-based `pages`. Mirrors `write_annotation_parse_path`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -610,7 +549,6 @@ pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
     Ok(page_count)
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn serialize_annotation_parse(
     document: &impl PdfObjectSource,
     modified_at: &str,

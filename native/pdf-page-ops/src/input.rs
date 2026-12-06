@@ -6,23 +6,7 @@ const MAX_NOTE_CHANGES: usize = 256;
 const MAX_NOTE_GEOMETRY_COLOR_BYTES: usize = 2_048;
 const MAX_PAGE_LABEL_RANGES: usize = 2_048;
 
-pub(crate) fn parse_margin(value: &str, label: &str) -> Result<f64> {
-    let parsed = value.parse::<f64>()?;
-    if !parsed.is_finite() || parsed < 0.0 {
-        return Err(format!("Invalid {label} margin").into());
-    }
-    Ok(parsed)
-}
-
-pub(crate) fn read_pages_file(path: &Path) -> Result<Vec<u32>> {
-    read_pages_file_with_limits(path, MAX_SIDECAR_BYTES, MAX_COLLECTION_ITEMS)
-}
-
-/// A page sequence for a page-structure edit, which may name every page.
-pub(crate) fn read_page_sequence_file(path: &Path) -> Result<Vec<u32>> {
-    read_pages_file_with_limits(path, MAX_SIDECAR_BYTES, MAX_PATH_INPUT_PDF_PAGES)
-}
-
+#[cfg(test)]
 fn read_pages_file_with_limits(
     path: &Path,
     max_bytes: usize,
@@ -509,7 +493,6 @@ pub(crate) fn validate_placed_images(images: &[PlacedImage]) -> Result<()> {
             return Err("Invalid placed image rotation".into());
         }
     }
-    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
     if images
         .iter()
         .any(|image| image.bytes_source_index.is_some())
@@ -536,6 +519,7 @@ pub(crate) fn validate_placed_images(images: &[PlacedImage]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn read_native_mutations(path: &Path) -> Result<NativeMutationsFile> {
     let parsed: NativeMutationsFile = read_json_sidecar(path, "native PDF mutations")?;
     validate_native_mutations(parsed)

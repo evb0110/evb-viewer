@@ -1,6 +1,8 @@
 //! EPPO binary frame definitions, shared by the Rust codec and generated TS.
 //! The worker-message envelope is a separate contract.
 
+#![cfg_attr(not(any(test, target_family = "wasm")), allow(dead_code))]
+
 use crate::Result;
 use evb_native_support::NativeErrorCode;
 

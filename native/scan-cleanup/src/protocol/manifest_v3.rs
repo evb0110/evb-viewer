@@ -1059,61 +1059,6 @@ impl ManifestV3 {
         Ok(())
     }
 
-    /// Validate the filesystem contract before starting a native operation.
-    ///
-    /// Inputs are regular staged rasters before execution. Analyze windows may
-    /// publish their bounded inputs on demand, and producer-created auxiliary
-    /// paths remain optional until the corresponding Render stage consumes them.
-    ///
-    /// A manifest that declares `stagedInputWindow` is the one exception: its
-    /// owning process stages a bounded window of replayable rasters and
-    /// publishes each page on request, so an input that is absent at admission
-    /// is expected rather than missing. Replayability is preserved because the
-    /// producer re-renders the identical raster whenever the sidecar asks for
-    /// it again.
-    pub(crate) fn validate_for_execution(&self) -> Result<(), NativeError> {
-        self.validate()?;
-        for path in self
-            .input_paths()
-            .into_iter()
-            .chain(self.destination_paths())
-        {
-            if !path.is_absolute() {
-                return Err(invalid(format!(
-                    "Manifest path must be absolute: {}",
-                    path.display()
-                )));
-            }
-        }
-        if self.operation == Operation::Render || self.staged_input_window.is_none() {
-            for page in &self.pages {
-                validate_required_regular_path(
-                    &page.input_path,
-                    page.source_page_index.saturating_add(1),
-                    "inputPath",
-                )?;
-            }
-        }
-        if self.operation == Operation::Render {
-            if let Some(calibration_pages) = &self.ink_calibration_pages {
-                for page in calibration_pages {
-                    let page_number = page.source_page_index.saturating_add(1);
-                    validate_required_regular_path(
-                        &page.trusted_foreground_mask_path,
-                        page_number,
-                        "inkCalibrationPages.trustedForegroundMaskPath",
-                    )?;
-                    validate_required_regular_path(
-                        &page.trusted_mrc_background_path,
-                        page_number,
-                        "inkCalibrationPages.trustedMrcBackgroundPath",
-                    )?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Every path the batch may read. Keeping this list beside the wire
     /// protocol prevents new auxiliary inputs from being missed by the output
     /// alias preflight.
@@ -1351,14 +1296,6 @@ fn validate_existing_regular_path(
     field: &str,
 ) -> Result<(), NativeError> {
     validate_regular_path(path, page_number, field, true)
-}
-
-fn validate_required_regular_path(
-    path: &Path,
-    page_number: usize,
-    field: &str,
-) -> Result<(), NativeError> {
-    validate_regular_path(path, page_number, field, false)
 }
 
 fn validate_regular_path(
@@ -1834,46 +1771,6 @@ mod tests {
             .contains("only valid for analyze manifests"));
     }
 
-    /// Whole-document staging is the direct-CLI contract, and a staged window
-    /// is the one documented exception to it.
-    #[test]
-    fn only_a_staged_window_admits_an_analyze_input_that_is_not_on_disk_yet() {
-        let root = std::env::temp_dir().join(format!("evb-absent-page-{}", std::process::id()));
-        let json = serde_json::json!({
-            "version": 3, "operation": "analyze", "renderMode": "preview", "canvasScope": "page",
-            "pages": [{"inputPath": root.join("absent-page.png"), "sourcePageIndex": 0,
-              "pageMetadataPath": root.join("page.json"), "outputs": [], "options": {
-                "dpi": 300, "despeckle": true, "outputMode": "bw", "cropContent": true,
-                "matchPageSize": true, "pageAlignment": "top-center"}}]
-        })
-        .to_string();
-        let direct: ManifestV3 = serde_json::from_str(&json).unwrap();
-        assert!(direct
-            .validate_for_execution()
-            .unwrap_err()
-            .to_string()
-            .contains("must be an existing regular file"));
-
-        let staged: ManifestV3 =
-            serde_json::from_str(&json.replace("\"pages\"", "\"stagedInputWindow\":2,\"pages\""))
-                .unwrap();
-        staged.validate_for_execution().unwrap();
-    }
-
-    #[test]
-    fn execution_rejects_relative_manifest_paths() {
-        let bytes = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/protocol/preview-raster-v3.json"),
-        )
-        .unwrap();
-        let mut manifest: ManifestV3 = serde_json::from_slice(&bytes).unwrap();
-        manifest.pages[0].input_path = PathBuf::from("relative-input.png");
-
-        let error = manifest.validate_for_execution().unwrap_err();
-        assert!(error.message.contains("must be absolute"));
-    }
-
     #[test]
     fn output_destinations_are_unique_and_disjoint_from_every_input() {
         let bytes = std::fs::read(
@@ -1986,11 +1883,6 @@ mod tests {
         let mut missing_analyze = analyze.clone();
         missing_analyze.pages[0].input_path = scratch.join("missing-input.png");
         missing_analyze.validate().unwrap();
-        let missing_error = missing_analyze.validate_for_execution().unwrap_err();
-        assert!(missing_error.message.contains("Page 1"));
-        assert!(missing_error.message.contains("inputPath"));
-        assert!(missing_error.message.contains("existing regular file"));
-
         let render_bytes = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/protocol/preview-raster-v3.json"),

@@ -9,7 +9,7 @@ use crate::mask_trailer_ids;
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -42,39 +42,42 @@ impl Drop for Scratch {
     }
 }
 
-fn arg(path: &Path) -> String {
-    path.to_str().unwrap().to_string()
-}
-
-/// Runs a desktop command as the binary would; `None` when it wrote no file.
-fn run_cli(
+fn run_file(
     scratch: &Scratch,
-    command: &str,
+    operation: crate::FileOperation,
     input: &[u8],
     instructions: &str,
     source: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    let output = scratch.0.join(format!("{command}-output.pdf"));
+    let output = scratch.0.join(format!("{operation:?}-output.pdf"));
     let _ = fs::remove_file(&output);
-    let mut args = vec![
-        command.to_string(),
-        "--input".into(),
-        arg(&scratch.write(&format!("{command}-input.pdf"), input)),
-        "--output".into(),
-        arg(&output),
-        "--instructions-file".into(),
-        arg(&scratch.write(
-            &format!("{command}-instructions.json"),
+    let input = scratch.write("input.pdf", input);
+    let other = source.map(|bytes| scratch.write("source.pdf", bytes));
+    let sources = std::iter::once(input.as_path())
+        .chain(other.as_deref())
+        .collect::<Vec<_>>();
+    if operation == crate::FileOperation::ReplacePageImagesFile {
+        let instructions = scratch.write("replace.json", instructions.as_bytes());
+        let result = crate::test_requests::attached_instructions(
+            operation,
+            &input,
+            &output,
+            &instructions,
+            "replacement",
+            0,
+        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    } else {
+        crate::test_requests::execute(
+            operation,
+            &sources,
+            Some(&output),
+            0,
+            &[],
             instructions.as_bytes(),
-        )),
-    ];
-    if let Some(source) = source {
-        args.extend([
-            "--source".into(),
-            arg(&scratch.write(&format!("{command}-source.pdf"), source)),
-        ]);
+        )
+        .unwrap();
     }
-    crate::run_cli_entry(args).unwrap();
     fs::read(output).ok()
 }
 
@@ -180,7 +183,14 @@ fn split_pages_returns_the_file_the_desktop_command_writes() {
         (200, true, true, false),
     ] {
         let instructions = split_instructions([2, 0, 1], crop_width, assembly, stamp);
-        let desktop = run_cli(&scratch, "split-pages", &source, &instructions, None).unwrap();
+        let desktop = run_file(
+            &scratch,
+            crate::FileOperation::SplitPagesFile,
+            &source,
+            &instructions,
+            None,
+        )
+        .unwrap();
         let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
         assert_eq!(browser.kind, RESPONSE_REPORTED_PDF);
         assert!(
@@ -227,7 +237,14 @@ fn split_pages_with_a_source_clip_returns_the_file_the_desktop_command_writes() 
             "sourcePageIndex": 0, "rotationQuarterTurns": 0, "outputs": [output],
         }]})
         .to_string();
-        let desktop = run_cli(&scratch, "split-pages", &source, &instructions, None).unwrap();
+        let desktop = run_file(
+            &scratch,
+            crate::FileOperation::SplitPagesFile,
+            &source,
+            &instructions,
+            None,
+        )
+        .unwrap();
         let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
         assert!(
             mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop),
@@ -246,7 +263,14 @@ fn split_pages_keeps_tags_for_an_unchanged_page_order_and_says_nothing() {
     let scratch = Scratch::new("split-tags");
     let source = catalog_source();
     let instructions = split_instructions([0, 1, 2], 200, false, false);
-    let desktop = run_cli(&scratch, "split-pages", &source, &instructions, None).unwrap();
+    let desktop = run_file(
+        &scratch,
+        crate::FileOperation::SplitPagesFile,
+        &source,
+        &instructions,
+        None,
+    )
+    .unwrap();
     let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
     assert!(mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop));
     assert_eq!(browser.report, serde_json::json!({}));
@@ -287,9 +311,9 @@ fn overlay_text_returns_the_file_the_desktop_command_writes() {
             instructions["provenanceStampHex"] = stamp.into();
         }
         let instructions = instructions.to_string();
-        let desktop = run_cli(
+        let desktop = run_file(
             &scratch,
-            "overlay-text",
+            crate::FileOperation::OverlayTextFile,
             &staged,
             &instructions,
             Some(&source),
@@ -452,7 +476,13 @@ fn recompress_images_appends_the_revision_the_desktop_command_appends() {
             "targetDpi": 72, "quality": 70, "maxByteRatio": max_byte_ratio, "skipPages": [],
         })
         .to_string();
-        let desktop = run_cli(&scratch, "recompress-images", &input, &instructions, None);
+        let desktop = run_file(
+            &scratch,
+            crate::FileOperation::RecompressImagesFile,
+            &input,
+            &instructions,
+            None,
+        );
         let browser = run_wasm(OP_RECOMPRESS_IMAGES, &input, &instructions, &[]);
         assert_eq!(browser.kind, RESPONSE_REPORTED_INCREMENT);
         assert_eq!(browser.page_count, 2);
@@ -573,7 +603,12 @@ fn replace_page_images_appends_the_revision_the_desktop_command_appends() {
     let paths = replacements
         .iter()
         .enumerate()
-        .map(|(index, bytes)| arg(&scratch.write(&format!("replacement-{index}.pdf"), bytes)))
+        .map(|(index, bytes)| {
+            scratch
+                .write(&format!("replacement-{index}.pdf"), bytes)
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect::<Vec<_>>();
     let instructions = |replacement: [serde_json::Value; 2]| {
         serde_json::json!({"maxByteRatio": 0.9, "pages": [
@@ -582,9 +617,9 @@ fn replace_page_images_appends_the_revision_the_desktop_command_appends() {
         ]})
         .to_string()
     };
-    let desktop = run_cli(
+    let desktop = run_file(
         &scratch,
-        "replace-page-images",
+        crate::FileOperation::ReplacePageImagesFile,
         &input,
         &instructions([paths[1].clone().into(), paths[0].clone().into()]),
         None,
@@ -935,8 +970,8 @@ fn semantic_replacement_skips_return_an_empty_revision_on_both_platforms() {
         let scratch = Scratch::new(outcome);
         let input = image_pdf(&[(800, 480, 95, &format!("{prefix}\n{SCAN}\nEMC\n"))]);
         let replacement = image_pdf(&[(1, 1, 50, SCAN)]);
-        let path = arg(&scratch.write("replacement.pdf", &replacement));
-        let desktop = run_cli(&scratch, "replace-page-images", &input,
+        let path = scratch.write("replacement.pdf", &replacement);
+        let desktop = run_file(&scratch, crate::FileOperation::ReplacePageImagesFile, &input,
             &serde_json::json!({"maxByteRatio": 0.9, "pages": [{"pageNumber": 1, "replacement": path, "replacementPageNumber": 1}]}).to_string(), None);
         let browser = run_wasm(
             OP_REPLACE_PAGE_IMAGES,

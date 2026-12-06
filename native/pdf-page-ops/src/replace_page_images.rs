@@ -117,23 +117,28 @@ struct ClassifyPageImagesReport {
 
 const CLASSIFY_PAGE_IMAGES_FORMAT: &str = "evb-pdf-classify-page-images";
 
-pub(crate) fn read_replace_page_images_file(path: &Path) -> Result<ReplacePageImagesFile> {
-    validate_replace_page_images(read_json_sidecar(path, "replace-page-images instructions")?)
-}
-
 fn validate_replace_page_images<R>(
     instructions: ReplacePageImagesFile<R>,
 ) -> Result<ReplacePageImagesFile<R>> {
     if !(instructions.max_byte_ratio > 0.0 && instructions.max_byte_ratio <= 1.0) {
-        return Err("replace-page-images maxByteRatio must be in (0, 1]".into());
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "replace-page-images maxByteRatio must be in (0, 1]",
+        ));
     }
     let mut seen = HashSet::new();
     for page in &instructions.pages {
         if page.page_number == 0 || page.replacement_page_number == 0 {
-            return Err("replace-page-images page numbers are one-based".into());
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "replace-page-images page numbers are one-based",
+            ));
         }
         if !seen.insert(page.page_number) {
-            return Err("replace-page-images names a page more than once".into());
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "replace-page-images names a page more than once",
+            ));
         }
     }
     Ok(instructions)
@@ -144,17 +149,6 @@ struct LoadedReplacement<R> {
     document: Document,
     resolver: PageTreeResolver,
     copied: HashMap<ObjectId, ObjectId>,
-}
-
-pub(crate) fn write_classify_page_images_path(
-    input_path: &Path,
-    page_numbers: Option<&[u32]>,
-    output: &mut impl Write,
-) -> Result<()> {
-    let (file, len) = open_source_file(input_path)?;
-    let bytes = classify_page_images_from_source(file, len, page_numbers.unwrap_or(&[]))?;
-    output.write_all(&bytes)?;
-    Ok(())
 }
 
 /// Source-only preflight for `replace-page-images`: classifies each requested
@@ -298,43 +292,10 @@ fn classify_page_images_in(
     })
 }
 
-pub(crate) fn write_replace_page_images_path(
-    input_path: &Path,
-    output_path: &Path,
-    instructions: &ReplacePageImagesFile,
-) -> Result<()> {
-    let page_numbers: Vec<u32> = instructions
-        .pages
-        .iter()
-        .map(|page| page.page_number)
-        .collect();
-    let (source, mut incremental) =
-        SourcePdf::open_page_content_append_base_path(input_path, &page_numbers)?;
-    let structural = Some(&source as StructuralSource);
-    let report = replace_page_images_in(&mut incremental, structural, instructions, |path| {
-        load_pdf_path(path)
-    })?;
-    if report.changed {
-        let revision_bytes = build_incremental_revision(&mut incremental)?;
-        let expected_object_ids = collect_incremental_append_object_ids(&incremental);
-        with_staged_incremental_output(input_path, output_path, |staged_output_path| {
-            write_incremental_revision(
-                staged_output_path,
-                &incremental,
-                &revision_bytes,
-                &expected_object_ids,
-            )
-        })?;
-    }
-    serde_json::to_writer(std::io::stdout().lock(), &report.json)?;
-    Ok(())
-}
-
 /// The browser's `replacePageImages`: the revision
 /// `write_replace_page_images_path` appends, empty when no page was replaced,
 /// and the report it prints. Instructions name replacement PDFs by their index
 /// in `replacements`.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn replace_page_images_bytes(
     data: &[u8],
     instructions: &[u8],
@@ -385,7 +346,6 @@ pub(crate) fn replace_page_images_bytes(
 /// Streaming host-file `replace-page-images`: opens `source` by range, reads
 /// replacement PDFs on demand via `load_replacement`, appends the revision via
 /// `write` when any page was replaced, and returns `(page_count, report_json)`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn replace_page_images_to_source<S: ByteSource>(
     source: S,
     len: u64,

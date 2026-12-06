@@ -141,13 +141,12 @@ const {
     DETECTION_DPI,
     resolveScanCleanupRequestedRenderDpi,
     serializeLegacyScanCleanupCompactManifest,
-    serializeLegacyScanCleanupPageOpsInstructions,
 } = await tsImport('../../packages/scan-cleanup/core/index.ts', import.meta.url);
 const {buildScanCleanupSourceMrcForegroundPdfMatrix} = await tsImport(
     '../../packages/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix.ts',
     import.meta.url,
 );
-const {runScanCleanupEngineManifest} = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
+const {runCliPageOps, runScanCleanupEngineManifest} = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
 const {runPdfImageCombineHostInWorker} = await tsImport('../../packages/node-runtime/pdfImageCombineHostWasmRunner.ts', import.meta.url);
 const {readPngHeader} = await tsImport('../../packages/scan-cleanup/core/rasterLayerDimensions.ts', import.meta.url);
 
@@ -1480,21 +1479,13 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     const combineWallMs = performance.now() - combineStartedAt;
     await writeFile(join(fixtureDir, 'combine-stdout.jsonl'), combineProgress.map((line) => line + '\n').join(''));
     if (preservedInstructions.length > 0) {
-        const instructionsPath = join(fixtureDir, 'preserved-source-pages.json');
         const preservedPdfPath = join(fixtureDir, 'preserved-source-pages.pdf');
         const instructions = buildScanCleanupPageOpsInstructions(preservedInstructions);
-        await writeFile(instructionsPath, serializeLegacyScanCleanupPageOpsInstructions(instructions));
-        const pageOpsArgs = [
-            'split-pages',
-            '--input',
-            fixture.pdfPath,
-            '--output',
-            preservedPdfPath,
-            '--instructions-file',
-            instructionsPath,
-        ];
-        await run(process.execPath, ['--import', 'tsx', join(projectRoot, 'scripts', 'runPdfPageOpsWasmCli.ts'), ...pageOpsArgs], {
-            env: {EVB_PDF_PAGE_OPS_PATH: defaultPageOpsBinary},
+        await runCliPageOps(defaultPageOpsBinary, {
+            kind: 'splitPages',
+            inputPath: fixture.pdfPath,
+            outputPath: preservedPdfPath,
+            instructions,
         });
         const qpdfArgs = ['--empty', '--coalesce-contents', '--pages'];
         let preservedPageNumber = 0;

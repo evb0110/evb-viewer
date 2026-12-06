@@ -14,8 +14,6 @@ use scan_primitives::{BinaryImage, GrayImage};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
-use std::fs;
-use std::path::PathBuf;
 
 pub(crate) const FOLD_TAIL_NEAR_PAPER_FLOOR: u8 = 250;
 
@@ -175,21 +173,6 @@ impl GeometryOutput {
             ink_anchor_x: parts.ink_anchor_x,
         }
     }
-}
-
-/// One output a manifest render published, and the facts its document-canvas
-/// placement reads.
-pub(crate) struct WrittenOutput {
-    pub(crate) output_path: PathBuf,
-    pub(crate) metadata_path: PathBuf,
-    pub(crate) bilevel_output_path: Option<PathBuf>,
-    pub(crate) background_output_path: Option<PathBuf>,
-    pub(crate) foreground_mask_output_path: Option<PathBuf>,
-    pub(crate) foreground_alpha_output_path: Option<PathBuf>,
-    pub(crate) picture_mask_output_path: Option<PathBuf>,
-    pub(crate) tone_preservation_alpha_output_path: Option<PathBuf>,
-    pub(crate) geometry: GeometryOutput,
-    pub(crate) matched_in_memory: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2360,24 +2343,6 @@ pub(crate) fn canvas_warning_to_protocol(
     }
 }
 
-fn remove_written_output_files(output: &WrittenOutput) {
-    for path in [
-        Some(&output.output_path),
-        Some(&output.metadata_path),
-        output.bilevel_output_path.as_ref(),
-        output.background_output_path.as_ref(),
-        output.foreground_mask_output_path.as_ref(),
-        output.foreground_alpha_output_path.as_ref(),
-        output.picture_mask_output_path.as_ref(),
-        output.tone_preservation_alpha_output_path.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let _ = fs::remove_file(path);
-    }
-}
-
 /// One output's document-canvas placement: its index, placement and canvas.
 pub(crate) type DocumentCanvasPlacement = (usize, CanvasPlacement, DocumentCanvas);
 
@@ -2450,30 +2415,6 @@ pub(crate) fn place_metadata_on_document_canvas(
     Ok(serde_json::to_vec(&metadata)?)
 }
 
-pub(crate) fn match_page_sizes(
-    outputs: &[&WrittenOutput],
-    document_canvas: Option<crate::protocol::manifest_v3::DocumentCanvas>,
-) -> Result<(), Box<dyn Error>> {
-    let geometry = outputs
-        .iter()
-        .map(|output| (&output.geometry, output.matched_in_memory))
-        .collect::<Vec<_>>();
-    for (index, placement, canvas) in plan_document_canvas_placements(&geometry, document_canvas)? {
-        let output = outputs[index];
-        let repad_result = (|| -> Result<(), Box<dyn Error>> {
-            let metadata = fs::read(&output.metadata_path)?;
-            let metadata =
-                place_metadata_on_document_canvas(&metadata, &output.geometry, placement, &canvas)?;
-            write_bytes_atomic(&output.metadata_path, &metadata)
-        })();
-        if let Err(error) = repad_result {
-            remove_written_output_files(output);
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn aspect_ratio_matches(
     input_width: usize,
     input_height: usize,
@@ -2488,30 +2429,6 @@ pub(crate) fn aspect_ratio_matches(
             .partial_cmp(&0.02),
         Some(std::cmp::Ordering::Greater)
     )
-}
-
-pub(crate) fn write_json_atomic(
-    path: &std::path::Path,
-    value: &impl serde::Serialize,
-) -> Result<(), Box<dyn std::error::Error>> {
-    write_bytes_atomic(path, &serde_json::to_vec(value)?)
-}
-
-/// Publishes metadata bytes the way [`write_json_atomic`] publishes JSON.
-pub(crate) fn write_bytes_atomic(
-    path: &std::path::Path,
-    bytes: &[u8],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let temporary = path.with_extension(format!(
-        "{}.tmp-{}",
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or("json"),
-        std::process::id()
-    ));
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path)?;
-    Ok(())
 }
 
 #[cfg(test)]

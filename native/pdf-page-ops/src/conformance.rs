@@ -1601,6 +1601,7 @@ pub(crate) fn pdf_conformance_facts_from_source<S: ByteSource>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn write_pdf_conformance(
     input_path: &Path,
     strict: bool,

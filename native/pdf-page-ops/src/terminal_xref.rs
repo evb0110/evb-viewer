@@ -122,6 +122,7 @@ fn find_terminal_xref(
     Ok(TerminalXref { offset })
 }
 
+#[cfg(test)]
 pub(crate) fn read_terminal_xref(
     path: &Path,
     file_len: u64,
@@ -130,6 +131,7 @@ pub(crate) fn read_terminal_xref(
     read_terminal_xref_from_file(&mut file, file_len)
 }
 
+#[cfg(test)]
 pub(crate) fn read_terminal_xref_from_file(
     file: &mut File,
     file_len: u64,
@@ -198,6 +200,7 @@ fn classify_refusal(error: Box<dyn Error>) -> Result<AppendAdmission> {
 /// then for an eager base lopdf's startxref locator and the loader's
 /// cross-reference chain preflight. Every base then gets the indexed read
 /// annotation, label and OCR saves open it with (`indexed_base_admission`).
+#[cfg(test)]
 pub(crate) fn append_admission(path: &Path) -> Result<AppendAdmission> {
     let mut file = File::open(path).map_err(io_domain_error)?;
     let file_len = file.metadata().map_err(io_domain_error)?.len();
@@ -289,14 +292,12 @@ pub(crate) fn append_admission_of_bytes(bytes: &[u8]) -> Result<AppendAdmission>
     indexed_base_admission(admission, bytes, u64::try_from(bytes.len())?)
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 struct ByteSourceReadSeek<'a, S> {
     source: &'a S,
     len: u64,
     pos: u64,
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 impl<S: ByteSource> Read for ByteSourceReadSeek<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let remaining = self.len.saturating_sub(self.pos);
@@ -310,7 +311,6 @@ impl<S: ByteSource> Read for ByteSourceReadSeek<'_, S> {
     }
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 impl<S: ByteSource> Seek for ByteSourceReadSeek<'_, S> {
     fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
         let target: i128 = match style {
@@ -337,7 +337,6 @@ impl<S: ByteSource> Seek for ByteSourceReadSeek<'_, S> {
 /// The same append admission as `append_admission_of_bytes`, reading only the
 /// header, tail, cross-reference sections, and reachable objects by range from
 /// `source`, without copying the full PDF into memory.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn append_admission_of_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -359,7 +358,6 @@ pub(crate) fn append_admission_of_source<S: ByteSource>(
 /// `PDF_PATH_LOAD_POLICY` so files above the eager-load ceiling are not
 /// rejected as `limited` by the browser buffer cap and are still checked by
 /// `SourcePdf::open_append_base`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn append_admission_of_source_desktop<S: ByteSource>(
     source: S,
     len: u64,
@@ -514,14 +512,6 @@ pub(crate) fn append_admission_json(admission: AppendAdmission) -> serde_json::V
             "reason": reason,
         }),
     }
-}
-
-pub(crate) fn write_append_admission(input_path: &Path, output: &mut impl Write) -> Result<()> {
-    serde_json::to_writer(
-        output,
-        &append_admission_json(append_admission(input_path)?),
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

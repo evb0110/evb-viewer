@@ -17,8 +17,8 @@ const RESOURCE_CATEGORY_KEYS: &[&[u8]] = &[
 
 #[path = "print_annotations.rs"]
 mod print_annotations;
+#[cfg(test)]
 use evb_native_support::output::AtomicOutput;
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) use print_annotations::write_print_appearances_to_source;
 use print_annotations::*;
 
@@ -861,6 +861,7 @@ fn write_composed_print_document<W: Write>(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn write_print_layout_path(
     input_path: &Path,
     output_path: &Path,
@@ -897,7 +898,6 @@ pub(crate) fn write_print_layout_path(
     Ok(report)
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
     source: S,
     len: u64,
@@ -953,7 +953,6 @@ fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
     Ok((pages_out, serde_json::to_vec(&report)?))
 }
 
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
     source: S,
     len: u64,
@@ -990,7 +989,6 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
     Ok((pages_out, true, report))
 }
 
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn print_layout_bytes(
     data: &[u8],
     pages: Option<&[u32]>,

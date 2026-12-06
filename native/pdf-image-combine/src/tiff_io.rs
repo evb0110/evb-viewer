@@ -1293,6 +1293,14 @@ fn tiff_resolution_value_to_f64(value: TiffIfdValue) -> Option<f64> {
     }
 }
 
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
 mod export;
 #[cfg(any(
     test,
@@ -1303,6 +1311,7 @@ mod export;
     )
 ))]
 pub(crate) use export::{combine_tiff_host_specs, combine_tiff_host_specs_with_first_page_meta};
+#[cfg(test)]
 pub(crate) use export::{combine_tiff_pages, combine_tiff_pages_with_limits};
 
 #[cfg(test)]

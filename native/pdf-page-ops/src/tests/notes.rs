@@ -2139,18 +2139,7 @@ fn refuses_foreign_freetext_targets_before_rewrite_or_append() {
                         "color": [0, 0, 0],
                     }],
                 })).unwrap()).unwrap();
-                    let result = mutate_pdf(Config {
-                        operation: Operation::SaveMutations {
-                            mutations_file: paths.0[2].clone(),
-                            modified_at: "D:20261010000000Z".to_string(),
-                            append,
-                            append_in_place: false,
-                            identity_bindings_file: None,
-            source_path: None,
-                        },
-                        input_path: paths.0[0].clone(),
-                        output_path: Some(paths.0[1].clone()),
-                    });
+                    let result = crate::test_requests::execute(Op::SaveMutations, &[&paths.0[0]], Some(&paths.0[1]), 0, &[], &crate::test_requests::mutation_payload(&paths.0[2], "D:20261010000000Z"));
                     match result {
                         Ok(_) => accepted.push((
                             page_rotation,
@@ -2981,31 +2970,7 @@ fn appended_revision_postconditions_reject_text_that_was_not_written() {
     let _ = remove_file(pdf_path);
 }
 
-#[test]
-fn rejects_the_removed_incremental_validation_flag() {
-    let error = parse_args(
-        [
-            "save-mutations",
-            "--input",
-            "input.pdf",
-            "--output",
-            "output.pdf",
-            "--mutations-file",
-            "mutations.json",
-            "--modified-at",
-            "D:20260609123456Z",
-            "--append",
-            "--incremental-validation",
-            "tail-only",
-        ]
-        .into_iter()
-        .map(String::from),
-    )
-    .err()
-    .unwrap()
-    .to_string();
-    assert!(error.contains("Unknown argument: --incremental-validation"));
-}
+
 
 #[test]
 fn append_compares_a_seeded_output_past_the_first_read_chunk() {
@@ -3057,18 +3022,7 @@ fn reports_an_unreadable_append_payload_as_an_invalid_request() {
     let mutations_path = pdf_path.with_extension("mutations.json");
     write(&mutations_path, b"{\"updates\":\"not-a-list\"}").unwrap();
 
-    let error = mutate_pdf(Config {
-        operation: Operation::SaveMutations {
-            mutations_file: mutations_path.clone(),
-            modified_at: "D:20260609123456Z".to_string(),
-            append: true,
-            append_in_place: false,
-            identity_bindings_file: None,
-            source_path: None,
-        },
-        input_path: pdf_path.clone(),
-        output_path: Some(pdf_path.clone()),
-    })
+    let error = crate::test_requests::execute(Op::SaveMutations, &[&pdf_path], Some(&pdf_path), 0, &[], &crate::test_requests::mutation_payload(&mutations_path, "D:20260609123456Z"))
     .unwrap_err();
     assert_eq!(
         evb_native_support::NativeErrorEnvelope::from_error(error.as_ref()).code,

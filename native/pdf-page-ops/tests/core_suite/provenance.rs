@@ -1,7 +1,7 @@
+use super::requests::{self, Op};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -133,20 +133,15 @@ fn write_instructions(path: &Path, stamp: Option<&str>) {
 }
 
 fn run_split_pages(paths: &TestPaths) {
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["split-pages", "--input"])
-        .arg(&paths.input)
-        .arg("--output")
-        .arg(&paths.output)
-        .arg("--instructions-file")
-        .arg(&paths.instructions)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let result = requests::run(
+        Op::SplitPagesFile,
+        &[&paths.input],
+        Some(&paths.output),
+        0,
+        &[],
+        &requests::payload(&paths.instructions),
     );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
 }
 
 fn image_streams(document: &Document) -> Vec<Vec<u8>> {

@@ -4,6 +4,7 @@ use super::*;
 
 /// Walks a path's cross-reference chain with the eager preflight's parsers,
 /// reading each section through a window that grows only when it runs out.
+#[cfg(test)]
 fn path_xref_chain(path: &Path, encoded_len: u64) -> Result<XrefChain> {
     let mut file =
         File::open(path).map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
@@ -506,6 +507,7 @@ fn parse_xref_dictionary(
 /// the PDF body. This is used only after the byte-input ceiling has rejected an
 /// eager load, where a raw byte search could mistake page content for trailer
 /// metadata or miss encryption inherited through an earlier revision.
+#[cfg(test)]
 pub(crate) fn path_has_encryption_entry(path: &Path) -> Result<bool> {
     let file_len = fs::metadata(path)
         .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?

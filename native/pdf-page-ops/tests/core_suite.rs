@@ -1,3 +1,6 @@
+#[path = "support/requests.rs"]
+mod requests;
+
 #[path = "../../test-support/external_tool.rs"]
 mod external_tool;
 #[path = "../../test-support/sparse_file.rs"]
@@ -12,8 +15,8 @@ mod annotation_round_trip;
 #[path = "core_suite/damaged_recovery.rs"]
 mod damaged_recovery;
 
-#[path = "core_suite/decrypt_cli.rs"]
-mod decrypt_cli;
+#[path = "core_suite/decrypt_requests.rs"]
+mod decrypt_requests;
 
 #[path = "core_suite/error_classification.rs"]
 mod error_classification;
