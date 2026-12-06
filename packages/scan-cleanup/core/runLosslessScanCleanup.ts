@@ -268,6 +268,7 @@ export async function runLosslessScanCleanup(
                 pageGeometry: pageSize,
                 signal,
                 limits: resolveScanCleanupRasterRenderLimits(pageSize, analysisDpi),
+                ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
                 onRecoveryPending: context.onRecoveryPending,
             });
             rasterizedCount += 1;

@@ -14,7 +14,6 @@ import type {
 import type {TJobId} from '@contracts/shared';
 import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
 import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {getScanCleanupHostRendererExtensions} from '@evb/scan-cleanup/core/types';
 import {
     runScanCleanupDetection,
     type IScanCleanupDetectionDependencies,
@@ -445,9 +444,7 @@ export function scanCleanupDetectionOwner(
                                     throw new Error('Scan cleanup detection requires injected filesystem capabilities');
                                 }
                                 let activeDocument: IRetainedDocument | null = null;
-                                const usesHostRaster =
-                                    dependencies.renderScanPage !== undefined ||
-                                    getScanCleanupHostRendererExtensions(dependencies.renderPage)?.renderStructured !== undefined;
+                                const usesHostRaster = dependencies.renderScanPage !== undefined;
                                 const resolvePageGeometry = async (_sourcePath: string, pageNumber: number, sig?: AbortSignal) => {
                                     if (activeDocument === null) {
                                         return undefined;

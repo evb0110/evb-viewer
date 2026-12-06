@@ -845,6 +845,71 @@ export function resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
     );
 }
 
+export interface IScanCleanupPreviewCanvasPlan {
+    /** The canvas the preview presents, or null when it matches no page size. */
+    documentCanvas: IScanCleanupDocumentCanvasPlan | null;
+    /** The canvas a lossless preview checks its pages against for resampling. */
+    matchingCanvas: IScanCleanupDocumentCanvasPlan | null;
+    /** The page's preview DPI, lowered onto the canvas grid. */
+    basePreviewDpi: number;
+    /** The processing DPI for a requested one, on the canvas grid at that DPI. */
+    resolveProcessingDpi: (requestedDpi: number) => number;
+}
+
+/**
+ * The matched-canvas plan of one preview page. Desktop and browser previews
+ * both resolve it here from the same leaf accumulator the export plans from,
+ * so neither host can present a canvas or grid the other would not.
+ */
+export function resolveScanCleanupPreviewCanvasPlan(input: {
+    /** Null when the preview matches no page size or could not measure the document. */
+    accumulator: IScanCleanupDocumentCanvasAccumulator | null;
+    previewDpi: number;
+    pagePreviewRenderDpi: number;
+    options: IScanCleanupOptions;
+    layoutEvidenceComplete: boolean;
+    rasterMaxPixels?: number | undefined;
+    /** A detail tile replays the canvas its base was rendered on. */
+    frozenCanvas?: IScanCleanupDocumentCanvasPlan | null | undefined;
+}): IScanCleanupPreviewCanvasPlan {
+    const {accumulator, options, layoutEvidenceComplete, rasterMaxPixels} = input;
+    const provisionalAt = (dpi: number) =>
+        accumulator === null
+            ? null
+            : resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
+                  accumulator,
+                  dpi,
+                  options,
+                  layoutEvidenceComplete,
+                  rasterMaxPixels,
+              );
+    const documentCanvas = input.frozenCanvas !== undefined ? input.frozenCanvas : provisionalAt(input.previewDpi);
+    const matchingCanvas =
+        options.preserveOriginalQuality === true && accumulator !== null
+            ? (documentCanvas ??
+              resolveScanCleanupDocumentCanvasFromAccumulator(
+                  accumulator,
+                  input.previewDpi,
+                  options,
+                  layoutEvidenceComplete,
+                  rasterMaxPixels,
+              ))
+            : null;
+    const basePreviewDpi =
+        documentCanvas === null
+            ? input.pagePreviewRenderDpi
+            : Math.min(input.pagePreviewRenderDpi, resolveScanCleanupDocumentCanvasRenderDpi(input.pagePreviewRenderDpi, documentCanvas));
+    return {
+        documentCanvas,
+        matchingCanvas,
+        basePreviewDpi,
+        resolveProcessingDpi: (requestedDpi) => {
+            const processingCanvas = documentCanvas !== null && requestedDpi > basePreviewDpi ? provisionalAt(requestedDpi) : null;
+            return resolveScanCleanupDocumentCanvasRenderDpi(requestedDpi, processingCanvas);
+        },
+    };
+}
+
 /**
  * Which outputs cause the matched page size, from the very decision that
  * sized the canvas for the same accumulator, options and evidence state, so a

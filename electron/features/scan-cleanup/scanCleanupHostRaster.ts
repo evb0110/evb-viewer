@@ -46,7 +46,6 @@ import {
 import {readPpmDimensions, writePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
 import {
-    attachScanCleanupHostRendererExtensions,
     SCAN_CLEANUP_RASTER_POLICY_VERSION,
     SCAN_CLEANUP_RASTER_RECIPE_VERSION,
     type IPdfPageSize,
@@ -1387,11 +1386,7 @@ export function createScanCleanupHostRenderers(options?: ICreateScanCleanupHostR
                 buildHostOptions(onTerminationProof, innerBrokerRun),
             );
         };
-        return attachScanCleanupHostRendererExtensions(fn as TScanCleanupRenderPage, {
-            renderStructured: renderScanPage,
-            probePageGeometry,
-            resolveExpectedRasterBackend,
-        });
+        return fn as TScanCleanupRenderPage;
     };
 
     return {

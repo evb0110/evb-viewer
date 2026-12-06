@@ -3,7 +3,6 @@ import {rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {
-    getScanCleanupHostRendererExtensions,
     SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     scaleScanCleanupDpiForPoppler,
     type IPdfPageSize,
@@ -410,7 +409,7 @@ export async function renderScanCleanupPageWithPoppler(
         onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
     },
 ): Promise<IScanCleanupRasterRenderResult | undefined> {
-    const structuredRenderer = input.renderScanPage ?? getScanCleanupHostRendererExtensions(renderer)?.renderStructured;
+    const structuredRenderer = input.renderScanPage;
     if (structuredRenderer !== undefined) {
         const format = input.format ?? (input.outputPath.toLowerCase().endsWith('.ppm') ? 'ppm' : 'png');
         const renderBox = input.pageGeometry?.renderBox === 'mediabox' ? ('mediabox' as const) : ('cropbox' as const);
@@ -470,8 +469,8 @@ export async function probeScanCleanupPopplerPageGuardrail(
         onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
     },
 ) {
-    const structuredRenderer = input.renderScanPage ?? getScanCleanupHostRendererExtensions(renderer)?.renderStructured;
-    const probeGeometry = input.probeScanPageGeometry ?? getScanCleanupHostRendererExtensions(renderer)?.probePageGeometry;
+    const structuredRenderer = input.renderScanPage;
+    const probeGeometry = input.probeScanPageGeometry;
     if (structuredRenderer !== undefined) {
         if (input.pageGeometry !== undefined) {
             const plan = resolveScanCleanupHostPageGeometry(input.pageGeometry, input.probeDpi);

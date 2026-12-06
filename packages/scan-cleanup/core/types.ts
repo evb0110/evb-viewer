@@ -140,6 +140,8 @@ export interface IScanCleanupPageRasterSource {
     compactLayeredPageCount?: number;
     /** True once every document page has had a raster fact lookup. */
     compactLayeredPageCountComplete?: boolean;
+    /** Pages a structural probe could not inventory completely; their counts stay unproven. */
+    incompleteRasterInventoryPages?: readonly number[];
     /** Typed D23 encrypted-input outcome when inventory could not inspect the PDF directly. */
     encryptedOutcome?: TPdfEncryptedAccessOutcome;
     /** Record a bounded raster observation when the accessor itself is not the observer. */
@@ -236,6 +238,11 @@ export interface ISourceDpiDetectionResult {
     documentDpi: number | null;
     compactLayeredPageCount?: number;
     compactLayeredPageCountComplete?: boolean;
+    /**
+     * Pages this detection could not inventory completely. A raster source
+     * built from such a result cannot prove its document-wide counts.
+     */
+    incompleteRasterInventoryPages?: readonly number[];
     encryptedOutcome?: TPdfEncryptedAccessOutcome;
     recordPageRaster?: (pageNumber: number, raster: IDetectedPageRaster | undefined) => void;
     getPageRaster: (pageNumber: number) => Promise<IDetectedPageRaster | undefined> | IDetectedPageRaster | undefined;
@@ -633,28 +640,6 @@ export type TScanCleanupResolveExpectedRasterBackend = (input: {
     limitPreset?: TScanCleanupRasterLimitPreset | undefined;
     signal?: AbortSignal | undefined;
 }) => Promise<TScanCleanupRasterBackend | null> | TScanCleanupRasterBackend | null;
-
-export interface IScanCleanupHostRendererExtensions {
-    readonly renderStructured?: TScanCleanupRenderPageStructured;
-    readonly probePageGeometry?: TScanCleanupProbePageGeometry;
-    readonly resolveExpectedRasterBackend?: TScanCleanupResolveExpectedRasterBackend;
-}
-
-const scanCleanupHostRendererExtensions = new WeakMap<TScanCleanupRenderPage, IScanCleanupHostRendererExtensions>();
-
-export function attachScanCleanupHostRendererExtensions<TFn extends TScanCleanupRenderPage>(
-    renderer: TFn,
-    extensions: IScanCleanupHostRendererExtensions,
-): TFn {
-    scanCleanupHostRendererExtensions.set(renderer, extensions);
-    return renderer;
-}
-
-export function getScanCleanupHostRendererExtensions(
-    renderer: TScanCleanupRenderPage | undefined,
-): IScanCleanupHostRendererExtensions | undefined {
-    return renderer === undefined ? undefined : scanCleanupHostRendererExtensions.get(renderer);
-}
 
 /**
  * The sidecar adapter is a transport: it reports the decoded native frame and

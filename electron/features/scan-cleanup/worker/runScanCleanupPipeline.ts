@@ -49,7 +49,6 @@ import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/sca
 import {runtimeConfig} from '@electron/runtimeConfig';
 import {isScanCleanupRunReportFile} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
 import {
-    getScanCleanupHostRendererExtensions,
     SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     type TScanCleanupRunCommand,
     type TScanCleanupRunPageOps,
@@ -654,10 +653,7 @@ export async function runScanCleanupPipeline(
             activeCombineBrokerRun = combineBrokerRun;
         },
     );
-    const usesHostRaster =
-        scopedDependencies.renderScanPage !== undefined ||
-        getScanCleanupHostRendererExtensions(scopedDependencies.renderPage)?.renderStructured !== undefined ||
-        getScanCleanupHostRendererExtensions(scopedDependencies.renderPagePpm)?.renderStructured !== undefined;
+    const usesHostRaster = scopedDependencies.renderScanPage !== undefined;
     const resolvedSingleWasmPath = resolveScanCleanupSingleWasmPath();
     const resolvedThreadsWasmPath =
         paths.scanCleanupThreadsBinary !== undefined
@@ -675,16 +671,8 @@ export async function runScanCleanupPipeline(
               }
             : {}),
     };
-    const customAttachedExpectedBackend =
-        scopedDependencies.resolveExpectedRasterBackend === defaultHostRenderers.resolveExpectedRasterBackend &&
-        scopedDependencies.renderPage !== defaultHostRenderers.renderPage &&
-        scopedDependencies.renderPagePpm !== defaultHostRenderers.renderPagePpm
-            ? (getScanCleanupHostRendererExtensions(scopedDependencies.renderPagePpm)?.resolveExpectedRasterBackend ??
-              getScanCleanupHostRendererExtensions(scopedDependencies.renderPage)?.resolveExpectedRasterBackend)
-            : undefined;
     const resolvedDependencies: IRunScanCleanupPipelineDependencies = {
         ...scopedDependencies,
-        ...(customAttachedExpectedBackend === undefined ? {} : {resolveExpectedRasterBackend: customAttachedExpectedBackend}),
         ...(usesHostRaster && scopedDependencies.resolveRasterProducerIdentity === undefined
             ? {
                   resolveRasterProducerIdentity: () =>

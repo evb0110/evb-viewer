@@ -6,7 +6,9 @@
  */
 import type {
     IScanCleanupDetectionResult,
-    IScanCleanupPreviewRequest,
+    IScanCleanupOptions,
+    IScanCleanupPagePlanEvidence,
+    TScanCleanupLayoutByPage,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -199,60 +201,97 @@ export async function readDetectionResultsForPageNumbers(
     return results;
 }
 
-/** Accumulate preview canvas geometry for one chunk of source pages using stored or inline detection evidence. */
-export async function accumulateScanCleanupPreviewCanvasPages(
+/** The evidence a caller holds for leaves its detection store does not answer. */
+export interface IScanCleanupCanvasLeafEvidence {
+    options: IScanCleanupOptions;
+    layoutByPage?: TScanCleanupLayoutByPage | undefined;
+    pagePlanEvidenceByPage?: Partial<Record<string, IScanCleanupPagePlanEvidence>> | undefined;
+    /** A single-page preview's own plan evidence, read for that page only. */
+    pagePlanEvidence?: IScanCleanupPagePlanEvidence | undefined;
+}
+
+/**
+ * The geometry one source leaf contributes to the matched canvas: the page
+ * view detection measured it on, the layout it is split by and the plan
+ * evidence its crop comes from. Detection's answer wins over the caller's,
+ * which covers only leaves the store does not hold. Preview and export read
+ * every leaf through this one function, so they cannot disagree on the
+ * matched canvas a document resolves to.
+ */
+export function resolveScanCleanupCanvasLeaf(
+    measuredPage: IPdfPageSize,
+    detectionResult: IScanCleanupDetectionResult | undefined,
+    evidence: IScanCleanupCanvasLeafEvidence,
+) {
+    const detectedPageMetadata = detectionResult?.sourcePageMetadata;
+    const page =
+        detectedPageMetadata?.renderBox === 'mediabox' ? detectedPageMetadata : toCropBoxPageSize(detectedPageMetadata ?? measuredPage);
+    const key = String(page.pageNumber);
+    const inlineEvidence = evidence.pagePlanEvidence?.pageNumber === page.pageNumber ? evidence.pagePlanEvidence : undefined;
+    return {
+        page,
+        observedLayout: detectionResult?.classification ?? evidence.layoutByPage?.[key],
+        pagePlanEvidence: detectionResult?.pagePlanEvidence ?? evidence.pagePlanEvidenceByPage?.[key] ?? inlineEvidence,
+    };
+}
+
+/**
+ * The evidence a preview canvas reads beside its detection store. A store
+ * answers for plan evidence alone; without one, the crop evidence the request
+ * carries stands in for it. Plan evidence decides only a cropped canvas, so an
+ * uncropped preview reads none and can be retained without it.
+ */
+export function resolveScanCleanupPreviewCanvasLeafEvidence(
+    request: IScanCleanupCanvasLeafEvidence,
+    storeAttached: boolean,
+): IScanCleanupCanvasLeafEvidence {
+    const readsRequestEvidence = request.options.crop && !storeAttached;
+    return {
+        options: request.options,
+        ...(request.layoutByPage === undefined ? {} : {layoutByPage: request.layoutByPage}),
+        ...(readsRequestEvidence && request.pagePlanEvidenceByPage !== undefined
+            ? {pagePlanEvidenceByPage: request.pagePlanEvidenceByPage}
+            : {}),
+        ...(readsRequestEvidence && request.pagePlanEvidence !== undefined ? {pagePlanEvidence: request.pagePlanEvidence} : {}),
+    };
+}
+
+/** Accumulate the matched canvas for one chunk of source leaves. */
+export async function accumulateScanCleanupCanvasLeaves(
     accumulator: IScanCleanupDocumentCanvasAccumulator,
     pages: readonly IPdfPageSize[],
-    request: Pick<IScanCleanupPreviewRequest, 'options' | 'layoutByPage' | 'pagePlanEvidenceByPage' | 'pagePlanEvidence'>,
+    evidence: IScanCleanupCanvasLeafEvidence,
     detectionResultStore: IScanCleanupDetectionResultStore | undefined,
     signal: AbortSignal,
 ) {
-    const detectionByPage =
-        request.options.crop && detectionResultStore !== undefined
-            ? new Map(
-                  (
-                      await readDetectionResultsForPageNumbers(
-                          detectionResultStore,
-                          pages.map((page) => page.pageNumber),
-                          signal,
-                      )
-                  ).map((result) => [result.pageNumber, result] as const),
-              )
-            : null;
-    const evidenceByPage = request.options.crop && detectionResultStore === undefined ? (request.pagePlanEvidenceByPage ?? null) : null;
-    const inlineEvidence = request.options.crop && detectionResultStore === undefined ? (request.pagePlanEvidence ?? null) : null;
+    const detectionByPage = new Map(
+        (
+            await readDetectionResultsForPageNumbers(
+                detectionResultStore,
+                pages.map((page) => page.pageNumber),
+                signal,
+            )
+        ).map((result) => [result.pageNumber, result] as const),
+    );
     for (const measuredPage of pages) {
-        const detectionResult = detectionByPage?.get(requirePageNumber(measuredPage.pageNumber));
-        const detectedPageMetadata = detectionResult?.sourcePageMetadata;
-        const page =
-            detectedPageMetadata?.renderBox === 'mediabox' ? detectedPageMetadata : toCropBoxPageSize(detectedPageMetadata ?? measuredPage);
-        const pagePlanEvidence =
-            detectionResult?.pagePlanEvidence ??
-            evidenceByPage?.[String(page.pageNumber)] ??
-            (inlineEvidence !== null && inlineEvidence.pageNumber === page.pageNumber ? inlineEvidence : undefined);
-        addScanCleanupDocumentCanvasPage(
-            accumulator,
-            page,
-            request.options,
-            detectionResult?.classification ?? request.layoutByPage?.[String(page.pageNumber)],
-            pagePlanEvidence,
-        );
+        const leaf = resolveScanCleanupCanvasLeaf(measuredPage, detectionByPage.get(requirePageNumber(measuredPage.pageNumber)), evidence);
+        addScanCleanupDocumentCanvasPage(accumulator, leaf.page, evidence.options, leaf.observedLayout, leaf.pagePlanEvidence);
     }
 }
 
-/** Build a preview canvas accumulator across every page of a document. */
-export async function buildScanCleanupPreviewCanvasAccumulator(
+/** Build the matched-canvas accumulator across every leaf of a document. */
+export async function buildScanCleanupCanvasAccumulator(
     pages: readonly IPdfPageSize[],
-    request: Pick<IScanCleanupPreviewRequest, 'options' | 'layoutByPage' | 'pagePlanEvidenceByPage' | 'pagePlanEvidence'>,
+    evidence: IScanCleanupCanvasLeafEvidence,
     detectionResultStore: IScanCleanupDetectionResultStore | undefined,
     signal: AbortSignal,
 ) {
     const accumulator = createScanCleanupDocumentCanvasAccumulator();
     for (let start = 0; start < pages.length; start += PDF_PAGE_SIZE_STORE_MAX_READ_PAGES) {
-        await accumulateScanCleanupPreviewCanvasPages(
+        await accumulateScanCleanupCanvasLeaves(
             accumulator,
             pages.slice(start, start + PDF_PAGE_SIZE_STORE_MAX_READ_PAGES),
-            request,
+            evidence,
             detectionResultStore,
             signal,
         );
@@ -394,11 +433,7 @@ export async function planScanCleanupRunQuality({
                 }
                 expectedGeometryPageNumber += 1;
                 const detectionResult = detectionByPage.get(requirePageNumber(measuredPage.pageNumber));
-                const detectedPageMetadata = detectionResult?.sourcePageMetadata;
-                const page =
-                    detectedPageMetadata?.renderBox === 'mediabox'
-                        ? detectedPageMetadata
-                        : toCropBoxPageSize(detectedPageMetadata ?? measuredPage);
+                const {page, observedLayout, pagePlanEvidence} = resolveScanCleanupCanvasLeaf(measuredPage, detectionResult, request);
                 if (onGeometryPage !== undefined) {
                     await onGeometryPage(page);
                 }
@@ -406,8 +441,6 @@ export async function planScanCleanupRunQuality({
                     continue;
                 }
                 const pageNumber = page.pageNumber;
-                const observedLayout = detectionResult?.classification ?? request.layoutByPage?.[String(pageNumber)];
-                const pagePlanEvidence = detectionResult?.pagePlanEvidence ?? request.pagePlanEvidenceByPage?.[String(pageNumber)];
                 if (observedLayout === undefined) {
                     layoutEvidenceComplete = false;
                 }

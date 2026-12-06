@@ -5,7 +5,6 @@ import type {
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {CSSProperties} from 'vue';
 import type {IScanCleanupDragRect} from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
-import type {IScanCleanupPreviewImageSwap} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewImages';
 import type {IScanCleanupPreviewPlacement} from '@app/modules/scan-cleanup/geometry/placement';
 
 export type TScanCleanupContentHandle = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
@@ -17,7 +16,8 @@ export interface IRenderedScanCleanupOutput {
     imageStyle: CSSProperties;
     marginBoundaryStyle: CSSProperties;
     metadata: IScanCleanupPreviewMetadata;
-    pixelSwap: IScanCleanupPreviewImageSwap;
+    /** The presented frame's blob URL for this half. */
+    pixelUrl: string;
     placement: IScanCleanupPreviewPlacement;
     sourceCropStyle: CSSProperties;
 }

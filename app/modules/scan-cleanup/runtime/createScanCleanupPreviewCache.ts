@@ -72,7 +72,7 @@ export function createScanCleanupPreviewCacheKey(
         softAlphaForegroundRecommendation,
         canvas: previewOptions.matchPageSize ? documentCanvasSignature : '',
         canvasOverrides: previewOptions.matchPageSize ? matchedCanvasOverridesSignature : '',
-        detectionResultStoreId: previewOptions.matchPageSize && previewOptions.crop ? detectionResultStoreId : null,
+        detectionResultStoreId: previewOptions.matchPageSize ? detectionResultStoreId : null,
         pageLayoutClassification,
         pagePlanEvidence,
         layoutDetectionComplete,

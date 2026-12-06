@@ -4,7 +4,10 @@ import {claimScanCleanupDetectionResultStore} from '@electron/features/scan-clea
 import {detectPageRasterFromPageSize} from '@evb/scan-cleanup/core/types';
 import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {accumulateScanCleanupPreviewCanvasPages} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
+import {
+    accumulateScanCleanupCanvasLeaves,
+    resolveScanCleanupPreviewCanvasLeafEvidence,
+} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 import {
     createScanCleanupPreviewDocumentFacts,
     type IScanCleanupPreviewDocumentFacts,
@@ -263,10 +266,18 @@ function resolvePreviewCanvas(
     >,
     signal: AbortSignal,
 ) {
-    const storeId = request.options.crop ? (request.detectionResultStoreId ?? null) : null;
-    const evidenceByPage = request.options.crop && storeId === null ? (request.pagePlanEvidenceByPage ?? null) : null;
-    const inlineEvidence = request.options.crop && storeId === null ? (request.pagePlanEvidence ?? null) : null;
-    const signature = JSON.stringify([request.options, request.layoutByPage ?? null, storeId, evidenceByPage, inlineEvidence]);
+    // The store owns every leaf's page view and layout, as it does for export.
+    // The accumulator is retained under this signature, so it reads exactly
+    // the evidence the signature names.
+    const storeId = request.detectionResultStoreId ?? null;
+    const leafEvidence = resolveScanCleanupPreviewCanvasLeafEvidence(request, storeId !== null);
+    const signature = JSON.stringify([
+        request.options,
+        request.layoutByPage ?? null,
+        storeId,
+        leafEvidence.pagePlanEvidenceByPage ?? null,
+        leafEvidence.pagePlanEvidence ?? null,
+    ]);
     const canvases = document.previewCanvasBySignature;
     const retained = canvases.get(signature);
     if (retained !== undefined) {
@@ -317,7 +328,7 @@ function resolvePreviewCanvas(
                         }
                         expectedPageNumber += 1;
                     }
-                    await accumulateScanCleanupPreviewCanvasPages(accumulator, chunk.pages, request, lease?.resultStore, signal);
+                    await accumulateScanCleanupCanvasLeaves(accumulator, chunk.pages, leafEvidence, lease?.resultStore, signal);
                 });
                 if (expectedPageNumber - 1 !== totalPages) {
                     throw new Error(

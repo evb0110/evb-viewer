@@ -24,7 +24,6 @@ import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {isRecord} from '@contracts/runtimeGuards';
 import {
-    getScanCleanupHostRendererExtensions,
     normalizeScanCleanupUserUnit,
     resolveSourceDpi,
     scaleDetectedPageRasterForUserUnit,
@@ -2028,8 +2027,6 @@ async function executeScanCleanupBatch({
     }
     const usesHostRaster =
         dependencies.renderScanPage !== undefined ||
-        getScanCleanupHostRendererExtensions(dependencies.renderPage)?.renderStructured !== undefined ||
-        getScanCleanupHostRendererExtensions(dependencies.renderPagePpm)?.renderStructured !== undefined ||
         paths.rasterBackend === 'host' ||
         paths.pdftoppmBinary === SCAN_CLEANUP_HOST_RASTER_SENTINEL;
     const popplerPdfPath = usesHostRaster
@@ -2331,12 +2328,7 @@ async function executeScanCleanupBatch({
             );
             if (candidatePages.size > 0) {
                 const expectedRasterBackendsByPage = new Map<number, IScanCleanupExpectedPageRasterBackends>();
-                const activeRenderer = rasterHandoff.format === 'ppm' ? dependencies.renderPagePpm : dependencies.renderPage;
-                const resolveExpectedBackend =
-                    dependencies.resolveExpectedRasterBackend ??
-                    getScanCleanupHostRendererExtensions(activeRenderer)?.resolveExpectedRasterBackend ??
-                    getScanCleanupHostRendererExtensions(dependencies.renderPage)?.resolveExpectedRasterBackend ??
-                    getScanCleanupHostRendererExtensions(dependencies.renderPagePpm)?.resolveExpectedRasterBackend;
+                const resolveExpectedBackend = dependencies.resolveExpectedRasterBackend;
                 const paint = checkpointRasterIdentity?.paintPolicy;
                 const paintPrecludesOp47 =
                     paint !== undefined &&

@@ -225,8 +225,6 @@
                             :match-page-size="matchPageSize"
                             :outputs="renderedOutputs"
                             :show-margin-boundary="showMarginBoundary"
-                            @complete="completeCleanedPixelSwap"
-                            @load="loadCleanedPixelSwap"
                             @set-canvas="setOutputCanvas"
                             @set-fit-area="setOutputFitArea"
                         >
@@ -498,14 +496,14 @@
         </div>
 
         <img
-            v-for="pending in pendingCleanedPixels"
-            :key="pending.url"
+            v-for="incoming in incomingPixels"
+            :key="incoming.url"
             class="preview-cleaned-pixel-preload"
-            :src="pending.url"
+            :src="incoming.url"
             alt=""
             aria-hidden="true"
-            @error="failCleanedPixelSwap(pending.half, pending.url)"
-            @load="loadCleanedPixelSwap(pending.half, pending.url)"
+            @error="failIncomingPixel(incoming.half, incoming.url)"
+            @load="loadIncomingPixel(incoming.half, incoming.url)"
         />
     </section>
 </template>
@@ -579,7 +577,7 @@ import {
     resolvePreviewOutputFitSizes,
 } from '@app/modules/scan-cleanup/geometry/viewport';
 import {resolvePreviewMetadataPlacement, toPreviewSourceCropStyle, toPreviewStyleRect} from '@app/modules/scan-cleanup/geometry/placement';
-import {createPreviewImageSwap, useScanCleanupPreviewImages} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewImages';
+import {useScanCleanupPreviewFrameOwner} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
 import {useScanCleanupPreviewZoom} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewZoom';
 import {useScanCleanupPreviewOverlayGeometry} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewOverlayGeometry';
 import type {IScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
@@ -815,36 +813,38 @@ function captureFramePresentation(): IScanCleanupDisplayedFramePresentation {
     };
 }
 
+// The pane's one frame owner: one presented frame, at most one incoming
+// frame decoding off screen. A drag holds the presented frame, so the gesture,
+// its ghost and the canvas under it all read the same pixels.
 const {
-    cleanedPixelSwaps,
     cleanedFrameError,
-    completeCleanedPixelSwap,
     completeRawPixelSwap,
     detailPixelUrls,
-    displayedCleanedFrame,
-    displayedCleanedFrameCurrent,
-    failCleanedPixelSwap,
-    loadCleanedPixelSwap,
+    failIncomingPixel,
+    incomingPixels,
+    loadIncomingPixel,
     loadRawPixelSwap,
-    pendingCleanedPixelUrls,
+    presentedFrame: displayedCleanedFrame,
+    presentedFrameCurrent: displayedCleanedFrameCurrent,
     rawPixelSwap,
     revealLatestFrame,
-} = useScanCleanupPreviewImages(
-    () => result,
-    (hadPreviousResult) => {
+} = useScanCleanupPreviewFrameOwner({
+    result: () => result,
+    rawResult: () => rawResult ?? null,
+    detailResult: () => detailResult ?? null,
+    captureFramePresentation,
+    presentationTransitionKey: resultPresentationKey === undefined ? undefined : () => resultPresentationKey ?? '',
+    frameIsSettled: (presentation) => presentation.resultCurrent && presentation.settled,
+    holdPresented: () => dragTransaction.active.value,
+    onPresentedChanged: (hadPreviousFrame) => {
         void nextTick(() => {
             pruneOutputElementRefs();
-            if (!hadPreviousResult) {
+            if (!hadPreviousFrame) {
                 observeCutterStage();
             }
         });
     },
-    () => rawResult ?? null,
-    () => detailResult ?? null,
-    () => captureFramePresentation(),
-    resultPresentationKey === undefined ? undefined : () => resultPresentationKey ?? '',
-    (presentation) => presentation.resultCurrent && presentation.settled,
-);
+});
 const presentationResult = computed(() => displayedCleanedFrame.value?.result ?? null);
 const effectiveError = computed(() => cleanedFrameError.value || error);
 const displayedPresentation = computed(() => displayedCleanedFrame.value?.presentation ?? captureFramePresentation());
@@ -1875,12 +1875,6 @@ defineExpose({
     revealLatestFrame,
     scheduleDetailRequest,
 });
-const pendingCleanedPixels = computed(() =>
-    (Object.entries(pendingCleanedPixelUrls) as Array<[TScanCleanupOutputHalf, string]>).map(([half, url]) => ({
-        half,
-        url,
-    })),
-);
 
 const detailRequest = useTimeoutFn(
     () => {
@@ -2067,7 +2061,7 @@ const renderedOutputs = computed(() => {
         const content = manualContentRect ? transformPreviewSourceHalfRect(metadata, contentRect) : transformPreviewContentBox(metadata);
         return {
             metadata,
-            pixelSwap: cleanedPixelSwaps[metadata.half] ?? createPreviewImageSwap(),
+            pixelUrl: displayedCleanedFrame.value?.urls[metadata.half] ?? '',
             placement,
             sourceCropStyle: toPreviewSourceCropStyle(metadata),
             imageStyle,
@@ -2168,7 +2162,6 @@ const placementOverlayOutputs = computed<IScanCleanupPlacementOverlayOutput[]>((
         return [
             {
                 ...output,
-                pixelSwap: cleanedPixelSwaps[output.metadata.half] ?? output.pixelSwap,
                 active,
                 alignment: active ? draft.alignment : (placementOverrides?.[output.metadata.half] ?? alignment),
                 canvasClientRect: {...canvasClientRect},

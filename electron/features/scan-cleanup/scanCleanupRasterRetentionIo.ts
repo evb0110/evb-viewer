@@ -17,7 +17,6 @@ import {
     resolveScanCleanupRasterRenderLimits as resolveRasterRenderLimits,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/rasterValidation';
-import {getScanCleanupHostRendererExtensions} from '@evb/scan-cleanup/core/types';
 import {encodePngFromPpm, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
@@ -376,7 +375,7 @@ export async function renderUnretainedRawRaster(
     const usePpm = format === 'ppm' && (dependencies.renderScanPage !== undefined || dependencies.renderPagePpm !== undefined);
     const scratchPath = await retention.rasterScratchPath(document, pageNumber, dpi, usePpm ? 'ppm' : 'png');
     const render = usePpm ? (dependencies.renderPagePpm ?? dependencies.renderPage) : dependencies.renderPage;
-    const structuredRenderer = dependencies.renderScanPage ?? getScanCleanupHostRendererExtensions(render)?.renderStructured;
+    const structuredRenderer = dependencies.renderScanPage;
     if (structuredRenderer !== undefined) {
         const limits = resolveRasterRenderLimits(pageSize, dpi);
         await structuredRenderer({
