@@ -4,6 +4,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
+import {stageWasmArtifact} from '@scripts/build-wasm-tool.mjs';
+import type {IWasmArtifact} from '@scripts/wasm-artifacts.mjs';
 import {
     assertWasmArtifactsCurrent,
     computeWasmBuildIdentity,
@@ -168,7 +170,21 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(hostArtifact.desktopRelativePath).toBe('resources/wasm/evb-pdf-image-combine-host.wasm');
         expect(BROWSER_WASM_PUBLIC_PATHS).toContain('public/wasm/evb-pdf-image-combine-host.wasm');
         expect(BROWSER_WASM_PUBLIC_PATHS.every((entry) => entry.startsWith('public/wasm/'))).toBe(true);
-        expect(REQUIRED_WEB_WASM_ASSETS.map(({relativePath}) => relativePath)).toContain('wasm/evb-pdf-image-combine-host.wasm');
+        const hostWebAsset = REQUIRED_WEB_WASM_ASSETS.find((asset) => asset.relativePath === 'wasm/evb-pdf-image-combine-host.wasm');
+        expect(hostWebAsset?.abi).toBe(hostArtifact.abi);
+        expect(hostWebAsset?.abi?.imports.map(({module, name}) => `${module}.${name}`)).toEqual([
+            'evb_host.evb_host_input_close',
+            'evb_host.evb_host_input_len',
+            'evb_host.evb_host_input_open',
+            'evb_host.evb_host_input_read',
+            'evb_host.evb_host_last_error',
+            'evb_host.evb_host_progress',
+            'evb_host.evb_host_sink_write',
+            'evb_host.evb_host_sink_zero_fill',
+        ]);
+        expect(REQUIRED_WEB_WASM_ASSETS.find((asset) => asset.relativePath === 'wasm/evb-pdf-image-combine.wasm')?.abi?.imports).toEqual(
+            [],
+        );
 
         const root = createCurrentRoot();
         rmSync(path.join(root, hostArtifact.publicRelativePath));
@@ -177,12 +193,20 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
 
         // A missing or stale desktop copy is restaged from the browser build, and a current one is left alone.
         const current = createCurrentRoot();
-        writeFileSync(path.join(current, hostArtifact.publicRelativePath), 'host build');
+        const hostPublicPath = path.join(current, hostArtifact.publicRelativePath);
+        const hostDesktopPath = path.join(current, hostArtifact.desktopRelativePath!);
+        const hostBytes = readFileSync(path.join(process.cwd(), hostArtifact.publicRelativePath));
+        writeFileSync(hostPublicPath, hostBytes);
         syncDesktopWasmCopies(current);
-        expect(readFileSync(path.join(current, hostArtifact.desktopRelativePath!), 'utf8')).toBe('host build');
-        writeFileSync(path.join(current, hostArtifact.desktopRelativePath!), 'stale');
+        expect(readFileSync(hostDesktopPath).equals(hostBytes)).toBe(true);
+        writeFileSync(hostDesktopPath, 'stale');
         syncDesktopWasmCopies(current);
-        expect(readFileSync(path.join(current, hostArtifact.desktopRelativePath!), 'utf8')).toBe('host build');
+        expect(readFileSync(hostDesktopPath).equals(hostBytes)).toBe(true);
+
+        // Even an identical desktop copy must pass ABI validation.
+        writeFileSync(hostPublicPath, 'invalid');
+        writeFileSync(hostDesktopPath, 'invalid');
+        expect(() => syncDesktopWasmCopies(current)).toThrow('resources/wasm/evb-pdf-image-combine-host.wasm');
         expect(WASM_ARTIFACTS.filter((artifact) => artifact.desktopRelativePath).map((artifact) => artifact.id)).toEqual([
             'pdf-image-combine-host',
         ]);
@@ -228,17 +252,59 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(readFileSync(sharedPath, 'utf8')).toBe(fakeBytes(file.label));
     });
 
-    it('stores, validates, restores, and evicts corrupt built WASM modules in the local cache', () => {
+    it('stages and restores valid WASM, and preserves it when a new build or cache entry drifts', async () => {
         const sharedCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-cache-'));
+        const rootA = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-a-'));
         const rootB = mkdtempSync(path.join(tmpdir(), 'evb-built-wasm-b-'));
-        tempRoots.push(sharedCacheDir, rootB);
+        tempRoots.push(sharedCacheDir, rootA, rootB);
 
-        // Minimal valid WebAssembly module exporting a single empty function named `ping`.
-        const minimalWasm = Uint8Array.from([
-            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x08, 0x01,
-            0x04, 0x70, 0x69, 0x6e, 0x67, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
-        ]);
-        const artifact = {
+        // A module exporting memory and ping: (i32) -> ().
+        const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        const pingModule = (paramCode: number) =>
+            Uint8Array.from([
+                ...header,
+                1,
+                5,
+                1,
+                0x60,
+                1,
+                paramCode,
+                0, // type
+                3,
+                2,
+                1,
+                0, // function
+                5,
+                3,
+                1,
+                0,
+                1, // memory
+                7,
+                17,
+                2,
+                4,
+                ...Buffer.from('ping'),
+                0,
+                0,
+                6,
+                ...Buffer.from('memory'),
+                2,
+                0, // exports
+                10,
+                4,
+                1,
+                2,
+                0,
+                0x0b, // code
+            ]);
+        const minimalWasm = pingModule(0x7f);
+        const driftedWasm = pingModule(0x7e);
+        const artifact: IWasmArtifact = {
+            abi: {
+                exports: {memory: {kind: 'memory'}, ping: {kind: 'func', params: ['i32'], results: []}},
+                imports: [],
+                memory: {direction: 'defined', shared: false, memory64: false},
+            },
             builtFileName: 'demo.wasm',
             crateName: 'demo',
             id: 'demo-wasm',
@@ -247,12 +313,21 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             manifestPath: 'native/demo/Cargo.toml',
             packageName: 'demo',
             publicRelativePath: 'public/wasm/demo.wasm',
-            requiredExports: ['ping'],
+            requiredExports: ['memory', 'ping'],
             rustTarget: 'wasm32-unknown-unknown',
             rustflags: [],
         };
 
         writeFixtureFile(rootB, artifact.manifestPath, '[package]\nname = "demo"\n');
+        const cargoOutput = path.join(rootA, artifact.builtFileName);
+        const stagedPath = path.join(rootA, artifact.publicRelativePath);
+        writeFileSync(cargoOutput, minimalWasm);
+        await stageWasmArtifact(cargoOutput, artifact, stagedPath);
+        writeFileSync(cargoOutput, driftedWasm);
+        await expect(stageWasmArtifact(cargoOutput, artifact, stagedPath)).rejects.toThrow(
+            'export "ping" signature expected (i32) -> (), got (i64) -> ()',
+        );
+        expect(readFileSync(stagedPath).equals(minimalWasm)).toBe(true);
         const sha256 = createHash('sha256').update(minimalWasm).digest('hex');
         const cacheOptions = {
             artifact,
@@ -275,11 +350,15 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(restoreCachedWasmArtifact(cacheOptions)).toBeNull();
         expect(existsSync(cachedPath)).toBe(false);
 
-        // An intact digest does not replace module and export validation.
-        const invalidBytes = Buffer.from('not-a-valid-wasm-binary');
-        storeCachedWasmArtifact({...cacheOptions, bytes: invalidBytes, sha256: createHash('sha256').update(invalidBytes).digest('hex')});
+        // An intact digest does not replace compiled ABI validation.
+        storeCachedWasmArtifact({
+            ...cacheOptions,
+            bytes: driftedWasm,
+            sha256: createHash('sha256').update(driftedWasm).digest('hex'),
+        });
         expect(restoreCachedWasmArtifact(cacheOptions)).toBeNull();
         expect(existsSync(cachedPath)).toBe(false);
+        expect(readFileSync(path.join(rootB, artifact.publicRelativePath)).equals(minimalWasm)).toBe(true);
     });
 
     it('computes identical WASM cache keys across sibling worktrees and invalidates on source or flag changes', () => {
@@ -331,10 +410,9 @@ describe('codec WASM build receipts', () => {
         const root = createStagedWorkspace();
         const cacheDir = mkdtempSync(path.join(tmpdir(), 'evb-codec-wasm-cache-'));
         tempRoots.push(cacheDir);
-        const artifact = {
-            ...WASM_ARTIFACTS.find(({id}) => id === 'pdf-image-combine')!,
-            requiredExports: [],
-        };
+        const artifact = WASM_ARTIFACTS.find(({id}) => id === 'pdf-image-combine')!;
+        const realBytes = readFileSync(path.join(process.cwd(), artifact.publicRelativePath));
+        const realSha256 = createHash('sha256').update(realBytes).digest('hex');
         const keys = WASM_ARTIFACTS.map((entry) => ({
             artifact: entry,
             buildId: computeWasmBuildIdentity(root, entry, {}),
@@ -342,9 +420,9 @@ describe('codec WASM build receipts', () => {
         }));
         const cacheKey = computeWasmCacheKey(root, artifact, {});
         const cacheOptions = {artifact, cacheDir, cacheKey, root};
-        storeCachedWasmArtifact({...cacheOptions, bytes: emptyWasm, sha256});
+        storeCachedWasmArtifact({...cacheOptions, bytes: realBytes, sha256: realSha256});
         expect(findWasmArtifactsToBuild(root, {env: {}})).toEqual([]);
-        expect(restoreCachedWasmArtifact(cacheOptions)).toBe(sha256);
+        expect(restoreCachedWasmArtifact(cacheOptions)).toBe(realSha256);
 
         writeFixtureFile(root, script, `${readFileSync(path.join(root, script), 'utf8')}\n# recipe-only edit\n`);
 

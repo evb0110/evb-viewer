@@ -70,7 +70,8 @@ import {
     U32_BYTES,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {getCheckedWasmMemoryView, WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
+import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
+import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
@@ -121,17 +122,6 @@ export class PdfPageOpsNativeError extends Error {
     }
 }
 
-interface IPdfPageOpsWasmExports {
-    memory: WebAssembly.Memory;
-    alloc(byteLength: number): number;
-    free(pointer: number, byteLength: number): void;
-    run(pointer: number, byteLength: number): number;
-    outputPtr(): number;
-    outputLen(): number;
-    errorPtr(): number;
-    errorLen(): number;
-}
-
 interface IHostSourceEntry {
     fd: number | null;
     len: number | null;
@@ -176,47 +166,22 @@ interface IFileWitness {
     ino: number;
 }
 
-function isWasmFn(value: WebAssembly.ExportValue | undefined): value is (...args: number[]) => number {
-    return typeof value === 'function';
-}
-
-function readExports(exports: WebAssembly.Exports): IPdfPageOpsWasmExports {
-    const memory = exports.memory;
-    const abiVersion = exports.evb_wasm_request_allocation_abi_version;
-    const alloc = exports.evb_pdf_page_ops_alloc;
-    const free = exports.evb_pdf_page_ops_free;
-    const run = exports.evb_pdf_page_ops_run;
-    const outputPtr = exports.evb_pdf_page_ops_output_ptr;
-    const outputLen = exports.evb_pdf_page_ops_output_len;
-    const errorPtr = exports.evb_pdf_page_ops_error_ptr;
-    const errorLen = exports.evb_pdf_page_ops_error_len;
-    if (
-        !(memory instanceof WebAssembly.Memory) ||
-        !isWasmFn(abiVersion) ||
-        abiVersion() !== WASM_REQUEST_ALLOCATION_ABI_VERSION ||
-        !isWasmFn(alloc) ||
-        !isWasmFn(free) ||
-        !isWasmFn(run) ||
-        !isWasmFn(outputPtr) ||
-        !isWasmFn(outputLen) ||
-        !isWasmFn(errorPtr) ||
-        !isWasmFn(errorLen)
-    ) {
-        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops.wasm does not match this version of the app');
+function readExports(exports: WebAssembly.Exports): INativeWasmStandardExports {
+    const admitted = admitNativeWasmTool(exports, {
+        prefix: 'evb_pdf_page_ops',
+        runExport: 'run',
+        extraFunctions: {evb_pdf_page_ops_append_admission: 2},
+    });
+    if (!admitted.ok) {
+        throw new PdfPageOpsNativeError(
+            'native-failure',
+            `evb-pdf-page-ops.wasm does not match this version of the app: ${admitted.reason}`,
+        );
     }
-    return {
-        memory,
-        alloc,
-        free,
-        run,
-        outputPtr,
-        outputLen,
-        errorPtr,
-        errorLen,
-    };
+    return admitted.tool;
 }
 
-function readErrorEnvelope(tool: IPdfPageOpsWasmExports, resultCode: number): INativeErrorEnvelope {
+function readErrorEnvelope(tool: INativeWasmStandardExports, resultCode: number): INativeErrorEnvelope {
     const length = tool.errorLen();
     const encoded =
         length === 0
@@ -1027,7 +992,7 @@ export function createPdfPageOpsWasmRunner(
     const readCacheBlockBytes = options.readCacheBlockBytes ?? HOST_SOURCE_READ_CACHE_BLOCK_BYTES;
     const readCacheMaxBlocks = options.readCacheMaxBlocks ?? HOST_SOURCE_READ_CACHE_MAX_BLOCKS;
     const copyBuffer = new Uint8Array(COPY_CHUNK_BYTES);
-    let tool: IPdfPageOpsWasmExports | null = null;
+    let tool: INativeWasmStandardExports | null = null;
     let activeIo: IHostIoContext | null = null;
     let activeOpenSources: Set<number> = new Set();
     let activeReadCache: HostSourceReadCache | null = null;

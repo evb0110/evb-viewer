@@ -14,11 +14,13 @@ import type {IBrowserPdfCombineFileInput, TBrowserPdfCombineImageFilesResult} fr
 import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
 import {
+    parseHostBuildPdfResponseJson,
     PDF_IMAGE_COMBINE_HOST_ABI_VERSION,
     PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS,
     PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL,
     PDF_IMAGE_COMBINE_HOST_STATUS,
 } from '@contracts/pdfImageCombineHostAbi';
+import type {HostCombineRequest} from '@contracts/pdfImageCombineHostWire.generated';
 import {SerializableError} from '@contracts/serializableError';
 
 export const PDF_IMAGE_COMBINE_HOST_WASM_PATH = browserWasmPath('evb-pdf-image-combine-host.wasm');
@@ -343,7 +345,7 @@ export type TImageCombineHostCallResult =
 /** Runs one JSON request on `tool` over `session`. The call's input handles end with it. */
 export function callImageCombineHost(
     tool: INativeWasmTool,
-    request: unknown,
+    request: HostCombineRequest,
     session: IImageCombineHostSession,
 ): TImageCombineHostCallResult {
     if (active !== null) {
@@ -384,7 +386,7 @@ export interface IImageCombineHostPdfItem {
 export function buildImageCombineHostPdfRequest(
     items: readonly IImageCombineHostPdfItem[],
     options: {sparseFiller?: {afterPageSpecs: number; byteLength: number}} = {},
-) {
+): HostCombineRequest {
     return {
         operation: {
             kind: 'build-pdf',
@@ -407,19 +409,17 @@ export function buildImageCombineHostPdfRequest(
     };
 }
 
-interface IHostBuildPdfResponse {
-    pageCount: number;
-    bytesWritten: number;
-}
-
-function parseBuildPdfResponse(output: Uint8Array): IHostBuildPdfResponse {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(output));
-    const pageCount = Reflect.get(Object(parsed), 'pageCount');
-    const bytesWritten = Reflect.get(Object(parsed), 'bytesWritten');
-    if (!Number.isSafeInteger(pageCount) || pageCount < 1 || !Number.isSafeInteger(bytesWritten) || bytesWritten < 1) {
+function parseBuildPdfResponse(output: Uint8Array) {
+    let receipt;
+    try {
+        receipt = parseHostBuildPdfResponseJson(new TextDecoder().decode(output));
+    } catch {
+        receipt = null;
+    }
+    if (!receipt || receipt.pageCount < 1 || receipt.bytesWritten < 1) {
         throw new SerializableError({code: 'invalid-request', message: 'The file-backed image combine returned an invalid receipt'});
     }
-    return {pageCount, bytesWritten};
+    return receipt;
 }
 
 /** Each input's page transform: a JPEG's EXIF orientation, read by range as desktop reads it; others stay upright. */

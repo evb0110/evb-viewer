@@ -10,7 +10,14 @@ import {
     type TNativeScanCleanupDocumentInkPriorV3,
     type TNativeScanCleanupProgressV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
-import {decodeNativeScanCleanupPageMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import {
+    decodeNativeScanCleanupPageMetadataJson,
+    decodeScanCleanupAnalyzeDetails,
+    decodeScanCleanupPlanAnalysisDetails,
+    InvalidScanCleanupNativeArtifactError,
+    validateScanCleanupAnalysisJobs,
+    type INativeScanCleanupPageArtifactMetadataV3,
+} from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {isScanCleanupInkSampleEligible} from '@contracts/scan-cleanup/scanCleanupInkCalibration';
 import type {
     AnalysisJob,
@@ -406,6 +413,8 @@ function mapEngineError(error: unknown): Error {
         }
     } else if (error instanceof ScanCleanupContractError) {
         mapped = new NativeScanCleanupError('invalid-request', error.message);
+    } else if (error instanceof InvalidScanCleanupNativeArtifactError) {
+        mapped = new NativeScanCleanupError(error.code, error.message);
     } else if (error instanceof Error) {
         mapped = error;
     } else {
@@ -785,8 +794,7 @@ async function loadAndValidateManifest(
     return {manifest, inputPaths, destinationPaths};
 }
 
-function buildPageProgressMetadataFields(pageMetadataJson: string): Partial<TNativeScanCleanupProgressV3> {
-    const metadata = decodeNativeScanCleanupPageMetadataJson(pageMetadataJson);
+function buildPageProgressMetadataFields(metadata: INativeScanCleanupPageArtifactMetadataV3): Partial<TNativeScanCleanupProgressV3> {
     const fields: Partial<TNativeScanCleanupProgressV3> = {
         classification: metadata.layoutClassification,
         confidence: metadata.layoutConfidence,
@@ -1054,49 +1062,6 @@ function parseReduceInkPriorDetails(detailsJson: string): TNativeScanCleanupDocu
         throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM returned an invalid documentInkPrior');
     }
     return validated.output;
-}
-
-function parseAnalyzeDetails(detailsJson: string): ReconciliationCandidate {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(detailsJson) as unknown;
-    } catch {
-        throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM analyze details are not valid JSON');
-    }
-    if (!isRecord(parsed) || !isRecord(parsed.reconciliation)) {
-        throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM analyze details missing reconciliation');
-    }
-    return parsed.reconciliation as unknown as ReconciliationCandidate;
-}
-
-type TPlanAnalysisStep = {kind: 'analyze'; jobs: AnalysisJob[]} | {kind: 'finished'; pages: string[]};
-
-function parsePlanAnalysisDetails(detailsJson: string): TPlanAnalysisStep {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(detailsJson) as unknown;
-    } catch {
-        throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM analysis plan details are not valid JSON');
-    }
-    if (!isRecord(parsed) || (parsed.kind !== 'analyze' && parsed.kind !== 'finished')) {
-        throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM analysis plan returned an invalid step');
-    }
-    if (parsed.kind === 'analyze') {
-        if (!Array.isArray(parsed.jobs) || parsed.jobs.length === 0) {
-            throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM analysis plan returned no jobs');
-        }
-        return {
-            kind: 'analyze',
-            jobs: parsed.jobs as AnalysisJob[],
-        };
-    }
-    if (!Array.isArray(parsed.pages) || !parsed.pages.every((entry) => typeof entry === 'string')) {
-        throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM analysis plan returned invalid finished pages');
-    }
-    return {
-        kind: 'finished',
-        pages: parsed.pages,
-    };
 }
 
 async function runSampleInkCall(
@@ -1666,7 +1631,7 @@ async function executeRenderManifest(
             throw error;
         }
 
-        const metadataFields = buildPageProgressMetadataFields(engineResult.pageMetadataJson);
+        const metadataFields = buildPageProgressMetadataFields(decodeNativeScanCleanupPageMetadataJson(engineResult.pageMetadataJson));
         completedPages += 1;
         await emitter.enqueue({
             stage: 'page-complete',
@@ -1807,7 +1772,7 @@ async function executeAnalyzeManifest(
             );
 
             onEngineResult(engineResult);
-            const reconciliation = parseAnalyzeDetails(engineResult.detailsJson);
+            const {reconciliation} = decodeScanCleanupAnalyzeDetails(engineResult.detailsJson);
             return {
                 pageMetadataJson: engineResult.pageMetadataJson,
                 reconciliation,
@@ -1852,7 +1817,7 @@ async function executeAnalyzeManifest(
                 signal,
             },
         );
-        const step = parsePlanAnalysisDetails(planCallResult.detailsJson);
+        const step = decodeScanCleanupPlanAnalysisDetails(planCallResult.detailsJson);
         if (step.kind === 'finished') {
             if (step.pages.length !== totalPages) {
                 throw new NativeScanCleanupError(
@@ -1860,15 +1825,14 @@ async function executeAnalyzeManifest(
                     `Scan-cleanup analysis returned ${String(step.pages.length)} finished pages for ${String(totalPages)} inputs`,
                 );
             }
-            for (let index = 0; index < step.pages.length; index += 1) {
+            for (const [index, {pageMetadata, pageMetadataJson}] of step.pages.entries()) {
                 if (signal.aborted) {
                     throw abortErrorFromSignal(signal);
                 }
                 const page = manifest.pages[index]!;
-                const finishedJson = step.pages[index]!;
-                const staged = await publication.stageJsonFile(page.pageMetadataPath, finishedJson);
+                const staged = await publication.stageJsonFile(page.pageMetadataPath, pageMetadataJson);
                 await publication.commitPageFiles([staged]);
-                const metadataFields = buildPageProgressMetadataFields(finishedJson);
+                const metadataFields = buildPageProgressMetadataFields(pageMetadata);
                 await emitter.enqueue({
                     stage: 'page-complete',
                     completedPages: index + 1,
@@ -1882,17 +1846,24 @@ async function executeAnalyzeManifest(
         }
 
         const jobs = step.jobs;
+        validateScanCleanupAnalysisJobs(jobs, {
+            pageCount: totalPages,
+            hasAlternateForIndex: (index) => {
+                const page = manifest.pages[index]!;
+                return page.alternateInputPath != null && page.alternateView != null;
+            },
+        });
         if (isPrimaryPass) {
+            if (jobs.some((job) => job.view === 'alternate')) {
+                throw new NativeScanCleanupError('native-failure', 'Scan-cleanup analysis plan requested an alternate on the primary pass');
+            }
             isPrimaryPass = false;
             const getPrimaryLimit = () => {
                 const limit = getPageConcurrency();
                 return manifest.stagedInputWindow != null ? Math.min(limit, manifest.stagedInputWindow) : limit;
             };
             const primaryResults = await runPoolWithDynamicLimit(jobs, getPrimaryLimit, signal, async (job, _jobIdx, laneSignal) => {
-                const page = manifest.pages[job.index];
-                if (!page) {
-                    throw invalidRequest(`Analysis plan referenced out-of-range page index ${String(job.index)}`);
-                }
+                const page = manifest.pages[job.index]!;
                 const analyzed = await runOneAnalyzeJob(
                     job,
                     page.inputPath,
@@ -1910,7 +1881,7 @@ async function executeAnalyzeManifest(
                 }
                 const staged = await publication.stageJsonFile(page.pageMetadataPath, analyzed.pageMetadataJson);
                 await publication.commitPageFiles([staged]);
-                const metadataFields = buildPageProgressMetadataFields(analyzed.pageMetadataJson);
+                const metadataFields = buildPageProgressMetadataFields(decodeNativeScanCleanupPageMetadataJson(analyzed.pageMetadataJson));
                 completedPages += 1;
                 await emitter.enqueue({
                     stage: 'page-analyzed',
@@ -1934,24 +1905,12 @@ async function executeAnalyzeManifest(
             if (signal.aborted) {
                 throw abortErrorFromSignal(signal);
             }
-            const manifestPage = manifest.pages[job.index];
-            if (!manifestPage) {
-                throw invalidRequest(`Analysis plan referenced out-of-range page index ${String(job.index)}`);
-            }
+            const page = manifest.pages[job.index]!;
             const isAlternate = job.view === 'alternate';
-            let inputPath = manifestPage.inputPath;
-            let pageOptions = manifestPage.options;
-            if (isAlternate) {
-                if (manifestPage.alternateInputPath == null || manifestPage.alternateView == null) {
-                    throw invalidRequest('An alternate analysis needs the page alternate view');
-                }
-                inputPath = manifestPage.alternateInputPath;
-                pageOptions = manifestPage.alternateView.options;
-            }
             const analyzed = await runOneAnalyzeJob(
                 job,
-                inputPath,
-                pageOptions,
+                isAlternate ? page.alternateInputPath! : page.inputPath,
+                isAlternate ? page.alternateView!.options : page.options,
                 isAlternate || stagedWindowEnabled,
                 isAlternate,
                 singlePageManifest,

@@ -5,8 +5,8 @@ import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {countWasmBulkMemory, lowerWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
+import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {
-    copyCargoArtifactVerified,
     discardCargoBuildFromOtherWrapperFlags,
     getCargoArtifactPath,
     parseCargoToolBuildRequest,
@@ -54,41 +54,45 @@ export function createWasmToolBuildPlan({artifact, env = process.env, outputDir 
     };
 }
 
+let partialSequence = 0;
+
 /**
- * @param {Uint8Array} wasmBytes
- * @param {{label: string, requiredExports: string[]}} plan
+ * Publishes exactly the bytes that passed ABI validation.
+ * @param {string} destinationPath
+ * @param {Uint8Array<ArrayBuffer>} bytes
+ * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
  */
-function assertWasmExports(wasmBytes, plan) {
-    const wasmModule = new WebAssembly.Module(wasmBytes);
-    const exportNames = new Set(WebAssembly.Module.exports(wasmModule).map((entry) => entry.name));
-    const missingExports = plan.requiredExports.filter((name) => !exportNames.has(name));
-    if (missingExports.length > 0) {
-        throw new Error(`${plan.label} is missing exports: ${missingExports.join(', ')}`);
+async function writeWasmArtifact(destinationPath, bytes, artifact) {
+    assertWasmBinaryAbi(bytes, artifact.abi, `${artifact.label} (${path.relative(projectRoot, destinationPath)})`);
+    await mkdir(path.dirname(destinationPath), {recursive: true});
+    const partialPath = `${destinationPath}.${process.pid}.${++partialSequence}.partial`;
+    try {
+        await writeFile(partialPath, bytes);
+        await rename(partialPath, destinationPath);
+    } finally {
+        await rm(partialPath, {force: true});
     }
 }
 
 /**
- * Lowers the Cargo output's bulk memory instructions and replaces the
- * destination only once the lowered module has none left, validates and has
- * its exports, so a failed or interrupted build never leaves an unlowered file.
+ * Stages a Cargo build, lowering bulk memory when configured.
  * @param {string} sourcePath
- * @param {{destinationPath: string, label: string, requiredExports: string[]}} plan
+ * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
+ * @param {string} [destinationPath]
  */
-async function stageLoweredArtifact(sourcePath, plan) {
-    const {bytes, lowered} = lowerWasmBulkMemory(await readFile(sourcePath));
-    const left = countWasmBulkMemory(bytes);
-    if (left.copy + left.fill > 0) {
-        throw new Error(`${plan.label} still has ${left.copy} memory.copy and ${left.fill} memory.fill after lowering`);
+export async function stageWasmArtifact(sourcePath, artifact, destinationPath = path.join(projectRoot, artifact.publicRelativePath)) {
+    const original = await readFile(sourcePath);
+    const {bytes, lowered} = artifact.lowerBulkMemory ? lowerWasmBulkMemory(original) : {bytes: original, lowered: null};
+    if (lowered) {
+        const left = countWasmBulkMemory(bytes);
+        if (left.copy + left.fill > 0) {
+            throw new Error(`${artifact.label} still has ${left.copy} memory.copy and ${left.fill} memory.fill after lowering`);
+        }
+        console.log(`Lowered ${lowered.copy} memory.copy and ${lowered.fill} memory.fill in ${artifact.label}`);
     }
-    assertWasmExports(bytes, plan);
-    const partialPath = `${plan.destinationPath}.${process.pid}.partial`;
-    try {
-        await writeFile(partialPath, bytes);
-        await rename(partialPath, plan.destinationPath);
-    } finally {
-        await rm(partialPath, {force: true});
-    }
-    console.log(`Lowered ${lowered.copy} memory.copy and ${lowered.fill} memory.fill in ${plan.label}`);
+    await writeWasmArtifact(destinationPath, bytes, artifact);
+    console.log(`Staged ${artifact.label}: ${path.relative(projectRoot, destinationPath)} (${bytes.byteLength} bytes)`);
+    return bytes;
 }
 
 function resolveTool(toolId) {
@@ -103,7 +107,7 @@ function resolveTool(toolId) {
 }
 
 /**
- * Builds one browser WASM file and stages it with its required exports checked.
+ * Builds one browser WASM file and stages it after ABI validation.
  * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
  * @param {{outputDir?: string}} [options]
  */
@@ -143,21 +147,11 @@ export async function buildWasmArtifact(artifact, {outputDir} = {}) {
         throw new Error(`cargo ${plan.cargoArgs.join(' ')} failed with status ${result.status ?? 'unknown'}`);
     }
 
-    await mkdir(path.dirname(plan.destinationPath), {recursive: true});
-    if (artifact.lowerBulkMemory) {
-        await stageLoweredArtifact(sourcePath, plan);
-    } else {
-        await copyCargoArtifactVerified(sourcePath, plan.destinationPath);
-    }
-    const wasmBytes = await readFile(plan.destinationPath);
-    assertWasmExports(wasmBytes, plan);
-
-    console.log(`Staged ${plan.label}: ${path.relative(projectRoot, plan.destinationPath)} ` + `(${wasmBytes.byteLength} bytes)`);
+    const wasmBytes = await stageWasmArtifact(sourcePath, artifact, plan.destinationPath);
     // Electron packages the same build from its own path.
     if (!outputDir && artifact.desktopRelativePath) {
         const desktopPath = path.join(projectRoot, artifact.desktopRelativePath);
-        await mkdir(path.dirname(desktopPath), {recursive: true});
-        await copyCargoArtifactVerified(plan.destinationPath, desktopPath);
+        await writeWasmArtifact(desktopPath, wasmBytes, artifact);
         console.log(`Staged ${plan.label} for desktop: ${artifact.desktopRelativePath}`);
     }
 }

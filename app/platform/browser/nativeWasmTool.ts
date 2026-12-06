@@ -85,14 +85,7 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
     type TLoadedTool = INativeWasmTool & {digest: Promise<string> | undefined};
     let pending: Promise<TLoadedTool> | null = null;
     let loaded: TLoadedTool | null = null;
-    const threaded =
-        descriptor.threads === undefined
-            ? null
-            : createNativeWasmThreadedInstances({
-                  prefix: descriptor.prefix,
-                  label: descriptor.label,
-                  threads: descriptor.threads,
-              });
+    const threaded = descriptor.threads === undefined ? null : createNativeWasmThreadedInstances(descriptor, descriptor.threads);
     /** Instances this loader bound; zero until the first. */
     let generation = 0;
 
@@ -102,24 +95,13 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
         }
         if (threaded !== null) {
             telemetry?.begin('compileReadyMs');
-            let instance: Awaited<ReturnType<typeof threaded.instantiate>>;
             try {
-                instance = await threaded.instantiate();
+                const tool = await threaded.instantiate();
+                generation += 1;
+                return tool;
             } finally {
                 telemetry?.end('compileReadyMs');
             }
-            const tool = readNativeWasmTool(instance.exports, descriptor);
-            if (!tool) {
-                instance.dispose();
-                throw new Error(`The ${descriptor.label} does not match this version of the app`);
-            }
-            generation += 1;
-            return {
-                ...tool,
-                digest: instance.digest,
-                dispose: instance.dispose,
-                readFault: instance.readFault,
-            };
         }
         let memory: WebAssembly.Memory | null = null;
         const instantiated = await loadWasmWithDeadline(

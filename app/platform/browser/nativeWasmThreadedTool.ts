@@ -1,5 +1,6 @@
 import {getErrorMessage} from '@app/utils/error';
 import {compileWasmWithDeadline, readWasmModuleDigest, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
+import {admitNativeWasmTool, type INativeWasmStandardExports, type INativeWasmToolAbi} from '@contracts/admitNativeWasmTool';
 import {createNativeWasmLineWriter, createNativeWasmThreadImports, createNativeWasmThreadMemory} from '@contracts/nativeWasmThreadHost';
 import type {
     INativeWasmThreadLoadMessage,
@@ -31,8 +32,7 @@ export class NativeWasmThreadStartError extends Error {
     }
 }
 
-export interface INativeWasmThreadedInstance {
-    exports: WebAssembly.Exports;
+interface INativeWasmThreadedInstance extends INativeWasmStandardExports {
     /** Ends the instance's threads. The instance must not be called after. */
     dispose: () => void;
     /** Why a thread died, once the engine reported a fault; null when no thread says so soon. */
@@ -44,13 +44,6 @@ const THREAD_FAULT_REPORT_MS = 500;
 
 /** Starting the threads involves only local work; ten seconds is far past any healthy start. */
 const THREAD_START_DEADLINE_MS = 10_000;
-
-function call(value: WebAssembly.ExportValue | undefined, name: string, ...args: number[]): number {
-    if (typeof value !== 'function') {
-        throw new Error(`The threaded module has no ${name} export`);
-    }
-    return (value as (...values: number[]) => number)(...args);
-}
 
 /** The next reply of `type` from a thread worker; a worker error or its failed reply rejects it. */
 function replyOf(worker: Worker, type: 'ready' | 'started') {
@@ -93,22 +86,16 @@ function withDeadline<T>(work: Promise<T>, deadline: Promise<never>) {
  * memory, a main instance in this worker and `count` thread workers nested in
  * it. Terminating this worker ends them too.
  *
- * Start-up order: every thread worker receives the module and the memory and
- * reports ready; the main instance runs `_initialize`, then the tool's thread
- * start export, whose spawn calls each hand a ready worker its thread id and
- * start argument; each worker acknowledges before it instantiates its thread,
- * so no thread instance exists before `_initialize` has finished; the instance
- * is returned once every thread has acknowledged.
+ * Every thread worker receives the module and memory and reports ready. The
+ * main instance is admitted, runs `_initialize`, then starts the threads.
+ * Each spawn hands a ready worker its thread id and start argument. The main
+ * instance is returned after every worker instantiates its thread and
+ * acknowledges startup.
  */
-export function createNativeWasmThreadedInstances({
-    prefix,
-    label,
-    threads,
-}: {
-    prefix: string;
-    label: string;
-    threads: INativeWasmThreadsDescriptor;
-}) {
+export function createNativeWasmThreadedInstances(descriptor: INativeWasmToolAbi & {label: string}, threads: INativeWasmThreadsDescriptor) {
+    const {prefix, label} = descriptor;
+    const startThreadsExport = `${prefix}_start_threads`;
+    const faultPointerExport = `${prefix}_thread_fault_ptr`;
     let compiled: Promise<WebAssembly.Module> | null = null;
     const writeOutput = createNativeWasmLineWriter((line) => console.warn(`${label}: ${line}`));
 
@@ -200,16 +187,23 @@ export function createNativeWasmThreadedInstances({
                     },
                 }),
             );
-            const {exports} = instance;
-            call(exports._initialize, '_initialize');
-            faultPointer = call(exports[`${prefix}_thread_fault_ptr`], 'thread fault');
-            const count = call(exports[`${prefix}_start_threads`], 'thread start', threads.count);
+            const admitted = admitNativeWasmTool(instance.exports, {
+                ...descriptor,
+                expectedMemory: memory,
+                extraFunctions: {_initialize: 0, [startThreadsExport]: 1, [faultPointerExport]: 0},
+            });
+            if (!admitted.ok) {
+                throw new Error(admitted.reason);
+            }
+            admitted.extra._initialize();
+            faultPointer = admitted.extra[faultPointerExport]!();
+            const count = admitted.extra[startThreadsExport]!(threads.count);
             if (count !== threads.count) {
                 throw new Error(`it started ${count} of ${threads.count} threads`);
             }
             await withDeadline(Promise.all(started), deadline);
             return {
-                exports,
+                ...admitted.tool,
                 dispose,
                 readFault: () =>
                     Promise.race([fault, new Promise<null>((resolve) => setTimeout(() => resolve(null), THREAD_FAULT_REPORT_MS))]),

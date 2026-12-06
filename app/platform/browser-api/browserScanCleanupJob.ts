@@ -27,6 +27,7 @@ import {attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride} from 
 import {
     decodeNativeScanCleanupPreviewOutputMetadataJson,
     decodeNativeScanCleanupPreviewPageMetadataJson,
+    validateScanCleanupAnalysisJobs,
     type TNativeScanCleanupPreviewOutputArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import type {
@@ -921,8 +922,18 @@ export async function runBrowserScanCleanupAnalysis({
             ),
         );
         if (plan.kind === 'finished') {
+            if (plan.pages.length !== pages.length) {
+                throw new BrowserScanCleanupEngineError(
+                    'native-failure',
+                    `Scan-cleanup analysis returned ${String(plan.pages.length)} finished pages for ${String(pages.length)} inputs`,
+                );
+            }
             return plan.pages;
         }
+        validateScanCleanupAnalysisJobs(plan.jobs, {
+            pageCount: pages.length,
+            hasAlternateForIndex: (index) => pages[index]?.alternateView !== undefined,
+        });
         let onAnalyzedChain = Promise.resolve();
         const notifyAnalyzed =
             onAnalyzed === undefined

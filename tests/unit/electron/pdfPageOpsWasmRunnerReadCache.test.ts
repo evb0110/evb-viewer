@@ -123,7 +123,7 @@ function buildHostIoProbeWasmModule(): WebAssembly.Module {
         [...encodeString('evb_host'), ...encodeString('evb_host_sink_read'), 0x00, 7],
     ];
 
-    // Defined functions (indices 5..12):
+    // Defined functions (indices 5..13):
     // 5: evb_wasm_request_allocation_abi_version (type 0)
     // 6: evb_pdf_page_ops_alloc (type 1)
     // 7: evb_pdf_page_ops_free (type 2)
@@ -132,7 +132,8 @@ function buildHostIoProbeWasmModule(): WebAssembly.Module {
     // 10: evb_pdf_page_ops_output_len (type 0)
     // 11: evb_pdf_page_ops_error_ptr (type 0)
     // 12: evb_pdf_page_ops_error_len (type 0)
-    const funcTypes = [0, 1, 2, 3, 0, 0, 0, 0];
+    // 13: evb_pdf_page_ops_append_admission (type 3)
+    const funcTypes = [0, 1, 2, 3, 0, 0, 0, 0, 3];
 
     // Memory: 2 pages (128 KiB).
     // Request buffer at 4096 (0x1000), output buffer at 32768 (0x8000).
@@ -149,6 +150,7 @@ function buildHostIoProbeWasmModule(): WebAssembly.Module {
         [...encodeString('evb_pdf_page_ops_output_len'), 0x00, 10],
         [...encodeString('evb_pdf_page_ops_error_ptr'), 0x00, 11],
         [...encodeString('evb_pdf_page_ops_error_len'), 0x00, 12],
+        [...encodeString('evb_pdf_page_ops_append_admission'), 0x00, 13],
     ];
 
     const encodeBody = (locals: Array<[number, number]>, code: number[]) => {
@@ -393,6 +395,7 @@ function buildHostIoProbeWasmModule(): WebAssembly.Module {
         encodeBody([[7, I32]], runCode),
         encodeBody([], i32Const(32768)),
         encodeBody([], globalGet(0)),
+        encodeBody([], i32Const(0)),
         encodeBody([], i32Const(0)),
         encodeBody([], i32Const(0)),
     ];

@@ -23,12 +23,11 @@ const MODULE_ONLY_INSTANTIATIONS = new Map([
     ['packages/ocr-core/tesseractEngine.ts', 'engine.module'],
 ]);
 const HOST_COMBINE_RUNNER = 'packages/node-runtime/pdfImageCombineHostWasmRunner.ts';
+const HOST_COMBINE_GATEWAY = 'packages/node-runtime/pdfImageCombineHostBindings.ts';
 
 // Dedicated worker threads may compile and instantiate synchronously: they
 // never block the Electron main thread.
 const WORKER_ENTRY_FILES = new Set([
-    'packages/node-runtime/pdfImageCombineStagedHostWorker.ts',
-    'packages/node-runtime/pdfImageCombinePrepareWorker.ts',
     'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
     'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
     'electron/features/scan-cleanup/engine/scanCleanupEngineThreadWorker.ts',
@@ -201,7 +200,7 @@ function analyzeRepository() {
             if (path === VERIFIED_LOADER && violation.finding === 'new WebAssembly.Module') {
                 continue;
             }
-            if (path === HOST_COMBINE_RUNNER && violation.finding === 'new WebAssembly.Instance') {
+            if (path === HOST_COMBINE_GATEWAY && violation.finding === 'new WebAssembly.Instance') {
                 pendingHostInstances.push(violation);
             } else {
                 reported.push(violation);
@@ -280,10 +279,8 @@ describe('Wasm constructor policy', () => {
 
         expect(reported.map(formatViolation)).toEqual([]);
         expect([...pendingWithViolations].sort()).toEqual([...PENDING_MIGRATION_FILES].sort());
-        expect(pendingHostInstances.map(({workerSource}) => workerSource ?? HOST_COMBINE_RUNNER)).toEqual([
-            HOST_COMBINE_RUNNER,
-            HOST_COMBINE_RUNNER,
-        ]);
+        expect(pendingHostInstances).toMatchObject([{path: HOST_COMBINE_GATEWAY, finding: 'new WebAssembly.Instance'}]);
+        expect(pendingHostInstances.map(({workerSource}) => workerSource)).toEqual([undefined]);
     });
     it('allows byte compilation only in the verified loader and the two existing Scan Cleanup verifiers', () => {
         const {compileSites} = analyzeRepository();

@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parentPort, workerData} from 'worker_threads';
+import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {
     createNativeWasmLineWriter,
@@ -91,19 +92,6 @@ const PLANE_ENCODINGS = new Map<number, TScanCleanupWasmPlaneEncoding>([
     [SCAN_CLEANUP_WASM_PLANE_ENCODING_PPM, 'ppm'],
     [SCAN_CLEANUP_WASM_PLANE_ENCODING_PGM, 'pgm'],
 ]);
-
-interface IScanCleanupThreadedWasmExports {
-    _initialize: () => void;
-    evb_scan_cleanup_alloc: (len: number) => number;
-    evb_scan_cleanup_free: (ptr: number, len: number) => void;
-    evb_scan_cleanup_run: (ptr: number, len: number) => number;
-    evb_scan_cleanup_output_ptr: () => number;
-    evb_scan_cleanup_output_len: () => number;
-    evb_scan_cleanup_error_ptr: () => number;
-    evb_scan_cleanup_error_len: () => number;
-    evb_scan_cleanup_start_threads: (threads: number) => number;
-    evb_scan_cleanup_thread_fault_ptr: () => number;
-}
 
 interface IParsedPlaneView {
     role: TScanCleanupWasmPlaneRole;
@@ -311,28 +299,6 @@ function parseResultFrameInPlace(frame: Uint8Array): {
     };
 }
 
-function validateThreadedWasmExports(exports: WebAssembly.Exports): IScanCleanupThreadedWasmExports {
-    const record = exports as Record<string, unknown>;
-    const requiredFunctions = [
-        '_initialize',
-        'evb_scan_cleanup_alloc',
-        'evb_scan_cleanup_free',
-        'evb_scan_cleanup_run',
-        'evb_scan_cleanup_output_ptr',
-        'evb_scan_cleanup_output_len',
-        'evb_scan_cleanup_error_ptr',
-        'evb_scan_cleanup_error_len',
-        'evb_scan_cleanup_start_threads',
-        'evb_scan_cleanup_thread_fault_ptr',
-    ] as const;
-    for (const name of requiredFunctions) {
-        if (typeof record[name] !== 'function') {
-            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', `Threaded scan-cleanup WASM module is missing export ${name}`);
-        }
-    }
-    return exports as unknown as IScanCleanupThreadedWasmExports;
-}
-
 function indexDestinations(
     destinations: readonly IScanCleanupEngineOutputDestination[] | undefined,
 ): Map<string, IScanCleanupEngineOutputDestination> {
@@ -514,14 +480,14 @@ class ThreadedEngineFaultError extends ScanCleanupEngineError {
 }
 
 function executeCall(
-    exports: IScanCleanupThreadedWasmExports,
-    memory: WebAssembly.Memory,
+    exports: INativeWasmStandardExports,
     faultPointer: number,
     moduleSha256: string,
     callId: number,
     request: IScanCleanupEngineRequest,
     setActiveCallId: (id: number | null) => void,
 ): IScanCleanupEngineResult {
+    const {memory} = exports;
     const totalStart = performance.now();
     if (isFaultCellSet(memory, faultPointer)) {
         throw new ThreadedEngineFaultError('Scan-cleanup threaded WASM engine faulted before request execution');
@@ -602,7 +568,7 @@ function executeCall(
             );
         }
 
-        requestPtr = exports.evb_scan_cleanup_alloc(frameLen) >>> 0;
+        requestPtr = exports.alloc(frameLen) >>> 0;
         if (requestPtr === 0) {
             throw new ScanCleanupEngineError('ENGINE_MEMORY_BOUND', 'Scan-cleanup threaded WASM engine could not allocate request buffer');
         }
@@ -651,7 +617,7 @@ function executeCall(
         setActiveCallId(callId);
         let rc: number;
         try {
-            rc = exports.evb_scan_cleanup_run(requestPtr, frameLen);
+            rc = exports.run(requestPtr, frameLen);
         } catch (error) {
             engineFaulted = true;
             throw error;
@@ -670,8 +636,8 @@ function executeCall(
 
         if (rc !== 0) {
             const errBuffer = memory.buffer;
-            const errPtr = exports.evb_scan_cleanup_error_ptr() >>> 0;
-            const errLen = exports.evb_scan_cleanup_error_len() >>> 0;
+            const errPtr = exports.errorPtr() >>> 0;
+            const errLen = exports.errorLen() >>> 0;
             if (errPtr + errLen > errBuffer.byteLength) {
                 throw new ScanCleanupEngineError('ENGINE_FAILED', `Scan-cleanup threaded WASM engine failed with status ${rc}`);
             }
@@ -683,8 +649,8 @@ function executeCall(
 
         const ioWriteStart = performance.now();
         const outBuffer = memory.buffer;
-        const outPtr = exports.evb_scan_cleanup_output_ptr() >>> 0;
-        const outLen = exports.evb_scan_cleanup_output_len() >>> 0;
+        const outPtr = exports.outputPtr() >>> 0;
+        const outLen = exports.outputLen() >>> 0;
         if (
             outLen < SCAN_CLEANUP_WASM_RESULT_HEADER_BYTES ||
             outLen > SCAN_CLEANUP_WASM_MAX_OUTPUT_BYTES ||
@@ -722,7 +688,7 @@ function executeCall(
         // because a dead thread may still hold the allocator lock.
         if (requestPtr !== 0 && !engineFaulted && !isFaultCellSet(memory, faultPointer)) {
             try {
-                exports.evb_scan_cleanup_free(requestPtr, frameLen);
+                exports.free(requestPtr, frameLen);
             } catch {
                 // Ignore free errors if the Wasm instance trapped.
             }
@@ -736,18 +702,17 @@ function startControllerWorker(): void {
         return;
     }
 
-    let exports: IScanCleanupThreadedWasmExports | null = null;
-    let sharedMemory: WebAssembly.Memory | null = null;
+    let exports: INativeWasmStandardExports | null = null;
     let faultPointer = 0;
     let compiledSha256 = '';
     let activeCallId: number | null = null;
 
     port.on('message', (message: unknown) => {
-        if (!exports || !sharedMemory || !isCallMessage(message)) {
+        if (!exports || !isCallMessage(message)) {
             return;
         }
         try {
-            const result = executeCall(exports, sharedMemory, faultPointer, compiledSha256, message.callId, message.request, (id) => {
+            const result = executeCall(exports, faultPointer, compiledSha256, message.callId, message.request, (id) => {
                 activeCallId = id;
             });
             port.postMessage({
@@ -758,7 +723,7 @@ function startControllerWorker(): void {
             } satisfies TScanCleanupEngineThreadsControllerReply);
         } catch (error) {
             const engineError = error instanceof ScanCleanupEngineError ? error : null;
-            const faulted = error instanceof ThreadedEngineFaultError || isFaultCellSet(sharedMemory, faultPointer);
+            const faulted = error instanceof ThreadedEngineFaultError || isFaultCellSet(exports.memory, faultPointer);
             port.postMessage({
                 type: 'call-result',
                 callId: message.callId,
@@ -832,10 +797,18 @@ function startControllerWorker(): void {
             }),
         );
 
-        const validatedExports = validateThreadedWasmExports(instance.exports);
-        validatedExports._initialize();
-        const resolvedFaultPointer = validatedExports.evb_scan_cleanup_thread_fault_ptr() >>> 0;
-        const startedCount = validatedExports.evb_scan_cleanup_start_threads(workerData.threads);
+        const admitted = admitNativeWasmTool(instance.exports, {
+            prefix: 'evb_scan_cleanup',
+            runExport: 'run',
+            expectedMemory: memory,
+            extraFunctions: {_initialize: 0, evb_scan_cleanup_start_threads: 1, evb_scan_cleanup_thread_fault_ptr: 0},
+        });
+        if (!admitted.ok) {
+            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', admitted.reason);
+        }
+        admitted.extra._initialize();
+        const resolvedFaultPointer = admitted.extra.evb_scan_cleanup_thread_fault_ptr() >>> 0;
+        const startedCount = admitted.extra.evb_scan_cleanup_start_threads(workerData.threads);
         if (startedCount !== workerData.threads || pendingSpawns.length !== workerData.threads) {
             throw new ScanCleanupEngineError(
                 'ENGINE_UNAVAILABLE',
@@ -843,8 +816,7 @@ function startControllerWorker(): void {
             );
         }
 
-        exports = validatedExports;
-        sharedMemory = memory;
+        exports = admitted.tool;
         faultPointer = resolvedFaultPointer;
 
         port.postMessage({

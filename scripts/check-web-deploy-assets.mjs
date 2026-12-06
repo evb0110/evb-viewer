@@ -14,6 +14,7 @@ import {
 import {scanPublicArtifactDirectory} from './check-build-artifacts-hygiene.mjs';
 import {assertBrowserWasmImportContract} from './check-wasm-import-contracts.mjs';
 import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
+import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 import {assertBrowserWasmMap, BROWSER_WASM_IMMUTABLE_CACHE} from './stage-browser-wasm.mjs';
 
@@ -133,11 +134,10 @@ async function assertFileAsset(rootPath, rootLabel, asset) {
 export async function assertWasmAsset(rootPath, rootLabel, asset) {
     const fileResult = await assertFileAsset(rootPath, rootLabel, asset);
     const wasmBytes = await readFile(fileResult.path);
-    const wasmModule = new WebAssembly.Module(wasmBytes);
-    const exportNames = new Set(WebAssembly.Module.exports(wasmModule).map((entry) => entry.name));
-    const missingExports = asset.requiredExports.filter((name) => !exportNames.has(name));
-    if (missingExports.length > 0) {
-        throw new Error(`${rootLabel} asset ${asset.relativePath} is missing exports: ${missingExports.join(', ')}`);
+    if (asset.abi) {
+        assertWasmBinaryAbi(wasmBytes, asset.abi, `${rootLabel} asset ${asset.relativePath}`);
+    } else {
+        new WebAssembly.Module(wasmBytes);
     }
     assertBrowserWasmImportContract(rootPath, asset.relativePath, wasmBytes);
     if (LOWERED_WASM_RELATIVE_PATHS.has(`wasm/${path.basename(asset.relativePath)}`)) {
@@ -265,7 +265,7 @@ export async function validateWebDeployAssets({
     const sourceRootPath = path.join(projectRoot, sourceRoot);
     const sourceAssets = await validateAssetRoot(sourceRootPath, 'source public');
     const cohorts = assertBrowserWasmMap(projectRoot);
-    const abiByPath = new Map(REQUIRED_WEB_WASM_ASSETS.map((asset) => [`public/${asset.relativePath}`, asset.requiredExports]));
+    const wasmAssetsByPath = new Map(REQUIRED_WEB_WASM_ASSETS.map((asset) => [`public/${asset.relativePath}`, asset]));
 
     const outputResults = [];
     for (const outputRoot of outputRoots) {
@@ -275,9 +275,9 @@ export async function validateWebDeployAssets({
         const assets = await validateAssetRoot(outputRootPath, label, {requireOutputContracts: true, hosted});
         for (const {members} of cohorts.filter((cohort) => cohort.hosted)) {
             for (const {key, sha256, sourcePath} of members) {
-                const requiredExports = abiByPath.get(sourcePath);
-                const asset = requiredExports
-                    ? await assertWasmAsset(outputRootPath, label, {relativePath: key, requiredExports})
+                const wasmAsset = wasmAssetsByPath.get(sourcePath);
+                const asset = wasmAsset
+                    ? await assertWasmAsset(outputRootPath, label, {...wasmAsset, relativePath: key})
                     : await assertFileAsset(outputRootPath, label, {relativePath: key});
                 if (
                     createHash('sha256')

@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import {parentPort, workerData} from 'node:worker_threads';
-import {PdfImageCombineHostNativeError, readHostExports, type IPdfImageCombineHostWasmExports} from './pdfImageCombineHostBindings';
+import {PdfImageCombineHostNativeError, instantiateImageCombineHost, readHostErrorEnvelope} from './pdfImageCombineHostBindings';
 import type {IPrepareWorkerData, TPrepareWorkerMessage, TPrepareWorkerRequest, IWorkerFileIdentity} from './pdfImageCombineWorkerProtocol';
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
+import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 
 const port = parentPort;
 if (!port) {
@@ -25,7 +25,6 @@ const postMessage = (message: TPrepareWorkerMessage, transfer: ArrayBuffer[] = [
 
 const cancelFlag = new Int32Array(cancelBuffer);
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
 const openHandles = new Map<number, {fd: number; len: number}>();
 let nextHandle = 1;
 let lastError = '';
@@ -102,9 +101,9 @@ function closeAllHandles() {
     openHandles.clear();
 }
 
-let ex: IPdfImageCombineHostWasmExports | null = null;
+let ex: ReturnType<typeof instantiateImageCombineHost> | null = null;
 try {
-    const instance = new WebAssembly.Instance(wasmModule, {
+    ex = instantiateImageCombineHost(wasmModule, {
         evb_host: {
             evb_host_input_open(sourceIndex: number) {
                 checkMemory();
@@ -207,7 +206,7 @@ try {
                     return 0;
                 }
                 try {
-                    const view = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
+                    const view = getCheckedWasmMemoryView(memory, ptr, len, 'image-combine host I/O');
                     return fs.readSync(e.fd, view, 0, len >>> 0, BigInt(offset));
                 } catch (err) {
                     lastError = err instanceof Error ? err.message : String(err);
@@ -250,12 +249,11 @@ try {
                 }
                 const enc = textEncoder.encode(lastError);
                 const slice = enc.byteLength > maxLen ? enc.subarray(0, maxLen) : enc;
-                new Uint8Array(memory.buffer, ptr >>> 0, slice.byteLength).set(slice);
+                getCheckedWasmMemoryView(memory, ptr, slice.byteLength, 'image-combine host last error').set(slice);
                 return slice.byteLength;
             },
         },
     });
-    ex = readHostExports(instance.exports);
     memory = ex.memory;
     checkMemory();
 } catch (err) {
@@ -319,19 +317,14 @@ if (ex) {
                 return;
             }
             try {
-                new Uint8Array(memory.buffer, ptr >>> 0, reqBytes.byteLength).set(reqBytes);
-                const rc = tool.buildPdfHost(ptr, reqBytes.byteLength);
+                getCheckedWasmMemoryView(memory, ptr, reqBytes.byteLength, 'image-combine host allocation').set(reqBytes);
+                const rc = tool.run(ptr, reqBytes.byteLength);
                 checkMemory();
                 if (rc !== 0) {
-                    const errLen = tool.errorLen();
-                    const errText =
-                        errLen > 0
-                            ? textDecoder.decode(new Uint8Array(memory.buffer, tool.errorPtr() >>> 0, errLen))
-                            : '{"code":"native-failure","message":"host wasm prepare failed"}';
                     postMessage({
                         type: 'error',
                         seq,
-                        envelope: JSON.parse(errText) as INativeErrorEnvelope,
+                        envelope: readHostErrorEnvelope(tool, rc),
                         cancelled: isCancelled(),
                     });
                     return;
@@ -348,9 +341,12 @@ if (ex) {
                         return;
                     }
                 }
-                const outLen = tool.outputLen();
-                const outCopy = new Uint8Array(outLen);
-                outCopy.set(new Uint8Array(memory.buffer, tool.outputPtr() >>> 0, outLen));
+                const outCopy = getCheckedWasmMemoryView(
+                    memory,
+                    tool.outputPtr(),
+                    tool.outputLen(),
+                    'image-combine prepared output',
+                ).slice();
                 postMessage(
                     {
                         type: 'prepared',

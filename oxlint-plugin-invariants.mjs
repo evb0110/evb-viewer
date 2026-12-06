@@ -237,6 +237,216 @@ function getReferenceName(node) {
     return node?.type === 'Identifier' ? node.name : getMemberName(node);
 }
 
+export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
+    // First-party browser, Node, and CLI gateways.
+    'app/platform/browser-api/browserRasterIoWasm.ts',
+    'app/platform/browser-api/browserToolPanelCompile.worker.ts',
+    'app/platform/browser/loadWasmWithDeadline.ts',
+    'app/platform/browser/nativeWasmThread.worker.ts',
+    'app/platform/browser/nativeWasmThreadedTool.ts',
+    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadWorker.ts',
+    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
+    'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
+    'electron/features/search/pdfSearchWasmRunner.ts',
+    'electron/pdf/sourceDpiDetection.ts',
+    'packages/contracts/nativeWasmThreadHost.ts',
+    'packages/node-runtime/pdfImageCombineHostBindings.ts',
+    'packages/node-runtime/verifiedWasmLoader.ts',
+    'packages/node-runtime/pdfPageOpsWasmRunner.ts',
+    'packages/wasm-runtime/nativeWasmTool.ts',
+    'scripts/benchmark-wasm-engines.mjs',
+    'scripts/qualifyPdfPageOpsRaster.ts',
+    'scripts/scanCleanupCliAdapters.ts',
+    // Artifact ABI and deployment verification.
+    'scripts/check-web-deploy-assets.mjs',
+    'scripts/lib/wasm-binary-abi.mjs',
+    // Hosts for the pinned third-party Emscripten engines.
+    'app/platform/browser-api/browserOcrEngine.worker.ts',
+    'app/platform/browser-api/browserQpdfEngine.worker.ts',
+    'electron/features/djvu/main/djvuEnginePool.ts',
+    'electron/features/djvu/main/djvuEngineWorker.ts',
+    'electron/features/ocr/main/ocrEngineWorker.ts',
+    'packages/djvu-core/djvuLibreEngine.ts',
+    'packages/node-runtime/qpdfWasmRunner.ts',
+    'packages/ocr-core/tesseractEngine.ts',
+    'scripts/test-ocr-quality-corpus.mjs',
+]);
+
+export const WASM_DEADLINE_LOADER_OWNERS = new Set([
+    'app/platform/browser/loadWasmWithDeadline.ts',
+    'app/platform/browser/nativeWasmTool.ts',
+    'app/platform/browser/nativeWasmThreadedTool.ts',
+    'app/platform/browser-api/browserRasterIoWasm.ts',
+    'app/platform/browser-api/browserDjvuEngine.worker.ts',
+    'app/platform/browser-api/browserOcrEngine.worker.ts',
+    'app/platform/browser-api/browserQpdfEngine.worker.ts',
+]);
+
+const RAW_WASM_PATHS = new Set([
+    'WebAssembly.instantiate',
+    'WebAssembly.instantiateStreaming',
+    'WebAssembly.compile',
+    'WebAssembly.compileStreaming',
+    'WebAssembly.Instance',
+    'WebAssembly.Module',
+]);
+const WASM_GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'self']);
+const WASM_DEADLINE_LOADERS = new Set(['loadWasmWithDeadline', 'compileWasmWithDeadline']);
+const TRANSPARENT_EXPRESSIONS = new Set([
+    'ChainExpression',
+    'ParenthesizedExpression',
+    'TSAsExpression',
+    'TSTypeAssertion',
+    'TSNonNullExpression',
+    'TSSatisfiesExpression',
+]);
+
+function getBinding(sourceCode, identifier) {
+    for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
+        const variable = scope.set.get(identifier.name);
+        if (variable) {
+            return variable;
+        }
+    }
+    return null;
+}
+
+const WASM_LOADER_NAMESPACE_MARKER = '@loadWasmWithDeadline';
+const WASM_LOADER_PATHS = new Set([...WASM_DEADLINE_LOADERS].map((name) => `${WASM_LOADER_NAMESPACE_MARKER}.${name}`));
+
+function isWasmDeadlineLoaderSource(source) {
+    return typeof source === 'string' && /(?:^|\/)loadWasmWithDeadline(?:\.[cm]?[jt]s)?$/u.test(source);
+}
+
+function appendWasmMember(paths, name) {
+    return paths.map((receiver) => (name === 'WebAssembly' && WASM_GLOBAL_OBJECTS.has(receiver) ? 'WebAssembly' : `${receiver}.${name}`));
+}
+
+function getDestructuredKeys(identifier) {
+    const keys = [];
+    let current = identifier;
+    while (current.parent) {
+        if (current.parent.type === 'AssignmentPattern' && current.parent.left === current) {
+            current = current.parent;
+            continue;
+        }
+        if (current.parent.type === 'Property' && current.parent.value === current && current.parent.parent?.type === 'ObjectPattern') {
+            const name = current.parent.computed ? getLiteralValue(current.parent.key) : getStaticPropertyName(current.parent);
+            if (!name) {
+                return null;
+            }
+            keys.push(name);
+            current = current.parent.parent;
+            continue;
+        }
+        break;
+    }
+    return keys.reverse();
+}
+
+function getWasmPaths(sourceCode, expression, seen = new Set()) {
+    if (!expression || seen.has(expression)) {
+        return [];
+    }
+    if (TRANSPARENT_EXPRESSIONS.has(expression.type)) {
+        return getWasmPaths(sourceCode, expression.expression, seen);
+    }
+    if (expression.type === 'ConditionalExpression') {
+        return [...getWasmPaths(sourceCode, expression.consequent, seen), ...getWasmPaths(sourceCode, expression.alternate, seen)];
+    }
+    if (expression.type === 'MemberExpression') {
+        const member = getMemberName(expression);
+        return member ? appendWasmMember(getWasmPaths(sourceCode, expression.object, seen), member) : [];
+    }
+    if (expression.type !== 'Identifier') {
+        return [];
+    }
+
+    const variable = getBinding(sourceCode, expression);
+    if (!variable?.defs.length) {
+        return expression.name === 'WebAssembly' || WASM_GLOBAL_OBJECTS.has(expression.name) ? [expression.name] : [];
+    }
+
+    const importPaths = variable.defs.flatMap((def) => {
+        if (def.type !== 'ImportBinding') {
+            return [];
+        }
+        const source = getLiteralValue(def.parent?.source);
+        if (!isWasmDeadlineLoaderSource(source)) {
+            return [];
+        }
+        if (def.node.type === 'ImportNamespaceSpecifier') {
+            return [WASM_LOADER_NAMESPACE_MARKER];
+        }
+        if (def.node.type === 'ImportSpecifier') {
+            const imported = getReferenceName(def.node.imported) ?? getLiteralValue(def.node.imported);
+            return imported ? [`${WASM_LOADER_NAMESPACE_MARKER}.${imported}`] : [];
+        }
+        return [];
+    });
+
+    // Consider possible writes in any source order, including assignments from
+    // a different branch or a function defined after the call site.
+    const aliasChain = new Set(seen).add(expression);
+    const writePaths = variable.references.flatMap(({identifier, writeExpr}) => {
+        if (!writeExpr) {
+            return [];
+        }
+        const paths = getWasmPaths(sourceCode, writeExpr, aliasChain);
+        const keys = getDestructuredKeys(identifier);
+        if (keys === null) {
+            return [];
+        }
+        return keys.reduce((acc, key) => appendWasmMember(acc, key), paths);
+    });
+    return [...importPaths, ...writePaths];
+}
+
+const noRawWasmInstantiationRule = makeArchitectureRule('Keep WASM compilation and instantiation in the gateway owners', (context) => {
+    const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+    const guarded = isApplicationSource(fileName) || hasRepoPathPrefix(fileName, 'packages') || hasRepoPathPrefix(fileName, 'scripts');
+    if (!guarded || fileName.includes('/__tests__/') || /\.(?:test|spec)\.[^/]+$/u.test(fileName)) {
+        return {};
+    }
+
+    const {sourceCode} = context;
+    // Skip alias resolution when this file cannot reference WebAssembly.
+    // A backslash could be part of an escaped identifier or property name.
+    const checkRaw = !RAW_WASM_INSTANTIATION_OWNERS.has(fileName) && /WebAssembly|\\/u.test(sourceCode.text);
+    const checkLoader = !WASM_DEADLINE_LOADER_OWNERS.has(fileName);
+    const checkLoaderAlias = checkLoader && /loadWasmWithDeadline|compileWasmWithDeadline|\\/u.test(sourceCode.text);
+
+    function reportLoader(node) {
+        context.report({node, message: 'Use createNativeWasmToolLoader instead of calling a generic WASM deadline loader.'});
+    }
+
+    function checkRawCall(node) {
+        if (checkRaw && getWasmPaths(sourceCode, node.callee).some((member) => RAW_WASM_PATHS.has(member))) {
+            context.report({node, message: 'Compile and instantiate WASM through an approved gateway.'});
+        }
+    }
+
+    return {
+        ImportSpecifier(node) {
+            const name = getReferenceName(node.imported) ?? getLiteralValue(node.imported);
+            if (checkLoader && node.parent.importKind !== 'type' && node.importKind !== 'type' && WASM_DEADLINE_LOADERS.has(name)) {
+                reportLoader(node);
+            }
+        },
+        CallExpression(node) {
+            if (
+                checkLoader &&
+                (WASM_DEADLINE_LOADERS.has(getReferenceName(node.callee)) ||
+                    (checkLoaderAlias && getWasmPaths(sourceCode, node.callee).some((member) => WASM_LOADER_PATHS.has(member))))
+            ) {
+                reportLoader(node);
+            }
+            checkRawCall(node);
+        },
+        NewExpression: checkRawCall,
+    };
+});
+
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
 const ORIGINAL_WRITE_PORTS = new Set([
     'saveFileStructured',
@@ -704,6 +914,7 @@ const noUselessAsyncRule = {
 export default {
     rules: {
         ...architectureRules,
+        'no-raw-wasm-instantiation': noRawWasmInstantiationRule,
         'no-core-correctness-timers': {
             meta: {
                 type: 'problem',

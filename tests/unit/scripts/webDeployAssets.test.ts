@@ -318,15 +318,18 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('refuses a deployed combiner whose imports differ from the ones it declares', async () => {
+    it.each([
+        {outputRoot: 'nuxt-output/public', relativePath: 'wasm/evb-pdf-image-combine.wasm'},
+        {outputRoot: '.vercel/output/static', relativePath: browserWasmPath('evb-pdf-image-combine.wasm')},
+    ])('refuses a deployed combiner whose imports differ from the ABI in $outputRoot', async ({outputRoot, relativePath}) => {
         const tempRoot = await createTempProject();
         try {
-            // The host build exports the in-memory combiner's ABI too, so only its `evb_host` imports tell it apart.
-            const fallback = path.join(tempRoot, 'nuxt-output/public/wasm/evb-pdf-image-combine.wasm');
+            // The host build also exposes the in-memory entry points, but requires its own host imports.
+            const fallback = path.join(tempRoot, outputRoot, relativePath);
             await rm(fallback);
             await copyFile(path.join(wasmFixtureRoot, 'wasm/evb-pdf-image-combine-host.wasm'), fallback);
-            await expect(validateWebDeployAssets({env: {}, projectRoot: tempRoot})).rejects.toThrow(
-                /evb-pdf-image-combine\.wasm import contract mismatch:[\s\S]*unexpected import "evb_host"\."evb_host_input_read"/u,
+            await expect(validateWebDeployAssets({projectRoot: tempRoot, outputRoots: [outputRoot]})).rejects.toThrow(
+                /evb-pdf-image-combine\.wasm: import "evb_host\.evb_host_\w+" kind expected absent, got func/u,
             );
         } finally {
             await rm(tempRoot, {

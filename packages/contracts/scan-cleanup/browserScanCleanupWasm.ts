@@ -47,7 +47,10 @@ import {
 } from '@contracts/scan-cleanup/browserScanCleanupWasm.generated';
 import {
     decodeNativeScanCleanupOutputMetadataJson,
-    decodeNativeScanCleanupPageMetadataJson,
+    decodeNativeScanCleanupPageResult,
+    decodeScanCleanupAnalyzeDetails,
+    decodeScanCleanupPlanAnalysisDetails,
+    InvalidScanCleanupNativeArtifactError,
     type INativeScanCleanupPageArtifactMetadataV3,
     type TNativeScanCleanupOutputArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
@@ -520,11 +523,15 @@ function decodeFrame(output: Uint8Array) {
     };
 }
 
-function decodePage(pageMetadataJson: string): IScanCleanupWasmPageResult {
-    return {
-        pageMetadataJson,
-        pageMetadata: decodeNativeScanCleanupPageMetadataJson(pageMetadataJson),
-    };
+function decodeAnalysisDetails<TResult>(detailsJson: string, decode: (json: string) => TResult): TResult {
+    try {
+        return decode(detailsJson);
+    } catch (error) {
+        if (error instanceof InvalidScanCleanupNativeArtifactError) {
+            throw new InvalidScanCleanupWasmResultError(error.message);
+        }
+        throw error;
+    }
 }
 
 function decodeDetails(detailsJson: string, field: string, accepts: (value: unknown) => boolean): unknown {
@@ -541,12 +548,10 @@ function decodeDetails(detailsJson: string, field: string, accepts: (value: unkn
     return value;
 }
 
-const isObject = (value: unknown) => typeof value === 'object' && value !== null && !Array.isArray(value);
-
 export function decodeScanCleanupWasmRenderPageResult(output: Uint8Array): IScanCleanupWasmRenderPageResult {
     const {pageMetadataJson, outputs} = decodeFrame(output);
     return {
-        ...decodePage(pageMetadataJson),
+        ...decodeNativeScanCleanupPageResult(pageMetadataJson),
         outputs,
     };
 }
@@ -574,8 +579,8 @@ export function decodeScanCleanupWasmAnalyzeResult(output: Uint8Array): IScanCle
         throw new InvalidScanCleanupWasmResultError('an analysis carries no outputs');
     }
     return {
-        ...decodePage(pageMetadataJson),
-        reconciliation: decodeDetails(detailsJson, 'reconciliation', isObject) as ReconciliationCandidate,
+        ...decodeNativeScanCleanupPageResult(pageMetadataJson),
+        ...decodeAnalysisDetails(detailsJson, decodeScanCleanupAnalyzeDetails),
     };
 }
 
@@ -584,26 +589,7 @@ export function decodeScanCleanupWasmPlanAnalysisResult(output: Uint8Array): TSc
     if (pageMetadataJson !== '' || outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('an analysis plan carries no page');
     }
-    const kind = decodeDetails(detailsJson, 'kind', (value) => value === 'analyze' || value === 'finished');
-    if (kind === 'analyze') {
-        return {
-            kind,
-            jobs: decodeDetails(
-                detailsJson,
-                'jobs',
-                (value) => Array.isArray(value) && value.length > 0 && value.every(isObject),
-            ) as AnalysisJob[],
-        };
-    }
-    const pages = decodeDetails(
-        detailsJson,
-        'pages',
-        (value) => Array.isArray(value) && value.every((page) => typeof page === 'string'),
-    ) as string[];
-    return {
-        kind: 'finished',
-        pages: pages.map(decodePage),
-    };
+    return decodeAnalysisDetails(detailsJson, decodeScanCleanupPlanAnalysisDetails);
 }
 
 const inkUnitFraction = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1));

@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parentPort, workerData} from 'worker_threads';
+import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {isRecord} from '@contracts/runtimeGuards';
 import {
@@ -81,17 +82,6 @@ const PLANE_ENCODINGS = new Map<number, TScanCleanupWasmPlaneEncoding>([
     [SCAN_CLEANUP_WASM_PLANE_ENCODING_PPM, 'ppm'],
     [SCAN_CLEANUP_WASM_PLANE_ENCODING_PGM, 'pgm'],
 ]);
-
-interface IScanCleanupWasmExports {
-    memory: WebAssembly.Memory;
-    evb_scan_cleanup_alloc: (len: number) => number;
-    evb_scan_cleanup_free: (ptr: number, len: number) => void;
-    evb_scan_cleanup_run: (ptr: number, len: number) => number;
-    evb_scan_cleanup_output_ptr: () => number;
-    evb_scan_cleanup_output_len: () => number;
-    evb_scan_cleanup_error_ptr: () => number;
-    evb_scan_cleanup_error_len: () => number;
-}
 
 interface IParsedPlaneView {
     role: TScanCleanupWasmPlaneRole;
@@ -255,28 +245,6 @@ function parseResultFrameInPlace(frame: Uint8Array): {
         detailsJson,
         outputs,
     };
-}
-
-function validateWasmExports(exports: WebAssembly.Exports): IScanCleanupWasmExports {
-    const record = exports as Record<string, unknown>;
-    if (!(record.memory instanceof WebAssembly.Memory)) {
-        throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM module does not export linear memory');
-    }
-    const requiredFunctions = [
-        'evb_scan_cleanup_alloc',
-        'evb_scan_cleanup_free',
-        'evb_scan_cleanup_run',
-        'evb_scan_cleanup_output_ptr',
-        'evb_scan_cleanup_output_len',
-        'evb_scan_cleanup_error_ptr',
-        'evb_scan_cleanup_error_len',
-    ] as const;
-    for (const name of requiredFunctions) {
-        if (typeof record[name] !== 'function') {
-            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', `Scan-cleanup WASM module is missing export ${name}`);
-        }
-    }
-    return exports as unknown as IScanCleanupWasmExports;
 }
 
 function indexDestinations(
@@ -466,7 +434,7 @@ function writePlanesToDestinations(
 }
 
 function executeCall(
-    exports: IScanCleanupWasmExports,
+    exports: INativeWasmStandardExports,
     moduleSha256: string,
     callId: number,
     request: IScanCleanupEngineRequest,
@@ -548,7 +516,7 @@ function executeCall(
             );
         }
 
-        requestPtr = exports.evb_scan_cleanup_alloc(frameLen) >>> 0;
+        requestPtr = exports.alloc(frameLen) >>> 0;
         if (requestPtr === 0) {
             throw new ScanCleanupEngineError('ENGINE_MEMORY_BOUND', 'Scan-cleanup WASM engine could not allocate request buffer');
         }
@@ -599,7 +567,7 @@ function executeCall(
         setActiveCallId(callId);
         let rc: number;
         try {
-            rc = exports.evb_scan_cleanup_run(requestPtr, frameLen);
+            rc = exports.run(requestPtr, frameLen);
         } finally {
             setActiveCallId(null);
         }
@@ -610,8 +578,8 @@ function executeCall(
 
         if (rc !== 0) {
             const errBuffer = exports.memory.buffer;
-            const errPtr = exports.evb_scan_cleanup_error_ptr() >>> 0;
-            const errLen = exports.evb_scan_cleanup_error_len() >>> 0;
+            const errPtr = exports.errorPtr() >>> 0;
+            const errLen = exports.errorLen() >>> 0;
             if (errPtr + errLen > errBuffer.byteLength) {
                 throw new ScanCleanupEngineError('ENGINE_FAILED', `Scan-cleanup WASM engine failed with status ${rc}`);
             }
@@ -623,8 +591,8 @@ function executeCall(
 
         const ioWriteStart = performance.now();
         const outBuffer = exports.memory.buffer;
-        const outPtr = exports.evb_scan_cleanup_output_ptr() >>> 0;
-        const outLen = exports.evb_scan_cleanup_output_len() >>> 0;
+        const outPtr = exports.outputPtr() >>> 0;
+        const outLen = exports.outputLen() >>> 0;
         if (
             outLen < SCAN_CLEANUP_WASM_RESULT_HEADER_BYTES ||
             outLen > SCAN_CLEANUP_WASM_MAX_OUTPUT_BYTES ||
@@ -660,7 +628,7 @@ function executeCall(
         }
         if (requestPtr !== 0) {
             try {
-                exports.evb_scan_cleanup_free(requestPtr, frameLen);
+                exports.free(requestPtr, frameLen);
             } catch {
                 // Ignore free errors if the Wasm instance trapped.
             }
@@ -674,7 +642,7 @@ function startWorker() {
         return;
     }
 
-    let exports: IScanCleanupWasmExports | null = null;
+    let exports: INativeWasmStandardExports | null = null;
     let compiledSha256 = '';
     let activeCallId: number | null = null;
 
@@ -748,7 +716,11 @@ function startWorker() {
                 },
             },
         });
-        exports = validateWasmExports(instance.exports);
+        const admitted = admitNativeWasmTool(instance.exports, {prefix: 'evb_scan_cleanup', runExport: 'run'});
+        if (!admitted.ok) {
+            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', admitted.reason);
+        }
+        exports = admitted.tool;
         port.postMessage({
             type: 'ready',
             moduleSha256: compiledSha256,

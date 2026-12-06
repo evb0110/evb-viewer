@@ -1,8 +1,13 @@
 import * as fs from 'node:fs';
 import {parentPort, workerData} from 'node:worker_threads';
-import {PdfImageCombineHostNativeError, readHostExports, imageCombineProgress} from './pdfImageCombineHostBindings';
+import {
+    PdfImageCombineHostNativeError,
+    instantiateImageCombineHost,
+    readHostErrorEnvelope,
+    imageCombineProgress,
+} from './pdfImageCombineHostBindings';
 import type {IStagedHostWorkerData, TStagedHostWorkerMessage, IWorkerFileIdentity} from './pdfImageCombineWorkerProtocol';
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
+import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 
 const port = parentPort;
 if (!port) {
@@ -11,7 +16,6 @@ if (!port) {
 
 const {
     wasmModule,
-    responseKind,
     outputPath,
     stagedOutputPath,
     stagedIdentity: initialStagedIdentity,
@@ -129,7 +133,7 @@ try {
         stagedIdentity = {dev: stStaged.dev, ino: stStaged.ino, canon: actualCanon};
     }
 
-    const instance = new WebAssembly.Instance(wasmModule, {
+    const ex = instantiateImageCombineHost(wasmModule, {
         evb_host: {
             evb_host_input_open(sourceIndex: number) {
                 checkMemory();
@@ -232,7 +236,7 @@ try {
                     return 0;
                 }
                 try {
-                    const view = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
+                    const view = getCheckedWasmMemoryView(memory, ptr, len, 'image-combine host I/O');
                     return fs.readSync(e.fd, view, 0, len >>> 0, BigInt(offset));
                 } catch (err) {
                     lastError = err instanceof Error ? err.message : String(err);
@@ -271,7 +275,7 @@ try {
                     return 0;
                 }
                 try {
-                    const view = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
+                    const view = getCheckedWasmMemoryView(memory, ptr, len, 'image-combine host I/O');
                     let written = 0;
                     while (written < view.byteLength) {
                         const n = fs.writeSync(stagedFd, view, written, view.byteLength - written, offset + written);
@@ -352,12 +356,11 @@ try {
                 }
                 const enc = textEncoder.encode(lastError);
                 const slice = enc.byteLength > maxLen ? enc.subarray(0, maxLen) : enc;
-                new Uint8Array(memory.buffer, ptr >>> 0, slice.byteLength).set(slice);
+                getCheckedWasmMemoryView(memory, ptr, slice.byteLength, 'image-combine host last error').set(slice);
                 return slice.byteLength;
             },
         },
     });
-    const ex = readHostExports(instance.exports);
     memory = ex.memory;
     checkMemory();
 
@@ -368,74 +371,28 @@ try {
     }
     let rc;
     try {
-        new Uint8Array(memory.buffer, ptr >>> 0, reqBytes.byteLength).set(reqBytes);
-        rc = ex.buildPdfHost(ptr, reqBytes.byteLength);
+        getCheckedWasmMemoryView(memory, ptr, reqBytes.byteLength, 'image-combine host allocation').set(reqBytes);
+        rc = ex.run(ptr, reqBytes.byteLength);
         checkMemory();
         if (rc !== 0) {
-            const errLen = ex.errorLen();
-            const errText =
-                errLen > 0
-                    ? textDecoder.decode(new Uint8Array(memory.buffer, ex.errorPtr() >>> 0, errLen))
-                    : '{"code":"native-failure","message":"host wasm failed"}';
-            terminalMessage = {type: 'error', envelope: JSON.parse(errText) as INativeErrorEnvelope, cancelled: isCancelled()};
+            terminalMessage = {type: 'error', envelope: readHostErrorEnvelope(ex, rc), cancelled: isCancelled()};
+        } else if (isCancelled()) {
+            terminalMessage = {
+                type: 'error',
+                envelope: {code: 'io', message: 'PDF image combine was cancelled'},
+                cancelled: true,
+            };
         } else {
-            const outLen = ex.outputLen();
-            const outText = textDecoder.decode(new Uint8Array(memory.buffer, ex.outputPtr() >>> 0, outLen));
-            const wire = JSON.parse(outText) as Record<string, unknown>;
-            if (isCancelled()) {
-                terminalMessage = {
-                    type: 'error',
-                    envelope: {code: 'io', message: 'PDF image combine was cancelled'},
-                    cancelled: true,
-                };
-            } else if (responseKind === 'probe') {
-                terminalMessage = {
-                    type: 'staged',
-                    result: wire,
-                };
-            } else if (stagedFd !== null) {
-                fs.fsyncSync(stagedFd);
-                const finalStat = fs.fstatSync(stagedFd);
-                fs.closeSync(stagedFd);
-                stagedFd = null;
-                if (responseKind === 'convert') {
-                    terminalMessage = {
-                        type: 'staged',
-                        result: {
-                            outputPath,
-                            width: wire.width,
-                            height: wire.height,
-                            channels: wire.channels,
-                            bytesWritten: wire.bytesWritten,
-                            logicalOutputBytes: finalStat.size,
-                            allocatedOutputDiskBytes: finalStat.blocks * 512,
-                            wasmLinearMemoryHighWaterBytes: wasmMemoryHighWaterBytes,
-                            wasmLinearMemoryEndBytes: memory.buffer.byteLength,
-                            elapsedMs: Math.max(0, Date.now() - startedAtMs),
-                        },
-                    };
-                } else {
-                    // S2: worker NEVER renames or unlinks staging; parent owns publication/cleanup after exit.
-                    terminalMessage = {
-                        type: 'staged',
-                        result: {
-                            outputPath,
-                            pageCount: wire.pageCount,
-                            processedSpecs: wire.processedSpecs,
-                            bytesWritten: wire.bytesWritten,
-                            logicalOutputBytes: finalStat.size,
-                            allocatedOutputDiskBytes: finalStat.blocks * 512,
-                            peakOpenFds: wire.peakOpenFds,
-                            peakInFlightBytes: wire.peakInFlightBytes,
-                            exclusiveAdmissions: wire.exclusiveAdmissions,
-                            wasmLinearMemoryHighWaterBytes: wasmMemoryHighWaterBytes,
-                            wasmLinearMemoryEndBytes: memory.buffer.byteLength,
-                            elapsedMs: Math.max(0, Date.now() - startedAtMs),
-                            workerCount: 1,
-                        },
-                    };
-                }
-            }
+            const output = getCheckedWasmMemoryView(memory, ex.outputPtr(), ex.outputLen(), 'image-combine host output');
+            terminalMessage = {
+                type: 'staged',
+                result: JSON.parse(textDecoder.decode(output.slice())) as unknown,
+                metrics: {
+                    wasmLinearMemoryHighWaterBytes: wasmMemoryHighWaterBytes,
+                    wasmLinearMemoryEndBytes: memory.buffer.byteLength,
+                    elapsedMs: Math.max(0, Date.now() - startedAtMs),
+                },
+            };
         }
     } finally {
         try {

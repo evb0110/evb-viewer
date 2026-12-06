@@ -1,3 +1,6 @@
+import type {HostBuildPdfResponse, HostConvertImageResponse, NetpbmProbe} from '@contracts/pdfImageCombineHostWire.generated';
+import * as v from 'valibot';
+
 /**
  * The host-I/O image combiner (`evb-pdf-image-combine-host.wasm`, `native/pdf-image-combine/src/wasm_host.rs`):
  * its `evb_host` imports, the statuses a host answers them with, and the admission desktop and the browser
@@ -45,3 +48,76 @@ export const PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS = {
     // in-flight share but well inside the wasm32 address space, so one large page cannot exhaust a worker.
     maxExclusivePageBytes: 1_536 * MIB,
 } as const;
+
+const nonNegativeSafeInteger = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const positiveDimension = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(0xffff_ffff));
+const channelValue = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(255));
+const ratio = v.pipe(v.number(), v.minValue(0), v.maxValue(1));
+
+const hostBuildPdfResponseSchema = v.strictObject({
+    pageCount: nonNegativeSafeInteger,
+    processedSpecs: nonNegativeSafeInteger,
+    bytesWritten: nonNegativeSafeInteger,
+    peakOpenFds: nonNegativeSafeInteger,
+    peakInFlightBytes: nonNegativeSafeInteger,
+    exclusiveAdmissions: nonNegativeSafeInteger,
+});
+
+const hostConvertImageResponseSchema = v.strictObject({
+    width: positiveDimension,
+    height: positiveDimension,
+    channels: v.pipe(
+        v.number(),
+        v.check((channels) => channels === 1 || channels === 3 || channels === 4),
+    ),
+    bytesWritten: nonNegativeSafeInteger,
+});
+
+const hostNetpbmProbeResponseSchema = v.strictObject({
+    magic: v.pipe(v.string(), v.picklist(['P4', 'P5', 'P6'])),
+    width: positiveDimension,
+    height: positiveDimension,
+    dataOffset: nonNegativeSafeInteger,
+    nonWhiteRatio: ratio,
+    darkRatio: ratio,
+    colorRatio: ratio,
+    maxDarkRunRatio: ratio,
+    minChannel: channelValue,
+    maxChannel: channelValue,
+    blackRatio: ratio,
+    maxBlackRunRatio: ratio,
+    dominantColor: v.strictTuple([channelValue, channelValue, channelValue]),
+});
+
+type TAssertParity<T extends true> = T;
+type TSameShape<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+export type THostBuildPdfResponseParity = TAssertParity<TSameShape<HostBuildPdfResponse, v.InferOutput<typeof hostBuildPdfResponseSchema>>>;
+export type THostConvertImageResponseParity = TAssertParity<
+    TSameShape<HostConvertImageResponse, v.InferOutput<typeof hostConvertImageResponseSchema>>
+>;
+// Rust stores the magic as String. The decoder also narrows it to the formats the probe reads.
+export type THostNetpbmProbeResponseParity = TAssertParity<TSameShape<NetpbmProbe, v.InferInput<typeof hostNetpbmProbeResponseSchema>>>;
+
+export function decodeHostBuildPdfResponse(receipt: unknown): HostBuildPdfResponse {
+    return v.parse(hostBuildPdfResponseSchema, receipt);
+}
+
+export function decodeHostConvertImageResponse(receipt: unknown): HostConvertImageResponse {
+    return v.parse(hostConvertImageResponseSchema, receipt);
+}
+
+export function decodeHostNetpbmProbeResponse(receipt: unknown): v.InferOutput<typeof hostNetpbmProbeResponseSchema> {
+    return v.parse(hostNetpbmProbeResponseSchema, receipt);
+}
+
+export function parseHostBuildPdfResponseJson(json: string): HostBuildPdfResponse {
+    return decodeHostBuildPdfResponse(JSON.parse(json));
+}
+
+export function parseHostConvertImageResponseJson(json: string): HostConvertImageResponse {
+    return decodeHostConvertImageResponse(JSON.parse(json));
+}
+
+export function parseHostNetpbmProbeResponseJson(json: string): ReturnType<typeof decodeHostNetpbmProbeResponse> {
+    return decodeHostNetpbmProbeResponse(JSON.parse(json));
+}

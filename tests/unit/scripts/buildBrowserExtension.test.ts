@@ -5,11 +5,12 @@ import {pathToFileURL} from 'node:url';
 import {afterEach, describe, expect, it} from 'vitest';
 
 interface IBuildBrowserExtensionModule {
+    assertPackagedWasmAbi: (root: string, members: ReadonlyArray<{key: string; sourcePath: string; sha256: string}>) => void;
     assertStoreReadableScripts: (root: string) => void;
     copyWorkspaceOutput: (sourceRoot: string, targetRoot: string, wasmKeys?: ReadonlySet<string>) => void;
 }
 
-const {assertStoreReadableScripts, copyWorkspaceOutput} = (await import(
+const {assertPackagedWasmAbi, assertStoreReadableScripts, copyWorkspaceOutput} = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/build-browser-extension.mjs')).href
 )) as IBuildBrowserExtensionModule;
 
@@ -72,6 +73,20 @@ describe('build-browser-extension', () => {
         await writeTree(sourceRoot, {'pdf/assets.json': '[]\n'});
 
         expect(() => copyWorkspaceOutput(sourceRoot, path.join(sourceRoot, 'unpacked'))).toThrow(/no current PDF\.js snapshot/u);
+    });
+
+    it('rejects missing or ABI-incompatible WASM in the unpacked extension', async () => {
+        const root = await createTemporaryRoot();
+        const relativePath = `wasm/by-content/${currentId}/evb-pdf-image-combine.wasm`;
+        const members = [{key: relativePath, sourcePath: 'public/wasm/evb-pdf-image-combine.wasm', sha256: currentId}];
+        expect(() => assertPackagedWasmAbi(root, members)).toThrow(`Chrome extension asset ${relativePath}: expected a readable file`);
+
+        await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
+        // Valid empty WASM module, such as one copied from a stale workspace build.
+        await writeFile(path.join(root, relativePath), Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));
+        expect(() => assertPackagedWasmAbi(root, members)).toThrow(
+            `Chrome extension asset ${relativePath}: export "memory" kind expected memory, got absent`,
+        );
     });
 
     it('rejects packaged scripts that carry the core-js IE iframe polyfill', async () => {
