@@ -78,7 +78,7 @@ describe('pdf.js JBIG2 consumer compatibility', () => {
         const fixtureBytes = new Uint8Array(
             await readFile(resolve(process.cwd(), 'native/jbig2-codec/tests/fixtures/scan-page-000-body.pbm')),
         );
-        const wasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm'));
+        const wasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm'));
         vi.stubGlobal(
             'fetch',
             vi.fn(async () => new Response(wasmBytes, {status: 200})),

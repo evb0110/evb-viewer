@@ -2,7 +2,7 @@ import {
     BROWSER_OCR_ENGINE_WASM_PATH,
     BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH,
     BROWSER_SCAN_CLEANUP_WASM_PATH,
-    PDF_IMAGE_COMBINE_WASM_PATH,
+    PDF_IMAGE_COMBINE_HOST_WASM_PATH,
     type TBrowserToolPanel,
 } from '@app/platform/browser/browserToolWasmPaths';
 import {hasPrecompiledWasmModule, resolveWasmUrl, retainSpeculativeWasmModule} from '@app/platform/browser/loadWasmWithDeadline';
@@ -24,7 +24,7 @@ async function panelWasmPath(panel: TBrowserToolPanel) {
         case 'ocr':
             return BROWSER_OCR_ENGINE_WASM_PATH;
         case 'optimize':
-            return PDF_IMAGE_COMBINE_WASM_PATH;
+            return PDF_IMAGE_COMBINE_HOST_WASM_PATH;
         case 'scan-cleanup':
             return (await prepareScanCleanupEngine()) ? BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH : BROWSER_SCAN_CLEANUP_WASM_PATH;
     }

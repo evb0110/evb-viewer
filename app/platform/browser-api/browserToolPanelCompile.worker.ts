@@ -4,7 +4,7 @@ import {
     BROWSER_OCR_ENGINE_WASM_PATH,
     BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH,
     BROWSER_SCAN_CLEANUP_WASM_PATH,
-    PDF_IMAGE_COMBINE_WASM_PATH,
+    PDF_IMAGE_COMBINE_HOST_WASM_PATH,
 } from '@app/platform/browser/browserToolWasmPaths';
 import {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, type IPrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
 
@@ -15,7 +15,7 @@ const allowlist = [
     BROWSER_OCR_ENGINE_WASM_PATH,
     BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH,
     BROWSER_SCAN_CLEANUP_WASM_PATH,
-    PDF_IMAGE_COMBINE_WASM_PATH,
+    PDF_IMAGE_COMBINE_HOST_WASM_PATH,
 ].map((path) => new URL(path, self.location.href).href);
 
 async function compile(path: unknown): Promise<IPrecompiledWasmModuleMessage | null> {

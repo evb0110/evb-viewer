@@ -218,7 +218,6 @@ describe('Cargo artifact staging', () => {
                 artifact.cargoTargetDir ?? null,
             ]),
         ).toEqual([
-            ['public/wasm/evb-pdf-image-combine.wasm', null, 'wasm32-unknown-unknown', [], null],
             [
                 'public/wasm/evb-pdf-image-combine-host.wasm',
                 'resources/wasm/evb-pdf-image-combine-host.wasm',

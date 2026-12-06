@@ -106,7 +106,7 @@ beforeAll(async () => {
         });
         saveWorkers.set(`/${name}.ts`, await readFile(path));
     }
-    combineWasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm'));
+    combineWasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm'));
     djvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu'));
     mixedDpiDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/mixed-dpi.djvu'));
     boundaryDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-boundary-501-pages.djvu'));
@@ -149,7 +149,7 @@ beforeAll(async () => {
             response.end(combineWorkerBytes);
             return;
         }
-        if (pathname === browserWasmPath('evb-pdf-image-combine.wasm')) {
+        if (pathname === browserWasmPath('evb-pdf-image-combine-host.wasm')) {
             response.writeHead(200, {'content-type': 'application/wasm'});
             response.end(combineWasmBytes);
             return;

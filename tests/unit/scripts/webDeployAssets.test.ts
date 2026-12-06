@@ -166,17 +166,17 @@ describe('web deploy assets check', () => {
     });
 
     it.each([
-        {outputRoot: 'nuxt-output/public', relativePath: 'wasm/evb-pdf-image-combine.wasm'},
-        {outputRoot: '.vercel/output/static', relativePath: browserWasmPath('evb-pdf-image-combine.wasm')},
+        {outputRoot: 'nuxt-output/public', relativePath: 'wasm/evb-pdf-image-combine-host.wasm'},
+        {outputRoot: '.vercel/output/static', relativePath: browserWasmPath('evb-pdf-image-combine-host.wasm')},
     ])('refuses a deployed combiner whose imports differ from the ABI in $outputRoot', async ({outputRoot, relativePath}) => {
         const tempRoot = await createTempProject();
         try {
-            // The host build also exposes the in-memory entry points, but requires its own host imports.
-            const fallback = path.join(tempRoot, outputRoot, relativePath);
-            await rm(fallback);
-            await copyFile(path.join(wasmFixtureRoot, 'wasm/evb-pdf-image-combine-host.wasm'), fallback);
+            // A zero-import module, such as a stale in-memory-only build, lacks the host imports the combiner binds.
+            const combiner = path.join(tempRoot, outputRoot, relativePath);
+            await rm(combiner);
+            await copyFile(path.join(wasmFixtureRoot, 'wasm/evb-raster-io.wasm'), combiner);
             await expect(validateWebDeployAssets({projectRoot: tempRoot, outputRoots: [outputRoot]})).rejects.toThrow(
-                /evb-pdf-image-combine\.wasm: import "evb_host\.evb_host_\w+" kind expected absent, got func/u,
+                /evb-pdf-image-combine-host\.wasm: import "evb_host\.evb_host_\w+" kind expected func, got absent/u,
             );
         } finally {
             await rm(tempRoot, {

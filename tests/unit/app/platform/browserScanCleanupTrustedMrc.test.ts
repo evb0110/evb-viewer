@@ -250,7 +250,7 @@ const wasm = new Map<string, Uint8Array>();
 const qpdfMjsUrl = pathToFileURL(join(process.cwd(), 'public/wasm/evb-qpdf.mjs')).href;
 
 beforeAll(async () => {
-    for (const name of ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-pdf-image-combine', 'evb-qpdf']) {
+    for (const name of ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-pdf-image-combine-host', 'evb-qpdf']) {
         wasm.set(name, new Uint8Array(await readFile(join(process.cwd(), `public/wasm/${name}.wasm`))));
     }
     vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});

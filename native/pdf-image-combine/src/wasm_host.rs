@@ -1,7 +1,7 @@
-//! Desktop host-file streaming ABI for `evb-pdf-image-combine`.
+//! Host-file streaming ABI for `evb-pdf-image-combine`.
 //!
-//! Compiled into the Wasm cdylib only when the `wasm-host-io` feature is
-//! enabled so the default browser/CLI Wasm artifact stays zero-import.
+//! Compiled into the one shipped Wasm artifact (`wasm-host-io`), beside the
+//! in-memory entry points, which call no host import.
 //! Inputs are opened lazily by source index on the host (which enforces
 //! regular-file and same-file/hard-link alias checks), read positionally
 //! using 64-bit offsets, and streamed to a staged host output sink without

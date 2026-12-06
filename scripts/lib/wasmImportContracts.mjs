@@ -298,7 +298,6 @@ const IMPORT_CONTRACTS = new Map([
             ['evb_host_sink_zero_fill', 'f64 f64', 'i32'],
         ]),
     ],
-    ['evb-pdf-image-combine.wasm', []],
     [
         'evb-pdf-page-ops.wasm',
         functions('evb_host', [

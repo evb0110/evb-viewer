@@ -4,6 +4,7 @@ import {deflateSync} from 'node:zlib';
 import {PDFDocument} from 'pdf-lib';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
+import {PDF_IMAGE_COMBINE_HOST_ABI_VERSION} from '@contracts/pdfImageCombineHostAbi';
 
 const NativeWebAssembly = WebAssembly;
 const wasmGlobalMockBase = {Memory: NativeWebAssembly.Memory};
@@ -24,7 +25,7 @@ function toArrayBuffer(data: Uint8Array): ArrayBuffer {
 async function stubSuccessfulImageCombineWasmFetch() {
     vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
-    const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm'));
+    const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm'));
     const fetchMock = vi.fn(async () => new Response(toArrayBuffer(wasmBytes)));
     vi.stubGlobal('fetch', fetchMock);
     return fetchMock;
@@ -240,6 +241,8 @@ function createWasmExportsMock(
             evb_pdf_image_combine_alloc: alloc,
             evb_pdf_image_combine_free: free,
             evb_pdf_image_combine_build_pdf: buildPdf,
+            evb_pdf_image_combine_host_abi_version: vi.fn(() => PDF_IMAGE_COMBINE_HOST_ABI_VERSION),
+            evb_pdf_image_combine_build_pdf_host: vi.fn((_pointer: number, _length: number) => -1),
             evb_pdf_image_combine_output_ptr: vi.fn(() => outputPointer),
             evb_pdf_image_combine_output_len: vi.fn(() => options.reportedOutputLength ?? output.byteLength),
             evb_pdf_image_combine_error_ptr: vi.fn(() => errorPointer),

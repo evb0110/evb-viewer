@@ -1,16 +1,21 @@
-// The file-backed image combiner (`evb-pdf-image-combine-host.wasm`) as a browser worker runs it: the engine
+// The image combiner (`evb-pdf-image-combine-host.wasm`) as a browser worker runs it. Its file-backed entry
 // reads each input Blob by bounded range through `FileReaderSync` and writes the PDF into an origin private file
 // system file through its `FileSystemSyncAccessHandle`, so neither the inputs nor the output are ever held whole
-// and neither is bounded by one wasm32 request. Desktop runs the same module over file descriptors
+// and neither is bounded by one wasm32 request. Its in-memory entry builds a PDF from one request that carries
+// the inputs, for small jobs and browsers without that store. Desktop runs the same module over file descriptors
 // (`packages/node-runtime/pdfImageCombineHostWasmRunner.ts`).
 import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {exifOrientationRotationDegrees, readRasterImageMetadataByRange} from '@pdf-core/rasterImageMetadata';
 import {getBrowserFileExtension} from '@app/platform/browser-api/browserPlatformHelpers';
 import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {getErrorMessage} from '@app/utils/error';
-import type {IBrowserPdfCombineFileInput, TBrowserPdfCombineImageFilesResult} from '@contracts/browserPdfCombineWorker';
+import {
+    BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES,
+    type IBrowserPdfCombineFileInput,
+    type TBrowserPdfCombineImageFilesResult,
+} from '@contracts/browserPdfCombineWorker';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
 import {
     parseHostBuildPdfResponseJson,
@@ -26,7 +31,7 @@ import {
 import type {HostCombineRequest} from '@contracts/pdfImageCombineHostWire.generated';
 import {SerializableError} from '@contracts/serializableError';
 
-export const PDF_IMAGE_COMBINE_HOST_WASM_PATH = browserWasmPath('evb-pdf-image-combine-host.wasm');
+export {PDF_IMAGE_COMBINE_HOST_WASM_PATH};
 
 const LIMITS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS;
 // The engine reads an input whole into its own memory; one read call copies at most this much through JavaScript.
@@ -37,6 +42,7 @@ const ZERO_FILL_CHUNK_BYTES = 1024 * 1024;
 // The request is a JSON plan naming inputs by index, and the response a JSON receipt.
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+const IN_MEMORY_ENTRY = 'in-memory';
 
 /** The output file as the engine writes it: a `FileSystemSyncAccessHandle`. */
 export interface IImageCombineHostStoreSink {
@@ -164,6 +170,14 @@ const imageCombineHostWasm = createNativeWasmToolLoader({
     imports: () => host.imports,
     abiVersion: {export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION},
     trapErrorCode: 'too-large',
+    entries: {
+        [IN_MEMORY_ENTRY]: {
+            runExport: 'build_pdf',
+            label: 'browser image combine',
+            maxRequestBytes: BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES,
+            maxOutputBytes: 0xffff_ffff,
+        },
+    },
 });
 
 let memoryObservation = imageCombineHostWasm.beginRequest();
@@ -175,6 +189,15 @@ export function readImageCombineHostMemorySample() {
 }
 
 export const loadImageCombineHostWasm = (observeIdentity?: TObserveWasmIdentity) => imageCombineHostWasm.load(undefined, observeIdentity);
+
+/**
+ * Runs one in-memory `build_pdf` request (the `EPIC` frame `tryCombineImageInputsWithWasm` writes) on `tool`. The
+ * request carries the inputs and the result the PDF, so no host call is bound: the in-memory engine calls no
+ * `evb_host` import, and each would answer `invalid-request`.
+ */
+export function callImageCombineInMemory(tool: INativeWasmTool, request: Uint8Array) {
+    return imageCombineHostWasm.callLoaded(tool, request, {entry: IN_MEMORY_ENTRY}, memoryObservation);
+}
 
 export type TImageCombineHostCallResult =
     | {status: 'succeeded'; output: Uint8Array}

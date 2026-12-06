@@ -81,7 +81,6 @@ const scanCleanupProgress = wasmFunction(['i32', 'i32', 'i32'], []);
 
 /** @type {Record<string, IWasmAbiSpec>} */
 const firstPartyAbis = {
-    'wasm/evb-pdf-image-combine.wasm': createStandardWasmToolAbi('evb_pdf_image_combine', 'build_pdf'),
     'wasm/evb-pdf-image-combine-host.wasm': createStandardWasmToolAbi('evb_pdf_image_combine', 'build_pdf', {
         exports: {
             evb_pdf_image_combine_host_abi_version: wasmFunction([]),
@@ -163,17 +162,6 @@ const WASM_TARGET_RUSTFLAGS = ['--cfg', 'getrandom_backend="custom"', '-C', 'tar
 
 /** @type {Omit<IWasmArtifact, 'abi' | 'requiredExports'>[]} */
 const artifactBuilds = [
-    {
-        builtFileName: 'evb_pdf_image_combine.wasm',
-        crateName: 'pdf-image-combine',
-        id: 'pdf-image-combine',
-        label: 'PDF image combine WASM',
-        manifestPath: 'native/pdf-image-combine/Cargo.toml',
-        packageName: 'evb-pdf-image-combine',
-        publicRelativePath: 'public/wasm/evb-pdf-image-combine.wasm',
-        rustTarget: WASM_TARGET,
-        rustflags: WASM_TARGET_RUSTFLAGS,
-    },
     {
         builtFileName: 'evb_pdf_image_combine.wasm',
         cargoFeatures: ['wasm-host-io'],

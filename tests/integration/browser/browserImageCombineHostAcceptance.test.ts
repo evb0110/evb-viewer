@@ -16,7 +16,6 @@ import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegratio
 
 const MiB = 1024 * 1024;
 const HOST_WASM = resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm');
-const ZERO_IMPORT_WASM = resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm');
 const COMBINE_FAULT_PRELUDE = `
 {
     const fault = location.search.slice(1);
@@ -210,7 +209,6 @@ beforeAll(async () => {
         '/browserPdfCombine.worker.ts': {path: join(temporaryDirectory, 'combine-worker.js'), type: 'text/javascript'},
         '/opfsStore.worker.ts': {path: join(temporaryDirectory, 'store-worker.js'), type: 'text/javascript'},
         [browserWasmPath('evb-pdf-image-combine-host.wasm')]: {path: HOST_WASM, type: 'application/wasm'},
-        [browserWasmPath('evb-pdf-image-combine.wasm')]: {path: ZERO_IMPORT_WASM, type: 'application/wasm'},
     };
     server = createServer((request, response) => {
         const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/';
@@ -408,7 +406,18 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
         }
     });
 
-    it('answers unavailable when the host engine is not served, and the in-memory combine still runs', async () => {
+    it('runs the in-memory combine on the host engine, and answers unavailable for both when it is not served', async () => {
+        const served = await openAcceptance();
+        try {
+            const inMemory = await served.call<Awaited<ReturnType<IAcceptance['combineFixturesInMemory']>>>('combineFixturesInMemory', [
+                '02-page.png',
+            ]);
+            expect(inMemory.engineSha256).toBe(sha256(await readFile(HOST_WASM)));
+            expect((await PDFDocument.load(Buffer.from(inMemory.base64, 'base64'))).getPageCount()).toBe(1);
+        } finally {
+            await served.context.close();
+        }
+
         serveHostEngine = false;
         const {context, call} = await openAcceptance();
         try {
@@ -422,11 +431,7 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
             // It gave up before taking the output: no store file was made.
             expect(missing.output).toBeNull();
 
-            const fallback = await call<Awaited<ReturnType<IAcceptance['combineFixturesInMemory']>>>('combineFixturesInMemory', [
-                '02-page.png',
-            ]);
-            expect(fallback.engineSha256).toBe(sha256(await readFile(ZERO_IMPORT_WASM)));
-            expect((await PDFDocument.load(Buffer.from(fallback.base64, 'base64'))).getPageCount()).toBe(1);
+            await expect(call('combineFixturesInMemory', ['02-page.png'])).rejects.toThrow('ERR_BROWSER_PDF_COMBINE_WASM_UNAVAILABLE');
         } finally {
             serveHostEngine = true;
             await context.close();

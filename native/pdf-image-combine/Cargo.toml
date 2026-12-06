@@ -11,14 +11,15 @@ workspace = true
 [lib]
 crate-type = ["rlib", "cdylib"]
 
-# The browser artifact's own `extern "C"` entry points. A crate that links the
-# codecs into its own WASM module (page ops) turns this off, so the module
-# exports only its own ABI.
+# The in-memory `extern "C"` entry points (`evb_pdf_image_combine_build_pdf`).
+# A crate that links the codecs into its own WASM module (page ops) turns this
+# off, so the module exports only its own ABI.
 [features]
 default = ["wasm-exports"]
 wasm-exports = []
-# Desktop host-file streaming ABI (`evb_host` positional input/output imports).
-# Kept opt-in so the default browser/CLI artifact stays zero-import.
+# The host-file streaming ABI (`evb_host` positional input/output imports).
+# The one shipped WASM artifact, `evb-pdf-image-combine-host.wasm`, builds with
+# it and keeps the in-memory entry points beside it.
 wasm-host-io = ["wasm-exports"]
 
 [dependencies]
