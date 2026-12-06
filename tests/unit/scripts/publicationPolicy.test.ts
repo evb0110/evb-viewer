@@ -4,7 +4,7 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path, {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {removeTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
 
 interface IViolation {
@@ -23,12 +23,10 @@ interface IPublicationPolicyModule {
     collectPushedRangeCommits: (beforeOid: string, headOid: string, cwd?: string) => string[];
     findPushPolicyViolations: (commits: string[], cwd?: string, work?: Partial<IPrePushWork>) => IViolation[];
     findStagedArtifactViolations: (cwd?: string) => string[];
-    main: (arguments_?: string[], cwd?: string) => void;
 }
 
-const checker = (await import(
-    pathToFileURL(path.resolve(process.cwd(), 'scripts/check-publication-policy.mjs')).href
-)) as IPublicationPolicyModule;
+const policyScript = path.resolve('scripts/check-publication-policy.mjs');
+const checker = (await import(pathToFileURL(policyScript).href)) as IPublicationPolicyModule;
 
 interface IAddedChecksModule {
     findAddedChecks: (
@@ -147,15 +145,8 @@ function violationSubjects(violations: IViolation[]) {
     return violations.map(({subject}) => subject);
 }
 
-function runMain(arguments_: string[], cwd?: string) {
-    const originalExitCode = process.exitCode;
-    process.exitCode = undefined;
-    try {
-        checker.main(arguments_, cwd);
-        return process.exitCode;
-    } finally {
-        process.exitCode = originalExitCode;
-    }
+function runPolicyCli(arguments_: string[], cwd: string) {
+    return spawnSync(process.execPath, [policyScript, ...arguments_], {cwd}).status;
 }
 
 describe('publication policy', () => {
@@ -655,7 +646,6 @@ describe('forbidden artifact detection in history', () => {
     // forced add. The gate has to reject it deterministically anyway, and must not
     // catch similarly named product paths.
     it('rejects a forced add of local working material', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const repository = createRepository('evb-artifact-devkit-');
         try {
             await commit(repository, 'Clean base', {'app/index.ts': 'export const app = true;\n'});
@@ -668,7 +658,7 @@ describe('forbidden artifact detection in history', () => {
             expect(checker.findStagedArtifactViolations(repository)).toEqual([
                 'local working directory .devkit/ at .devkit/plans/ledger.md',
             ]);
-            expect(runMain(['--staged'], repository)).toBe(1);
+            expect(runPolicyCli(['--staged'], repository)).toBe(1);
         } finally {
             await removeRepository(repository);
         }
@@ -677,7 +667,6 @@ describe('forbidden artifact detection in history', () => {
     // The first commit of a repository has no HEAD to diff against; `git diff
     // --cached` compares with the empty tree there, so the gate still applies.
     it('rejects staged artifacts in a repository with no commits yet', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const repository = createRepository('evb-artifact-unborn-');
         try {
             await writeFiles(repository, {
@@ -687,7 +676,7 @@ describe('forbidden artifact detection in history', () => {
             runGit(repository, ['add', '--force', '--all']);
 
             expect(checker.findStagedArtifactViolations(repository)).toEqual(['agent instruction file AGENTS.md at docs/AGENTS.md']);
-            expect(runMain(['--staged'], repository)).toBe(1);
+            expect(runPolicyCli(['--staged'], repository)).toBe(1);
         } finally {
             await removeRepository(repository);
         }
@@ -869,14 +858,13 @@ describe('pushed range resolution for CI', () => {
         ['an unreachable before SHA left by a force history rewrite', UNREACHABLE_OID],
         ['an empty before SHA', ''],
     ])('falls back to the complete head history for %s', async (_label, beforeOid) => {
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const repository = createRepository('evb-pushed-range-rewrite-');
         try {
             const root = await commit(repository, 'Rewritten root', {'docs/AGENTS.md': '# local rules\n'});
             const head = await commit(repository, 'Rewritten tip', {'app/index.ts': 'export const app = true;\n'});
 
             expect(checker.collectPushedRangeCommits(beforeOid, head, repository)).toEqual([root, head]);
-            expect(runMain(['--pushed-range', beforeOid, head], repository)).toBe(1);
+            expect(runPolicyCli(['--pushed-range', beforeOid, head], repository)).toBe(1);
         } finally {
             await removeRepository(repository);
         }
@@ -889,7 +877,7 @@ describe('pushed range resolution for CI', () => {
             runGit(repository, ['update-ref', 'refs/remotes/origin/main', main]);
 
             expect(checker.collectPushedRangeCommits(ZERO_OID, main, repository)).toEqual([]);
-            expect(runMain(['--pushed-range', ZERO_OID, main], repository)).toBeUndefined();
+            expect(runPolicyCli(['--pushed-range', ZERO_OID, main], repository)).toBe(0);
 
             const head = await commit(repository, 'Add unpublished change', {'docs/agents-overview.md': '# Agents\n'});
             expect(checker.collectPushedRangeCommits(ZERO_OID, head, repository)).toEqual([head]);
