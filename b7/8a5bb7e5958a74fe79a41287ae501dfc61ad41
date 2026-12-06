@@ -1,0 +1,22 @@
+native/scan-cleanup/src/picture.rs
+  s_d2eff829dda4a0::t_021053962693fd 3148-3163,3198,3226-3229,3233,3239,3245,3273-3277,3281
+  s_d2eff829dda4a0::t_a83be2e10e1a08 3147,3164-3197,3199-3225,3230-3232,3234-3238,3240-3244,3246-3269,3271-3272,3278-3280,3282-3292
+  s_d2eff829dda4a0::t_7999cede8a3eda 758-760,3270
+  s_d2eff829dda4a0::t_fcbd0e380960ff 756-757,761-762,764,771-772,784,790-791,809-828
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b78a5bb7e5958a74fe79a41287ae501dfc61ad41",
+  "prompts": {},
+  "sessions": {
+    "s_d2eff829dda4a0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd6ee9d1-4353-497a-8c66-ea88147b8636",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
